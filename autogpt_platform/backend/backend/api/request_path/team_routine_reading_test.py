@@ -184,6 +184,42 @@ async def test_the_list_goes_back_a_page_at_a_time(
 
     [run] = await _runs(api, scene, expert_id, scene.member, routine_id=other.id)
     assert (run["session_id"], run["title"]) == (third, "Inbox")
+    # From no run of the list, there is nothing older: one that isn't there, one of
+    # another routine, or an entry that is no run of this expert's.
+    elsewhere = await db.activityevent.create(
+        data={
+            "User": {"connect": {"id": scene.lead.user_id}},
+            "category": "RUN",
+            "eventType": "routine.run.started",
+            "title": "Theirs",
+        }
+    )
+    for id, asked in (
+        ("no-such-run", {}),
+        (elsewhere.id, {}),
+        (run["id"], {"routine_id": routine.id}),
+    ):
+        page = await _list_runs(api, scene, expert_id, before=id, **asked)
+        assert page.json() == {"runs": [], "has_more": False}
+
+
+async def test_a_run_whose_chat_is_archived_is_listed_without_it(
+    api: httpx.AsyncClient, scene: Scene, turns: Turns
+) -> None:
+    routine = await _on(api, scene)
+    expert_id = str(routine.expertId)
+    chat = await turns.run(routine.id, _finds)
+    await db.chatsession.update(
+        where={"id": chat.session_id}, data={"archivedAt": datetime.now(UTC)}
+    )
+    [run] = await _runs(api, scene, expert_id, scene.member)
+    assert (run["status"], run["session_id"], run["result"]) == (
+        "succeeded",
+        None,
+        None,
+    )
+    read = await _read(api, scene, expert_id, chat.session_id, scene.member)
+    assert read.status_code == 404
 
 
 async def test_a_run_that_didnt_start_is_listed_with_its_reason(

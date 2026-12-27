@@ -635,7 +635,10 @@ export const ChatContainer = ({
                         </div>
                       )}
                       {isRoutineRun ? (
-                        <RoutineRunNotice />
+                        <RoutineRunNotice
+                          isRunning={isStreaming}
+                          onStop={handleStop}
+                        />
                       ) : (
                         archivedExpertIdentity && (
                           <ArchivedExpertNotice

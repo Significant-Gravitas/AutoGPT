@@ -9,7 +9,10 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { MapAwarePre } from "@/components/contextual/MapEmbed/MapAwarePre";
-import { OutsidePicturesContext } from "@/providers/known-pictures/known-pictures";
+import {
+  DiagramsContext,
+  OutsidePicturesContext,
+} from "@/providers/known-pictures/known-pictures";
 import { cn } from "@/lib/utils";
 import { cjk } from "@streamdown/cjk";
 import { code } from "@/lib/streamdown-code-plugin";
@@ -436,7 +439,8 @@ function MessageTable({ children, ...tableProps }: ComponentProps<"table">) {
   );
 }
 
-const STREAMDOWN_PLUGINS = { code, mermaid, math, cjk };
+const PLUGINS_WITHOUT_DIAGRAMS = { code, math, cjk };
+const STREAMDOWN_PLUGINS = { ...PLUGINS_WITHOUT_DIAGRAMS, mermaid };
 
 // Streamdown memoises every block on the identity of this list, so it is built
 // once here.
@@ -505,6 +509,7 @@ export const MessageResponse = memo(function MessageResponse({
   );
   const from = useContext(MessageRoleContext);
   const allowOutside = useContext(OutsidePicturesContext);
+  const drawsDiagrams = useContext(DiagramsContext);
   const plugins = allowOutside ? REHYPE_PLUGINS : KNOWN_PICTURES_REHYPE_PLUGINS;
   return (
     <Streamdown
@@ -537,7 +542,7 @@ export const MessageResponse = memo(function MessageResponse({
         className,
       )}
       components={mergedComponents}
-      plugins={STREAMDOWN_PLUGINS}
+      plugins={drawsDiagrams ? STREAMDOWN_PLUGINS : PLUGINS_WITHOUT_DIAGRAMS}
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={from === "user" ? plugins.user : plugins.reply}
       linkSafety={LINK_SAFETY}

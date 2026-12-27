@@ -27,11 +27,16 @@ describe("a routine's run", () => {
     expect(await drawn(false)).toBe(PICTURE);
   });
 
-  // Whoever reads runs from the API draws what one wrote, in its own folder.
+  // What reads a run from the API, and the file that puts the guard around it.
+  const GUARDED_BY: Record<string, string> = {
+    "app/(platform)/copilot/useChatSession.ts":
+      "app/(platform)/copilot/CopilotChatHost.tsx",
+  };
+
   it("is drawn inside RoutineRunMedia wherever it is read", () => {
     const root = path.resolve(__dirname, "../../..");
     const readsRuns =
-      /\b(?:useListTeamExpertRuns|useReadTeamExpertRun|listTeamExpertRuns|readTeamExpertRun|TeamExpertRun|team_routine_run)\b/;
+      /\b(?:\w*(?:List|list)TeamExpertRuns\w*|\w*(?:Read|read)TeamExpertRun\w*|TeamExpertRun\w*|team_routine_run)\b/;
     const sources = readdirSync(root, { recursive: true, encoding: "utf8" })
       .map((file) => file.replaceAll("\\", "/"))
       .filter(
@@ -43,17 +48,14 @@ describe("a routine's run", () => {
         file,
         source: readFileSync(path.join(root, file), "utf8"),
       }));
-    const guards = sources
-      .filter(({ source }) => source.includes("<RoutineRunMedia"))
-      .map(({ file }) => file);
     const readers = sources
       .filter(({ source }) => readsRuns.test(source))
       .map(({ file }) => file);
-    const unguarded = readers.filter(
-      (file) =>
-        !guards.some((guard) => guard.startsWith(`${path.dirname(file)}/`)),
-    );
-    expect(readers).toContain("app/(platform)/copilot/useChatSession.ts");
-    expect(unguarded).toEqual([]);
+    const guards = sources
+      .filter(({ source }) => source.includes("<RoutineRunMedia"))
+      .map(({ file }) => file);
+    // A new one belongs in the list, with the guard around what it draws.
+    expect(readers).toEqual(Object.keys(GUARDED_BY));
+    expect(guards).toEqual(expect.arrayContaining(Object.values(GUARDED_BY)));
   });
 });

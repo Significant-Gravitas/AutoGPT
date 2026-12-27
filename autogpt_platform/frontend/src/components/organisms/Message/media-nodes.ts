@@ -1,4 +1,4 @@
-import { diagramMayLoad, treatMedia } from "@/lib/media-sources";
+import { treatMedia } from "@/lib/media-sources";
 
 interface HastNode {
   type: string;
@@ -8,16 +8,13 @@ interface HastNode {
   children?: HastNode[];
 }
 
-const DIAGRAM = "language-mermaid";
-
 interface Options {
   allowOutside: boolean;
 }
 
 // Runs last, on the elements Streamdown is about to draw: an image that may not
 // load here becomes a link to it, or its name (`media-sources.ts`). `source`
-// offers a `picture` other addresses for its image, so it goes. A diagram that names
-// an address shows as its text where only pictures kept here are drawn.
+// offers a `picture` other addresses for its image, so it goes.
 export function rehypeMediaSources(options: Options) {
   return function treatImages(tree: HastNode) {
     treatChildren(tree, options, false);
@@ -31,9 +28,7 @@ function treatChildren(parent: HastNode, options: Options, inLink: boolean) {
     .map((child) => {
       if (child.tagName === "img") return treatImage(child, options, inLink);
       treatChildren(child, options, inLink || child.tagName === "a");
-      return child.tagName === "code" && !options.allowOutside
-        ? treatDiagram(child)
-        : child;
+      return child;
     });
 }
 
@@ -51,20 +46,6 @@ function treatImage(image: HastNode, options: Options, inLink: boolean) {
     properties: { href: src },
     children: [text(alt || src)],
   };
-}
-
-function treatDiagram(code: HastNode): HastNode {
-  const classes = code.properties?.className;
-  if (!Array.isArray(classes) || !classes.includes(DIAGRAM)) return code;
-  if (!diagramMayLoad(textOf(code))) return code;
-  return {
-    ...code,
-    properties: { ...code.properties, className: ["language-text"] },
-  };
-}
-
-function textOf(node: HastNode): string {
-  return (node.value ?? "") + (node.children ?? []).map(textOf).join("");
 }
 
 function text(value: string): HastNode {

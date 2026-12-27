@@ -1,4 +1,7 @@
-import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
+import {
+  KnownPicturesOnly,
+  RoutineRunMedia,
+} from "@/providers/known-pictures/known-pictures";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import type { UIMessage } from "ai";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,7 +13,7 @@ const OUTSIDE = "https://pictures.example/a.png";
 
 async function renderBubble(
   markdown: string,
-  { from = "assistant", shared = false }: Options = {},
+  { from = "assistant", shared = false, run = false }: Options = {},
 ) {
   const bubble = (
     <Message from={from}>
@@ -18,7 +21,9 @@ async function renderBubble(
     </Message>
   );
   const { container } = render(
-    shared ? <KnownPicturesOnly>{bubble}</KnownPicturesOnly> : bubble,
+    <RoutineRunMedia isRun={run}>
+      {shared ? <KnownPicturesOnly>{bubble}</KnownPicturesOnly> : bubble}
+    </RoutineRunMedia>,
   );
   await waitFor(() => expect(container.textContent).toContain("Look"));
   return container;
@@ -27,6 +32,7 @@ async function renderBubble(
 interface Options {
   from?: UIMessage["role"];
   shared?: boolean;
+  run?: boolean;
 }
 
 function addressesDrawn(container: HTMLElement) {
@@ -95,13 +101,11 @@ describe("images Otto writes as HTML", () => {
   });
 });
 
-describe("diagrams on a shared page", () => {
-  const PLAIN = "graph TD\n  A[Look]-->B";
-
-  async function shows(diagram: string, shared: boolean) {
+describe("diagrams", () => {
+  async function shows(diagram: string, where: Options) {
     const container = await renderBubble(
       `Look\n\n\`\`\`mermaid\n${diagram}\n\`\`\``,
-      { shared },
+      where,
     );
     const block = await waitFor(() => {
       const found = container.querySelector(
@@ -115,24 +119,30 @@ describe("diagrams on a shared page", () => {
     return kind === "mermaid-block" ? "drawn" : "text";
   }
 
+  function label(html: string) {
+    return `graph TD\n  A["${html}"]-->B`;
+  }
+
+  // Nothing is looked for in it, so there is no way to write one that is drawn.
   it.each([
-    [`flowchart TD\n  A@{ img: "${OUTSIDE}" }`],
-    ["flowchart TD\n  A@{ img: 'x' }"],
-    ["graph TD\n  A-->B\n  classDef c fill:URL(#a)"],
-    ["graph TD\n  A-->B\n  classDef c fill:u\\72l(#a)"],
-    [`graph TD\n  A["&#x68;ttps"]-->B`],
-    ["graph TD\n  A-->B\n  click A 'http:pictures.example'"],
-    [
-      `graph TD\n  A["<img src='https#58;#47;#47;pictures.example#47;a.png'>"]-->B`,
-    ],
-    [`graph TD\n  A["<img src='https#colon;#sol;#sol;pictures.example'>"]-->B`],
-    [`graph TD\n  A["<img src='http#x3a;pictures.example'>"]-->B`],
-  ])("show as text when they may load something: %s", async (diagram) => {
-    expect(await shows(diagram, true)).toBe("text");
-    expect(await shows(diagram, false)).toBe("drawn");
+    "graph TD\n  A[Look]-->B",
+    "graph TD\n  A & B-->C[R&D]",
+    `flowchart TD\n  A@{ img: "${OUTSIDE}" }`,
+    "graph TD\n  A-->B\n  classDef c fill:URL(#a)",
+    "graph TD\n  A-->B\n  classDef c fill:u\\72l(#a)",
+    "graph TD\n  A-->B\n  click A 'http:pictures.example'",
+    label("<img src='&#x68;ttps://pictures.example/a.png'>"),
+    label("<img src='https#58;#47;#47;pictures.example#47;a.png'>"),
+    label("<img src='https#colon;#sol;#sol;pictures.example'>"),
+    label("<img src='/\t/pictures.example/a.png'>"),
+    label("<video src='https://pictures.example/a.mp4' autoplay></video>"),
+  ])("show as text in a run of a routine: %s", async (diagram) => {
+    expect(await shows(diagram, { run: true })).toBe("text");
   });
 
-  it("are drawn otherwise", async () => {
-    expect(await shows(PLAIN, true)).toBe("drawn");
+  it("are drawn in a chat, and on a shared page, whose policy limits them", async () => {
+    const diagram = "graph TD\n  A & B-->C[R&D]";
+    expect(await shows(diagram, {})).toBe("drawn");
+    expect(await shows(diagram, { shared: true })).toBe("drawn");
   });
 });
