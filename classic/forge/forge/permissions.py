@@ -43,9 +43,6 @@ PATH_ARGUMENTS = {
 }
 """The arguments of all commands that say which files or folders to use."""
 
-GIT_FOLDER = re.compile(r"[/\\:(]\.git[/\\:)]", re.IGNORECASE)
-"""Finds the name of such a folder in a pattern."""
-
 USER_DATA = Path.home() / ".autogpt"
 """Has settings for all workspaces, which matters if the home folder is one, too."""
 OTHER_SETTINGS = Path.home() / ".config" / "autogpt"
@@ -420,8 +417,10 @@ class CommandPermissionManager:
             # Compare with forward slashes, like the wildcards
             args_pattern = args_pattern.replace("\\", "/")
 
-        # A line break at the end doesn't make it another command
-        candidates = {args, args.removesuffix("\n")}
+        candidates = {args}
+        if cmd not in FILE_COMMANDS:
+            # A line break at the end makes it another file, but not another command
+            candidates.add(args.removesuffix("\n"))
         # `folder/**` covers the folder itself, and `https://site/**` its home page
         if cmd in ("list_folder", "read_webpage"):
             candidates.add(f"{args}/")
@@ -437,7 +436,7 @@ class CommandPermissionManager:
         args_str = self._format_args(command_name, arguments)
         pattern = self.generalize_pattern(command_name, args_str)
         changes_git = self._changes_git(command_name, self._get_paths(arguments))
-        return None if changes_git and not GIT_FOLDER.search(pattern) else pattern
+        return None if changes_git and not _names_git(pattern) else pattern
 
     def generalize_pattern(self, command_name: str, args_str: str) -> str:
         """Get the pattern for a command and others like it.
@@ -493,7 +492,14 @@ def _may_change_git(pattern: str) -> bool:
     """Whether a pattern names a .git folder, or only one file."""
     command, _, args = pattern.partition("(")
     only_one = command in FILE_COMMANDS and "*" not in args.replace("[*]", "")
-    return only_one or GIT_FOLDER.search(pattern) is not None
+    return only_one or _names_git(pattern)
+
+
+def _names_git(pattern: str) -> bool:
+    """Whether a path in a pattern has a folder or a file with the name .git."""
+    command, _, args = pattern.casefold().removesuffix(")").partition("(")
+    paths = [args] if command in FILE_COMMANDS else args.split(":")
+    return any(".git" in Path(path).parts for path in paths)
 
 
 def _matches_glob(pattern: str, text: str) -> bool:

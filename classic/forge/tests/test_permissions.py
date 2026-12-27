@@ -1399,6 +1399,7 @@ class TestOwnData:
             ),
             # The patterns for these don't say that they are about Git
             ("write_file", {"filename": "a/.git"}, None),
+            ("write_file", {"filename": "a(.git)/.git"}, None),
             ("write_file", {"filename": "bare/config"}, None),
             ("copy_file", {"source": "a", "destination": ".git/config"}, None),
             ("delete_file", {"filename": "link/update"}, None),
@@ -1477,7 +1478,8 @@ class TestOwnData:
             "copy_file(a:bare/config)",
         ]
         assert manager.is_allowed("write_file", {"filename": "bare/a*b"})
-        assert not manager.is_allowed("write_file", {"filename": "bare/a-b"})
+        for other in ("bare/a-b", "bare/a*b\n"):
+            assert not manager.is_allowed("write_file", {"filename": other})
         # This could also be about the other direction
         copy = {"source": "a", "destination": "bare/config"}
         assert not manager.is_allowed("copy_file", copy)
