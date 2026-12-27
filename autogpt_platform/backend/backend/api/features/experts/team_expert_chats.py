@@ -50,8 +50,8 @@ async def versions_given_to_team_expert(
     user_id: str, expert_id: str, graph_id: str
 ) -> list[int]:
     """The versions of the workflow the team's expert runs: those of the entries its
-    team gave it. None when it has no such workflow, or *user_id* may not work with
-    the expert."""
+    team gave it. An empty list when it has no such workflow, or *user_id* may not
+    work with the expert."""
     rows = await prisma.expertworkflow.find_many(
         where={
             "expertId": expert_id,

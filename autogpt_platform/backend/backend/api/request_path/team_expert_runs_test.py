@@ -42,9 +42,11 @@ from backend.blocks.io import AgentInputBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import db as chat_db
 from backend.copilot import tools
+from backend.copilot.constants import step_card_id
 from backend.copilot.expert_context import build_expert_context
 from backend.copilot.gate import subject
 from backend.copilot.gate.effects import Resolved
+from backend.copilot.gate.review import WorkflowStep
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools import helpers, run_agent, run_block
 from backend.copilot.tools.models import ErrorResponse
@@ -297,13 +299,17 @@ async def test_a_member_has_otto_run_it_from_the_teams_entry(
         "suspended in the team",
         "suspended in the organization",
         "team archived",
+        "organization deleted",
     ],
 )
 async def test_someone_out_of_the_team_neither_opens_nor_runs_it(
-    scene: Scene, how: str
+    api: httpx.AsyncClient, scene: Scene, how: str
 ) -> None:
     chat = await _chat(scene, scene.member)
     assert await _readable(scene, scene.member)
+    in_team, at_home, own = await _library_answers(api, scene, scene.member)
+    assert in_team == at_home == ("listed", 200, 200)
+    assert own == ("not listed", 404, 404)
     person = {"userId": scene.member.user_id}
     suspended = {"status": OrgMemberStatus.SUSPENDED}
     if how == "removed from the team":
@@ -316,10 +322,17 @@ async def test_someone_out_of_the_team_neither_opens_nor_runs_it(
         await db.orgmember.update_many(
             where={"orgId": scene.org_id, **person}, data=suspended
         )
-    else:
+    elif how == "team archived":
         await db.team.update(where={"id": scene.squad}, data={"archivedAt": MID_WINDOW})
+    else:
+        await db.organization.update(
+            where={"id": scene.org_id}, data={"deletedAt": MID_WINDOW}
+        )
 
     assert not await _readable(scene, scene.member)
+    for listed, *opened in await _library_answers(api, scene, scene.member):
+        assert listed in ("not listed", "refused: 403")
+        assert set(opened) <= {403, 404}
     assert (await _run(scene, chat))["error"] == "expert_unavailable"
     with pytest.raises(ExpertNotFoundError):
         await _start_run(scene, scene.member)
@@ -714,6 +727,31 @@ async def test_an_answer_isnt_used_up_while_these_chats_are_off(
 
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     assert (await _answer(api, scene, review)).status_code == 200
+    assert len(queue.entries) == 2
+
+
+async def test_answers_to_several_cards_of_a_run_ask_about_its_expert_once(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = await _chat(scene, scene.member)
+    await _run(scene, chat)
+    first = await _waits_for_an_answer(scene)
+    cards = [await _card(scene, chat, step) for step in (first, await _one_more(scene))]
+    asked = AsyncMock(wraps=review_service.refuse_while_team_expert_is_stopped)
+    monkeypatch.setattr(review_service, "refuse_while_team_expert_is_stopped", asked)
+
+    answered = await api.post(
+        "/api/review/action",
+        json={"reviews": [{"node_exec_id": card, "approved": True} for card in cards]},
+        headers=scene.headers(scene.member),
+    )
+
+    assert answered.status_code == 200, answered.text
+    asked.assert_awaited_once_with(scene.member.user_id, scene.expert_id)
+    assert (await _only_run(scene)).executionStatus == AgentExecutionStatus.QUEUED
     assert len(queue.entries) == 2
 
 
@@ -1392,7 +1430,7 @@ async def test_the_result_lands_in_the_chat_the_run_was_started_from(
 async def test_entries_made_hidden_before_are_shown(
     accounts: Accounts, scene: Scene
 ) -> None:
-    """Only those one of the team's experts has."""
+    """Only those an expert at work in a live team has."""
     another = await accounts.workflow(scene.admin, scene.org_id, scene.squad)
     theirs = {"teamId": scene.squad, "userId": None}
     await db.libraryagent.update_many(where=theirs, data={"isHidden": True})
@@ -1418,22 +1456,59 @@ async def test_entries_made_hidden_before_are_shown(
             "teamId": scene.squad,
         }
     )
+    retired = await _expert_with_its_own(scene, scene.squad)
+    await db.expert.update(where={"id": retired[0]}, data={"isArchived": True})
+    closed = await accounts.team(scene.org_id, scene.admin)
+    in_closed_team = await _expert_with_its_own(scene, closed)
+    await db.team.update(where={"id": closed}, data={"archivedAt": MID_WINDOW})
     # Taken back at the end: it reaches every team in the database.
     with pytest.raises(_TakenBack):
         async with db.tx() as tx:
             for statement in sql_statements(MIGRATION.read_text(encoding="utf-8")):
                 await tx.execute_raw(statement)
-            entries = await tx.libraryagent.find_many(where=theirs)
+            entries = await tx.libraryagent.find_many(
+                where={"organizationId": scene.org_id, "userId": None}
+            )
             raise _TakenBack
     assert {entry.id for entry in entries if entry.isHidden} == {
         made_by_the_team.id,
         no_experts.id,
+        retired[1],
+        in_closed_team[1],
     }
-    assert len(entries) == 3
+    # Those four, and the one the team's expert at work has.
+    assert len(entries) == 5
 
 
 class _TakenBack(Exception):
     pass
+
+
+async def _expert_with_its_own(scene: Scene, team_id: str) -> tuple[str, str]:
+    """An expert of that team, and the hidden entry only it has."""
+    graph_id, _ = await _published(scene.publisher)
+    place = {"organizationId": scene.org_id, "teamId": team_id}
+    entry = await db.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "isHidden": True,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            **place,
+        }
+    )
+    expert = await db.expert.create(
+        data={
+            "name": "Cy",
+            "role": "",
+            "identity": "You are Cy.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "Workflows": {"create": [{"libraryAgentId": entry.id}]},
+            **place,
+        }
+    )
+    return expert.id, entry.id
 
 
 async def _published(publisher: Account) -> tuple[str, str]:
@@ -1611,9 +1686,14 @@ async def _waits_for_an_answer(scene: Scene) -> str:
     await db.agentgraphexecution.update(
         where={"id": run.id}, data={"executionStatus": review}
     )
+    await _ask(run, step.id)
+    return step.id
+
+
+async def _ask(run: prisma.models.AgentGraphExecution, step_id: str) -> None:
     await get_or_create_human_review(
         user_id=run.userId,
-        node_exec_id=step.id,
+        node_exec_id=step_id,
         input_data={"text": "Go?"},
         message="Go?",
         editable=False,
@@ -1623,7 +1703,48 @@ async def _waits_for_an_answer(scene: Scene) -> str:
         organization_id=run.organizationId,
         team_id=run.teamId,
     )
+
+
+async def _one_more(scene: Scene) -> str:
+    """Another step of the member's one run that waits for an answer. Returns the
+    step's id, which is its review's too."""
+    run = await _only_run(scene)
+    node = await db.agentnode.find_first_or_raise(
+        where={"agentGraphId": scene.graph_id}
+    )
+    step = await db.agentnodeexecution.create(
+        data={
+            "agentGraphExecutionId": run.id,
+            "agentNodeId": node.id,
+            "executionStatus": AgentExecutionStatus.REVIEW,
+        }
+    )
+    await _ask(run, step.id)
     return step.id
+
+
+async def _card(scene: Scene, chat: ChatSession, step_id: str) -> str:
+    """The card in the chat for a step that waits."""
+    run = await _only_run(scene)
+    step = WorkflowStep(
+        graph_id=run.agentGraphId,
+        graph_version=run.agentGraphVersion,
+        graph_exec_id=run.id,
+        node_exec_id=step_id,
+        name="Brief",
+    )
+    card = step_card_id(scene.member.user_id, step_id)
+    await get_or_create_human_review(
+        user_id=scene.member.user_id,
+        node_exec_id=card,
+        input_data={"workflow": step.model_dump()},
+        message="Go?",
+        editable=False,
+        chat_session_id=chat.session_id,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+    )
+    return card
 
 
 async def _answer(api: httpx.AsyncClient, scene: Scene, review: str) -> httpx.Response:
@@ -1672,6 +1793,36 @@ async def _readable(scene: Scene, person: Account) -> bool:
         )
         is not None
     )
+
+
+async def _library_answers(
+    api: httpx.AsyncClient, scene: Scene, person: Account
+) -> list[tuple[str, int, int]]:
+    """In the team, at the organization's home and in the person's own space: whether
+    the library lists the workflow, and what opening its entry and it answers."""
+    entry = await db.libraryagent.find_first_or_raise(
+        where={"agentGraphId": scene.graph_id, "teamId": scene.squad}
+    )
+    answers: list[tuple[str, int, int]] = []
+    for headers in (
+        scene.headers(person),
+        {**person.signed_in(), "X-Org-Id": scene.org_id},
+        person.headers(),
+    ):
+        library = await api.get("/api/library/agents", headers=headers)
+        listed = f"refused: {library.status_code}"
+        if library.status_code == 200:
+            ids = {agent["id"] for agent in library.json()["agents"]}
+            listed = "listed" if entry.id in ids else "not listed"
+        opened = [
+            (await api.get(path, headers=headers)).status_code
+            for path in (
+                f"/api/library/agents/{entry.id}",
+                f"/api/graphs/{scene.graph_id}",
+            )
+        ]
+        answers.append((listed, opened[0], opened[1]))
+    return answers
 
 
 async def _file(scene: Scene, session_id: str | None, name: str) -> str:
