@@ -126,43 +126,17 @@ class CommandPermissionManager:
         args_str = self._format_args(command_name, arguments)
         perm_string = f"{command_name}({args_str})"
 
-        # 1. Check agent deny list
-        if self._matches_patterns(
-            command_name, args_str, self.agent_permissions.permissions.deny
-        ):
-            return PermissionCheckResult(False, ApprovalScope.DENY)
+        listed = self._check_lists(command_name, args_str)
+        if listed:
+            if listed.allowed and self.on_auto_approve:
+                self.on_auto_approve(command_name, args_str, arguments, listed.scope)
+            return listed
 
-        # 2. Check workspace deny list
-        if self._matches_patterns(
-            command_name, args_str, self.workspace_settings.permissions.deny
-        ):
-            return PermissionCheckResult(False, ApprovalScope.DENY)
-
-        # 3. Check agent allow list
-        if self._matches_patterns(
-            command_name, args_str, self.agent_permissions.permissions.allow
-        ):
-            if self.on_auto_approve:
-                self.on_auto_approve(
-                    command_name, args_str, arguments, ApprovalScope.AGENT
-                )
-            return PermissionCheckResult(True, ApprovalScope.AGENT)
-
-        # 4. Check workspace allow list
-        if self._matches_patterns(
-            command_name, args_str, self.workspace_settings.permissions.allow
-        ):
-            if self.on_auto_approve:
-                self.on_auto_approve(
-                    command_name, args_str, arguments, ApprovalScope.WORKSPACE
-                )
-            return PermissionCheckResult(True, ApprovalScope.WORKSPACE)
-
-        # 5. Check session denials
+        # Check session denials
         if perm_string in self._session_denied:
             return PermissionCheckResult(False, ApprovalScope.DENY)
 
-        # 6. Prompt user
+        # Prompt user
         if self.prompt_fn is None:
             return PermissionCheckResult(False, ApprovalScope.DENY)
 
@@ -183,6 +157,28 @@ class CommandPermissionManager:
             if self.remember_denials:
                 self._session_denied.add(perm_string)
             return PermissionCheckResult(False, ApprovalScope.DENY, feedback)
+
+    def is_allowed(self, command_name: str, arguments: dict[str, Any]) -> bool:
+        """Whether a command can be used without asking the user."""
+        args_str = self._format_args(command_name, arguments)
+        listed = self._check_lists(command_name, args_str)
+        return listed is not None and listed.allowed
+
+    def _check_lists(
+        self, command_name: str, args_str: str
+    ) -> PermissionCheckResult | None:
+        """Look a command up in the saved permissions. A deny list always wins."""
+        agent = self.agent_permissions.permissions
+        workspace = self.workspace_settings.permissions
+        for patterns, allowed, scope in (
+            (agent.deny, False, ApprovalScope.DENY),
+            (workspace.deny, False, ApprovalScope.DENY),
+            (agent.allow, True, ApprovalScope.AGENT),
+            (workspace.allow, True, ApprovalScope.WORKSPACE),
+        ):
+            if self._matches_patterns(command_name, args_str, patterns):
+                return PermissionCheckResult(allowed, scope)
+        return None
 
     def get_allowed_commands(self) -> list[str]:
         """Names of the commands on the allow lists, whatever arguments they allow"""

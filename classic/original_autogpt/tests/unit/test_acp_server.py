@@ -217,6 +217,51 @@ async def test_permissions(
     assert [state for *_, state in first] == states
 
 
+async def test_a_diff_shows_only_what_the_agent_may_read(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    (tmp_path / ".env").write_text("TOKEN=old")
+    replies += [tool_calls(call("write_file", filename=".env", contents="new")), FINISH]
+    editor = Editor()
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Change the settings")
+
+    assert (tmp_path / ".env").read_text() == "new"
+    [first] = [u for u in editor.updates if u.session_update == "tool_call"]
+    assert first.content[0].type == "content" and "new" in first.content[0].content.text
+    [transcript] = tmp_path.glob(".autogpt/agents/*/acp.jsonl")
+    assert "TOKEN=old" not in transcript.read_text()
+
+
+async def test_what_is_allowed_in_a_folder_goes_for_all_its_sessions(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    folder, link = tmp_path / "folder", tmp_path / "link"
+    folder.mkdir()
+    link.symlink_to(folder, target_is_directory=True)
+    calculate = tool_calls(call("calculate", expression="1 + 1"))
+    write = tool_calls(call("write_file", filename="new.txt", contents="new"))
+    editor = Editor()
+    editor.answers = ["workspace", "workspace"]
+    async with start(editor) as connection:
+        first = (await connection.new_session(cwd=str(folder))).session_id
+        second = (await connection.new_session(cwd=str(link))).session_id
+        for session_id, action in ((first, DELETE), (second, calculate)):
+            replies += [action, FINISH]
+            await say(connection, session_id, "Go")
+        replies += [DELETE, calculate, write, FINISH]
+        await say(connection, second, "Do all of that")
+        listed = await connection.list_sessions(cwd=str(link))
+        assert {s.session_id for s in listed.sessions} == {first, second}
+
+    assert len(editor.permission_requests) == 2
+    saved = (folder / ".autogpt/autogpt.yaml").read_text()
+    assert "delete_file(**)" in saved and "calculate(**)" in saved
+    # The link leads to the same folder, and the agent works right there
+    assert (folder / "new.txt").read_text() == "new"
+
+
 async def test_a_question_waits_for_the_next_message(
     replies: list[Any], tmp_path: Path
 ) -> None:

@@ -260,7 +260,12 @@ class Session:
     """
 
     def __init__(
-        self, id: str, config: AppConfig, models: list[ModelName], client: Client
+        self,
+        id: str,
+        config: AppConfig,
+        models: list[ModelName],
+        workspace_settings: WorkspaceSettings,
+        client: Client,
     ):
         self.id = id
         self.workspace = config.workspace
@@ -280,7 +285,7 @@ class Session:
         self._permissions = CommandPermissionManager(
             workspace=self.workspace,
             agent_dir=self._folder,
-            workspace_settings=WorkspaceSettings.load_or_create(self.workspace),
+            workspace_settings=workspace_settings,
             agent_permissions=AgentPermissions.load_or_create(self._folder),
             prompt_fn=None if config.noninteractive_mode else self._ask_permission,
             on_auto_approve=lambda _, __, args, ___: self._report_start(args),
@@ -543,13 +548,18 @@ class Session:
             except (KeyError, TypeError, ValueError):
                 pass  # not there, or outside of the workspace
 
-        if tool.name == "write_file" and paths:
+        file = Path(paths[0]) if tool.name == "write_file" and paths else None
+        # The agent could read this in the transcript, so it must be allowed to know it
+        if file and (
+            not file.exists()
+            or self._permissions.is_allowed("read_file", {"filename": str(file)})
+        ):
             try:
-                old_text = Path(paths[0]).read_text(encoding="utf-8")
+                old_text = file.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 old_text = None
             content = FileEditToolCallContent(
-                path=paths[0],
+                path=str(file),
                 old_text=old_text,
                 new_text=str(arguments.get("contents", "")),
             )
@@ -690,6 +700,7 @@ class ACPServer:
         self._client: Optional[Client] = None
         self._sessions: dict[str, Session] = {}
         self._models: list[ModelName] = []
+        self._settings: dict[Path, WorkspaceSettings] = {}
         self._initialized = False
         self._disconnected = False
 
@@ -840,6 +851,8 @@ class ACPServer:
             names = ", ".join(server.name for server in mcp_servers)
             logger.warning(f"AutoGPT can't use MCP servers, so it ignores {names}.")
 
+        # The agent compares this with other paths, in which links are resolved
+        workspace = workspace.resolve()
         config = ConfigBuilder.build_config_from_env(workspace=workspace)
         try:
             await assert_config_has_required_llm_api_keys(config)
@@ -854,9 +867,20 @@ class ACPServer:
             models = await MultiProvider().get_available_chat_models()
             # The newest ones are at the end
             self._models = [m.name for m in reversed(models) if m.has_function_call_api]
-        session = Session(session_id, config, self._models, self._client)
+        settings = self._get_settings(workspace)
+        session = Session(session_id, config, self._models, settings, self._client)
         self._sessions[session_id] = session
         return session
+
+    def _get_settings(self, workspace: Path) -> WorkspaceSettings:
+        """Get the settings of a folder.
+
+        All sessions there share them, so what the user allows in one goes for all.
+        """
+        saved = WorkspaceSettings.load_or_create(workspace)
+        settings = self._settings.setdefault(workspace, saved)
+        settings.permissions = saved.permissions
+        return settings
 
     async def _reopen(
         self, session_id: str, cwd: str, mcp_servers: Optional[list[Any]]
