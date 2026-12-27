@@ -122,6 +122,11 @@ describe("diagrams on a shared page", () => {
     ["graph TD\n  A-->B\n  classDef c fill:u\\72l(#a)"],
     [`graph TD\n  A["&#x68;ttps"]-->B`],
     ["graph TD\n  A-->B\n  click A 'http:pictures.example'"],
+    [
+      `graph TD\n  A["<img src='https#58;#47;#47;pictures.example#47;a.png'>"]-->B`,
+    ],
+    [`graph TD\n  A["<img src='https#colon;#sol;#sol;pictures.example'>"]-->B`],
+    [`graph TD\n  A["<img src='http#x3a;pictures.example'>"]-->B`],
   ])("show as text when they may load something: %s", async (diagram) => {
     expect(await shows(diagram, true)).toBe("text");
     expect(await shows(diagram, false)).toBe("drawn");

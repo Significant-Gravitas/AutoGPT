@@ -386,7 +386,9 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 // KaTeX renders text real LaTeX would reject, such as Bengali in a formula, but
 // its default strict mode console.warns each time, and console capture filed
 // every warning as a Sentry issue (BUILDER-94S). The plugin has no option for
-// strict mode, so its rehype step is rebuilt with it off.
+// strict mode, so its rehype step is rebuilt with it off. It draws after
+// `rehypeMediaSources` has looked, so `trust` stays unset: with it a formula could
+// draw a picture from any address.
 const math: MathPlugin = {
   ...createMathPlugin({ singleDollarTextMath: true }),
   rehypePlugin: [
