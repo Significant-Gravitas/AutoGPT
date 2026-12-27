@@ -435,14 +435,16 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
 
         # Also reject when a snapshot key itself renames h(a) -> h(a(b(c)))
         # while referencing a(b) -> a(b(c)) in its own dependencies.
-        def snapshot_key_lock(a_key: str, b_a_ref: str, h_key: str) -> str:
+        def snapshot_key_lock(
+            a_key: str, b_a_ref: str, h_key: str, *, include_bare_a: bool = True
+        ) -> str:
+            bare_a = "  a@1.0.0: {}\n\n" if include_bare_a else ""
             return (
                 "lockfileVersion: '9.0'\n"
                 "\n"
                 "snapshots:\n"
                 "\n"
-                "  a@1.0.0: {}\n"
-                "\n"
+                f"{bare_a}"
                 f"  {a_key}: {{}}\n"
                 "\n"
                 "  b@1.0.0(a@1.0.0)(c@1.0.0):\n"
@@ -466,6 +468,82 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
         )
         self.assertIsNotNone(compare_lockfiles(snap_before, snap_after))
         self.assertIsNotNone(compare_lockfiles(snap_after, snap_before))
+
+        # Without a peerless a@1.0.0 sibling, rejection must reach
+        # _variant_key_reaches_ancestor instead of returning early on the
+        # bare-sibling guard in _matches_verified_rewrite.
+        no_bare_before = snapshot_key_lock(
+            "a@1.0.0(b@1.0.0)",
+            "1.0.0(b@1.0.0)",
+            "h@1.0.0(a@1.0.0)",
+            include_bare_a=False,
+        )
+        no_bare_after = snapshot_key_lock(
+            "a@1.0.0(b@1.0.0(c@1.0.0))",
+            "1.0.0(b@1.0.0(c@1.0.0))",
+            "h@1.0.0(a@1.0.0(b@1.0.0(c@1.0.0)))",
+            include_bare_a=False,
+        )
+        orig_reaches = check_lockfile_unchanged._variant_key_reaches_ancestor
+        for left, right, expected_before_key, expected_ancestor_key in (
+            (
+                no_bare_before,
+                no_bare_after,
+                "a@1.0.0(b@1.0.0)",
+                "h@1.0.0(a@1.0.0)",
+            ),
+            (
+                no_bare_after,
+                no_bare_before,
+                "a@1.0.0(b@1.0.0(c@1.0.0))",
+                "h@1.0.0(a@1.0.0(b@1.0.0(c@1.0.0)))",
+            ),
+        ):
+            calls: list[tuple[str, frozenset[str]]] = []
+
+            def spy_reaches(
+                variant_key: str,
+                ancestor_variant_keys: frozenset[str],
+                graph: dict[str, set[tuple[str, str]]],
+                _calls: list[tuple[str, frozenset[str]]] = calls,
+            ) -> bool:
+                _calls.append((variant_key, ancestor_variant_keys))
+                return orig_reaches(variant_key, ancestor_variant_keys, graph)
+
+            with mock.patch.object(
+                check_lockfile_unchanged,
+                "_variant_key_reaches_ancestor",
+                side_effect=spy_reaches,
+            ):
+                self.assertIsNotNone(compare_lockfiles(left, right))
+            self.assertIn(
+                (expected_before_key, frozenset({expected_ancestor_key})), calls
+            )
+
+    def test_main_rejects_git_diff_error_status(self) -> None:
+        def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            cmd = tuple(args)
+            if cmd == ("git", "diff", "--exit-code", "--", "package.json"):
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if cmd == ("git", "diff", "--exit-code", "--", "pnpm-lock.yaml"):
+                return subprocess.CompletedProcess(
+                    args, 128, "", "fatal: bad object HEAD\n"
+                )
+            raise AssertionError(f"unexpected subprocess call: {args!r}")
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                check_lockfile_unchanged.subprocess, "run", side_effect=fake_run
+            ),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            code = check_lockfile_unchanged.main()
+
+        self.assertEqual(code, 1)
+        self.assertIn("fatal: bad object HEAD", stderr.getvalue())
 
     def test_main_rejects_crlf_diff_outside_snapshots(self) -> None:
         lf_lock = _lockfile()

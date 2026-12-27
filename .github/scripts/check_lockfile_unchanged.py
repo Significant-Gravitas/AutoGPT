@@ -589,6 +589,13 @@ def main() -> int:
     lock_diff = _run_git("diff", "--exit-code", "--", "pnpm-lock.yaml")
     if lock_diff.returncode == 0:
         return 0
+    if lock_diff.returncode != 1:
+        sys.stdout.write(lock_diff.stdout)
+        sys.stderr.write(lock_diff.stderr)
+        sys.stderr.write(
+            f"git diff failed for pnpm-lock.yaml with exit code {lock_diff.returncode}.\n"
+        )
+        return 1
 
     rel_path = _run_git("ls-files", "--full-name", "--", "pnpm-lock.yaml")
     if rel_path.returncode != 0 or not rel_path.stdout.strip():
