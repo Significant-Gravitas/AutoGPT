@@ -197,8 +197,11 @@ class FindInDictionaryBlock(Block):
             check_json_value_count(obj)
             obj = loads(obj)
 
-        if isinstance(obj, dict) and key in obj:
-            yield "output", obj[key]
+        if isinstance(obj, dict):
+            if key in obj:
+                yield "output", obj[key]
+            else:
+                yield "missing", input_data.input
         elif isinstance(obj, list) and isinstance(key, int) and 0 <= key < len(obj):
             yield "output", obj[key]
         elif isinstance(obj, list) and isinstance(key, str):

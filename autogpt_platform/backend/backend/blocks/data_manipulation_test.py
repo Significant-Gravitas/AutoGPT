@@ -125,6 +125,12 @@ async def test_dict_lookup_unchanged():
     assert await _find({"x": 1}, "y") == [("missing", {"x": 1})]
 
 
+@pytest.mark.parametrize("key", ["items", "keys", "values"])
+async def test_dict_lookup_uses_keys_only(key):
+    assert await _find({"count": 0}, key) == [("missing", {"count": 0})]
+    assert await _find({key: []}, key) == [("output", [])]
+
+
 async def test_object_lookup_unchanged():
     assert await _find(MockObject(value="!!", key="key"), "key") == [("output", "key")]
 
