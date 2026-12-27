@@ -9,5 +9,10 @@ RUN apt-get update && apt-get install -y \
 # Install utilities
 RUN apt-get install -y curl jq wget git
 
+# Keep this the same as in classic/Dockerfile.autogpt
+COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /bin/
+# Not in the workspace, because the computer outside shares that
+ENV UV_PROJECT_ENVIRONMENT=/home/vscode/venv UV_PYTHON_DOWNLOADS=never
+
 # Declare working directory
 WORKDIR /workspace/AutoGPT

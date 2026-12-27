@@ -1,0 +1,18 @@
+name: Set up Classic
+description: Install uv, Python and what Classic's lock file has. Needs a checkout.
+
+runs:
+  using: composite
+  steps:
+    - name: Set up uv and Python
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        # Keep this the same as in classic/Dockerfile.autogpt
+        version: "0.13.15"
+        python-version: "3.12"
+        working-directory: classic
+
+    - name: Install Python dependencies
+      shell: bash
+      working-directory: classic
+      run: uv sync --locked
