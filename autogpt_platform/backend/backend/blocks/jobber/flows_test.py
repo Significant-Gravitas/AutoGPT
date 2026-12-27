@@ -447,6 +447,31 @@ def test_a_client_needs_a_name_and_a_way_to_reach_them():
         )
 
 
+async def test_a_new_client_whose_address_did_not_come_back_has_no_property_id(jobber):
+    new_client = {
+        "id": "client-1",
+        "jobberWebUri": CLIENT["jobberWebUri"],
+        "clientProperties": {"nodes": []},
+    }
+    jobber.side_effect = [
+        reply({"clients": {"nodes": []}}),
+        created("clientCreate", client=new_client),
+    ]
+
+    result = await run(
+        JobberCreateClientBlock(),
+        first_name="Sam",
+        email="sam@example.com",
+        street="123 Main St",
+    )
+
+    assert result == {
+        "client_id": "client-1",
+        "client_url": CLIENT["jobberWebUri"],
+        "created": True,
+    }
+
+
 def test_a_new_client_without_a_street_gets_no_property():
     data = JobberCreateClientBlock.Input(
         credentials=TEST_CREDENTIALS_INPUT,

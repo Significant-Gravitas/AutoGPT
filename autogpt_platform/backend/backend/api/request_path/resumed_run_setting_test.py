@@ -2,17 +2,20 @@
 setting is on now. End to end through the real app and Postgres: a workflow, and one
 that runs it, in a personal space and in a team. Only the queue is stubbed."""
 
+import asyncio
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import AgentExecutionStatus
+from prisma.enums import AgentExecutionStatus, ReviewStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
+from backend.api.features.graph_executions.review import service as review_service
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
@@ -20,7 +23,11 @@ from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
-from backend.data.human_review import get_or_create_human_review
+from backend.data.human_review import (
+    cancel_pending_reviews_for_execution,
+    get_answered_runs_not_resumed,
+    get_or_create_human_review,
+)
 from backend.data.org_credit import OrgCreditModel
 from backend.executor import utils as execution_utils
 from backend.util.exceptions import NotFoundError
@@ -54,6 +61,16 @@ class Queue(BaseModel):
         [entry] = self.entries
         self.entries.clear()
         return entry
+
+    def of(self, run: GraphExecutionEntry) -> list[GraphExecutionEntry]:
+        """What was handed on for *run*: the regular check picks up others too."""
+        return [e for e in self.entries if e.graph_exec_id == run.graph_exec_id]
+
+
+@pytest.fixture(autouse=True)
+def every_run_in_one_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """However many runs other tests left behind, a test's own is picked."""
+    monkeypatch.setattr(review_service, "PICK_UPS_AT_ONCE", 10_000)
 
 
 @pytest.fixture
@@ -248,7 +265,7 @@ async def test_an_admins_requeue_keeps_it_too(
 
 
 @pytest.mark.parametrize("lookup", ["what it started with", "the setting now"])
-async def test_a_run_whose_lookup_fails_isnt_resumed(
+async def test_a_run_whose_lookup_fails_is_resumed_later_and_once(
     api: httpx.AsyncClient,
     scene: Scene,
     queue: Queue,
@@ -256,24 +273,240 @@ async def test_a_run_whose_lookup_fails_isnt_resumed(
     lookup: str,
 ) -> None:
     """It never goes on without asking because of an error. It started without, so
-    that neither answer is known to be the safe one."""
+    that neither answer is known to be the safe one. The regular check picks it up."""
     await _switch(api, scene, scene.inner, False)
     await _switch(api, scene, scene.outer, False)
     nested = await _nested(scene, queue, monkeypatch, await _start(api, scene, queue))
     broken = AsyncMock(side_effect=RuntimeError("the database is away"))
-    if lookup == "the setting now":
-        monkeypatch.setattr(graph_db, "get_graph_settings", broken)
+    with monkeypatch.context() as away:
+        if lookup == "the setting now":
+            away.setattr(graph_db, "get_graph_settings", broken)
+        else:
+            away.setattr(execution_db, "get_started_safe_mode", broken)
+        await _pause_and_answer(api, scene, nested)
+        await _answered_before(nested, timedelta(minutes=5))
+        await review_service.resume_answered_runs()
+
+    # The answer and the check, for this run and the workflow around it: other tests
+    # may have left some too.
+    ours = {nested.graph_exec_id, scene.outer}
+    looked_up = [{*c.args, *c.kwargs.values()} & ours for c in broken.await_args_list]
+    assert len([each for each in looked_up if each]) == 2
+    assert not queue.of(nested)
+    assert await _status(nested) == AgentExecutionStatus.REVIEW
+
+    await _switch(api, scene, scene.inner, True)
+    # All three have read that it waits before any of them queues it.
+    all_read, write = asyncio.Barrier(3), execution_db.update_graph_execution_stats
+
+    async def together(**update: Any) -> Any:
+        if update["graph_exec_id"] == nested.graph_exec_id:
+            async with asyncio.timeout(30):
+                await all_read.wait()
+        return await write(**update)
+
+    with monkeypatch.context() as raced:
+        queueing = AsyncMock(side_effect=together)
+        raced.setattr(execution_db, "update_graph_execution_stats", queueing)
+        await asyncio.gather(*(review_service.resume_answered_runs() for _ in range(3)))
+    tried = [call.kwargs["graph_exec_id"] for call in queueing.await_args_list]
+    assert tried.count(nested.graph_exec_id) == 3
+    assert not await _is_found(nested)
+    [resumed] = queue.of(nested)
+    assert _asks(resumed) is True
+
+
+@pytest.mark.parametrize("why", ["just answered", "long ago", "one waits", "deleted"])
+async def test_the_check_leaves_other_runs_alone(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    run = await _start(api, scene, queue)
+    await _answered_in_vain(api, scene, run, monkeypatch)
+    await _answered_before(run, timedelta(minutes=5))
+    assert await _is_found(run)
+
+    if why == "just answered":
+        await _answered_before(run, timedelta(0))
+    if why == "long ago":
+        await _answered_before(run, timedelta(days=8))
+    if why == "one waits":
+        await _pause(scene, run)
+    if why == "deleted":
+        await prisma.agentgraphexecution.update(
+            where={"id": run.graph_exec_id}, data={"isDeleted": True}
+        )
+
+    assert not await _is_found(run)
+    await review_service.resume_answered_runs()
+
+    assert not queue.of(run)
+    assert await _status(run) == AgentExecutionStatus.REVIEW
+
+
+async def test_with_more_runs_than_fit_each_gets_its_turn(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One that is refused every time doesn't hold up another."""
+    # A time of their own keeps the runs of other tests out.
+    ago, around = timedelta(days=3), timedelta(minutes=1)
+    runs = [await _start(api, scene, queue) for _ in range(2)]
+    for run in runs:
+        await _answered_in_vain(api, scene, run, monkeypatch)
+        await _answered_before(run, ago)
+
+    picked: set[str] = set()
+    for _ in range(100):
+        [one] = await get_answered_runs_not_resumed(
+            answered_for=ago - around, answered_within=ago + around, limit=1
+        )
+        picked.add(one.id)
+        if len(picked) == 2:
+            break
+
+    assert picked == {run.graph_exec_id for run in runs}
+
+
+@pytest.mark.parametrize(
+    ("stop", "one_waits"),
+    [("fails halfway", True), ("fails halfway", False), ("is done meanwhile", True)],
+)
+async def test_a_run_somebody_stops_isnt_started_again(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    stop: str,
+    one_waits: bool,
+) -> None:
+    """Stopping it closes the reviews first. One has its answer, which stays."""
+    run = await _start(api, scene, queue)
+    await _answered_in_vain(api, scene, run, monkeypatch)
+    if one_waits:
+        await _pause(scene, run)
+    stopping = execution_utils.stop_graph_execution(run.user_id, run.graph_exec_id)
+    with monkeypatch.context() as patched:
+        patched.setattr(execution_utils, "_publish_cancel", AsyncMock())
+        if stop == "fails halfway":
+            broken = AsyncMock(side_effect=RuntimeError("the database is away"))
+            patched.setattr(execution_db, "update_graph_execution_status", broken)
+            with pytest.raises(RuntimeError):
+                await stopping
+        else:
+            await stopping
+    await _answered_before(run, timedelta(minutes=5))
+
+    assert not await _is_found(run)
+    if stop == "fails halfway":
+        await review_service.resume_answered_runs()
     else:
-        monkeypatch.setattr(execution_db, "get_started_safe_mode", broken)
+        await review_service._resume(
+            run.user_id,
+            run.graph_exec_id,
+            run.graph_id,
+            run.graph_version,
+            run_scope=(scene.org_id, scene.team_id),
+            organization_id=scene.org_id,
+            team_id=scene.team_id,
+        )
 
-    await _pause_and_answer(api, scene, nested)
-
-    broken.assert_awaited()
-    assert not queue.entries
-    row = await prisma.agentgraphexecution.find_unique_or_raise(
-        where={"id": nested.graph_exec_id}
+    assert not queue.of(run)
+    ended = AgentExecutionStatus.TERMINATED
+    halfway = AgentExecutionStatus.REVIEW
+    assert await _status(run) == (halfway if stop == "fails halfway" else ended)
+    answered = await prisma.pendinghumanreview.find_many(
+        where={"graphExecId": run.graph_exec_id, "status": ReviewStatus.APPROVED}
     )
-    assert row.executionStatus == AgentExecutionStatus.REVIEW
+    assert len(answered) == 1
+
+
+@pytest.mark.parametrize("meanwhile", ["a stop fails halfway", "it asks again"])
+async def test_a_picked_run_is_left_alone_if_that_changed_before_its_turn(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: str,
+) -> None:
+    run = await _start(api, scene, queue)
+    await _answered_in_vain(api, scene, run, monkeypatch)
+    await _answered_before(run, timedelta(minutes=5))
+    find = review_service.get_answered_runs_not_resumed
+    picked: list[str] = []
+
+    async def then_changed(**asked: Any) -> Any:
+        found = await find(**asked)
+        if not picked:
+            picked.extend(each.id for each in found)
+            if meanwhile == "it asks again":
+                await _pause(scene, run)
+            else:
+                await cancel_pending_reviews_for_execution(
+                    run.graph_exec_id, run.user_id
+                )
+        return found
+
+    monkeypatch.setattr(review_service, "get_answered_runs_not_resumed", then_changed)
+    await review_service.resume_answered_runs()
+
+    assert run.graph_exec_id in picked
+    assert not queue.of(run)
+    assert await _status(run) == AgentExecutionStatus.REVIEW
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+async def test_a_half_ended_run_is_ended_unless_it_just_went_on(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    goes_on: bool,
+) -> None:
+    """Its steps were. Queued again, it would finish without the answered one."""
+    run = await _start(api, scene, queue)
+    await _answered_in_vain(api, scene, run, monkeypatch)
+    await _answered_before(run, timedelta(minutes=5))
+    await prisma.agentnodeexecution.update_many(
+        where={"agentGraphExecutionId": run.graph_exec_id},
+        data={"executionStatus": AgentExecutionStatus.TERMINATED},
+    )
+    await prisma.agentgraphexecution.update(
+        where={"id": run.graph_exec_id},
+        data={"stats": SafeJson({"is_dry_run": True, "cost": 7})},
+    )
+    events = MagicMock(publish=AsyncMock())
+    monkeypatch.setattr(review_service, "get_async_execution_event_bus", lambda: events)
+    read, running = review_service.get_graph_execution, AgentExecutionStatus.RUNNING
+
+    async def then_goes_on(**asked: Any) -> Any:
+        stored = await read(**asked)
+        if goes_on and asked["execution_id"] == run.graph_exec_id:
+            await prisma.agentgraphexecution.update(
+                where={"id": run.graph_exec_id}, data={"executionStatus": running}
+            )
+        return stored
+
+    monkeypatch.setattr(review_service, "get_graph_execution", then_goes_on)
+    await review_service.resume_answered_runs()
+    await review_service.resume_answered_runs()
+
+    assert not queue.of(run)
+    told = [call.args[0] for call in events.publish.await_args_list]
+    if goes_on:
+        assert run.graph_exec_id not in [each.id for each in told]
+        assert await _status(run) == running
+        return
+    [ended] = [each for each in told if each.id == run.graph_exec_id]
+    assert ended.status == AgentExecutionStatus.TERMINATED
+    assert "couldn't go on after its last answer" in ended.stats.error
+    # The rest is kept, that it was a dry run included.
+    assert (ended.is_dry_run, ended.stats.cost) == (True, 7)
 
 
 async def test_the_api_doesnt_show_it(
@@ -384,10 +617,59 @@ async def _answered(
     return resumed
 
 
+async def _answered_in_vain(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    run: GraphExecutionEntry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer is saved, but the run isn't queued again."""
+    with monkeypatch.context() as broken:
+        away = AsyncMock(side_effect=RuntimeError("the database is away"))
+        broken.setattr(review_service, "add_graph_execution", away)
+        await _pause_and_answer(api, scene, run)
+    assert await _status(run) == AgentExecutionStatus.REVIEW
+
+
+async def _answered_before(run: GraphExecutionEntry, ago: timedelta) -> None:
+    await prisma.pendinghumanreview.update_many(
+        where={"graphExecId": run.graph_exec_id},
+        data={"reviewedAt": datetime.now(timezone.utc) - ago},
+    )
+
+
+async def _is_found(run: GraphExecutionEntry) -> bool:
+    """By the query of the regular check, whatever is done with it then."""
+    found = await get_answered_runs_not_resumed(
+        answered_for=review_service.PICK_UP_AFTER,
+        answered_within=review_service.PICK_UP_WITHIN,
+        limit=10_000,
+    )
+    return run.graph_exec_id in [each.id for each in found]
+
+
+async def _status(run: GraphExecutionEntry) -> AgentExecutionStatus:
+    row = await prisma.agentgraphexecution.find_unique_or_raise(
+        where={"id": run.graph_exec_id}
+    )
+    return row.executionStatus
+
+
 async def _pause_and_answer(
     api: httpx.AsyncClient, scene: Scene, run: GraphExecutionEntry
 ) -> None:
     """A step of the run asks, as it does when it runs, and gets its answer."""
+    review = await _pause(scene, run)
+    answer = await api.post(
+        "/api/review/action",
+        json={"reviews": [{"node_exec_id": review, "approved": True}]},
+        headers=scene.headers,
+    )
+    assert answer.status_code == 200, answer.text
+
+
+async def _pause(scene: Scene, run: GraphExecutionEntry) -> str:
+    """The review that waits for an answer."""
     step = await prisma.agentnodeexecution.create(
         data={
             "agentGraphExecutionId": run.graph_exec_id,
@@ -415,12 +697,7 @@ async def _pause_and_answer(
         organization_id=scene.org_id,
         team_id=scene.team_id,
     )
-    answer = await api.post(
-        "/api/review/action",
-        json={"reviews": [{"node_exec_id": step.id, "approved": True}]},
-        headers=scene.headers,
-    )
-    assert answer.status_code == 200, answer.text
+    return step.id
 
 
 async def _forget(run: GraphExecutionEntry) -> None:

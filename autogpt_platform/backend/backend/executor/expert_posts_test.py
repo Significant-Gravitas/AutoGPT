@@ -24,6 +24,7 @@ def _entry(
     expert_id: str | None = None,
     dry_run: bool = False,
     parent_execution_id: str | None = None,
+    files_session_id: str | None = None,
 ) -> GraphExecutionEntry:
     return GraphExecutionEntry(
         user_id="user-1",
@@ -36,6 +37,7 @@ def _entry(
             parent_execution_id=parent_execution_id,
             organization_id="org-1",
             team_id="team-1",
+            files_session_id=files_session_id,
         ),
     )
 
@@ -189,6 +191,29 @@ def test_post_uses_deterministic_message_id_for_retries():
         )
         second_id = db_client.append_expert_run_message.call_args.kwargs["message_id"]
     assert first_id == second_id
+
+
+def test_a_team_experts_run_is_posted_into_the_chat_it_was_started_from():
+    db_client = MagicMock()
+    db_client.get_graph_metadata.return_value = SimpleNamespace(name="Morning Brief")
+    db_client.get_library_agent_id_by_graph_id.return_value = "lib-1"
+    with patch(f"{_MODULE}.get_redis", return_value=_redis_allowing_posts()):
+        for chat in ("chat-1", None):
+            handle_expert_run_post(
+                db_client,
+                _entry(expert_id="expert-1", files_session_id=chat),
+                ExecutionStatus.FAILED,
+                GraphExecutionStats(),
+            )
+    teams, own = [
+        call.kwargs for call in db_client.append_expert_run_message.call_args_list
+    ]
+    assert teams["session_id"] == "chat-1"
+    assert "schedule" not in teams["content"]
+    assert "manages your team's experts" in teams["content"]
+    # A database manager from before this takes a person's own post as ever.
+    assert "session_id" not in own
+    assert "next schedule" in own["content"]
 
 
 def test_post_respects_daily_cap():

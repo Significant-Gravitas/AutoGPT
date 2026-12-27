@@ -184,11 +184,13 @@ def _call_error(
 
 
 def _call_result(app: web.Application, params: dict) -> dict:
-    """A call to one of the tools the app was given answers ``ran <name>``,
-    and to any other name an ``isError`` result."""
+    """A call to one of the tools the app was given answers its ``results``
+    entry, else ``ran <name>``, and to any other name an ``isError`` result."""
     name = params.get("name")
     if app["tools"] is None:
         return _tool_result(params)
+    if name in app["results"]:
+        return {"content": [{"type": "text", "text": json.dumps(app["results"][name])}]}
     if any(t["name"] == name for t in app["tools"]):
         return {"content": [{"type": "text", "text": f"ran {name}"}]}
     return {
@@ -506,6 +508,7 @@ def create_test_mcp_app(
     page_size: int | None = None,
     failing_page: int | None = None,
     reject_calls: int | None = None,
+    results: dict[str, dict] | None = None,
 ) -> web.Application:
     """Create an aiohttp app that acts as an MCP server.
 
@@ -533,6 +536,7 @@ def create_test_mcp_app(
             counted from 1, with a JSON-RPC error.
         reject_calls: answer every ``tools/call`` with a JSON-RPC error of
             this code, as a server that doesn't serve the method does.
+        results: what a call to each of these ``tools`` answers, as JSON text.
     """
     app = web.Application()
     path = "/mcp" if slash_redirect is None else "/mcp/"
@@ -554,6 +558,7 @@ def create_test_mcp_app(
     app["page_size"] = page_size
     app["failing_page"] = failing_page
     app["reject_calls"] = reject_calls
+    app["results"] = results or {}
     if auth_token:
         app["auth_token"] = auth_token
     return app

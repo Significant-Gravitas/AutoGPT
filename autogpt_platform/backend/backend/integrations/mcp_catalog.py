@@ -1,7 +1,7 @@
 import ipaddress
 from functools import cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -19,6 +19,46 @@ class MCPServerURLPreset(BaseModel):
 
     label: str = Field(min_length=1)
     url: str
+
+
+class MCPGatewayStep(BaseModel):
+    """One call on a gateway: a tool of its own and the arguments it takes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    tool: str = Field(min_length=1)
+    arguments: dict[str, Any]
+
+
+class MCPGatewaySteps(BaseModel):
+    """How to find, check and run a tool behind a gateway."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    search: MCPGatewayStep
+    inspect: MCPGatewayStep
+    run: MCPGatewayStep
+
+
+class MCPGateway(BaseModel):
+    """A server whose real catalog sits behind its own search tool, so its
+    tool list doesn't name what it can do."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: str = Field(
+        min_length=1, description="Where covers and steps come from, and when."
+    )
+    covers: str = Field(
+        default="",
+        max_length=700,
+        description="The jobs its tools do, for the capability index. Written "
+        "from the server's own tool descriptions and search results.",
+    )
+    steps: MCPGatewaySteps | None = Field(
+        default=None, description="None until checked against the live server."
+    )
+    notes: str = Field(default="", max_length=400)
 
 
 class MCPServerMetadata(BaseModel):
@@ -63,6 +103,14 @@ class MCPServerMetadata(BaseModel):
         description="Addresses this server was listed under before, so "
         "connections saved against them still belong to it.",
     )
+
+    aliases: list[str] = Field(
+        default_factory=list,
+        exclude=True,
+        description="Other names people call the service, as one lowercase "
+        "word or words joined by underscores.",
+    )
+    gateway: MCPGateway | None = Field(default=None, exclude=True)
 
     @field_validator("server_url", "documentation_url", "oauth_server_url")
     @classmethod

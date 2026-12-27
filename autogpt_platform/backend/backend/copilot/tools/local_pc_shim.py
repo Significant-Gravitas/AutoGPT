@@ -1625,7 +1625,7 @@ class LocalPCShim(LocalPCExecutorMarker):
                        .pause(), .kill(), .sandbox_id
 
     Extended attributes (LocalPC-only; safe to read via isinstance check):
-        .allowed_root, .machine_id, .platform, .arch, .capabilities,
+        .allowed_root, .machine_id, .display_name, .platform, .arch, .capabilities,
         .shim_version, .screen_resolution, .local_llm_models, .hardware_devices,
         .computer_use_driver, .computer_use_tools
 
@@ -1717,6 +1717,7 @@ class LocalPCShim(LocalPCExecutorMarker):
 
     def _apply_hello(self, hello: ShimHello) -> None:
         self.machine_id = hello.machine_id
+        self.display_name = hello.display_name
         self.platform = hello.platform
         self.arch = hello.arch
         self.shim_version = hello.shim_version
