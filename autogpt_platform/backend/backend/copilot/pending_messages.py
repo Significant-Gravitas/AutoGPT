@@ -508,7 +508,8 @@ async def drain_pending_or_close(
     turn) instead of accepted into a buffer no turn will drain. A batch
     found here leaves the buffer open for the turn that continues with it,
     and a turn the session meta no longer names (one that outlived its
-    registration) closes nothing, so it cannot shut its successor's buffer.
+    registration) neither pops nor closes anything, so it cannot steal or shut
+    its successor's buffer.
     A batch with nothing parseable in it counts as nothing: the turn looks
     again, so the buffer still closes when that was all it held.
     """
