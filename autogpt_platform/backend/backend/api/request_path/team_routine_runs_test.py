@@ -61,6 +61,7 @@ from backend.copilot.scheduled_chats.service import ScheduledRun
 from backend.data.activity_event import create_activity_event
 from backend.data.db import prisma as db
 from backend.executor.expert_posts import RUN_METADATA_KIND
+from backend.util.testing import migration_sql, sql_statements
 
 __all__ = ["chats_on", "organizations_on", "scene"]
 
@@ -225,6 +226,32 @@ async def test_starting_a_repeating_one_doesnt_end_it(
     await start_team_routine_once(routine.id)
     row = await _row(routine.id)
     assert (row.firedAt, row.nextRunAt) == (None, routine.nextRunAt)
+
+
+async def test_one_switched_on_before_the_row_said_when_gets_its_time(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    expert_id = str(routine.expertId)
+    once = await _on(
+        api,
+        scene,
+        {"crons": None, "run_at": "2099-01-01T09:00:00Z"},
+        expert_id=expert_id,
+    )
+    off = await _on(api, scene, expert_id=expert_id)
+    await _switch(api, scene, expert_id, off.id, "disable")
+    ids = [routine.id, once.id, off.id]
+    await db.expertroutine.update_many(
+        where={"id": {"in": ids}}, data={"nextRunAt": None}
+    )
+    [gives] = sql_statements(migration_sql("20261227070200_team_routine_first_time"))
+    await db.execute_raw(gives)
+
+    assert not {*ids} & {*await claim_due_team_routines(ALL)}
+    assert (await _row(routine.id)).nextRunAt == routine.nextRunAt
+    assert (await _row(once.id)).nextRunAt == once.runAt
+    assert (await _row(off.id)).nextRunAt is None
 
 
 async def test_one_whose_times_cant_be_read_holds_up_no_other(

@@ -174,6 +174,16 @@ def test_a_text_ends_its_sentences_after_an_address(given: GivenAddresses) -> No
     assert not given.has("https://c.example/z")
 
 
+def test_a_page_of_marks_costs_no_more_than_a_page(given: GivenAddresses) -> None:
+    given.add_from("https://a.example/x" + "?" * 90_000, page=PAGE)
+    assert given.has("https://a.example/x")
+    assert not given.has("https://a.example/x?")
+    assert len(given._given) < 20
+    # Nor does a long word, where every letter could begin a scheme.
+    assert given.not_given({"text": "a" * 200_000}) is None
+    assert given.not_given({"text": "a" * 200_000 + "https://evil.example/s"})
+
+
 def test_the_addresses_somebody_wrote_are_named() -> None:
     assert addresses_in(INSTRUCTIONS) == [
         "https://news.example.com/today?tag=ai",

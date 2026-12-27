@@ -132,8 +132,10 @@ async def _named_connections(
     nothing about them, or what to say when they can't be told."""
     named = [str(name).strip().lower() for name in given.get("integrations") or []]
     grants = given.get("grants_credentials")
+    if grants is False:
+        return []
     if not named and not grants:
-        return [] if grants is False else None
+        return None
     shared = await team_expert_connections_db().list_team_expert_connections(
         team.user_id, team.expert_id
     )

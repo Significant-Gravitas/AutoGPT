@@ -53,6 +53,7 @@ from backend.blocks.text import FillTextTemplateBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import db as chat_db
 from backend.copilot import tools
+from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.executor import processor, scheduled_turn_alert
 from backend.copilot.executor import utils as turn_utils
 from backend.copilot.executor.utils import CoPilotExecutionEntry, CoPilotLogMetadata
@@ -74,7 +75,7 @@ from backend.copilot.session_permissions import (
     TEAM_ROUTINE_ALLOWED_TOOLS,
     resolve_session_permissions,
 )
-from backend.copilot.tools import run_agent, web_fetch, web_search
+from backend.copilot.tools import agent_output, run_agent, web_fetch, web_search
 from backend.copilot.tools.models import WebSearchResponse, WebSearchResult
 from backend.copilot.turn_queue import TurnCheck, TurnRefusal
 from backend.data import graph as graph_db
@@ -87,7 +88,11 @@ from backend.data.org_credit import OrgCreditModel
 from backend.executor import team_routines
 from backend.executor import utils as execution_utils
 from backend.integrations.credential_scope import acting_as
-from backend.integrations.expert_connections import chat_actor, team_expert_actor
+from backend.integrations.expert_connections import (
+    chat_actor,
+    connections_of_run,
+    team_expert_actor,
+)
 from backend.util import service as service_module
 from backend.util.json import SafeJson
 from backend.util.service import get_service_client
@@ -311,9 +316,13 @@ async def test_one_that_runs_once_never_does_twice(
 
     unsure = await once(lost)
     assert unsure.firedAt is not None and unsure.nextRunAt is None
-    refused = await once(AsyncMock(return_value=False))
-    assert refused.firedAt is None and refused.nextRunAt is not None
-    assert refused.nextRunAt > datetime.now(UTC)
+    for refusal in (
+        AsyncMock(return_value=False),
+        AsyncMock(side_effect=ConcurrentTurnLimitError()),
+    ):
+        refused = await once(refusal)
+        assert refused.firedAt is None and refused.nextRunAt is not None
+        assert refused.nextRunAt > datetime.now(UTC)
     assert not await team_routine_runs.start_team_routine_once(unsure.id)
 
 
@@ -504,8 +513,18 @@ async def test_it_reads_with_the_connections_it_was_given_and_changes_nothing(
     chat = await turns.run(routine.id, works)
     assert set(used) == {"SECRET-GIVEN"}
     comment.assert_not_awaited()
-    # Nor is there another for the chat's computer.
+    # Nor for what it started once its chat is deleted, unlike a member's chat.
+    members = await _chat(scene.member, expert_id)
+    assert await connections_of_run(members.session_id) is None
+    for session_id in (chat.session_id, members.session_id):
+        await db.chatmessage.delete_many(where={"sessionId": session_id})
     actor = await chat_actor(scene.lead.user_id, chat.session_id)
+    await db.chatsession.delete_many(
+        where={"id": {"in": [chat.session_id, members.session_id]}}
+    )
+    assert await connections_of_run(chat.session_id) == []
+    assert await connections_of_run(members.session_id) is None
+    # Nor was there another for the chat's computer.
     assert actor is not None and actor.only_connections == {given}
 
     used.clear()
@@ -657,6 +676,7 @@ async def test_it_reads_the_runs_it_started_and_no_other_of_its_persons(
     scene: Scene,
     turns: Turns,
     runs: list[GraphExecutionEntry],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Whoever is responsible also works with the expert in chats of their own."""
     expert_id = await _hired(api, scene, "unsupervised")
@@ -682,6 +702,13 @@ async def test_it_reads_the_runs_it_started_and_no_other_of_its_persons(
         for asked in ({"agent_name": "Brief"}, {"execution_id": own}):
             seen = str(await _outputs(chat, **asked))
             assert own in seen and private["execution_id"] not in seen
+        # However many of the others are newer.
+        monkeypatch.setattr(agent_output, "_RECENT_RUNS_LIMIT", 1)
+        await db.agentgraphexecution.update(
+            where={"id": private["execution_id"]},
+            data={"createdAt": datetime.now(UTC) + timedelta(minutes=1)},
+        )
+        assert own in str(await _outputs(chat, agent_name="Brief"))
         return "Done"
 
     await turns.run(routine.id, looks)
@@ -864,6 +891,17 @@ async def test_a_manager_names_its_connections_in_a_chat(
     assert "It may use TWO (github)." in by_id["message"], by_id
     none = await switches_on(routine_id=row.id, grants_credentials=False)
     assert "It may use no connected account." in none["message"], none
+    # A no holds, whatever else the call names.
+    still = await switches_on(
+        routine_id=row.id, grants_credentials=False, integrations=[second]
+    )
+    assert "It may use no connected account." in still["message"], still
+    # Two called the same are told apart.
+    await db.integrationcredential.update_many(
+        where={"id": {"in": [first, second]}}, data={"displayName": "github"}
+    )
+    alike = await switches_on(routine_id=row.id, integrations=[second])
+    assert f"It may use github (github, {second[:8]})." in alike["message"], alike
 
 
 # ---------------------------------------------------------------------- helpers

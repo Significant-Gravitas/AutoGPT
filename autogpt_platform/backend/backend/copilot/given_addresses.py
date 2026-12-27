@@ -19,7 +19,7 @@ from urllib.parse import urljoin
 
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 
-_WITH_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
+_WITH_SCHEME = re.compile(r"(?<![a-z0-9+.-])[a-z0-9+.-]+://\S+", re.IGNORECASE)
 _ON_A_PAGE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 # As people write them: example.com/news.
 _BARE = re.compile(
@@ -31,6 +31,8 @@ _LINK = re.compile(
 )
 # What can follow an address in a text without being part of it.
 _AFTER_IT = ".,;:!?)]}>*_|'\""
+# A text ends its sentence with a few. With more, it is with all of them or none.
+_FEW_MARKS = 8
 # What a text begins with that a request would open whole, spaces and all.
 _BEGINS_WITH_ONE = re.compile(
     r"(?:[a-z][a-z0-9+.-]*:)?//|(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?[/?#]", re.IGNORECASE
@@ -200,11 +202,13 @@ def _slashes(text: str) -> str:
 def _ends(address: str) -> Iterator[str]:
     """*address*, and each time without the last mark that may not belong to it."""
     address = address.strip()
-    while address:
-        yield address
-        if address[-1] not in _AFTER_IT:
-            return
-        address = address[:-1]
+    bare = address.rstrip(_AFTER_IT)
+    marks = len(address) - len(bare)
+    if marks > _FEW_MARKS:
+        yield from (address, bare)
+        return
+    for left in range(marks, -1, -1):
+        yield bare + address[len(bare) : len(bare) + left]
 
 
 def _bare(address: str) -> str:

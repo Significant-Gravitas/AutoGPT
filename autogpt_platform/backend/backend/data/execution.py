@@ -690,6 +690,7 @@ async def get_graph_executions(
     personal_only: bool = False,
     expert_id: Optional[str] = None,
     deleted: bool = False,
+    trigger_ref: Optional[str] = None,
 ) -> list[GraphExecutionMeta]:
     """
     Get graph executions with optional filters and ordering.
@@ -706,10 +707,13 @@ async def get_graph_executions(
             runs other members shared with the user's team or organization
         deleted: List the executions deleted from history instead of the
             visible ones
+        trigger_ref: Only those started by it, such as a chat
     """
     where_filter: AgentGraphExecutionWhereInput = {
         "isDeleted": deleted,
     }
+    if trigger_ref is not None:
+        where_filter["triggerRef"] = trigger_ref
     if graph_exec_id:
         where_filter["id"] = graph_exec_id
     elif execution_ids:

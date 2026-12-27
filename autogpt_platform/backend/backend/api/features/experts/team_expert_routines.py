@@ -17,6 +17,7 @@ The database manager serves these to the chat tools, so they answer with models.
 """
 
 import logging
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Literal
@@ -548,7 +549,13 @@ async def _given(change: TeamExpertChange, expert_id: str) -> dict[str, str]:
         organization_id=change.standing.organization_id, team_id=change.standing.team_id
     )
     rows = await granted_rows(place, [g.credentialId for g in grants], change.tx)
-    return {row.id: f"{row.displayName} ({row.provider})" for row in rows}
+    names = {row.id: f"{row.displayName} ({row.provider})" for row in rows}
+    # A sign-in without a title is called after its service, as another one may be.
+    alike = [name for name, times in Counter(names.values()).items() if times > 1]
+    return {
+        id: f"{name[:-1]}, {id[:8]})" if name in alike else name
+        for id, name in names.items()
+    }
 
 
 async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) -> str:
