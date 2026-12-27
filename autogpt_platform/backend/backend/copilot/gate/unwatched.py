@@ -91,8 +91,9 @@ _FORMULA = re.compile(
 )
 _ONLY_TEXT = (
     f"A routine's run writes text files only ({', '.join(sorted(_TEXT_FILES))}), given as "
-    "'content', without pictures or HTML in them, and without table cells that begin with "
-    "'='. Put a space after a '<' that is only a sign. Nothing was written."
+    "'content', without pictures or HTML in them, and without table cells that are "
+    "formulas (they begin with '=', '+', '-' or '@'). Put a space after a '<' that is only "
+    "a sign. Nothing was written."
 )
 # Services whose blocks take the address of one of their own things, such as an issue,
 # and ask only the service's own API for it: with these hosts it tells nobody else
