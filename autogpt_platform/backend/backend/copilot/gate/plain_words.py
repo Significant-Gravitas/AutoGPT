@@ -106,7 +106,7 @@ async def summarized(
     """None for a call that runs no code: its card shows what it does. ``pc``: the
     person's own computer, for a command there."""
     code, others = code_and_others(_redact_secret_keys(args), subject)
-    if len(code) < len(code_and_others(args, subject)[0]):
+    if code != code_and_others(args, subject)[0]:
         # What stands under a secret's name is shown to no model, so it would tell of a part.
         return Summary(missing="withheld")
     if not code:

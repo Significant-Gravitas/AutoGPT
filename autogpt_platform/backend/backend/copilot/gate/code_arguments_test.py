@@ -218,12 +218,15 @@ async def test_what_stands_under_a_secrets_name_is_shown_to_no_model():
 
 
 @pytest.mark.parametrize("beside_it", [{}, {"sql": "DROP TABLE x"}])
-async def test_where_that_is_code_the_card_says_that_it_has_no_summary(beside_it):
+@pytest.mark.parametrize(
+    "secret", [{"credentials": {"command": "rm -rf old"}}, {"auth_code": "rm(old)"}]
+)
+async def test_where_that_is_code_the_card_says_that_it_has_no_summary(
+    beside_it, secret
+):
     chat = ExplainedChat()
 
-    card = await _outside_card(
-        chat, {**beside_it, "credentials": {"command": "rm -rf old"}}
-    )
+    card = await _outside_card(chat, {**beside_it, **secret})
 
     assert (card["plain_words_missing"], chat.shown) == ("withheld", [])
 
