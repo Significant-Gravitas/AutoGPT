@@ -36,7 +36,7 @@ In every other setup, AutoGPT's containers reach Ollama over the network, so Oll
   docker run -d --device /dev/kfd --device /dev/dri -v ollama:/root/.ollama -p 11434:11434 --name ollama ollama/ollama:rocm
   ```
 
-Anyone who can reach that port on your network can use your Ollama. Keep it off the public internet, and limit port `11434` with a firewall to Docker and the machines you trust. If Ollama runs in Docker on Linux, `ufw` rules [don't cover the port it publishes](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw).
+Ollama has no login, so anyone who can reach that port on your network can use it, and add or delete its models. Keep it off the public internet, and limit port `11434` with a firewall to Docker and the machines you trust. If Ollama runs in Docker on Linux, `ufw` rules [don't cover the port it publishes](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw).
 
 ## 2. Pull a model
 
@@ -84,14 +84,14 @@ The block has no API key field for Ollama models.
 
 - **Tools:** a block that gives the model tools, such as the Orchestrator, stops with "Ollama does not support tools."
 - **Files:** a block that sends files with the prompt stops with "Ollama models can't read files sent with the prompt."
-- **Long prompts:** AutoGPT counts on 8,192 tokens of context for the Llama models, but [Ollama's default](https://docs.ollama.com/context-length) is 4,096 on a computer with less than 24 GB of graphics memory. Raise it to 8,192 or more with the **Context length** slider in the Ollama app's settings, or set `OLLAMA_CONTEXT_LENGTH=8192` the same way as Ollama's `OLLAMA_HOST` in step 1. If Ollama runs in Docker, recreate its container with `-e OLLAMA_CONTEXT_LENGTH=8192` in the `docker run` command. A longer context takes more memory.
+- **Long prompts:** AutoGPT counts on 8,192 tokens of context for the Llama models and 32,768 for Dolphin Mistral Latest, but [Ollama's default](https://docs.ollama.com/context-length) is 4,096 on a computer with less than 24 GB of graphics memory. Ollama cuts off what doesn't fit, without an error. Raise its limit to your model's number with the **Context length** slider in the Ollama app's settings, or set `OLLAMA_CONTEXT_LENGTH`, such as `OLLAMA_CONTEXT_LENGTH=8192`, the same way as Ollama's `OLLAMA_HOST` in step 1. If Ollama runs in Docker, recreate its container with `-e OLLAMA_CONTEXT_LENGTH=8192` in the `docker run` command. A longer context takes more memory.
 - **AI Text Summarizer and AI Condition:** these two blocks always look for Ollama at `localhost:11434`, whatever address you set, so they can't reach it from AutoGPT's container yet. Choose another model for them.
 
 ## Run AutoPilot on Ollama
 
 AutoPilot, the chat assistant, is set up separately from the blocks, through `CHAT_USE_LOCAL`, `CHAT_BASE_URL`, `CHAT_API_KEY` and the `CHAT_*_MODEL` settings. See [Running AutoPilot on a self-hosted LLM](copilot-local-llm.md). When you install from source, [`--with-ollama`](installer.md#running-fully-offline-with-a-local-llm-ollama) sets this up for you, with a model chosen for chat.
 
-`CHAT_BASE_URL` also counts as a trusted Ollama address for the blocks.
+`CHAT_BASE_URL` also counts as a trusted Ollama address for the blocks, so keep its port too.
 
 ## Add another model
 
@@ -105,7 +105,7 @@ Blocks list only the models in AutoGPT's model catalog. To add another Ollama mo
        display_name="Qwen3 8B",
        provider="ollama",
        creator="qwen",  # the maker, from the creators list at the top of the file
-       context_window=32768,
+       context_window=32768,  # set Ollama's context length to at least this
        price_tier=1,
        cost=CatalogModelCost(run_credits=1),
    ),
