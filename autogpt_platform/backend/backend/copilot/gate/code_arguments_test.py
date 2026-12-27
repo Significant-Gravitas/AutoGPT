@@ -210,6 +210,14 @@ async def test_what_stands_under_a_secrets_name_is_shown_to_no_model():
     assert "DROP TABLE x" in shown and "k3y" not in shown
 
 
+async def test_where_that_is_all_there_is_the_card_says_that_it_has_no_summary():
+    chat = ExplainedChat()
+
+    card = await _outside_card(chat, {"credentials": {"command": "rm -rf old"}})
+
+    assert (card["plain_words_missing"], chat.shown) == ("withheld", [])
+
+
 @pytest.mark.parametrize(
     "inputs",
     [

@@ -907,8 +907,9 @@ class DiscordAdapter(SocketAdapter):
         for snapshot in snapshots:
             content = (snapshot.content or "").strip()
             if content.startswith(CARD_MARK):
-                # A forward doesn't say who wrote it, so any that looks like one counts.
-                content = f"[{_named(content)}]"
+                # A forward doesn't say who wrote it. So any that looks like one counts, and
+                # no word in it is taken for the platform's.
+                content = "[an approval card]"
             if content:
                 parts.append(content)
             # Name forwarded attachments so the LLM knows which files came with

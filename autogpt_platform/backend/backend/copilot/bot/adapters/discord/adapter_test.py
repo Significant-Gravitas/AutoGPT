@@ -194,8 +194,7 @@ class TestMessageText:
 
         said = adapter._message_text(msg)
 
-        card = "[an approval card: Run a command]"
-        assert said == f"why this?\n\n[Forwarded message]\n{card}"
+        assert said == "why this?\n\n[Forwarded message]\n[an approval card]"
 
     def test_forward_notes_attachment_filenames(self):
         adapter, _ = _bare_adapter(bot_id=1000)

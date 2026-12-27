@@ -70,7 +70,9 @@ VERSION = hashlib.sha256(
 ).hexdigest()[:12]
 
 # Why a card has none.
-Missing = Literal["timeout", "failed", "refused", "unparsed", "vouched", "too_long"]
+Missing = Literal[
+    "timeout", "failed", "refused", "unparsed", "vouched", "too_long", "withheld"
+]
 
 
 class PlainWords(BaseModel):
@@ -105,7 +107,9 @@ async def summarized(
     person's own computer, for a command there."""
     code, others = code_and_others(_redact_secret_keys(args), subject)
     if not code:
-        return None
+        # What stands under a secret's name is shown to no model, but the card says so.
+        is_withheld = bool(code_and_others(args, subject)[0])
+        return Summary(missing="withheld") if is_withheld else None
     files = files or RunFiles()
     prompt = of_the_call(code, others, subject, pc, files)
     chars = sum(map(len, code.values()))
