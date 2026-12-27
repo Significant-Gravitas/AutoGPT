@@ -12,7 +12,8 @@ from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.request import Requests, Response
 from backend.util.url_redaction import mask_credential
 
-from ._base import BaseWebhooksManager, WebhookCleanup
+from ._base import BaseWebhooksManager
+from .cleanup import WebhookCleanup
 
 logger = logging.getLogger(__name__)
 

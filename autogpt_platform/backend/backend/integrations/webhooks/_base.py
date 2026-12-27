@@ -14,30 +14,13 @@ from backend.util.exceptions import MissingConfigError, WebhookRegistrationError
 from backend.util.settings import Config
 from backend.util.url_redaction import mask_credential
 
+from .cleanup import WebhookCleanup
 from .utils import webhook_ingress_url
 
 logger = logging.getLogger(__name__)
 app_config = Config()
 
 WT = TypeVar("WT", bound=StrEnum)
-
-
-class WebhookCleanup(StrEnum):
-    """A cleanup the provider could not confirm, so it may still have the hook.
-
-    A provider can hide a hook from the credentials, e.g. GitHub answers 404 once
-    they lose access to the repo.
-    """
-
-    UNCONFIRMED = "unconfirmed"
-    """The local record was removed."""
-    KEPT_UNCONFIRMED = "kept_unconfirmed"
-    """A trigger attached during the provider call, so the local record was kept."""
-
-
-def local_record_removed(result: "bool | WebhookCleanup") -> bool:
-    """Whether `prune_webhook_if_dangling` removed the local record."""
-    return result is True or result is WebhookCleanup.UNCONFIRMED
 
 
 class BaseWebhooksManager(ABC, Generic[WT]):
@@ -177,7 +160,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         if credentials:
             cleanup = await self._deregister_webhook(webhook, credentials)
             if cleanup is WebhookCleanup.UNCONFIRMED:
-                # Access may return. Keep a hook a preset attached to during the request.
+                # The provider may still have the hook. Keep a row a trigger attached
+                # to during the request.
                 if not await integrations.delete_unused_webhook(user_id, webhook.id):
                     return WebhookCleanup.KEPT_UNCONFIRMED
                 return cleanup
@@ -336,7 +320,13 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         except Exception:
             if register and credentials:
                 try:
-                    await self._deregister_webhook(webhook, credentials)
+                    cleanup = await self._deregister_webhook(webhook, credentials)
+                    if cleanup is WebhookCleanup.UNCONFIRMED:
+                        logger.error(
+                            "Could not confirm compensation of provider webhook "
+                            "registration for %s",
+                            id,
+                        )
                 except Exception:
                     logger.error(
                         "Failed to compensate provider webhook registration for %s",

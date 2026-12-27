@@ -11,6 +11,7 @@ from backend.util.settings import Config
 from backend.util.url_redaction import mask_credential
 
 from . import get_webhook_manager, supports_webhooks
+from .cleanup import local_record_removed
 
 if TYPE_CHECKING:
     from prisma.models import AgentNodeExecutionInputOutput, AgentPreset
@@ -217,9 +218,6 @@ async def prune_webhook_with_credential_lease(
     user_id: str,
     webhook: "Webhook",
 ) -> bool:
-    # _base imports this module, so its helper is imported here.
-    from ._base import local_record_removed
-
     manager = get_webhook_manager(webhook.provider)
     if not webhook.credentials_id:
         return local_record_removed(

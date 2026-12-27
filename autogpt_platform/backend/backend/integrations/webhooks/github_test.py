@@ -6,7 +6,7 @@ from pydantic import SecretStr
 from backend.data import integrations
 from backend.data.model import APIKeyCredentials
 from backend.integrations.providers import ProviderName
-from backend.integrations.webhooks._base import WebhookCleanup, local_record_removed
+from backend.integrations.webhooks.cleanup import WebhookCleanup, local_record_removed
 from backend.integrations.webhooks.github import (
     GithubWebhooksManager,
     GithubWebhookType,

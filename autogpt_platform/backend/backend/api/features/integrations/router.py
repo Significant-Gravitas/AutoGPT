@@ -162,7 +162,10 @@ from backend.integrations.service_identity import (
     service_for_provider,
 )
 from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
-from backend.integrations.webhooks._base import WebhookCleanup, local_record_removed
+from backend.integrations.webhooks.cleanup import (
+    WebhookCleanup,
+    local_record_removed,
+)
 from backend.integrations.webhooks.utils import (
     loggable_event_type,
 )
