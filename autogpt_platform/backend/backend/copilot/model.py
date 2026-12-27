@@ -191,10 +191,10 @@ class PublicCloudExecutionTargetMetadata(BaseModel):
 class PublicLocalExecutionTargetMetadata(BaseModel):
     kind: Literal["local"]
     machine_id: str
-    # The first folder.
+    # The first folder. Empty for anyone but the chat's creator, whose it is.
     allowed_root: str
     revision: int
-    # Every folder of the chat, the first one first.
+    # Every folder of the chat, the first one first. None for anyone else.
     folders: list[PublicLocalFolder] = Field(default_factory=list)
 
 
@@ -352,6 +352,22 @@ def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
     return parent.origin or "automation"
 
 
+def _public_folders(
+    metadata: ChatSessionMetadata, target: LocalExecutionTargetMetadata
+) -> list[PublicLocalFolder]:
+    return [
+        PublicLocalFolder(
+            folder_id=PRIMARY_FOLDER_ID, allowed_root=target.allowed_root
+        ),
+        *(
+            PublicLocalFolder(
+                folder_id=folder.folder_id, allowed_root=folder.allowed_root
+            )
+            for folder in metadata.local_folders
+        ),
+    ]
+
+
 class PublicChatSessionMetadata(BaseModel):
     """Browser-safe projection of session metadata.
 
@@ -388,27 +404,17 @@ class PublicChatSessionMetadata(BaseModel):
     onboarding_interview_first_task: str | None = None
 
     @classmethod
-    def from_internal(cls, metadata: ChatSessionMetadata) -> Self:
+    def from_internal(cls, metadata: ChatSessionMetadata, *, for_creator: bool) -> Self:
+        """*metadata* as the chat's creator sees it, or anyone else in the chat."""
         target = metadata.execution_target
         public_target: PublicExecutionTargetMetadata
         if target.kind == "local":
             public_target = PublicLocalExecutionTargetMetadata(
                 kind="local",
                 machine_id=target.machine_id,
-                allowed_root=target.allowed_root,
+                allowed_root=target.allowed_root if for_creator else "",
                 revision=target.revision,
-                folders=[
-                    PublicLocalFolder(
-                        folder_id=PRIMARY_FOLDER_ID, allowed_root=target.allowed_root
-                    ),
-                    *(
-                        PublicLocalFolder(
-                            folder_id=folder.folder_id,
-                            allowed_root=folder.allowed_root,
-                        )
-                        for folder in metadata.local_folders
-                    ),
-                ],
+                folders=_public_folders(metadata, target) if for_creator else [],
             )
         else:
             public_target = PublicCloudExecutionTargetMetadata(kind="cloud")
@@ -740,6 +746,13 @@ class ChatSessionInfo(BaseModel):
     def box_teams_expert_id(self) -> str | None:
         """The team's expert this chat's own computer is made for."""
         return self.expert_id if self.metadata.team_expert else None
+
+    def is_on_someone_elses_computer(self, user_id: str | None) -> bool:
+        """Whether this chat works on a computer that *user_id* may not use: it is
+        for the person who started the chat, whoever else is in it."""
+        return (
+            self.metadata.execution_target.kind == "local" and user_id != self.user_id
+        )
 
     @property
     def has_private_memory(self) -> bool:
