@@ -44,7 +44,7 @@ trafilatura = "^2.0"
 
 # LLM providers
 anthropic = "^0.45.0"
-groq = "^0.8.0"
+groq = "^1.7.0"
 openai = "^1.50.0"
 tiktoken = ">=0.7.0,<1.0.0"
 

@@ -44,7 +44,12 @@ from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
 from forge.utils.exceptions import InvalidAgentResponseError
 
-from .base import BaseMultiStepPromptStrategy, BasePromptStrategyConfiguration, Thought
+from .base import (
+    BaseMultiStepPromptStrategy,
+    BasePromptStrategyConfiguration,
+    Thought,
+    get_called_tools,
+)
 
 
 class ToTPhase(str, Enum):
@@ -670,7 +675,7 @@ class TreeOfThoughtsPromptStrategy(BaseMultiStepPromptStrategy):
             else:
                 raise InvalidAgentResponseError("Assistant did not use a tool")
         else:
-            assistant_reply_dict["use_tool"] = response.tool_calls[0].function
+            assistant_reply_dict.update(get_called_tools(response))
 
         # Note: thought_path, alternatives_explored, and phase are stored in
         # strategy state, not in the proposal

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from multiprocessing import get_all_start_methods, get_context, set_forkserver_preload
 from threading import Thread
+from unittest.mock import NonCallableMock
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from uuid import uuid4
 
@@ -301,6 +302,34 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
         )
         for report in _TOLERATED_REDIS_LEAKS:
             terminalreporter.write_line(report)
+
+
+@pytest.fixture(autouse=True)
+def mocked_chats_say_whose_expert_they_have(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Fail a test in which code asks a mocked chat whether it is with a team's
+    expert (``metadata.team_expert``) and the test never said. Any attribute of a
+    mock counts as true, and such a chat is refused much, so the test may pass
+    without reaching what it is about."""
+    asked: list[str] = []
+    answer = NonCallableMock.__getattr__
+
+    def recorded(self: NonCallableMock, name: str) -> object:
+        if name == "team_expert":
+            asked.append(repr(self))
+        return answer(self, name)
+
+    monkeypatch.setattr(NonCallableMock, "__getattr__", recorded)
+    yield
+    if asked:
+        pytest.fail(
+            f"{request.node.nodeid} has a mocked chat that doesn't say whether it is "
+            f"with a team's expert: {asked[0]}. Build it with `mock_session` "
+            "(backend/copilot/tools/_test_data.py), or set its "
+            "`metadata.team_expert`.",
+            pytrace=False,
+        )
 
 
 @pytest.fixture(autouse=True)
