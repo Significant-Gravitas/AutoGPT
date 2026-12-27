@@ -299,6 +299,24 @@ async def test_a_diff_shows_only_what_the_agent_may_read(
     assert "TOKEN=old" not in transcript.read_text()
 
 
+async def test_a_diff_is_about_the_file_that_gets_written(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    """Models can get the names of arguments wrong. Then the command doesn't run."""
+    wrong = call("write_file", path="b.txt", filename="a.txt", contents="new")
+    replies += [tool_calls(wrong, call("write_file", file="a.txt")), FINISH]
+    editor = Editor()
+    editor.answers = ["once"]
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Write it down")
+
+    shown = [u.content[0] for u in editor.updates if u.session_update == "tool_call"]
+    assert shown[0].path == str(tmp_path / "a.txt")
+    assert shown[1].type == "content"
+    assert not list(tmp_path.glob("*.txt"))
+
+
 async def test_files_that_cannot_be_shown(replies: list[Any], tmp_path: Path) -> None:
     """The client gets all that AutoGPT writes, but not everything that was there."""
     (tmp_path / "data").write_bytes(b"\xff\xfe\x00")

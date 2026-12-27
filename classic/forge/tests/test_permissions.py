@@ -8,6 +8,7 @@ import subprocess
 import time
 import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, cast
 from unittest.mock import Mock
@@ -1210,6 +1211,17 @@ def test_all_paths_are_checked():
     assert {parameter for _, parameter in PATH_PARAMETERS} == PATH_ARGUMENTS
 
 
+@contextmanager
+def less_memory_than(limit: int) -> Iterator[None]:
+    tracemalloc.start()
+    try:
+        yield
+        _, peak = tracemalloc.get_traced_memory()
+        assert peak < limit
+    finally:
+        tracemalloc.stop()
+
+
 class TestOwnData:
     """The agent can't change what it may do, or look up what has happened before."""
 
@@ -1486,11 +1498,8 @@ class TestOwnData:
 
     def test_a_very_long_path(self, manager: CommandPermissionManager):
         """The folders that it is in would need a lot of memory at once."""
-        tracemalloc.start()
-        assert manager.is_allowed("write_file", {"filename": "a/" * 2000 + "b"})
-        _, peak = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
-        assert peak < 5_000_000
+        with less_memory_than(5_000_000):
+            assert manager.is_allowed("write_file", {"filename": "a/" * 2000 + "b"})
 
 
 @pytest.mark.parametrize(
@@ -1522,11 +1531,8 @@ def test_no_pattern_takes_long():
     assert time.monotonic() - start < 10  # It takes about 0.1
 
     many_characters = "".join(map(chr, range(0x4E00, 0x4E00 + 1000)))
-    tracemalloc.start()
-    assert _matches_glob(f"**{many_characters}", "a" * 100_000 + many_characters)
-    _, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
-    assert peak < 5_000_000
+    with less_memory_than(5_000_000):
+        assert _matches_glob(f"**{many_characters}", "a" * 100_000 + many_characters)
 
 
 def test_a_star_in_the_name_of_the_workspace(tmp_path: Path, agent_dir: Path):

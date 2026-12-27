@@ -92,7 +92,7 @@ from tenacity import RetryError
 
 from forge.config.ai_profile import AIProfile
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
-from forge.file_storage import FileStorageBackendName, get_storage
+from forge.file_storage import FileStorage, FileStorageBackendName, get_storage
 from forge.llm.providers import CHAT_MODELS, ModelName, MultiProvider
 from forge.llm.providers.schema import AssistantFunctionCall
 from forge.models.action import (
@@ -639,6 +639,7 @@ class Session:
             self._tell(AgentThoughtChunk(content=_text(proposal.explanation)))
         self._tell_plan(agent)
 
+        self._calls = []
         tools = proposal.get_tools()
         questions = [tool for tool in tools if tool.name in QUESTION_COMMANDS]
         if questions:
@@ -735,10 +736,8 @@ class Session:
                 except (TypeError, ValueError):
                     pass  # not a path, or outside of the workspace
 
-        content = None
-        if tool.name == "write_file" and paths:
-            new_text = str(arguments.get("contents", ""))
-            content = self._make_diff(Path(paths[0]), new_text)
+        writes = tool.name == "write_file"
+        content = self._make_diff(files, arguments) if writes else None
         if content:
             raw_input = {"filename": arguments["filename"]}  # the diff has the rest
         else:
@@ -768,10 +767,13 @@ class Session:
             },
         )
 
-    def _make_diff(self, file: Path, new_text: str) -> Optional[Any]:
+    def _make_diff(
+        self, files: FileStorage, arguments: dict[str, Any]
+    ) -> Optional[Any]:
         """Show what changes in a file, if that is possible."""
         old_text = None
         try:
+            file = files.get_path(arguments["filename"]).resolve()
             if file.exists():
                 # The agent could read this in the transcript
                 if not self._permissions.is_allowed(
@@ -781,8 +783,9 @@ class Session:
                 if file.stat().st_size > MAX_SHOWN:
                     return None
                 old_text = file.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return None
+        except (KeyError, OSError, TypeError, ValueError):
+            return None  # There is no such file, or it isn't text
+        new_text = str(arguments.get("contents", ""))
         return FileEditToolCallContent(
             path=str(file), old_text=old_text, new_text=new_text
         )

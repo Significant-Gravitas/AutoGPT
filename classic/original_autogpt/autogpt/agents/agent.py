@@ -178,7 +178,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             [AssistantFunctionCall, ActionSuccessResult | ActionErrorResult], None
         ] = _ignore
         """Hears about each result, even if the user stops the agent after that. This
-        includes commands that were denied, which never start."""
+        includes commands that were denied, which never start. `finish` has none."""
 
         # Create or use provided execution context
         if execution_context:
