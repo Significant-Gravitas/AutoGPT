@@ -174,9 +174,12 @@ describe("an ordinary chat opened on the copilot page from this tab", () => {
 
     renderHost({ sessionResponse: session.response });
 
-    await screen.findByText("our shop", undefined, { timeout: 5000 });
-    expect(images.seen()).toBe(false);
-    session.release();
+    try {
+      await screen.findByText("our shop", undefined, { timeout: 5000 });
+      expect(images.seen()).toBe(false);
+    } finally {
+      session.release();
+    }
     await vi.waitFor(() => expect(images.seen()).toBe(true), { timeout: 5000 });
     images.stop();
   });

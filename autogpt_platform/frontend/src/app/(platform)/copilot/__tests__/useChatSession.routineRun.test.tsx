@@ -1,13 +1,39 @@
 import { useChatSession } from "../useChatSession";
 import { server } from "@/mocks/mock-server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const SESSIONS_URL = "http://localhost:3000/api/proxy/api/chat/sessions";
+
+vi.mock(
+  "@/app/api/__generated__/endpoints/chat/chat",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/app/api/__generated__/endpoints/chat/chat")
+    >()),
+    useGetV2ListChatTransports: () => ({
+      data: {
+        status: 200,
+        data: {
+          transports: [
+            {
+              auth_provider: "platform",
+              credential_id: null,
+              label: "AutoGPT Platform",
+              available: true,
+              default: true,
+            },
+          ],
+        },
+      },
+      isError: false,
+    }),
+  }),
+);
 
 function openChat(sessionId?: string) {
   const queryClient = new QueryClient({
@@ -17,7 +43,10 @@ function openChat(sessionId?: string) {
   function TestProviders({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <NuqsTestingAdapter searchParams={sessionId ? { sessionId } : {}}>
+        <NuqsTestingAdapter
+          searchParams={sessionId ? { sessionId } : {}}
+          hasMemory
+        >
           {children}
         </NuqsTestingAdapter>
       </QueryClientProvider>
@@ -59,10 +88,12 @@ describe("whether a chat may be a run of a routine", () => {
       const release = answer(isRun);
       const { result } = openChat("session-1");
 
-      expect(result.current.mayBeRoutineRun).toBe(true);
-      expect(result.current.isRoutineRun).toBe(false);
-
-      release();
+      try {
+        expect(result.current.mayBeRoutineRun).toBe(true);
+        expect(result.current.isRoutineRun).toBe(false);
+      } finally {
+        release();
+      }
       await waitFor(() =>
         expect(result.current.sessionView?.id).toBe("session-1"),
       );
@@ -71,7 +102,30 @@ describe("whether a chat may be a run of a routine", () => {
     },
   );
 
-  it("is no for a chat that hasn't begun", () => {
-    expect(openChat().result.current.mayBeRoutineRun).toBe(false);
+  it("is no for a chat that hasn't begun, and for one begun here", async () => {
+    const release = answer(false);
+    server.use(
+      http.post(SESSIONS_URL, () =>
+        HttpResponse.json({
+          id: "session-1",
+          created_at: "2026-12-27T09:00:00Z",
+          user_id: "user-1",
+          metadata: { dry_run: false },
+        }),
+      ),
+    );
+    const { result } = openChat();
+    expect(result.current.mayBeRoutineRun).toBe(false);
+
+    try {
+      await act(async () => {
+        await result.current.createSession();
+      });
+      expect(result.current.sessionId).toBe("session-1");
+      expect(result.current.sessionView).toBeNull();
+      expect(result.current.mayBeRoutineRun).toBe(false);
+    } finally {
+      release();
+    }
   });
 });
