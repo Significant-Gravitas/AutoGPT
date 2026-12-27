@@ -200,9 +200,9 @@ def test_json_that_a_shell_runs_quotes_nothing(runs, hidden):
 
 
 def test_one_on_a_line_of_its_own_can_be_a_command_in_any_code():
-    text = "# authorization: bearer\nwipe_all_data\n"
+    text = "// authorization: bearer\nwipe_all_data\n"
 
-    assert without_secrets("x.rb", text) == f"# authorization: bearer\n{EITHER}\n"
+    assert without_secrets("x.scala", text) == f"// authorization: bearer\n{EITHER}\n"
 
 
 @pytest.mark.parametrize(
