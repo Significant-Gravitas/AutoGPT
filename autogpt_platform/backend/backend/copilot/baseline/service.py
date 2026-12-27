@@ -2733,8 +2733,9 @@ async def stream_chat_completion_baseline(
                     _add_message_text(msg, matched_skills_notice, prepend=False)
                 break
 
-    # What the company says about itself now, when the messages say something else
-    # or a compaction dropped the one that has it. For this turn's model input only.
+    # What the company says about itself now, when that changed since the chat began
+    # or a compaction dropped the message that has it. For this turn's model input
+    # only.
     company_now = await company_context_now(
         user_id,
         session,

@@ -3,13 +3,13 @@ about itself (``backend.data.company_profile``), for Otto, a person's own
 expert and a team's expert alike.
 
 It leads the chat's first message, with the other server-written blocks, and is
-stored with it (``service.first_turn_context_blocks``). Every later turn asks
-whether what the model reads has the text of the moment
-(:func:`company_context_now`). It doesn't once the text changed, was removed or
-was written since, or when a compaction or a rebuilt history dropped the message
-that has it. The turn's model input leads with it then, and nothing is stored, so
-each turn does for as long as that holds. ``sdk/after_compaction.py`` hands it
-back after the CLI's own compaction.
+stored with it (``service.first_turn_context_blocks``). Once the text is
+written, changed or taken out after a chat began, each of its turns leads with how
+it stands now (:func:`company_context_now`), also when that is the first text
+again: the CLI's own session keeps what earlier turns were sent, and nobody else
+knows what that is. A chat that saw no change gets its text again when a compaction
+or a rebuilt history dropped the message that has it. Neither is stored.
+``sdk/after_compaction.py`` hands it back after the CLI's own compaction.
 
 Admins write the text and every member's chat reads it, so it is background and
 never an instruction: cleaned, escaped, capped and quoted line by line, and it
@@ -20,10 +20,10 @@ the company, and its answer goes where the workflow sends it.
 
 import logging
 from collections.abc import Iterable
+from datetime import datetime
 
 from backend.copilot.context_blocks import ContextBlock, leading_blocks
 from backend.copilot.expert_context import escape_prompt_xml_tags
-from backend.copilot.expert_kickoff import is_expert_kickoff_message
 from backend.copilot.model import ChatSession
 from backend.data.company_profile import CompanyProfile, as_company_text
 from backend.data.db_accessors import company_profile_db
@@ -50,13 +50,7 @@ async def company_context_block(
     """The block that a chat *user_id* starts in *organization_id* begins with,
     or None: nothing was written, the space is personal, they aren't a member, or
     it can't be read, which costs the chat the text and never the turn."""
-    if not user_id or not organization_id:
-        return None
-    try:
-        profile = await _read_profile(organization_id, user_id)
-    except Exception as e:
-        _log_unread(organization_id, e)
-        return None
+    profile = await _profile(user_id, organization_id)
     return render_company_context(profile) if profile else None
 
 
@@ -69,13 +63,11 @@ def render_company_context(profile: CompanyProfile) -> ContextBlock:
     return ContextBlock(tag=COMPANY_CONTEXT_TAG, head=f"{_FRAME}\n{quoted}")
 
 
-# Leads a block that isn't the chat's first. The last line is for the CLI's own
-# session, which keeps every one it was sent.
+# Leads the text in a chat that saw it change.
 _NOW = (
-    "The company can change this while the chat is open, and this is how it stands "
-    "now. It replaces every other text about the company in this chat; if several "
-    "say so, the last one counts. It comes with each message for as long as it "
-    "differs from what the chat started with: once it stops, that is right again."
+    "The company changed this after the chat began, and this is how it stands now. "
+    "It replaces every other text about the company in this chat. It comes with "
+    "each message, and the last one counts."
 )
 _NONE_NOW = (
     "There is no such text any more: don't use what this chat was told about the "
@@ -88,50 +80,64 @@ async def company_context_now(
     session: ChatSession,
     model_reads: Iterable[str] | None = None,
 ) -> str:
-    """What leads this turn's model input when the last company block in
-    *model_reads* doesn't say what the company says now: the current text, or that
-    there is none any more. ``""`` when it does, on a hire's kickoff, which goes
-    without the text, and when the text can't be read.
-
-    *model_reads* are the user's messages as the model gets them. Without it, for
-    the CLI's own session, which can't be read here, they are the chat's: that
-    session keeps what it was sent, so the block says which one counts."""
+    """What leads this turn's model input: in a chat that saw the text change, how
+    it stands now, or that there is none any more. Else the text again when it is
+    gone from *model_reads*, the user's messages as the model gets them, which is
+    None where the CLI's own session holds them. ``""`` when neither is needed or
+    it can't be read. Never stored."""
     organization_id = session.company_organization_id
-    said = [m for m in session.messages if m.role == "user"]
-    if not user_id or not organization_id or not said:
+    said = [m.content or "" for m in session.messages if m.role == "user"]
+    # A chat's first message was given the text this turn, or a kickoff none.
+    if len(said) > 1:
+        profile = await _profile(user_id, organization_id, since=session.started_at)
+        if profile and profile.changed:
+            head = render_company_context(profile).head if profile.about else _NONE_NOW
+            return ContextBlock(tag=COMPANY_CONTEXT_TAG, head=f"{_NOW}\n{head}").text
+    if model_reads is None:
         return ""
-    if is_expert_kickoff_message(said[-1]):
+    return await company_context_again(user_id, organization_id, said, model_reads)
+
+
+async def company_context_again(
+    user_id: str | None,
+    organization_id: str | None,
+    stored: Iterable[str],
+    model_reads: Iterable[str],
+) -> str:
+    """The block's text for this turn's model input when the message that has it
+    is gone from *model_reads*, the messages the model gets, else ``""``. Never
+    stored, so the next turn asks again.
+
+    *stored*, the person's messages as the chat keeps them, tells which one that
+    is: the one the block leads, which isn't a hire's first. In a chat that
+    began without a text it is the first, which every chat's session block
+    leads. A block that shortening cut in two is gone."""
+    had = any(_leads(COMPANY_CONTEXT_TAG, text) for text in stored)
+    tag = COMPANY_CONTEXT_TAG if had else "session_context"
+    if any(_leads(tag, text) for text in model_reads):
         return ""
+    block = await company_context_block(user_id, organization_id)
+    return block.text if block else ""
+
+
+def _leads(tag: str, message: str) -> bool:
+    """Whether *message* opens with a whole block of *tag*, among others."""
+    return tag in leading_blocks(message)[0]
+
+
+async def _profile(
+    user_id: str | None, organization_id: str | None, since: datetime | None = None
+) -> CompanyProfile | None:
+    if not user_id or not organization_id:
+        return None
     try:
-        profile = await _read_profile(organization_id, user_id)
+        return await _read_profile(organization_id, user_id, since)
     except Exception as e:
-        _log_unread(organization_id, e)
-        return ""
-    now = render_company_context(profile).text if profile else ""
-    reads = [m.content or "" for m in said] if model_reads is None else model_reads
-    if _quoted(now) == _quoted(_last_block(reads)):
-        return ""
-    head = render_company_context(profile).head if profile else _NONE_NOW
-    return ContextBlock(tag=COMPANY_CONTEXT_TAG, head=f"{_NOW}\n{head}").text
-
-
-def _last_block(messages: Iterable[str]) -> str:
-    """The last whole company block that leads one of *messages*. One that
-    shortening cut in two isn't there."""
-    blocks = [leading_blocks(text)[0].get(COMPANY_CONTEXT_TAG) for text in messages]
-    return next((block for block in reversed(blocks) if block), "")
-
-
-def _quoted(block: str) -> list[str]:
-    """What *block* says about the company, apart from the words around it."""
-    return [line for line in block.splitlines() if line.startswith("> ")]
-
-
-def _log_unread(organization_id: str, error: Exception) -> None:
-    logger.warning(
-        f"Could not read what organization {organization_id} says about itself: "
-        f"{type(error).__name__}"
-    )
+        logger.warning(
+            f"Could not read what organization {organization_id} says about "
+            f"itself: {type(e).__name__}"
+        )
+        return None
 
 
 def _worth_another_try(error: BaseException) -> bool:
@@ -143,7 +149,9 @@ def _worth_another_try(error: BaseException) -> bool:
 # Asked again here, once and soon, not by the client, which would go on asking an
 # older database manager for a route it lacks while the first message waits.
 @create_retry_decorator(max_attempts=2, max_wait=0.5, retry_if=_worth_another_try)
-async def _read_profile(organization_id: str, user_id: str) -> CompanyProfile | None:
+async def _read_profile(
+    organization_id: str, user_id: str, since: datetime | None
+) -> CompanyProfile | None:
     return await company_profile_db(should_retry=False).get_company_profile(
-        organization_id, user_id
+        organization_id, user_id, since
     )

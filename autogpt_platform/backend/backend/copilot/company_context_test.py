@@ -1,6 +1,7 @@
 """The ``<company_context>`` block apart from the engines; with them and a real
 database it is tested in ``api/request_path/company_context_test.py``."""
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -13,6 +14,7 @@ from backend.copilot import company_context
 from backend.copilot import service as copilot_service
 from backend.copilot.company_context import (
     COMPANY_CONTEXT_TAG,
+    company_context_again,
     company_context_block,
     company_context_now,
     render_company_context,
@@ -44,11 +46,10 @@ ACME = CompanyProfile(name="Acme", about="We sell lab scales.")
 
 OPENING = "<session_context>\nsession_id: s\n</session_context>\n\n"
 COMPANY = render_company_context(ACME).text
-BOATS = render_company_context(CompanyProfile(name="Acme", about="We rent boats.")).text
 CUT = f"<{COMPANY_CONTEXT_TAG}>\nWhat the comp […] Hi"
 
 
-def _says(mocker: MockerFixture, profile: CompanyProfile | None) -> None:
+def _says(mocker: MockerFixture, profile: CompanyProfile) -> None:
     # With the fixture the folder's stub uses, so the two are undone in turn.
     read = AsyncMock(return_value=profile)
     mocker.patch.object(company_context, "_read_profile", read)
@@ -214,98 +215,103 @@ async def test_a_chat_without_a_person_or_an_organization_has_none(
     assert await company_context_block(**ids) is None
 
 
-def _chat(
-    *texts: str, kickoff: bool = False, for_workflow: bool = False
-) -> ChatSession:
+@pytest.mark.parametrize(
+    ("stored", "model_reads", "told"),
+    [
+        # Began without a text.
+        ([OPENING + "Hi", "More"], [OPENING + "Hi", "More"], False),
+        ([OPENING + "Hi", "More"], ["More"], True),
+        # Began with one, as an interview does without a session block.
+        ([OPENING + COMPANY + "Hi"], [OPENING + COMPANY + "Hi"], False),
+        ([COMPANY + "Hi", "More"], [COMPANY + "Hi", "More"], False),
+        # Shortened to fit, in the middle of the block.
+        ([OPENING + COMPANY + "Hi"], [OPENING + CUT], True),
+        # Quoted, not opened with.
+        ([OPENING + COMPANY + "Hi"], ["Look: " + OPENING + COMPANY + "Hi"], True),
+        ([OPENING + COMPANY + "Hi"], ["[Previous conversation summary]"], True),
+        ([OPENING + COMPANY + "Hi"], [], True),
+        # A hire's opening chat: its kickoff, then the first answer to its card.
+        ([OPENING + "Hired"], [OPENING + "Hired"], False),
+        (
+            [OPENING + "Hired", COMPANY + "Hi"],
+            [OPENING + "Hired", COMPANY + "Hi"],
+            False,
+        ),
+        (
+            [OPENING + "Hired", COMPANY + "Hi", "More"],
+            [OPENING + "Hired", "More"],
+            True,
+        ),
+    ],
+)
+async def test_it_is_given_again_only_when_the_message_that_has_it_is_gone(
+    mocker: MockerFixture, stored: list[str], model_reads: list[str], told: bool
+) -> None:
+    _says(mocker, ACME)
+
+    again = await company_context_again("user-1", "org-1", stored, model_reads)
+
+    assert again == (render_company_context(ACME).text if told else "")
+
+
+def _chat(*texts: str, for_workflow: bool = False) -> ChatSession:
     chat = ChatSession.new(
         "user-1", dry_run=False, organization_id="org-1", for_workflow=for_workflow
     )
     chat.messages = [ChatMessage(role="user", content=text) for text in texts]
-    if kickoff:
-        chat.messages[0].metadata = expert_kickoff_metadata("expert-1")
     return chat
 
 
+@pytest.mark.parametrize("model_reads", [None, [OPENING + COMPANY + "Hi", "More"], []])
+@pytest.mark.parametrize("about", ["We rent boats.", ACME.about, ""])
+async def test_a_chat_that_saw_a_change_gets_the_text_with_each_message(
+    mocker: MockerFixture, about: str, model_reads: list[str] | None
+) -> None:
+    """Also the text it began with, whatever the model still reads."""
+    now = CompanyProfile(name="Acme", about=about, changed=True)
+    read = AsyncMock(return_value=now)
+    mocker.patch.object(company_context, "_read_profile", read)
+    chat = _chat(OPENING + COMPANY + "Hi", "More")
+    chat.updated_at = chat.started_at + timedelta(days=1)
+
+    told = await company_context_now("user-1", chat, model_reads)
+
+    read.assert_awaited_once_with("org-1", "user-1", chat.started_at)
+    said = render_company_context(now).head if about else company_context._NONE_NOW
+    block = ContextBlock(
+        tag=COMPANY_CONTEXT_TAG, head=f"{company_context._NOW}\n{said}"
+    )
+    assert told == block.text
+
+
 @pytest.mark.parametrize(
-    ("model_reads", "told"),
+    ("chat", "model_reads", "told"),
     [
-        # Began with it, an interview without a session block.
-        ([OPENING + COMPANY + "Hi", "More"], False),
-        ([COMPANY + "Hi", "More"], False),
-        # In the words an earlier release put around it.
-        ([COMPANY.replace(company_context._FRAME, "The company:") + "Hi"], False),
-        # Written since, in another text's place or where there was none.
-        ([OPENING + BOATS + "Hi", "More"], True),
-        ([OPENING + "Hi", "More"], True),
-        # The last one counts.
-        ([OPENING + BOATS + "Hi", COMPANY + "More"], False),
-        ([OPENING + COMPANY + "Hi", BOATS + "More"], True),
-        # A compaction dropped it, or shortened it in the middle of the block.
-        (["[Previous conversation summary]", "More"], True),
-        ([OPENING + CUT], True),
-        ([], True),
-        # Quoted, not opened with.
-        (["Look: " + OPENING + COMPANY + "Hi"], True),
-        # A hire's opening chat has it with the first answer to its card.
-        ([OPENING + "Hired", COMPANY + "Hi", "More"], False),
-        ([OPENING + "Hired", "More"], True),
+        (_chat(OPENING + COMPANY + "Hi", "More"), None, ""),
+        (_chat(OPENING + COMPANY + "Hi", "More"), [OPENING + COMPANY + "Hi"], ""),
+        (_chat(OPENING + COMPANY + "Hi", "More"), ["More"], COMPANY),
+        (_chat(OPENING + COMPANY + "Hi", "More", for_workflow=True), ["More"], ""),
     ],
+    ids=["resumed", "there", "dropped", "a workflow's"],
 )
-async def test_the_model_gets_the_current_text_unless_it_reads_it_already(
-    mocker: MockerFixture, model_reads: list[str], told: bool
+async def test_a_chat_that_saw_none_gets_it_only_when_the_message_is_gone(
+    mocker: MockerFixture, chat: ChatSession, model_reads: list[str] | None, told: str
 ) -> None:
     _says(mocker, ACME)
-
-    now = await company_context_now("user-1", _chat("Hi", "More"), model_reads)
-
-    if not told:
-        assert now == ""
-        return
-    assert now.startswith(f"<{COMPANY_CONTEXT_TAG}>\n{company_context._NOW}\n")
-    assert now.endswith(COMPANY.removeprefix(f"<{COMPANY_CONTEXT_TAG}>\n"))
+    assert await company_context_now("user-1", chat, model_reads) == told
 
 
-@pytest.mark.parametrize(
-    ("first", "told"), [(OPENING + COMPANY, True), (OPENING, False)]
-)
-async def test_a_removed_text_is_said_to_be_gone_where_there_was_one(
-    mocker: MockerFixture, first: str, told: bool
-) -> None:
-    _says(mocker, None)
-
-    # As for the CLI's own session, which is asked about by the chat's messages.
-    now = await company_context_now("user-1", _chat(first + "Hi", "More"))
-
-    assert (company_context._NONE_NOW in now) is told
-    assert (now == "") is not told
-    assert "> " not in now
-
-
-async def test_a_text_that_cant_be_read_is_not_taken_for_a_removed_one(
+async def test_a_chats_first_message_and_one_that_cant_be_read_for_get_nothing(
     mocker: MockerFixture,
 ) -> None:
+    """The first was given the text already; a kickoff goes without."""
     read = AsyncMock(side_effect=httpx.ReadError("cut off"))
     mocker.patch.object(company_context, "_read_profile", read)
 
-    now = await company_context_now("user-1", _chat(OPENING + COMPANY + "Hi", "More"))
-
+    assert await company_context_now("user-1", _chat(OPENING + "Hi")) == ""
+    read.assert_not_awaited()
+    assert await company_context_now("user-1", _chat(OPENING + "Hi", "More")) == ""
     read.assert_awaited_once()
-    assert now == ""
-
-
-@pytest.mark.parametrize(
-    "chat",
-    [
-        _chat(OPENING + "Hired", kickoff=True),
-        _chat(OPENING + "Hi", "More", for_workflow=True),
-    ],
-    ids=["a hire's kickoff", "a workflow's chat"],
-)
-async def test_a_kickoff_and_a_workflows_chat_go_without(
-    mocker: MockerFixture, chat: ChatSession
-) -> None:
-    _says(mocker, ACME)
-    assert await company_context_now("user-1", chat) == ""
 
 
 @pytest.mark.parametrize(

@@ -388,11 +388,13 @@ organization, as a `<company_context>` block (`backend/copilot/company_context.p
   after it does. It is read only for an active member of the chat's own
   organization.
 - **An open chat** learns of a changed, removed or newly written text with the
-  person's next message. Its first message is stored with the text it began with
-  and sent again with every turn, so for as long as that says something else, the
-  current text goes with each message, or that there is none any more. It isn't
-  stored. The same happens when a compaction or a rebuilt history drops the
-  message that has the text.
+  person's next message. Once an `ORGANIZATION_ABOUT_CHANGED` row is later than
+  the chat, the current text goes with each of its messages, or that there is none
+  any more, also when it is the first text again. It isn't stored. Every new way
+  to write the text has to write that row (`log_company_text`). Removing a text
+  tells open chats not to use it; what they were told stays in their history. A
+  chat that saw no change gets its text again when a compaction or a rebuilt
+  history drops the message that has it.
 - **The person's own answers.** Where there is a company text, the company name,
   industry and size the person gave are left out of `<user_context>`: they may be
   an earlier job's. Everything else they said still goes along. A team's expert

@@ -5020,11 +5020,15 @@ async def _maybe_prepend_builder_context(
 async def _maybe_prepend_company_context(
     session: ChatSession, user_id: str | None, use_resume: bool, query_message: str
 ) -> str:
-    """Lead the query with what the company says about itself now, unless the
-    model has it. A resumed session holds the chat's messages, or is handed their
-    first blocks back after the CLI compacts; without one the query carries them."""
+    """Lead the message with what the company says about itself now, when that
+    changed since the chat began, or when the query carries a history rebuilt
+    without the message that has it. A resumed session holds that message, or is
+    handed its blocks back after the CLI compacts."""
     reads = None if use_resume else _MESSAGE_START_RE.split(query_message)
-    return await company_context_now(user_id, session, reads) + query_message
+    block = await company_context_now(user_id, session, reads)
+    # Behind the history, whose first message can say something else.
+    history, now_says, message = query_message.rpartition(_NOW_SAYS)
+    return f"{history}{now_says}{block}{message}"
 
 
 async def _maybe_prepend_interview_state(

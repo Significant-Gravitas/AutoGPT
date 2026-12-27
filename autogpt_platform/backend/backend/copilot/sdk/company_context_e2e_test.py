@@ -7,6 +7,8 @@ where there is no CLI.
 """
 
 import json
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -68,29 +70,55 @@ async def test_the_text_is_sent_once_and_again_when_the_start_is_gone(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("resumes", [False, True])
-async def test_an_open_chat_is_told_of_a_new_text(
+@pytest.mark.parametrize("last_turn", ["resumed", "rebuilt", "summed up"])
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ["We sell lab scales.", "We rent boats.", "We sell lab scales."],
+        ["We sell lab scales.", "", "We sell lab scales."],
+        ["", "We rent boats.", ""],
+        ["We sell lab scales.", "We rent boats.", "We rent boats."],
+    ],
+    ids=["back again", "removed and back", "written and removed", "stays changed"],
+)
+async def test_the_last_thing_a_model_reads_of_the_company_is_how_it_stands(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
     profile: AsyncMock,
-    resumes: bool,
+    texts: list[str],
+    last_turn: str,
 ) -> None:
-    acme = profile.return_value
-    boats = CompanyProfile(name="Acme", about="We rent boats.")
-    # The first message reads it for its own block, and then to compare.
-    profile.side_effect = [acme, acme, boats]
+    """The CLI's own session keeps what the turn in between was sent."""
+    turn = 0
 
-    first, second = await _ask(
-        tmp_path,
-        monkeypatch,
-        [("The school.", None), ("The other.", None)],
-        resumes=resumes,
-    )
+    async def read(
+        _org: str, _user: str, since: datetime | None
+    ) -> CompanyProfile | None:
+        changed = since is not None and turn > 0
+        if not texts[turn] and not changed:
+            return None
+        return CompanyProfile(name="Acme", about=texts[turn], changed=changed)
 
-    assert (first.count(BLOCK), first.count(SAID)) == (1, 1)
-    assert (second.count(BLOCK), second.count(SAID)) == (2, 1)
-    assert second.count("> We rent boats.") == 1
-    assert ("Now, the user says:" in second) is not resumes
+    def next_turn(run_turn: _FirstMessageWritten, now: int) -> None:
+        nonlocal turn
+        turn = now
+        run_turn.resumes = now < 2 or last_turn == "resumed"
+        run_turn.sums_up = now == 2 and last_turn == "summed up"
+
+    mocker.patch.object(company_context, "_read_profile", read)
+    messages = [("The first.", None), ("The second.", None), ("The third.", None)]
+
+    asked = await _ask(tmp_path, monkeypatch, messages, before_turn=next_turn)
+
+    for text, sent in zip(texts, asked, strict=True):
+        last = sent.rpartition(BLOCK)[2].partition("</company_context>")[0]
+        assert (f"> {text}" in last) is bool(text)
+        assert (company_context._NONE_NOW in last) is (not text and sent != asked[0])
+    if last_turn == "resumed":
+        # The other two are still there, each once.
+        assert asked[2].count(BLOCK) == asked[1].count(BLOCK) + 1
+    assert ("The first." in asked[2]) is (last_turn != "summed up")
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -161,8 +189,8 @@ async def _ask(
     messages: list[tuple[str, dict[str, Any] | None]],
     *,
     sums_up: bool = False,
-    resumes: bool = False,
     rows_before: dict[int, ChatMessage] | None = None,
+    before_turn: Callable[["_FirstMessageWritten", int], None] | None = None,
 ) -> list[str]:
     """What the model was sent for each of *messages*, one after the other."""
     ledger = PlatformLedger()
@@ -178,11 +206,12 @@ async def _ask(
         config = _config(sdk_service.config, scenario, provider)
         run_turn = _FirstMessageWritten(tmp_path, monkeypatch, provider, config)
         run_turn.sums_up = sums_up
-        run_turn.resumes = resumes
         session = _session(scenario)
         session.organization_id = "org-acme"
         for turn, (text, metadata) in enumerate(messages):
             provider.turn = ledger.turn = turn
+            if before_turn:
+                before_turn(run_turn, turn)
             if rows_before and turn in rows_before:
                 session.messages.append(rows_before[turn])
             session.messages.append(

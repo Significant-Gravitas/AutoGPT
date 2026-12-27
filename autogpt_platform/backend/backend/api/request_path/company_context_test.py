@@ -338,6 +338,15 @@ async def test_an_open_chat_is_told_when_the_text_changes_or_goes(
         await _say(monkeypatch, place, chat_id, text)
         return model.read().count(f"<{COMPANY_CONTEXT_TAG}>")
 
+    # Only a change of the text counts, not whatever else is on record.
+    await prisma.auditlog.create(
+        data={
+            "organizationId": scene.org_id,
+            "actorUserId": scene.owner.user_id,
+            "entityType": "Organization",
+            "action": "ANYTHING_ELSE",
+        }
+    )
     assert await blocks_after("And the Lake school") == 1
 
     # Behind the text it began with, and with each message, never piling up.
@@ -367,20 +376,24 @@ async def test_an_open_chat_is_told_when_the_text_changes_or_goes(
     assert await blocks_after("And the Cove school") == 2
     assert company_context._NONE_NOW in model.read()
 
-    # Back to the first text, the chat needs nothing more. None of it is stored.
+    # The first text again is told, too. None of it is stored.
     await _write(api, scene, scene.owner, ABOUT)
-    assert await blocks_after("And the Fern school") == 1
+    assert await blocks_after("And the Fern school") == 2
+    assert model.read().count("> We sell &lt;b&gt;lab scales") == 2
     chat = await get_chat_session(chat_id)
     assert chat is not None
     rows = [m.content or "" for m in chat.messages if m.role == "user"]
     assert all(text.startswith("And the ") for text in rows[1:])
 
-    # A chat from before there was a text learns of it, too.
+    # A chat from before there was a text learns of it, and that it went.
     await _say(monkeypatch, place, before, "And the Lake school")
     assert model.read().count(f"<{COMPANY_CONTEXT_TAG}>") == 1
     assert "lab scales" in model.read()
-
     await _write(api, scene, scene.admin, "")
+    await _say(monkeypatch, place, before, "And the Moor school")
+    assert company_context._NONE_NOW in model.read()
+
+    # One that begins now has nothing to be told.
     await _first_message(api, monkeypatch, place)
     assert COMPANY_CONTEXT_TAG not in model.read()
     assert all(said in model.read() for said in OLD_COMPANY)
