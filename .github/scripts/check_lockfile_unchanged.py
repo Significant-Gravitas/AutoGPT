@@ -528,13 +528,11 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
             if match_index is not None:
                 a_entry = candidates.pop(match_index)
                 matched_after_keys.add(a_entry.raw_key)
-                verified_rewrites[
-                    (
-                        _canonical_variant_key(b_entry.node),
-                        _canonical_variant_key(a_entry.node),
-                    )
-                ] = True
-                progressed = True
+                before_key = _canonical_variant_key(b_entry.node)
+                after_key = _canonical_variant_key(a_entry.node)
+                if before_key != after_key:
+                    verified_rewrites[(before_key, after_key)] = True
+                    progressed = True
             else:
                 next_diff.append(b_entry)
         diff_key_pending = next_diff

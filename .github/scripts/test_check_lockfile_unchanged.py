@@ -328,6 +328,59 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
             compare_lockfiles(lock("1.0.0(x@1.0.0(y@1.0.0))"), lock("1.0.0(x@1.0.0)"))
         )
 
+    def test_quote_only_snapshot_key_does_not_seed_verified_rewrite(self) -> None:
+        # CodeRabbit's identity-pair counterexample:
+        # A quote-only change on a@1.0.0(b@1.0.0) must still be accepted on its
+        # own, but must NOT record (a(b), a(b)) as a verified rewrite that lets
+        # root's h switch between h(a) and h(a(b)).
+        def lock(a_key: str, h_ref: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  root@1.0.0:\n"
+                "    dependencies:\n"
+                f"      h: {h_ref}\n"
+                "\n"
+                "  h@1.0.0(a@1.0.0):\n"
+                "    dependencies:\n"
+                "      leaf: 1.0.0\n"
+                "\n"
+                "  h@1.0.0(a@1.0.0(b@1.0.0)):\n"
+                "    dependencies:\n"
+                "      leaf: 2.0.0\n"
+                "\n"
+                f"  {a_key}:\n"
+                "    dependencies:\n"
+                "      b: 1.0.0\n"
+                "\n"
+                "  b@1.0.0: {}\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+            )
+
+        # Quote-only change on its own is still accepted.
+        self.assertIsNone(
+            compare_lockfiles(
+                lock("a@1.0.0(b@1.0.0)", "1.0.0(a@1.0.0)"),
+                lock("'a@1.0.0(b@1.0.0)'", "1.0.0(a@1.0.0)"),
+            )
+        )
+        # Quote-only change combined with h(a) <-> h(a(b)) must be rejected.
+        self.assertIsNotNone(
+            compare_lockfiles(
+                lock("a@1.0.0(b@1.0.0)", "1.0.0(a@1.0.0)"),
+                lock("'a@1.0.0(b@1.0.0)'", "1.0.0(a@1.0.0(b@1.0.0))"),
+            )
+        )
+        self.assertIsNotNone(
+            compare_lockfiles(
+                lock("a@1.0.0(b@1.0.0)", "1.0.0(a@1.0.0(b@1.0.0))"),
+                lock("'a@1.0.0(b@1.0.0)'", "1.0.0(a@1.0.0)"),
+            )
+        )
+
     def test_parse_dep_node_handles_scoped_and_nested(self) -> None:
         node = parse_dep_node("'@scope/pkg@1.2.3(a@1.0.0(b@2.0.0))(c@3.0.0)'")
         self.assertEqual(node.base, "@scope/pkg@1.2.3")
