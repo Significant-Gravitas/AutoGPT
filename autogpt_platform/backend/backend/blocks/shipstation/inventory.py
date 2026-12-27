@@ -4,6 +4,7 @@ https://docs.shipstation.com/manage-inventory-levels
 """
 
 from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -20,7 +21,7 @@ from backend.sdk import (
 from ._api import ShipStationAPI
 from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from ._money import Money, show_money
-from ._paging import PageInput, PageOutput, paging_outputs
+from ._paging import ListInput, ListOutput
 from ._records import PageReply, Record
 
 
@@ -58,13 +59,29 @@ class StockRecord(Record):
         )
 
 
+class _Link(Record):
+    href: str = ""
+
+
+class _Links(Record):
+    next: _Link = Field(default_factory=_Link)
+
+
 class StockPage(PageReply):
     inventory: list[StockRecord]
+    links: _Links = Field(default_factory=_Links)
+
+    @property
+    def next_cursor(self) -> str:
+        """Later pages of this list are only reached by the cursor in its link."""
+        query = parse_qs(urlsplit(self.links.next.href).query)
+        return query.get("cursor", [""])[0]
 
 
 class Stock(BaseModel):
     levels: list[ShipStationStock]
-    paging: PageReply
+    total: int
+    next_cursor: str = ""
 
 
 class _Warehouse(Record):
@@ -93,7 +110,7 @@ class ShipStationListInventoryBlock(Block):
 
     person_use = PersonUse.CANT_TELL
 
-    class Input(PageInput):
+    class Input(ListInput):
         sku: str = SchemaField(
             advanced=False, default="", description="Only the product with this SKU"
         )
@@ -102,10 +119,18 @@ class ShipStationListInventoryBlock(Block):
             default="warehouse",
             description="One line per product and warehouse, or per shelf location",
         )
+        cursor: str = SchemaField(
+            default="",
+            description="next_cursor from the last run, for the next page. The other "
+            "inputs then stay as they were in that run",
+        )
 
-    class Output(PageOutput):
+    class Output(ListOutput):
         inventory: list[ShipStationStock] = SchemaField(
             description="Stock levels, in ShipStation's order"
+        )
+        next_cursor: str = SchemaField(
+            description="Pass as cursor for the next page; left out on the last page"
         )
 
     def __init__(self):
@@ -127,7 +152,7 @@ class ShipStationListInventoryBlock(Block):
             ],
             test_mock={
                 "list_stock": lambda credentials, data: Stock(
-                    levels=[TEST_STOCK], paging=PageReply(total=1, page=1, pages=1)
+                    levels=[TEST_STOCK], total=1
                 )
             },
             effect=BlockEffect.READ,
@@ -137,19 +162,18 @@ class ShipStationListInventoryBlock(Block):
     @staticmethod
     async def list_stock(credentials: APIKeyCredentials, data: Input) -> Stock:
         api = ShipStationAPI(credentials)
-        params = {**data.paging(), "group_by": data.count_by}
-        if data.sku.strip():
-            params["sku"] = data.sku.strip()
+        # A cursor carries the other inputs of the run it came from.
+        params = {"cursor": data.cursor.strip()}
+        if not params["cursor"]:
+            params = {"page_size": str(data.page_size), "group_by": data.count_by}
+            if data.sku.strip():
+                params["sku"] = data.sku.strip()
         reply = await api.get(StockPage, "/v2/inventory", params)
-        # The reply has pages, but no document says how to ask for a later one.
-        if data.page > 1 and reply.page != data.page:
-            raise ValueError(
-                f"ShipStation did not give page {data.page} of the stock list. Ask "
-                "for more at once with page_size, or for one SKU at a time."
-            )
         names = await _warehouse_names(api) if reply.inventory else {}
         return Stock(
-            levels=[record.shown(names) for record in reply.inventory], paging=reply
+            levels=[record.shown(names) for record in reply.inventory],
+            total=reply.total,
+            next_cursor=reply.next_cursor,
         )
 
     async def run(
@@ -157,8 +181,10 @@ class ShipStationListInventoryBlock(Block):
     ) -> BlockOutput:
         stock = await self.list_stock(credentials, input_data)
         yield "inventory", stock.levels
-        async for output in paging_outputs(stock.paging):
-            yield output
+        yield "total", stock.total
+        yield "has_more", bool(stock.next_cursor)
+        if stock.next_cursor:
+            yield "next_cursor", stock.next_cursor
 
 
 async def _warehouse_names(api: ShipStationAPI) -> dict[str, str]:

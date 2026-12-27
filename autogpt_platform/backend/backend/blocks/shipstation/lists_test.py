@@ -246,11 +246,24 @@ async def test_stock_names_its_warehouse():
     assert (params["sku"], params["group_by"]) == ("hat", "warehouse")
 
 
-async def test_the_first_stock_page_is_never_passed_off_as_the_second():
+async def test_later_stock_pages_are_reached_by_the_cursor_in_the_reply():
+    link = "https://api.shipstation.com/v2/inventory?cursor=abc%3D%3D"
+    first = {
+        **page("inventory", [{"sku": "hat"}], 1, 2),
+        "links": {"next": {"href": link}},
+    }
+    last = {**page("inventory", [{"sku": "mug"}], 2, 2), "links": {"next": {}}}
     with fake_shipstation() as fake:
-        fake.on(STOCK, page("inventory", [{"sku": "hat"}], 1, 2))
-        with pytest.raises(BlockExecutionError, match="did not give page 2"):
-            await run(ShipStationListInventoryBlock(), page=2)
+        fake.on(WAREHOUSES, {"inventory_warehouses": []})
+        fake.on(STOCK, first, last)
+        one = await run(ShipStationListInventoryBlock(), sku="x", page_size=1)
+        two = await run(ShipStationListInventoryBlock(), cursor=one["next_cursor"])
+
+    assert (one["has_more"], one["next_cursor"]) == (True, "abc==")
+    assert fake.sent(STOCK)[1]["params"] == {"cursor": "abc=="}
+    assert [level["sku"] for level in two["inventory"]] == ["mug"]
+    assert two["has_more"] is False
+    assert "next_cursor" not in two
 
 
 async def test_a_reply_with_not_a_number_is_refused():

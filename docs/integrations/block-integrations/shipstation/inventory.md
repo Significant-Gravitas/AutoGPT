@@ -25,9 +25,9 @@ Lists each product's stock by SKU: on hand, promised to orders and available. It
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | page_size | How many to return at once | int | No |
-| page | next_page from the last run. Keep the other inputs the same | int | No |
 | sku | Only the product with this SKU | str | No |
 | count_by | One line per product and warehouse, or per shelf location | "warehouse" \| "location" | No |
+| cursor | next_cursor from the last run, for the next page. The other inputs then stay as they were in that run | str | No |
 
 ### Outputs
 
@@ -36,8 +36,8 @@ Lists each product's stock by SKU: on hand, promised to orders and available. It
 | error | Error message if the operation failed | str |
 | total | How many match in all, this page and the others together | int |
 | has_more | True when there are more pages | bool |
-| next_page | Pass as page for the next one; left out on the last page | int |
 | inventory | Stock levels, in ShipStation's order | List[ShipStationStock] |
+| next_cursor | Pass as cursor for the next page; left out on the last page | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

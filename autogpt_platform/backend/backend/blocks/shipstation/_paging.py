@@ -22,11 +22,14 @@ from ._records import PageReply
 MAX_PAGE_SIZE = 500
 
 
-class PageInput(BlockSchemaInput):
+class ListInput(BlockSchemaInput):
     credentials: CredentialsMetaInput = shipstation_credentials_field()
     page_size: int = SchemaField(
         default=50, ge=1, le=MAX_PAGE_SIZE, description="How many to return at once"
     )
+
+
+class PageInput(ListInput):
     page: int = SchemaField(
         default=1,
         ge=1,
@@ -79,11 +82,14 @@ class PeriodInput(PageInput):
         return params
 
 
-class PageOutput(BlockSchemaOutput):
+class ListOutput(BlockSchemaOutput):
     total: int = SchemaField(
         description="How many match in all, this page and the others together"
     )
     has_more: bool = SchemaField(description="True when there are more pages")
+
+
+class PageOutput(ListOutput):
     next_page: int = SchemaField(
         description="Pass as page for the next one; left out on the last page"
     )
