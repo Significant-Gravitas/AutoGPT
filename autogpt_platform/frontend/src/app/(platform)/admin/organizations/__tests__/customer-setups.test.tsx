@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { expectTypingKept } from "@/tests/integrations/typing";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +30,7 @@ const SETUP = {
   // Last day 31 Jan 2027: the plan stops when 1 Feb begins (UTC).
   ends_at: "2027-02-01T00:00:00Z" as string | null,
   note: "Annual plan" as string | null,
+  about: null as string | null,
   credits: 50_000 as number | null,
   credit_reference: "INV-1042" as string | null,
   organization_id: null as string | null,
@@ -103,6 +105,53 @@ beforeEach(() => {
 });
 
 describe("Set up a customer", () => {
+  it("sends what the company does, keeps it for a change, and clears it", async () => {
+    const about = "They bake bread for forty cafes.";
+    const saved: Record<string, unknown>[] = [];
+    const setup = { ...SETUP, note: null, about };
+    waiting(() => (saved.length ? [setup] : []));
+    async function save({ request }: { request: Request }) {
+      saved.push(await request.json());
+      return HttpResponse.json({
+        organization: null,
+        organization_created: false,
+        pending: setup,
+      });
+    }
+    server.use(http.post(SETUPS, save), http.put(`${SETUPS}/setup-1`, save));
+    renderPage();
+    await fillIn();
+    const box = form().getByLabelText<HTMLTextAreaElement>("About the company");
+    expect(
+      form().getByRole("textbox", {
+        name: "About the company",
+        description: /The customer reads this and can change it/,
+      }),
+    ).toBe(box);
+    await expectTypingKept(box, about);
+    fireEvent.click(submitButton());
+
+    const row = await screen.findByTestId("customer-setup");
+    expect(saved.at(-1)).toMatchObject({ about });
+    expect(
+      within(row).getByText(/text about the company written/),
+    ).toBeDefined();
+
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: `Change the setup for ${EMAIL}`,
+      }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByLabelText("About the company")).toHaveProperty(
+      "value",
+      about,
+    );
+    type(dialog, "About the company", " ");
+    fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
+    await waitFor(() => expect(saved.at(-1)).toMatchObject({ about: null }));
+  });
+
   it("saves everything at once for someone who hasn't signed up, and lists it as waiting", async () => {
     const saved: unknown[] = [];
     waiting(() => (saved.length ? [SETUP] : []));
@@ -140,6 +189,7 @@ describe("Set up a customer", () => {
           organization_name: null,
           organization_id: null,
           confirmed_account_id: null,
+          about: null,
         },
       ]),
     );
@@ -314,6 +364,7 @@ describe("Set up a customer", () => {
           organization_name: null,
           organization_id: null,
           confirmed_account_id: null,
+          about: null,
         },
       ]),
     );

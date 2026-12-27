@@ -114,6 +114,11 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     done: "Checked your routines",
     empty: "none yet",
   },
+  read_last_result: {
+    category: "schedule",
+    running: "Reading the last result",
+    done: "Read the last result",
+  },
   schedule_routine: {
     category: "schedule",
     running: "Saving routine",

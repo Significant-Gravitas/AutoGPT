@@ -3,35 +3,46 @@
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import SecretStr
 
 from backend.blocks._base import Block
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import FileStoreBlock
 from backend.blocks.github.issues import GithubListIssuesBlock, GithubReadIssueBlock
+from backend.blocks.http import SendAuthenticatedWebRequestBlock, SendWebRequestBlock
 from backend.blocks.human_in_the_loop import HumanInTheLoopBlock
 from backend.blocks.io import AgentFileInputBlock, AgentInputBlock
 from backend.blocks.jina.search import ExtractWebsiteContentBlock
+from backend.blocks.llm import AITextGeneratorBlock
+from backend.blocks.rss import ReadRSSFeedBlock
 from backend.blocks.text import FillTextTemplateBlock
+from backend.copilot import unwatched_run as unwatched_run_module
 from backend.copilot.gate import unwatched
 from backend.copilot.gate.policy import Effect
-from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.subject import Subject, mcp_subject
 from backend.copilot.gate.unwatched import (
+    reaches_out,
     why_not_unwatched,
     why_workflow_not_unwatched,
 )
 from backend.copilot.model import ChatSession
-from backend.copilot.unwatched_run import running_unwatched
+from backend.copilot.unwatched_run import (
+    UnwatchedRun,
+    running_unwatched,
+    unwatched_run,
+)
 from backend.data.graph import GraphModel, Link, NodeModel
+from backend.data.model import OAuth2Credentials
 
 GIVEN = "https://news.example.com/today"
 
 
 @pytest.fixture(autouse=True)
 def in_a_run() -> Iterator[None]:
-    with running_unwatched(f"Read {GIVEN}.", last_result=None):
+    with running_unwatched(UnwatchedRun("chat", f"Read {GIVEN}.")):
         yield
 
 
@@ -206,3 +217,96 @@ async def test_a_tool_that_says_nothing_of_what_it_does_doesnt_run() -> None:
         assert await why_not_unwatched(name, {}, "user", chat, None) is not None
     nothing = AsyncMock(return_value=None)
     assert await why_not_unwatched("run_agent", {}, "user", chat, nothing) is not None
+
+
+@pytest.mark.parametrize(
+    "block", [SendWebRequestBlock, SendAuthenticatedWebRequestBlock]
+)
+async def test_a_request_that_can_say_more_isnt_made(block: type[Block]) -> None:
+    subject = Subject(key=f"block:{block().id}", name="Request", effect=Effect.READ)
+    why = await why_not_unwatched(
+        "run_capability",
+        {"input": {"url": GIVEN, "method": "GET", "headers": {"x": "secret"}}},
+        "user",
+        ChatSession.new("user", dry_run=False),
+        AsyncMock(return_value=subject),
+    )
+    assert why is not None and "use web_fetch" in why
+
+
+def test_which_steps_ask_somebody_outside() -> None:
+    for block in (FillTextTemplateBlock(), AgentInputBlock(), HumanInTheLoopBlock()):
+        assert not reaches_out(block)
+    for block in (
+        ReadRSSFeedBlock(),
+        AITextGeneratorBlock(),
+        GithubListIssuesBlock(),
+        FileStoreBlock(),
+    ):
+        assert reaches_out(block)
+
+
+@pytest.mark.parametrize(
+    ("server", "closes"),
+    [
+        ("https://mcp.linear.app/mcp", True),
+        ("https://mcp.linear.app/other", True),
+        ("https://mcp.notion.com/mcp", False),
+    ],
+)
+async def test_a_read_from_a_server_the_run_has_an_account_at_closes_the_web(
+    monkeypatch: pytest.MonkeyPatch, server: str, closes: bool
+) -> None:
+    account = OAuth2Credentials(
+        provider="mcp",
+        access_token=SecretStr("x"),
+        scopes=[],
+        metadata={"mcp_server_url": "https://mcp.linear.app/mcp"},
+    )
+    monkeypatch.setattr(unwatched, "own_connections", AsyncMock(return_value=[account]))
+    kept = AsyncMock()
+    keeper = MagicMock(mark_team_routine_read=kept)
+    monkeypatch.setattr(unwatched_run_module, "chat_db", lambda: keeper)
+    subject = mcp_subject(server, "list_issues").model_copy(
+        update={"effect": Effect.READ}
+    )
+    run = unwatched_run()
+    assert run is not None
+
+    async def why() -> str | None:
+        return await why_not_unwatched(
+            "run_capability",
+            {"id": server, "input": {"tool": "list_issues"}},
+            "user",
+            ChatSession.new("user", dry_run=False),
+            AsyncMock(return_value=subject),
+        )
+
+    monkeypatch.setattr(
+        run, "_from_the_web", MagicMock(not_given=lambda *_, **__: None)
+    )
+    monkeypatch.setattr(
+        run, "_from_instructions", MagicMock(not_given=lambda *_, **__: None)
+    )
+    assert await why() is None
+    assert run.has_read is closes
+    assert kept.await_count == int(closes)
+    await run.close_the_web()
+    assert (await why() is None) is closes
+
+
+async def test_after_a_read_only_the_instructions_addresses_are_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Which of a page's links is chosen would say something of what was read."""
+    keeper = MagicMock(mark_team_routine_read=AsyncMock())
+    monkeypatch.setattr(unwatched_run_module, "chat_db", lambda: keeper)
+    run = unwatched_run()
+    assert run is not None
+    run.found("https://found.example/it")
+    run.opened(GIVEN, "[Next](/next)")
+    named = ("https://found.example/it", "https://news.example.com/next")
+    assert all(run.addresses.has(address) for address in (GIVEN, *named))
+    await run.close_the_web()
+    assert run.addresses.has(GIVEN)
+    assert not any(run.addresses.has(address) for address in named)

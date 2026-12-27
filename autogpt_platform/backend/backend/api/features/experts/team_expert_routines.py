@@ -45,6 +45,7 @@ from backend.api.features.experts.team_experts import permissions_of, team_stand
 from backend.api.features.experts.team_routine_runs import (
     SHORTEST_INTERVAL,
 )
+from backend.copilot.given_addresses import addresses_in
 from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
@@ -558,6 +559,7 @@ async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) ->
     organization = await change.tx.organization.find_unique_or_raise(
         where={"id": change.standing.organization_id}
     )
+    opens = addresses_in(row.prompt)
     return (
         f"It runs on your usage in {organization.name}, and everyone in the team who "
         f"can work with {expert.name} can read its runs. It reads and writes its "
@@ -567,6 +569,7 @@ async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) ->
             if uses
             else "It may use no connected account."
         )
+        + (f" Its instructions let it open {', '.join(opens)}." if opens else "")
     )
 
 

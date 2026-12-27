@@ -263,6 +263,10 @@ class ChatSessionMetadata(BaseModel):
     # would lose what they show. Not the same as ``origin="automation"``: a
     # scheduled follow-up is machine-authored, and a person reads it.
     text_only_result: bool = False
+    # A workflow's Otto block opened it, or a chat it opened did: the prompt can
+    # come from outside the organization, and the answer goes where the workflow
+    # sends it.
+    for_workflow: bool = False
 
     # ``None`` means the row was persisted before this field existed, and is
     # NOT a synonym for either value: session metadata is immutable after
@@ -293,6 +297,10 @@ class ChatSessionMetadata(BaseModel):
     # Which of the expert's connections that run may use, as the routine said when the
     # run started.
     team_routine_connection_ids: list[str] = []
+    # Whether that run has read with a connection, or the result of a run that had
+    # (`copilot/unwatched_run.py`). False from its start, and never again once True;
+    # None where nobody kept it, which counts as having read.
+    team_routine_has_read: bool | None = None
 
     @property
     def run_connection_ids(self) -> list[str] | None:
@@ -781,6 +789,13 @@ class ChatSessionInfo(BaseModel):
         what it knew would reach every member."""
         return not self.is_multiplayer and not self.metadata.team_expert
 
+    @property
+    def company_organization_id(self) -> str | None:
+        """The organization whose text about itself the chat starts with
+        (``company_context.py``). None for a chat a workflow opened, whose
+        answer can leave the organization."""
+        return None if self.metadata.for_workflow else self.organization_id
+
     @classmethod
     def from_db(cls, prisma_session: PrismaChatSession) -> Self:
         """Convert Prisma ChatSession to Pydantic ChatSession."""
@@ -927,6 +942,7 @@ class ChatSession(ChatSessionInfo):
         handed_off_from_expert_id: str | None = None,
         autopilot_mode: AutopilotMode | None = None,
         text_only_result: bool = False,
+        for_workflow: bool = False,
     ) -> Self:
         return cls(
             session_id=session_id or str(uuid.uuid4()),
@@ -950,6 +966,7 @@ class ChatSession(ChatSessionInfo):
                 handed_off_from_expert_id=handed_off_from_expert_id,
                 autopilot_mode=autopilot_mode,
                 text_only_result=text_only_result,
+                for_workflow=for_workflow,
             ),
             organization_id=organization_id,
             team_id=team_id,
@@ -2045,6 +2062,7 @@ async def create_chat_session(
     autopilot_mode: AutopilotMode | None = None,
     inherited_autopilot_mode: AutopilotMode | None = None,
     text_only_result: bool = False,
+    for_workflow: bool = False,
     team_routine_id: str | None = None,
     team_routine_connection_ids: Sequence[str] = (),
 ) -> ChatSession:
@@ -2082,6 +2100,8 @@ async def create_chat_session(
             target expert (``gate.child_autopilot_mode``). Stored
             as-is: it is a constraint rather than a pick, so the flag does
             not drop it and the expert is not read a second time.
+        for_workflow: Whether a workflow opened it, itself or through a chat it
+            opened. A tool that opens a chat for its own passes its chat's on.
 
     Returns:
         The session as the database stores it, which a resend of the write,
@@ -2136,6 +2156,7 @@ async def create_chat_session(
         handed_off_from_expert_id=handed_off_from_expert_id,
         autopilot_mode=autopilot_mode,
         text_only_result=text_only_result,
+        for_workflow=for_workflow,
     )
     session.metadata.team_expert = team_expert is not None
     if team_routine_id is not None:
@@ -2143,6 +2164,7 @@ async def create_chat_session(
             raise ValueError("Only a team's expert, unattended, runs a team's routine")
         session.metadata.team_routine_id = team_routine_id
         session.metadata.team_routine_connection_ids = list(team_routine_connection_ids)
+        session.metadata.team_routine_has_read = False
 
     # Create in database first - fail fast if this fails
     try:

@@ -4483,6 +4483,9 @@ model OrgCustomerSetup {
   // one of this name. With neither, the one they create.
   organizationId   String?
   organizationName String?
+  // What the company does, for its organization's description; the note above
+  // is AutoGPT's own.
+  about            String?
 
   // The admin who saved it last; kept when that account goes away.
   setByUserId     String

@@ -1599,6 +1599,23 @@ async def set_session_pending_question(
     )
 
 
+async def mark_team_routine_read(session_id: str) -> None:
+    """Keep that this run of a team expert's routine has read what mustn't go out
+    (`copilot/unwatched_run.py`).
+
+    Raises:
+        NotFoundError: there is no such run.
+    """
+    kept = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "\"metadata\" || jsonb_build_object('team_routine_has_read', true) "
+        'WHERE "id" = $1 AND "metadata"->>\'team_routine_id\' IS NOT NULL',
+        session_id,
+    )
+    if not kept:
+        raise NotFoundError(f"No run of a routine in chat #{session_id}")
+
+
 async def clear_session_pending_question(session_id: str, user_id: str) -> None:
     """Drop the pending question — the user answered, so it needs nobody."""
     await db.execute_raw_with_schema(

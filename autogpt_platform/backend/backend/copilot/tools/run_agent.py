@@ -22,7 +22,10 @@ from backend.copilot.gate.subject import (
     graph_cost_credits,
     workflow_subject,
 )
-from backend.copilot.gate.unwatched import why_workflow_not_unwatched
+from backend.copilot.gate.unwatched import (
+    close_the_web_for_a_workflow,
+    why_workflow_not_unwatched,
+)
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import denied_graph_providers
@@ -556,7 +559,9 @@ class RunAgentTool(BaseTool):
                 asks = library_agent is None or (
                     library_agent.settings.human_in_the_loop_safe_mode
                 )
-                why = why_workflow_not_unwatched(graph, params.inputs, asks=asks)
+                why = why_workflow_not_unwatched(
+                    graph, params.inputs, asks=asks
+                ) or await close_the_web_for_a_workflow(graph, params.inputs)
                 if why is not None:
                     return ErrorResponse(
                         message=why,

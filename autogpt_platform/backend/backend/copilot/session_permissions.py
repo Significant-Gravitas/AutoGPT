@@ -102,10 +102,12 @@ _NOT_IN_A_ROUTINES_RUN: frozenset[str] = frozenset(
         "start_desktop",
     }
 )
-TEAM_ROUTINE_ALLOWED_TOOLS: tuple[str, ...] = tuple(
-    name for name in TEAM_EXPERT_ALLOWED_TOOLS if name not in _NOT_IN_A_ROUTINES_RUN
+TEAM_ROUTINE_ALLOWED_TOOLS: tuple[str, ...] = (
+    *(name for name in TEAM_EXPERT_ALLOWED_TOOLS if name not in _NOT_IN_A_ROUTINES_RUN),
+    "read_last_result",
 )
-# Those the SDK brings itself. They work on the chat's own box.
+# Those the SDK brings itself. They work on the chat's own box, by no rule of a run, so a
+# run has none of them.
 _TEAM_EXPERT_SDK_TOOLS: tuple[str, ...] = ("Edit", "Glob", "Grep", "Read", "Write")
 
 
@@ -141,8 +143,9 @@ def resolve_session_permissions(
             tools_exclude=False,
         )
     if session.metadata.team_expert:
+        from_the_sdk = () if is_unwatched_run(session) else _TEAM_EXPERT_SDK_TOOLS
         return CopilotPermissions(
-            tools=[*team_expert_tools(session), *_TEAM_EXPERT_SDK_TOOLS],
+            tools=[*team_expert_tools(session), *from_the_sdk],
             tools_exclude=False,
         )
     if not session.metadata.builder_graph_id:

@@ -97,7 +97,7 @@ from backend.copilot.turn_tracing import (
     turn_origin,
     turn_transaction,
 )
-from backend.copilot.unwatched_run import running_unwatched
+from backend.copilot.unwatched_run import UnwatchedRun, running_unwatched
 from backend.data.acting_for import acting_for, set_acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -1085,9 +1085,15 @@ class CoPilotProcessor:
             if is_unwatched_run(session):
                 # `_may_run_in` let no other turn get here than the routine's own.
                 assert entry.scheduled is not None
-                cost_context_stack.enter_context(
-                    running_unwatched(entry.message, entry.scheduled.last_result)
+                # As stored: a turn that is started again goes on where it was.
+                stored = await _as_stored(session)
+                run = UnwatchedRun(
+                    session.session_id,
+                    entry.message,
+                    entry.scheduled.last_result,
+                    has_read=stored.metadata.team_routine_has_read is not False,
                 )
+                cost_context_stack.enter_context(running_unwatched(run))
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.

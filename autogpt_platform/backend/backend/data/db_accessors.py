@@ -633,6 +633,21 @@ def understanding_db():
     return understanding_db
 
 
+def company_profile_db(should_retry: bool = True):
+    if db.is_connected():
+        from backend.data import company_profile as _company_profile_db
+
+        company_profile_db = _company_profile_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        company_profile_db = get_database_manager_async_client(
+            should_retry=should_retry
+        )
+
+    return company_profile_db
+
+
 def workspace_db():
     if db.is_connected():
         from backend.data import workspace as _workspace_db
