@@ -79,7 +79,9 @@ _LOADS = re.compile(LOADS, re.IGNORECASE)
 # One of them on a further line of a quotation. A shell reads that as a part of the value, but
 # npm and Docker read such a file line by line.
 _LOADS_ON_A_LINE = re.compile(
-    rf"\n{_SPACE}*+(?:export{_SPACE}++)?(?:{LOADS}){_SPACE}*+[=:]", re.IGNORECASE
+    rf"(?<!\s)[^\S\n\r]*+[\n\r]\s*+(?P<set>(?:export\s++)?[\"']?(?:@[\w.~-]++:)?(?P<name>{LOADS})[\"']?"
+    rf"{_SPACE}*+[=:])(?P<value>[^\n\r]*+)",
+    re.IGNORECASE,
 )
 # The name of a key, and not of where one is.
 _NAMES_A_KEY = (
@@ -154,11 +156,10 @@ def for_its_places(path: str, text: str, *, runs: bool = True) -> str:
 
 def _but_a_keys_value(found: re.Match[str]) -> str:
     between, before, name, is_set_to, value = found.groups()
-    if between or not _IS_KEYS.fullmatch(name):
+    if between or not _IS_KEYS.fullmatch(name) or _IS_CODE.search(value):
         return found[0]
-    if _IS_CODE.search(value) or _LOADS_ON_A_LINE.search(value):
-        return found[0]
-    return before + name + is_set_to
+    loads = [line["set"] + line["value"] for line in _LOADS_ON_A_LINE.finditer(value)]
+    return "\n".join([before + name + is_set_to, *loads])
 
 
 def _shown(path: str, text: str, runs: bool) -> str | None:
@@ -199,9 +200,6 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
         is_key = _IS_KEYS.fullmatch(name) is not None
         is_shown = _LOADS.fullmatch(name) is not None and not is_key
         said += before + name + is_set_to
-        if _LOADS_ON_A_LINE.search(value):
-            # What follows is looked at line by line.
-            return said.strip() + _AND_MORE, text.index("\n", setting.start(4)) + 1
         if is_shown or not value:
             said += _what_it_loads(name, value)
         elif runs and not is_key and _CAN_RUN.search(value):
@@ -209,6 +207,7 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
             said += _without_keys(value, HIDDEN)
         else:
             said += HIDDEN if _is_one(setting, settled) else _AND_MORE
+            said += "".join(map(_loaded_within, _LOADS_ON_A_LINE.finditer(value)))
     end = text.find("\n", at)
     end = len(text) if end < 0 else end
     if (_NO_MORE_CODE if runs else _NO_MORE).fullmatch(text, at, end):
@@ -218,6 +217,10 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
         return (said + rest).strip(), end + 1
     said = said.strip().removesuffix(_AND_MORE).removesuffix(HIDDEN)
     return said + _AND_MORE, end + 1
+
+
+def _loaded_within(line: re.Match[str]) -> str:
+    return "\n" + line["set"] + _what_it_loads(line["name"], line["value"])
 
 
 def _what_it_loads(name: str, value: str) -> str:
