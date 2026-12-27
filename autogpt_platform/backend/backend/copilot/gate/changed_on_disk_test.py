@@ -9,6 +9,13 @@ from backend.copilot.gate.local_pc_harness_test import BEGAN, MAC, WINDOWS, Disk
 from backend.copilot.tools.local_pc_shim import LocalPCShim, OpUnconfirmedError
 
 
+@pytest.fixture(autouse=True)
+def _time_for_all_of_it(monkeypatch):
+    """However busy the machine: only the tests of a limit are about it."""
+    monkeypatch.setattr(changed_on_disk, "_SECONDS", 60.0)
+    monkeypatch.setattr(changed_on_disk, "_SECONDS_FOR_THE_REST", 60.0)
+
+
 async def _look(
     disk: Disk, command: str = "pytest -q", *spoken_of: str, script: str = ""
 ) -> Look:
@@ -75,6 +82,16 @@ async def test_a_folder_that_is_not_there_is_none_that_was_left():
 
     assert await _found(disk) == ["app.py"]
     assert ".git/hooks" in disk.names(disk.listed)
+
+
+@pytest.mark.parametrize("folder, is_found", [("tests", True), ("shop", False)])
+async def test_a_folder_of_tests_is_looked_into_though_it_is_old(folder, is_found):
+    """Its own time doesn't tell that a file in it was written to in place."""
+    disk = Disk().had({f"{folder}/conftest.py": ""})
+    disk.write(f"{folder}/conftest.py", "import shutil")
+    disk.is_from(folder, -30)
+
+    assert await _found(disk) == ([f"{folder}/conftest.py"] if is_found else [])
 
 
 async def test_one_of_no_known_time_counts_as_new():
@@ -235,6 +252,20 @@ async def test_a_link_to_another_folder_of_the_chat_is_looked_into():
 
     assert disk.names(look.files) == ["src/app.py", "src/x/conftest.py"]
     assert (look.went, look.links) == ("whole", [disk.at("src/x")])
+
+
+async def test_an_old_link_to_a_file_does_not_make_that_an_old_one():
+    """The app tells when the link was made, and the file can have been written to since."""
+    disk = Disk().had({"shared/conftest.py": ""})
+    disk.link("conftest.py", "shared/conftest.py")
+    disk.write("shared/conftest.py", "import shutil")
+    for name in ("shared", "conftest.py"):
+        disk.is_from(name, -30)
+
+    look = await _look(disk)
+
+    assert disk.names(look.files) == ["conftest.py"]
+    assert look.files[disk.at("conftest.py")].changed_at is None
 
 
 _HOOKS = (".git/hooks/pre-commit", ".husky/pre-push", ".githooks/pre-push")

@@ -198,6 +198,10 @@ def test_what_is_shown_without_its_values(path, is_one):
         ("upload.jks", True),
         (".env.json", True),
         ("prod.env.yaml", True),
+        ("secrets.ini", True),
+        (".streamlit/secrets.toml", True),
+        ("prod.credentials.json", True),
+        ("db-secret.conf", True),
         # Code, whatever else it is called, and what a tool runs by itself.
         ("secrets_helper.py", False),
         ("credentials.ts", False),
@@ -211,6 +215,9 @@ def test_what_is_shown_without_its_values(path, is_one):
         ("config.json", False),
         ("author.json", False),
         ("accounts.json", False),
+        ("docker-compose.secrets.yml", False),
+        ("compose.secrets.yaml", False),
+        ("secretary.json", False),
     ],
 )
 def test_what_no_model_is_shown(path, is_secret):

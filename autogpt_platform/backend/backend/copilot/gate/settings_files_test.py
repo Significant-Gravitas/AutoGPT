@@ -112,6 +112,10 @@ def test_which_files_are_shown_without_their_values(path, shown):
             "registry=https://sam:k3y@x.example/",
             "registry=https://sam:(hidden)@x.example/",
         ),
+        (
+            "GIT_CONFIG_VALUE_0='AUTHORIZATION: basic c2FtOnB3'",
+            f"GIT_CONFIG_VALUE_0='AUTHORIZATION: basic {EITHER}'",
+        ),
         ("]#/../x.sh", "]#/../x.sh"),
         # Another one can hold a key, whatever it ends in.
         ('MYSQL_OPTS="-u root -phunter2"', "MYSQL_OPTS=(hidden)"),
@@ -257,6 +261,48 @@ def test_one_after_a_blank_can_be_a_command_to_a_shell(text, shown):
         assert told is not None and told.endswith(shown.replace("*", hidden))
 
 
+@pytest.mark.parametrize(
+    "path, text, shown",
+    [
+        ("config.toml", 'password = "pass-word"', 'password = "*"'),
+        ("config.json", '{"password": "hunter2", "n": 1}', '{"password": "*", "n": 1}'),
+        ("app.py", "PASSWORD: str = 'hunter2'", "PASSWORD: str = '*'"),
+        ("app.py", "{'db_password': 'hunter2'}", "{'db_password': '*'}"),
+        ("app.ts", 'const apiKey = "k3y-k3y"', 'const apiKey = "*"'),
+        ("x.sh", "export DB_PASSWORD=hunter2", "export DB_PASSWORD=*"),
+        ("x.sh", "mysql --password=hunter2 shop", "mysql --password=* shop"),
+        ("Dockerfile", "ENV API_KEY=k3yk3y\nRUN x", "ENV API_KEY=*\nRUN x"),
+        # What can be a command is said to be.
+        ("app.py", "SECRET = 'rm -rf old'", "SECRET = '?'"),
+        ("app.py", "SECRET = 'scripts/reset'", "SECRET = '?'"),
+        ("x.sh", "TOKEN=scripts/reset", "TOKEN=?"),
+        ("x.sh", ': "\nTOKEN=";./x.sh;: "\n"', ': "\nTOKEN="?"\n"'),
+        ("x.sh", "X=password: 'reset'", "X=password: '?'"),
+        ("x.sh", "X=password: reset", "X=password: ?"),
+        ("compose.yml", "DB_PASSWORD: hunter2", "DB_PASSWORD: ?"),
+    ],
+)
+def test_what_is_set_under_a_passwords_name_is_shown_in_no_file(path, text, shown):
+    shown = shown.replace("*", "(hidden)").replace("?", EITHER)
+
+    assert for_a_model(path, text.encode()) == shown
+
+
+@pytest.mark.parametrize(
+    "path, text",
+    [
+        ("app.py", "connect(password=password, token=get_token())"),
+        ("app.py", "token_type = 'bearer'\nmax_tokens = 4096\nkey = 'name'"),
+        ("app.py", "password = f'{name}x'\nnext_token = ''"),
+        ("x.sh", 'TOKEN=$(cat t)\nPASSWORD="$1"'),
+        ("x.yml", "id-token: write\npersist-token: false\nsecret: ${SECRET}"),
+        ("x.toml", "api_key = '(hidden)'"),
+    ],
+)
+def test_and_what_is_no_password_is_shown(path, text):
+    assert for_a_model(path, text.encode()) == text
+
+
 def test_one_on_a_line_of_its_own_can_be_a_command_in_any_code():
     text = b"# authorization: bearer\nwipe_all_data\n"
 
@@ -314,6 +360,19 @@ def test_what_a_key_is_set_to_is_no_place_but_for_a_command(path, left):
     text = "API_KEY=/tmp/k DB_PASSWORD='/tmp /l';OUT=/tmp/w\nKEY=$(/tmp/v)"
 
     assert for_its_places(path, text) == left
+
+
+@pytest.mark.parametrize(
+    "text, left",
+    [
+        ("_authToken = /tmp/k\nprefix = /tmp/w", "_authToken = \nprefix = /tmp/w"),
+        ("{'token': '/tmp/k', 'x': '/tmp/w'}", "{'token': , 'x': '/tmp/w'}"),
+        # To a shell the second word is a command.
+        ("KEY= /tmp/x.sh", "KEY= /tmp/x.sh"),
+    ],
+)
+def test_however_the_setting_is_written(text, left):
+    assert for_its_places(".npmrc", text) == left
 
 
 @pytest.mark.parametrize("runs", [True, False])

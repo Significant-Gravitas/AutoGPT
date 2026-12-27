@@ -45,6 +45,7 @@ from .arms.tuned import (
 )
 from .arms.verdict import ArmVerdict, FailureReason
 from .executed_files import RunFiles
+from .local_pc import runs_on_local_pc
 from .policy import POLICY_VERSION, Effect, effect_for
 from .shadow_copy import rows_before
 from .subject import Subject
@@ -230,7 +231,7 @@ def _record(
     effect = subject.effect if subject else effect_for(event["tool_name"])
     files = read.files.shown if read and read.files else {}
     there = read.arm_call.local_pc if read and read.arm_call else None
-    pc = there.pc if there else None
+    pc = there.pc if there else runs_on_local_pc(event["tool_name"])
     posthog_client.capture(
         user_id,
         PostHogEvent.CHAT_GATE_SHADOW_ARM_DECISION,

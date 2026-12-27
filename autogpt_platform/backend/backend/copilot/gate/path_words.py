@@ -213,4 +213,10 @@ def _can_load(program: str, one: str) -> bool:
 
 
 def _without_programs(text: str) -> str:
-    return _INSTALLED.sub(r"\1", _NONE_OF_THEM.sub(r"\1", text))
+    """An installed one by its name alone, as it is written with no path."""
+    return _INSTALLED.sub(_by_its_name, _NONE_OF_THEM.sub(r"\1", text))
+
+
+def _by_its_name(found: re.Match[str]) -> str:
+    name = re.split(r"[/\\]", found[0].rstrip("\"'"))[-1]
+    return found[1] + re.sub(r"\.(?:exe|cmd|bat|com)$", "", name, flags=re.IGNORECASE)

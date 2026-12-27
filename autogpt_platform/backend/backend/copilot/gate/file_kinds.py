@@ -44,7 +44,9 @@ _SECRETS = re.compile(
 )
 # These hold nothing else, so none is shown for being settings as well.
 _ONLY_SECRETS = re.compile(
-    r"(^|[/\\])([._]netrc|\.pypirc|\.htpasswd|[^/\\]*pgpass[^/\\]*|\.vault-token|\.my\.cnf"
+    r"(^|[/\\])((?!(docker-)?compose)([^/\\]*[._-])?(secret|credential)s?"
+    r"\.(ini|toml|jsonc?|ya?ml|properties|conf|cfg)"
+    r"|[._]netrc|\.pypirc|\.htpasswd|[^/\\]*pgpass[^/\\]*|\.vault-token|\.my\.cnf"
     r"|\.boto|\.s3cfg|\.docker[/\\]config\.json|\.kube[/\\]config|\.git-credentials"
     r"|[^/\\]*\.env[._-][^/\\]*)$",
     re.IGNORECASE,
@@ -106,6 +108,11 @@ def is_named(path: str, said: set[str]) -> bool:
 def is_loaded_by_itself(path: str) -> bool:
     is_test = _TESTS.search(path) or (_OF_TESTS.search(path) and ends_as_code(path))
     return bool(is_test) or sets_up_a_tool(path)
+
+
+def is_of_tests(folder: str) -> bool:
+    """One where a test run looks by itself."""
+    return _OF_TESTS.search(f"{folder}/") is not None
 
 
 def sets_up_a_tool(path: str) -> bool:

@@ -80,4 +80,5 @@ def _that_fit(texts: dict[str, str | None]) -> dict[str, str | None]:
 
 def _is_among(texts: dict[str, str | None], script: list[str]) -> bool:
     """One that could not be read is there by its last part."""
-    return any(name in texts or posixpath.basename(name) in texts for name in script)
+    unread = {name for name, text in texts.items() if text is None}
+    return any(name in texts or posixpath.basename(name) in unread for name in script)

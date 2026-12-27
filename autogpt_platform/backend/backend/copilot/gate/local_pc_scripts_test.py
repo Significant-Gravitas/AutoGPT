@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.copilot.gate import run_files
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.local_pc_files import scripts_there
 from backend.copilot.local_executor import LocalPCBusyError
@@ -17,10 +18,17 @@ _WINDOWS = r"C:\Users\sam\Documents"
 _TEXT = "print('hi')"
 
 
+@pytest.fixture(autouse=True)
+def _time_for_the_packages(monkeypatch):
+    """However busy the machine."""
+    monkeypatch.setattr(run_files, "FURTHER_SECONDS", 60.0)
+
+
 def _computer(
-    root: str, *files: str, text: str = _TEXT, room_for: int = 4
+    root: str, *files: str, text: str = _TEXT, room_for: int = 4, locked: str = ""
 ) -> LocalPCShim:
-    """The app on it, with ``files`` by their paths. It takes so many requests at a time."""
+    """The app on it, with ``files`` by their paths, and one that it may not read. It takes
+    so many requests at a time."""
     pc = LocalPCShim.__new__(LocalPCShim)
     pc.platform = "windows" if "\\" in root else "darwin"
     pc.allowed_root = root
@@ -33,6 +41,8 @@ def _computer(
         at_work.append(path)
         await asyncio.sleep(0)
         at_work.remove(path)
+        if path == locked:
+            raise PermissionError(path)
         if path not in files:
             raise FileNotFoundError(path)
         return text.encode()[: most + 1]
@@ -158,6 +168,20 @@ async def test_on_windows_a_script_that_was_not_found_is_named(command, absent):
     assert files.absent == absent
     # It holds no call by itself: the command may be what makes it.
     assert files.unreadable == []
+
+
+@pytest.mark.parametrize("is_there", [True, False])
+@pytest.mark.parametrize("command", ["{} & {}", "{1} & {0}"])
+async def test_on_windows_another_of_the_same_name_hides_none(command, is_there):
+    command = command.format("python sub/x.py", "python x.py")
+    locked = rf"{_WINDOWS}\sub\x.py" if is_there else ""
+    pc = _computer(_WINDOWS, rf"{_WINDOWS}\x.py", locked=locked)
+
+    files = await _shown_with(command, pc)
+
+    unread = {"sub/x.py": None} if is_there else {}
+    assert files.texts == {"x.py": _TEXT, **unread}
+    assert files.absent == ([] if is_there else ["sub/x.py"])
 
 
 @pytest.mark.parametrize(

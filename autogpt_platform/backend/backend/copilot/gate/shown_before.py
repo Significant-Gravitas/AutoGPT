@@ -2,9 +2,10 @@
 in a long one the tuned judge need not see them all again beside the same command, nor the
 person a card for it each time (``changed_files``).
 
-A command ran with them because the judge let it on what it was shown, or because the
-person did. Both the command and the texts are kept only as digests. Of a file that was not
-read, its size and the time that it changed are.
+A command ran with them because the judge let it on what it was told, or because the
+person did. It counts as run from then on, even where something else stopped it: with the
+same files the same question would be asked again. Both the command and the texts are kept
+only as digests. Of a file that was not read, its size and the time that it changed are.
 """
 
 import hashlib
@@ -80,8 +81,8 @@ def as_before(
 
     The command ran with them, but maybe without loading them, and what is new since then
     can make it. So none counts once a script changed, or a file that can start something
-    else. And with any other new file, none does that a tool loads by itself, or that the
-    new one names, or one so named in turn."""
+    else. And with any other new file, none does that the new one names, or one so named in
+    turn, or that a tool loads by itself."""
     same: dict[str, How] = {
         file.path: how for file in seen if (how := _is_same(file, before))
     }
@@ -93,15 +94,13 @@ def as_before(
     starts_more = (_can_start_more(file) for file in seen if file.path in new)
     if not is_same_run or any(starts_more):
         return {}
-    if new:
-        same = {
-            path: how for path, how in same.items() if not is_loaded_by_itself(path)
-        }
+    if not new:
+        return same
     while new and same:
         said = set().union(*new.values())
         new = {path: texts[path] for path in same if is_named(path, said)}
         same = {path: how for path, how in same.items() if path not in new}
-    return same
+    return {path: how for path, how in same.items() if not is_loaded_by_itself(path)}
 
 
 def to_keep(command: str, seen: list[Seen], scripts: dict[str, str]) -> dict[str, Any]:

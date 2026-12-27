@@ -94,7 +94,8 @@ _SAID_TO_BE_ONE = re.compile(
     re.IGNORECASE,
 )
 _UNDER_A_KEYS_NAME = re.compile(
-    rf"(?<![\w.-])({_NAMES_A_KEY}(?![\w.-])=)(?:\"[^\"]*+\"|'[^']*+'|[^\s;&|]++)",
+    rf"(?<![\w.-])({_NAMES_A_KEY}(?![\w.-])[\"']?(?:=|{_SPACE}++={_SPACE}*+"
+    rf"|:(?=[\s\"']){_SPACE}*+))(?:\"[^\"]*+\"|'[^']*+'|[^\s;&|]++)",
     re.IGNORECASE,
 )
 # In a file of any kind: in an address, and in what a request is sent with.
@@ -111,12 +112,30 @@ _PASSWORD = re.compile(
     r"|\s?:\s?[\"']?(?=[^\s\"']{0,300}\d)))(?![/~.])[\w+/=.~-]{8,}",
     re.IGNORECASE,
 )
-# In what says what a program loads there can be such an address, and what Java gets.
-_ADDRESS = re.compile(_IN_AN_ADDRESS)
-_OF_JAVA = re.compile(
-    rf"{_IN_AN_ADDRESS}|(-D{_NAMES_A_KEY}=)[^\s\"'`$&;|()<>]+", re.IGNORECASE
-)
+# And what Java gets, in what says what it loads.
+_OF_JAVA = re.compile(rf"(-D{_NAMES_A_KEY}=)[^\s\"'`$&;|()<>]+", re.IGNORECASE)
 _IS_JAVAS = re.compile(r"java|maven|gradle|sbt", re.IGNORECASE)
+# And what something is set to under a name that ends in one of these. In code it stands in
+# quotes, else it is another name.
+_NAMES_ONE = (
+    r"(?<![\w.-])([\w.-]{0,60}?(?:pass(?:word|wd|phrase|code)|pwd|secret|token"
+    r"|(?:api|access|private|secret|auth|signing|encryption|service)[_-]?key)"
+)
+_IN_QUOTES = re.compile(
+    rf"{_NAMES_ONE}[\"']?(?::[ \t]?[\w.\[\]| ]{{1,40}}(?==))?[ \t]?(?:=>|=|:)[ \t]?[\"'])"
+    r"(?!\(hidden)[^\"'\\\n$`{}<>]{4,300}(?=[\"'])",
+    re.IGNORECASE,
+)
+_WITHOUT_QUOTES = re.compile(
+    rf"{_NAMES_ONE}(?:=|:[ \t]+|[ \t]=[ \t]))"
+    r"(?!\(hidden|(?:true|false|null|none|read|write)\b)"
+    r"[^\s\"'`$&;|()<>{}\[\],\\]{4,300}(?=[\s;,]|$)",
+    re.IGNORECASE,
+)
+# In one that is more than this there can be a command.
+_NO_COMMAND = re.compile(r"[\w@%+=:,.~!#^*?-]+")
+# One in quotes of its own is no part of a command in these.
+_QUOTES_EACH_VALUE = re.compile(r"\.(json\w?|toml)$", re.IGNORECASE)
 # And one of the usual kinds, by its shape: all letters and numbers for long. As a part of a
 # path it would be the name of a file.
 _USUAL_KEY = re.compile(
@@ -150,7 +169,14 @@ def for_a_model(path: str, raw: bytes, *, runs: bool = False) -> str | None:
     if holds_secrets(path) or _HAS_A_PRIVATE_KEY.search(text):
         return None
     is_for_a_shell = runs_in_a_shell(path) or not ends_as_code(path)
-    return _without_passwords(text, _EITHER if is_for_a_shell else _HIDDEN)
+    after_a_blank = _EITHER if is_for_a_shell else _HIDDEN
+    text = _without_passwords(text, after_a_blank)
+    if _QUOTES_EACH_VALUE.search(path):
+        after_a_blank = _HIDDEN
+    text = _hidden_in(_IN_QUOTES, text, after_a_blank, one=_NO_COMMAND)
+    if not is_for_a_shell:
+        return text
+    return _hidden_in(_WITHOUT_QUOTES, text, _EITHER, one=_NO_COMMAND)
 
 
 def for_its_places(path: str, text: str) -> str:
@@ -189,8 +215,8 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
         is_shown = _LOADS.fullmatch(name) is not None and not is_key
         said += before + name + is_set_to
         if is_shown or not value:
-            is_javas = _IS_JAVAS.search(name)
-            said += _hidden_in(_OF_JAVA if is_javas else _ADDRESS, value)
+            shown = _hidden_in(_PASSWORD, value, _EITHER)
+            said += _hidden_in(_OF_JAVA, shown) if _IS_JAVAS.search(name) else shown
         elif runs and not is_key and _CAN_RUN.search(value):
             # Another line can run it, as `$NAME` does.
             said += _without_keys(value, _HIDDEN)
@@ -227,10 +253,19 @@ def _without_passwords(text: str, after_a_blank: str) -> str:
 
 
 def _hidden_in(
-    pattern: re.Pattern[str], text: str, after_a_blank: str = _HIDDEN
+    pattern: re.Pattern[str],
+    text: str,
+    after_a_blank: str = _HIDDEN,
+    *,
+    one: re.Pattern[str] | None = None,
 ) -> str:
+    """``one``: what is hidden can only be told as one value where it is no more than
+    this."""
+
     def said(found: re.Match[str]) -> str:
         before = "".join(filter(None, found.groups()))
+        if one and not one.fullmatch(found[0][len(before) :]):
+            return before + _EITHER
         up_to_it = before.rstrip("\"'")
         blank = up_to_it[len(up_to_it.rstrip()) :]
         if "\n" in blank:  # On a line of its own it can be one in any code.
