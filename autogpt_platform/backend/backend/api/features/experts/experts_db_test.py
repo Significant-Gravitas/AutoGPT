@@ -4914,6 +4914,39 @@ async def test_seed_takes_the_newsletter_off_setup_needed_for_existing_hires(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_seed_keeps_a_newsletter_schedule_the_owner_set_up(
+    server: SpinTestServer,
+):
+    """A newsletter only gets a schedule once its owner sets it up, and
+    re-timing changes only the scheduler job, so the row keeps the old cron.
+    The job and the row both stay."""
+    expected = await _load_roster_store_assets()
+    owner = await _create_seed_user()
+    template = await _seed_template(name="Frankie", preload_listings=[])
+    hired = await experts_db.hire_expert(owner.id, template.id, None)
+    row = await prisma.models.ExpertWorkflow.prisma().create(
+        data={
+            "expertId": hired.expert.id,
+            "storeListingVersionId": expected["personalized-morning-coffee-newsletter"],
+            "scheduleCron": "40 7 * * *",
+            "scheduleId": "sched-owner",
+        }
+    )
+    sched = AsyncMock()
+    sched.get_execution_schedules = AsyncMock(
+        return_value=[SimpleNamespace(id="sched-owner")]
+    )
+    sched.delete_schedule = AsyncMock()
+    with patch.object(seed, "get_scheduler_client", return_value=sched):
+        await seed._clear_removed_cadences()
+
+    sched.delete_schedule.assert_not_awaited()
+    kept = await prisma.models.ExpertWorkflow.prisma().find_unique(where={"id": row.id})
+    assert kept is not None
+    assert (kept.scheduleCron, kept.scheduleId) == ("40 7 * * *", "sched-owner")
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_seed_clears_removed_cadence_after_listing_version_rotation(
     server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
 ):

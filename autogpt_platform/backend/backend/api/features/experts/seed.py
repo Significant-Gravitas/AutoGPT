@@ -59,6 +59,11 @@ REMOVED_TEMPLATE_CADENCES: list[tuple[str, str]] = [
     ("personalized-morning-coffee-newsletter", "0 8 * * 1"),
 ]
 
+# Workflows that need the owner's inputs before their first run, so no hire got
+# a schedule for them. A schedule on one is one the owner set up, re-timed or
+# not, so the cleanup only clears rows that never got one.
+OWNER_SCHEDULED_SLUGS = {"personalized-morning-coffee-newsletter"}
+
 
 # Templates that shipped and were then folded into another entry. A seed run
 # never deletes a template row — hires point at it through sourceTemplateId —
@@ -199,6 +204,7 @@ async def _clear_removed_cadences() -> int:
                     }
                 },
                 "scheduleCron": old_cron,
+                **({"scheduleId": None} if slug in OWNER_SCHEDULED_SLUGS else {}),
                 "Expert": {"is": {"isTemplate": False}},
             },
             include={"Expert": True},
