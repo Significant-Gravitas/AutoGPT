@@ -767,6 +767,11 @@ class GithubGetPRReviewCommentsBlock(Block):
             )
 
         data = await get_paginated(api, comments_url, limit=MAX_REVIEW_COMMENTS)
+        if len(data) == MAX_REVIEW_COMMENTS:
+            logger.warning(
+                "Reached the limit of %d pull request review comments; more may exist.",
+                MAX_REVIEW_COMMENTS,
+            )
 
         comments: list[GithubGetPRReviewCommentsBlock.Output.CommentItem] = [
             {

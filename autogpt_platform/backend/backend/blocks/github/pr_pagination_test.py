@@ -3,6 +3,8 @@ returns, instead of stopping at the API's default page of 30 items."""
 
 from unittest import mock
 
+import pytest
+
 from backend.blocks.github import pull_requests, reviews
 from backend.blocks.github._auth import TEST_CREDENTIALS
 from backend.blocks.github.pull_requests import GithubReadPullRequestBlock
@@ -34,7 +36,12 @@ class _PagedApi:
 
 
 def _file(n: int) -> dict:
-    return {"filename": f"file_{n}.py", "status": "modified", "patch": f"@@ {n} @@"}
+    return {
+        "filename": f"file_{n}.py",
+        "status": "modified",
+        "patch": f"@@ {n} @@",
+        "contents_url": f"https://api.github.com/repos/owner/repo/contents/file_{n}.py?ref=old",
+    }
 
 
 def _comment(n: int) -> dict:
@@ -54,7 +61,7 @@ def _comment(n: int) -> dict:
 async def _read_pr_changes(api: _PagedApi) -> str:
     with mock.patch.object(pull_requests, "get_api", lambda *a, **kw: api):
         return await GithubReadPullRequestBlock.read_pr_changes(
-            TEST_CREDENTIALS, PR_URL
+            TEST_CREDENTIALS, PR_URL, head_sha="old", changed_files=len(api.items)
         )
 
 
@@ -76,6 +83,63 @@ class TestReadPrChangesPagination:
         assert changes.count("+++ ") == 105
         assert [r["page"] for r in api.requests] == ["1", "2"]
         assert all(r["url"] == FILES_URL for r in api.requests)
+
+    @pytest.mark.parametrize("side", ["head", "base"])
+    async def test_changes_are_not_emitted_for_a_moving_pull_request(self, side):
+        initial = {"head": {"sha": "old"}, "base": {"sha": "base"}}
+        moved = {**initial, side: {"sha": "new"}}
+        block = GithubReadPullRequestBlock()
+        api = _PagedApi([_file(n) for n in range(105)])
+        with (
+            mock.patch.object(pull_requests, "get_api", return_value=api),
+            mock.patch.object(block, "read_pr", side_effect=[initial, moved]),
+            pytest.raises(ValueError, match="changed while"),
+        ):
+            async for _ in block.run(
+                mock.Mock(pr_url=PR_URL, include_pr_changes=True),
+                credentials=TEST_CREDENTIALS,
+            ):
+                pytest.fail("No partial result should reach downstream blocks")
+
+    async def test_a_force_push_reverted_before_the_final_read(self):
+        # Page two comes from B, even though both metadata reads see A.
+        initial = {
+            "head": {"sha": "old"},
+            "base": {"sha": "base"},
+            "changed_files": 105,
+        }
+        files = [_file(n) for n in range(105)]
+        for file in files[100:]:
+            file["contents_url"] = file["contents_url"].replace("ref=old", "ref=new")
+        api = _PagedApi(files)
+        block = GithubReadPullRequestBlock()
+        with (
+            mock.patch.object(pull_requests, "get_api", return_value=api),
+            mock.patch.object(block, "read_pr", return_value=initial),
+            pytest.raises(ValueError, match="changed while"),
+        ):
+            async for _ in block.run(
+                mock.Mock(pr_url=PR_URL, include_pr_changes=True),
+                credentials=TEST_CREDENTIALS,
+            ):
+                pytest.fail("Mixed revisions must not reach downstream blocks")
+        assert len(api.requests) == 2
+
+    async def test_a_page_of_deletions_is_checked_again(self):
+        files = [_file(n) for n in range(101)]
+        files[-1] = {"filename": "removed.py", "status": "removed", "patch": "-old"}
+        api = _PagedApi(files)
+        changes = await _read_pr_changes(api)
+        assert "--- removed.py" in changes
+        assert [r["page"] for r in api.requests] == ["1", "2", "2"]
+
+    async def test_oversized_changes_are_refused(self):
+        api = _PagedApi([_file(1), _file(2)])
+        with (
+            mock.patch.object(pull_requests, "MAX_PR_DIFF_BYTES", 45),
+            pytest.raises(ValueError, match="too large"),
+        ):
+            await _read_pr_changes(api)
 
     async def test_a_pr_with_no_files_returns_no_changes(self):
         api = _PagedApi([])
@@ -103,6 +167,16 @@ class TestGetReviewCommentsPagination:
         assert [c["id"] for c in comments] == list(range(1, 151))
         assert [r["page"] for r in api.requests] == ["1", "2"]
         assert all(r["url"] == COMMENTS_URL for r in api.requests)
+
+    async def test_comment_cap_partway_through_second_page(self, caplog):
+        api = _PagedApi([_comment(n) for n in range(1, 151)])
+
+        with mock.patch.object(reviews, "MAX_REVIEW_COMMENTS", 120):
+            comments = await _get_comments(api)
+
+        assert [c["id"] for c in comments] == list(range(1, 121))
+        assert [r["page"] for r in api.requests] == ["1", "2"]
+        assert "120" in caplog.text
 
     async def test_comments_of_one_review_are_paginated_too(self):
         api = _PagedApi([_comment(n) for n in range(1, 101)])

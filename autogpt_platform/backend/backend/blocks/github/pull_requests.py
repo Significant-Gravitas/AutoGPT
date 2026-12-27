@@ -1,5 +1,6 @@
 import re
 from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 
 from typing_extensions import TypedDict
 
@@ -271,10 +272,12 @@ TEST_PR_PAYLOAD = {
     "mergeable_state": "clean",
     "head": {
         "ref": "feature-branch",
+        "sha": "head-commit",
         "repo": {"full_name": "someone/repo"},
     },
     "base": {
         "ref": "main",
+        "sha": "base-commit",
         "repo": {"full_name": "owner/repo"},
     },
 }
@@ -282,6 +285,10 @@ TEST_PR_PAYLOAD = {
 
 # GitHub's list-files endpoint returns at most 3000 files for a pull request.
 MAX_PR_FILES = 3000
+_PR_PAGE_SIZE = 100
+_PR_CHANGED = "The pull request changed while reading its files. Retry the block."
+# Bound the rendered diff before joining thousands of patches into one string.
+MAX_PR_DIFF_BYTES = 32 * 1024 * 1024
 
 
 class GithubReadPullRequestBlock(Block):
@@ -361,6 +368,25 @@ class GithubReadPullRequestBlock(Block):
             credentials,
             input_data.pr_url,
         )
+        changes = None
+        if input_data.include_pr_changes:
+            head_sha = (pull_request.get("head") or {}).get("sha")
+            if not head_sha:
+                raise ValueError(_PR_CHANGED)
+            changes = await self.read_pr_changes(
+                credentials,
+                input_data.pr_url,
+                head_sha=head_sha,
+                changed_files=pull_request.get("changed_files"),
+            )
+            # The files endpoint pages by PR number, not revision. Check both
+            # ends of the comparison before sending any outputs downstream.
+            latest = await self.read_pr(credentials, input_data.pr_url)
+            for side in ("head", "base"):
+                sha = (pull_request.get(side) or {}).get("sha")
+                if not sha or sha != (latest.get(side) or {}).get("sha"):
+                    raise ValueError(_PR_CHANGED)
+
         title, body, author = self._pr_summary(pull_request)
         yield "title", title
         yield "body", body
@@ -369,11 +395,7 @@ class GithubReadPullRequestBlock(Block):
         yield "head_branch", pull_request.get("head", {}).get("ref", "")
         yield "target_branch", pull_request.get("base", {}).get("ref", "")
 
-        if input_data.include_pr_changes:
-            changes = await self.read_pr_changes(
-                credentials,
-                input_data.pr_url,
-            )
+        if changes is not None:
             yield "changes", changes
 
     @staticmethod
@@ -393,11 +415,42 @@ class GithubReadPullRequestBlock(Block):
         return title, body, author
 
     @staticmethod
-    async def read_pr_changes(credentials: GithubCredentials, pr_url: str) -> str:
+    async def read_pr_changes(
+        credentials: GithubCredentials,
+        pr_url: str,
+        *,
+        head_sha: str,
+        changed_files: int | None,
+    ) -> str:
         api = get_api(credentials)
         files_url = prepare_pr_api_url(pr_url=pr_url, path="files")
-        files = await get_paginated(api, files_url, limit=MAX_PR_FILES)
+        files = await get_paginated(
+            api, files_url, limit=MAX_PR_FILES, max_page_size=_PR_PAGE_SIZE
+        )
+        if changed_files is not None and len(files) != min(changed_files, MAX_PR_FILES):
+            raise ValueError(_PR_CHANGED)
+        # A force-push can be reverted before the final metadata read. Each
+        # surviving file's content link identifies the revision of its page.
+        # Deletions link to the old contents, so recheck any page consisting
+        # entirely of deletions when joining multiple pages.
+        for start in range(0, len(files), _PR_PAGE_SIZE):
+            page = files[start : start + _PR_PAGE_SIZE]
+            surviving = [f for f in page if f.get("status") != "removed"]
+            for file in surviving:
+                query = urlsplit(file.get("contents_url") or "").query
+                if parse_qs(query).get("ref") != [head_sha]:
+                    raise ValueError(_PR_CHANGED)
+            if not surviving and len(files) > _PR_PAGE_SIZE:
+                verified = await get_paginated(
+                    api,
+                    files_url,
+                    limit=_PR_PAGE_SIZE,
+                    start_page=start // _PR_PAGE_SIZE + 1,
+                )
+                if verified != page:
+                    raise ValueError(_PR_CHANGED)
         changes = []
+        size = 0
         for file in files:
             status: str = file.get("status", "")
             diff: str = file.get("patch", "")
@@ -417,6 +470,13 @@ class GithubReadPullRequestBlock(Block):
                 patch_header += f"--- {was_filename}\n"
             if is_filename:
                 patch_header += f"+++ {is_filename}\n"
+            size += (
+                len(patch_header.encode()) + len(diff.encode()) + (2 if changes else 0)
+            )
+            if size > MAX_PR_DIFF_BYTES:
+                raise ValueError(
+                    "Pull request changes are too large to return (32 MiB limit)."
+                )
             changes.append(patch_header + diff)
         return "\n\n".join(changes)
 
