@@ -373,7 +373,8 @@ its reading in this order:
    opens pages, looks things up or asks a model counts as the web, the platform's own
    included.
 2. **The team's accounts,** those picked for the routine, and what the expert stored. From
-   the first read on, the web is closed for the rest of the run, and those accounts with it.
+   the first read on, the web is closed for the rest of the run, and with it the accounts
+   that count as the web. The others can still be read, as often as the run likes.
 3. **The last result.** The run asks for it, which closes the web as well. A result of a
    run that read no account is shown from the start.
 
@@ -386,7 +387,7 @@ and approvals are enforced for the manager.
 **Order of deployment.** The database manager first, then the chat executors, the workflow
 executors and the credential swap service, and the scheduler last: it starts the runs, and
 an executor from before them doesn't know what a run may do. To go back, take the
-scheduler first.
+scheduler first, and wait until the runs it queued are done.
 
 ## What a company says about itself
 

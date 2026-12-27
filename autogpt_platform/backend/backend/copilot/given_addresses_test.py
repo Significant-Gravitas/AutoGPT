@@ -199,6 +199,10 @@ def test_the_addresses_somebody_wrote_are_named() -> None:
         "Write notes.md and a Prices.XLSX, as example.com/a.pdf shows, for ada.html."
     )
     assert addresses_in(files) == ["example.com/a.pdf"]
+    given = GivenAddresses()
+    given.add_from(files + " See https://notes.example/b.md.")
+    assert given.has("example.com/a.pdf") and given.has("https://notes.example/b.md")
+    assert not given.has("https://notes.md") and not given.has("ada.html")
 
 
 @pytest.mark.parametrize(

@@ -146,8 +146,8 @@ async def claim_due_team_routines(limit: int) -> list[str]:
 async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
     """Move the row's next time on, and say whether this call is to start a run."""
     was_due = row.nextRunAt
-    if was_due is None:
-        return False
+    if was_due is None or was_due > now:
+        return False  # Somebody changed its time just now.
     data: ExpertRoutineUpdateManyMutationInput = {}
     if row.runAt is None:
         # From the time it is a run of, not from now: a late one doesn't move the next.

@@ -107,7 +107,8 @@ class GivenAddresses:
         for pattern in (_ON_A_PAGE, _BARE):
             for match in pattern.finditer(text):
                 for one in _ends(match.group()):
-                    self.add(one)
+                    if not _A_FILES_NAME.fullmatch(one):
+                        self.add(one)
         if page is None:
             return
         for match in _LINK.finditer(text):

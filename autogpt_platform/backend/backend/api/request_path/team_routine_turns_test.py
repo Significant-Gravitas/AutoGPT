@@ -439,6 +439,17 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
     if tells:
         assert "“Digest” didn't run" in str((chats[0].Messages or [])[0].content)
 
+    # A single one is left out for good, as its person is told, unless it was our fault.
+    once = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
+    at = datetime.now(UTC) - timedelta(minutes=1)
+    await db.expertroutine.update(where={"id": once.id}, data={"runAt": at})
+    await _due(once.id, minutes=1)
+    await team_routines.start_due_team_routines()
+    row = await _row(once.id)
+    assert ((row.firedAt is None), (row.nextRunAt is not None)) == (
+        (refusal.transient,) * 2
+    )
+
 
 # ---------------------------------------------------------------- what it may do
 

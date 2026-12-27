@@ -24,6 +24,7 @@ from backend.api.request_path.team_routine_turns_test import (
     _give,
     _hired,
     _issues,
+    _link,
     _meta,
     _node,
     _on,
@@ -43,7 +44,7 @@ from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.persistence import RetrieveInformationBlock
 from backend.blocks.rss import ReadRSSFeedBlock
-from backend.blocks.text import FillTextTemplateBlock
+from backend.blocks.text import FileReadBlock, FillTextTemplateBlock
 from backend.copilot import db as chat_db
 from backend.copilot import model as chat_model
 from backend.copilot.model import ChatSession
@@ -232,6 +233,12 @@ async def test_an_account_that_leads_to_the_web_closes_with_it(
     await _switch_on(api, scene, routine, keys)
     step = _node(AITextGeneratorBlock(), prompt="Sum up", model="perplexity/sonar")
     sums_up = await _workflow(scene, expert_id, [step, _asks_for("topic")])
+    # Nor is it handed anything in a file that the run wrote.
+    note = _node(FileReadBlock(), file_input="workspace:///note.txt")
+    then = _node(AITextGeneratorBlock(), model="perplexity/sonar")
+    of_a_file = await _workflow(
+        scene, expert_id, [note, then], [_link(note, "content", then, "prompt")]
+    )
     calls: list[tuple[Block, dict[str, Any]]] = [
         (ExaSearchBlock(), {"query": SECRET}),
         (AITextGeneratorBlock(), ASKS_A_MODEL),
@@ -253,14 +260,16 @@ async def test_an_account_that_leads_to_the_web_closes_with_it(
             answer = await _block(chat, block, given)
             assert answer["error"] == "not_in_a_routines_run", (block.name, answer)
             assert "the web is closed" in answer["message"]
-        handed = await _workflow_run(chat, sums_up, {"topic": SECRET})
-        assert handed["error"] == "not_in_a_routines_run", handed
+        for workflow, given in ((sums_up, {"topic": SECRET}), (of_a_file, None)):
+            handed = await _workflow_run(chat, workflow, given)
+            assert handed["error"] == "not_in_a_routines_run", handed
+        assert (await _workflow_run(chat, sums_up))["type"] == "execution_started"
         assert (await _reads(chat))["type"] == "block_output"
         return "Done"
 
     await turns.run(routine.id, works)
     assert len(asked) == 3
-    assert len(runs) == 1
+    assert len(runs) == 2
 
 
 async def test_what_the_expert_stored_is_read_with_the_web_closed(

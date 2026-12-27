@@ -131,6 +131,24 @@ async def test_a_run_that_is_due_is_claimed_once(
     assert routine.id not in await claim_due_team_routines(ALL)
 
 
+async def test_one_whose_time_is_changed_meanwhile_waits_for_the_new_one(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    routine = await _on(api, scene)
+    await _due(routine.id, minutes=1)
+    query = team_routine_runs.query_raw_with_schema
+
+    async def then_changed(*asked: Any) -> Any:
+        found = await query(*asked)
+        await _due(routine.id, minutes=-60)
+        return found
+
+    mocker.patch.object(team_routine_runs, "query_raw_with_schema", then_changed)
+    assert routine.id not in await claim_due_team_routines(ALL)
+    at = (await _row(routine.id)).nextRunAt
+    assert at is not None and at < datetime.now(UTC) + timedelta(minutes=61)
+
+
 @pytest.mark.parametrize(("late", "runs"), [(-10, True), (10, False)])
 async def test_a_run_missed_for_long_is_skipped_and_the_next_one_stays(
     api: httpx.AsyncClient, scene: Scene, late: int, runs: bool
