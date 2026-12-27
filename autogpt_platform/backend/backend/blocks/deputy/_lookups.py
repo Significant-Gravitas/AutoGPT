@@ -1,5 +1,6 @@
 """Finding the location, area or person an input names."""
 
+import re
 from typing import Protocol, TypeVar
 from zoneinfo import ZoneInfo
 
@@ -144,7 +145,7 @@ async def find_area(api: DeputyAPI, area: str, location: str) -> tuple[Area, Loc
 
 async def find_employee(api: DeputyAPI, wanted: str) -> Employee:
     wanted = wanted.strip()
-    where: Clause = ("DisplayName", "contains", wanted)
+    where = name_like(wanted)
     if wanted.isdecimal():
         where = ("Id", "eq", int(wanted))
         wanted = str(int(wanted))
@@ -155,6 +156,12 @@ async def find_employee(api: DeputyAPI, wanted: str) -> Employee:
             "through. Give the employee's ID instead."
         )
     return _pick(people.rows, wanted, "employee")
+
+
+def name_like(text: str) -> Clause:
+    """Deputy's own `contains` only finds a whole name, so this is a LIKE."""
+    escaped = re.sub(r"([\\%_])", r"\\\1", text)
+    return ("DisplayName", "lk", f"%{escaped}%")
 
 
 async def query_employees(
@@ -198,7 +205,7 @@ async def work_filters(
 
 async def location_zone(api: DeputyAPI, location: Location) -> ZoneInfo:
     try:
-        name = (await api.get(_LocationClock, f"/v1/time/{location.id}")).tz or ""
+        name = (await api.get(_LocationClock, f"/v1/time/{location.id}")).timezone or ""
     except DeputyError as e:
         if e.status_code == 401:
             raise
@@ -244,7 +251,7 @@ class _EmployeeRecord(DeputyRecord):
 
 
 class _LocationClock(BaseModel):
-    tz: str | None = None
+    timezone: str | None = None
 
 
 def _pick(records: list[Named], wanted: str, kind: str) -> Named:

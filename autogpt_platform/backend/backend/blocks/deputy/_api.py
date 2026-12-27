@@ -13,7 +13,7 @@ from asyncio import sleep
 from typing import Any, Literal, TypeVar
 
 from aiohttp import ClientError, ClientTimeout
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from backend.sdk import OAuth2Credentials, Requests
 from backend.util.request import (
@@ -32,7 +32,7 @@ _DETAIL_LIMIT = 200
 
 Model = TypeVar("Model", bound=BaseModel)
 Reply = TypeVar("Reply")
-Operator = Literal["eq", "ge", "le", "in", "contains"]
+Operator = Literal["eq", "ge", "le", "in", "lk"]
 Clause = tuple[str, Operator, str | int | list[int]]
 
 
@@ -220,8 +220,30 @@ def one_line(text: str) -> str:
     return " ".join(text.split())[:_DETAIL_LIMIT]
 
 
+class _Violation(BaseModel):
+    description: str = ""
+
+
+class _BadRequest(BaseModel):
+    violations: list[_Violation] = Field(default=[], alias="fieldViolations")
+
+
+class _Explanation(BaseModel):
+    bad_request: _BadRequest = Field(default=_BadRequest(), alias="badRequest")
+
+
 class _ErrorDetail(BaseModel):
     message: str = ""
+    details: list[_Explanation] | None = None
+
+    def reasons(self) -> list[str]:
+        """What is wrong with a shift comes in here, such as "on leave"."""
+        return [
+            violation.description
+            for detail in self.details or []
+            for violation in detail.bad_request.violations
+            if violation.description
+        ]
 
 
 class _ErrorReply(BaseModel):
@@ -229,9 +251,10 @@ class _ErrorReply(BaseModel):
 
 
 def _detail(body: bytes) -> str:
-    """Deputy's one-line reason. Any other body is left out, since it is text
+    """Deputy's own reasons. Any other body is left out, since it is text
     nobody vetted for what it could echo."""
     try:
-        return _ErrorReply.model_validate_json(body).error.message
+        error = _ErrorReply.model_validate_json(body).error
     except ValidationError:
         return ""
+    return "; ".join(error.reasons()) or error.message

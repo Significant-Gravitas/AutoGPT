@@ -197,7 +197,7 @@ async def test_a_person_is_found_by_exact_name(deputy):
 
     await list_shifts(employee="linda park")
 
-    assert deputy.searched(EMPLOYEES) == [("DisplayName", "contains", "linda park")]
+    assert deputy.searched(EMPLOYEES) == [("DisplayName", "lk", "%linda park%")]
     assert deputy.searched(SHIFTS)[2:] == [("Employee", "eq", 2)]
 
 
@@ -463,10 +463,10 @@ async def test_people_are_listed_without_personal_details(deputy):
 
 
 async def test_people_are_searched_by_name_and_main_location(deputy):
-    await run(DeputyListEmployeesBlock(), name_contains=" lin ", main_location="1")
+    await run(DeputyListEmployeesBlock(), name_contains=" lin_100% ", main_location="1")
 
     assert deputy.searched(EMPLOYEES) == [
-        ("DisplayName", "contains", "lin"),
+        ("DisplayName", "lk", r"%lin\_100\%%"),
         ("Company", "eq", 1),
     ]
 

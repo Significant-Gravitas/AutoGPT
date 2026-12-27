@@ -170,7 +170,8 @@ async def test_hours_that_make_no_sense_are_refused(deputy, inputs, wording):
 
 
 @pytest.mark.parametrize(
-    "answer", [{"time": 1}, {"tz": None}, {"tz": "Nowhere"}, refusal("No", 403)]
+    "answer",
+    [{"time": 1}, {"timezone": None}, {"timezone": "Nowhere"}, refusal("No", 403)],
 )
 async def test_an_unknown_time_zone_is_asked_for_not_guessed(deputy, answer):
     deputy.on(LOCATION_TIME, answer)
@@ -234,10 +235,20 @@ async def test_deputys_warning_about_a_shift_is_passed_on(deputy):
     assert (await create())["warning"] == "Over 38 hours this week"
 
 
-async def test_deputys_reason_for_refusing_a_shift_is_shown(deputy):
-    deputy.on(CREATE, refusal("Linda Park is on leave"))
+@pytest.mark.parametrize(
+    "answer, shown",
+    [
+        (refusal("Shift validation failed", 428), "Shift validation failed"),
+        (
+            refusal("Shift validation failed", 428, "on leave", "Overlap detected!"),
+            "on leave; Overlap detected!",
+        ),
+    ],
+)
+async def test_deputys_reasons_for_refusing_a_shift_are_shown(deputy, answer, shown):
+    deputy.on(CREATE, answer)
 
-    with pytest.raises(BlockError, match="refused the request: Linda Park is on leave"):
+    with pytest.raises(BlockError, match=f"refused the request: {shown}"):
         await create(employee="Linda Park")
 
 

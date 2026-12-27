@@ -7,7 +7,7 @@ from backend.sdk import Block, BlockCategory, BlockEffect, BlockOutput, SchemaFi
 
 from ._api import Clause, DeputyAPI
 from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, DeputyCredentials
-from ._lookups import Employee, find_location, query_employees
+from ._lookups import Employee, find_location, name_like, query_employees
 from ._paging import ListInput, ListOutput, Page, paging_outputs, read_page
 
 TEST_EMPLOYEE = Employee(
@@ -71,7 +71,7 @@ class DeputyListEmployeesBlock(Block):
         api = DeputyAPI(credentials)
         where: list[Clause] = []
         if name := input_data.name_contains.strip():
-            where.append(("DisplayName", "contains", name))
+            where.append(name_like(name))
         if input_data.main_location.strip():
             location = await find_location(api, input_data.main_location)
             where.append(("Company", "eq", location.id))

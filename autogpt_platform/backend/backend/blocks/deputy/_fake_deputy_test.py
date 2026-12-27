@@ -79,8 +79,10 @@ def reply(body: object, status: int = 200) -> Mock:
     return response
 
 
-def refusal(message: str, status: int = 400) -> Mock:
-    error = {"code": status, "message": message, "details": []}
+def refusal(message: str, status: int = 400, *reasons: str) -> Mock:
+    violations = [{"field": "SHIFT_VALIDATION", "description": r} for r in reasons]
+    details = [{"type": "BAD_REQUEST", "badRequest": {"fieldViolations": violations}}]
+    error = {"code": status, "message": message, "details": details}
     return reply({"success": False, "error": error}, status)
 
 
@@ -95,7 +97,7 @@ class FakeDeputy:
         self.on(COMPANIES, [HARBOUR, MAIN_STREET])
         self.on(AREAS, [COUNTER, KITCHEN, HARBOUR_KITCHEN])
         self.on(EMPLOYEES, [LINDA])
-        self.on("GET /v1/time/1", {"time": 1794841200, "tz": "America/Chicago"})
+        self.on("GET /v1/time/1", {"timezone": "America/Chicago"})
 
     def on(self, route: str, *replies: Any) -> None:
         self._replies[route] = list(replies)
