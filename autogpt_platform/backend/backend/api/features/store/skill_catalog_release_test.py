@@ -228,6 +228,33 @@ def test_without_hashes_a_catalog_with_no_experts_folder_loads(tmp_path: Path):
     assert load_release(tmp_path).experts == []
 
 
+def test_without_hashes_a_linked_package_folder_fails_unread(tmp_path: Path):
+    root = tmp_path / "catalog"
+    root.mkdir()
+    drop_hashes(write_catalog(root, {"demo": {}}))
+    outside = tmp_path / "outside"
+    (root / "skills/demo").rename(outside)
+    (outside / "inner").symlink_to(outside / "SKILL.md")
+    (root / "skills/demo").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(CatalogError, match="skills/demo/ is missing"):
+        load_release(root)
+
+
+def test_without_hashes_a_linked_expert_file_fails_unread(tmp_path: Path):
+    root = tmp_path / "catalog"
+    root.mkdir()
+    write_catalog(root, {"demo": {}}, experts={"max": expert_yaml("max", ["demo"])})
+    drop_hashes(root)
+    outside = tmp_path / "max.yml"
+    outside.write_text("key: [unclosed\n", encoding="utf-8")
+    (root / "experts/max.yml").unlink()
+    (root / "experts/max.yml").symlink_to(outside)
+
+    with pytest.raises(CatalogError, match="experts/max.yml is missing"):
+        load_release(root)
+
+
 def test_an_unknown_schema_is_refused(tmp_path: Path):
     write_catalog(tmp_path, {"demo": {}})
     manifest = json.loads((tmp_path / "release.json").read_text(encoding="utf-8"))
