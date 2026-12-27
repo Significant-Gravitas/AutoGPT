@@ -129,12 +129,15 @@ describe("What a company says about itself", () => {
       }),
     );
     const box = await findBox();
-    await userEvent.clear(box);
-    await userEvent.type(box, "We bake.");
-    await save();
+    try {
+      await userEvent.clear(box);
+      await userEvent.type(box, "We bake.");
+      await save();
 
-    await userEvent.type(box, " Bread.");
-    answer();
+      await userEvent.type(box, " Bread.");
+    } finally {
+      answer();
+    }
 
     // Saved without the last word, which is there to be saved next.
     await waitFor(() =>

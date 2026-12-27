@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
 from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks.autopilot import AutoPilotBlock
 from backend.copilot import company_context, stream_registry, transports
 from backend.copilot.baseline import service as baseline
 from backend.copilot.chats import dispatch, team_expert
@@ -32,7 +33,8 @@ from backend.copilot.expert_check import sharing_expert_checks
 from backend.copilot.model import get_chat_session
 from backend.copilot.model_router import ResolvedModel
 from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
-from backend.copilot.tools import session_context
+from backend.copilot.service import company_context_after_kickoff
+from backend.copilot.tools import delegate_to_expert, session_context
 from backend.copilot.tree import root_envelope
 from backend.data.company_profile import CompanyProfile
 from backend.data.db import prisma
@@ -381,9 +383,65 @@ async def test_a_persons_own_expert_hears_of_it_after_its_getting_started_card(
         await _say(monkeypatch, place, chat_id, text)
         assert model.read().count(BLOCK) == 1
 
+    # A turn that runs again sends it once, too.
+    chat = await get_chat_session(chat_id)
+    assert chat is not None
+    rows = [m.content or "" for m in chat.messages if m.role == "user"]
+    assert [row.count(BLOCK) for row in rows] == [0, 1, 0]
+    del chat.messages[-1:]
+    answering = [m for m in chat.messages if m.role == "user"][:2]
+    again = await company_context_after_kickoff(
+        chat_id,
+        answering,
+        user_id=scene.member.user_id,
+        company_organization_id=chat.company_organization_id,
+    )
+    assert again == BLOCK + "\n"
+
     # A chat with it that starts otherwise is like any other.
     await _first_message(api, monkeypatch, place)
     assert model.read().count(BLOCK) == 1
+
+
+async def test_a_chat_a_workflow_starts_gets_none_of_it(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    model: Model,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its prompt can come from outside, and the answer goes where the workflow
+    sends it. So can that of a chat it opens in turn."""
+    await _write(api, scene, scene.owner, ABOUT)
+    place = Place(person=scene.member, org_id=scene.org_id, team_id=scene.team_id)
+    chat_id = await AutoPilotBlock().create_session(
+        scene.member.user_id,
+        dry_run=False,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+    chat = await get_chat_session(chat_id)
+    assert chat is not None
+    monkeypatch.setattr(
+        delegate_to_expert, "child_autopilot_mode", lambda *_: "ask_first"
+    )
+    hired = await experts_db.create_raised_expert(
+        scene.member.user_id, "Max", None, None, organization_id=scene.org_id
+    )
+    child = await get_chat_session(
+        await delegate_to_expert.open_delegation_thread(
+            scene.member.user_id, chat, hired.expert
+        )
+    )
+    assert child is not None and child.metadata.for_workflow
+
+    for text in ("Say who this company is", "Say it again"):
+        await _say(monkeypatch, place, chat_id, text)
+        assert COMPANY_CONTEXT_TAG not in model.read()
+        assert "lab scales" not in model.read()
+    chat = await get_chat_session(chat_id)
+    assert chat is not None
+    blocks = await rebuild_first_turn_context(chat, scene.member.user_id, env_ctx="")
+    assert COMPANY_CONTEXT_TAG not in {block.tag for block in blocks}
 
 
 async def test_only_the_owner_and_admins_write_it_and_every_member_reads_it(
@@ -407,7 +465,7 @@ async def test_only_the_owner_and_admins_write_it_and_every_member_reads_it(
     assert (await _write(api, scene, scene.owner, "x" * 2001)).status_code == 422
     assert (await _write(api, scene, scene.owner, "x" * 2000)).status_code == 200
     # Space alone is nothing, and saving nothing again is no change.
-    for empty in ("  \n", ""):
+    for empty in ("  \n\u200b", ""):
         assert (await _write(api, scene, scene.admin, empty)).status_code == 200
         assert await read(scene.member) is None
 

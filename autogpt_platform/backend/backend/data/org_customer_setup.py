@@ -39,7 +39,7 @@ from prisma.models import AccountDeletionRequest, AuditLog, OrgCustomerSetup
 from pydantic import BaseModel, Field, model_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
-from backend.data.company_profile import as_company_text, fill_company_text
+from backend.data.company_profile import CompanyText, fill_company_text
 from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
 from backend.data.db import query_raw_with_schema
 from backend.data.org_access import add_grant
@@ -53,11 +53,7 @@ from backend.data.org_plan_admin import (
 from backend.data.organization_access import enable_for_owner
 from backend.data.payment_reference import typed_reference
 from backend.util.json import SafeJson
-from backend.util.text_limits import (
-    MAX_DESCRIPTION_LENGTH,
-    MAX_ID_LENGTH,
-    MAX_NAME_LENGTH,
-)
+from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -94,9 +90,8 @@ class CustomerSetupTerms(OrgPlanTerms):
             "name: their only one without a plan, or the one they create."
         ),
     )
-    about: str | None = Field(
+    about: CompanyText = Field(
         default=None,
-        max_length=MAX_DESCRIPTION_LENGTH,
         description=(
             "What the company does, for its description. The customer reads it "
             "and can change it. One that already says something keeps that."
@@ -113,7 +108,7 @@ class CustomerSetupTerms(OrgPlanTerms):
         else:
             self.credit_reference = None
         self.organization_name = (self.organization_name or "").strip() or None
-        self.about = as_company_text(self.about)
+        self.about = self.about or None
         if (self.credits is None) != (self.credit_reference is None):
             raise ValueError("Give credits and their payment reference together")
         if self.organization_id is not None and self.organization_name is not None:
@@ -193,10 +188,17 @@ async def give_access(
 
 
 async def apply_setup(
-    tx: Prisma, setup: OrgCustomerSetup, org_id: str, user_id: str, *, created: bool
+    tx: Prisma,
+    setup: OrgCustomerSetup,
+    org_id: str,
+    user_id: str,
+    *,
+    created: bool,
+    with_about: bool = True,
 ) -> AppliedSetup:
     """Put all of *setup*, held by :func:`lock_setup`, on *org_id*, and remove
-    it, so it is never applied again. Its audit entry tells the admin how it
+    it, so it is never applied again. Without *with_about*, all but its text
+    about the company. Its audit entry tells the admin how it
     went (:func:`applied_setup`)."""
     admin_id = setup.setByUserId
     await write_org_plan(
@@ -216,7 +218,8 @@ async def apply_setup(
             tx, org_id, admin_id, setup.credits, setup.creditReference, note=None
         )
         credits_skipped = not granted.granted
-    await fill_company_text(tx, org_id, setup.about, admin_id)
+    if with_about:
+        await fill_company_text(tx, org_id, setup.about, admin_id)
     await enable_for_owner(tx, org_id, user_id, admin_id, ACCESS_NOTE)
     await OrgCustomerSetup.prisma(tx).delete(where={"id": setup.id})
     how = {"created": created, "credits_skipped": credits_skipped}

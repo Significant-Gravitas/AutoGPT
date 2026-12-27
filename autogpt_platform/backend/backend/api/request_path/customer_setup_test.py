@@ -2637,6 +2637,27 @@ async def _about(shop: Shop, buyer: str, org_id: str) -> str | None:
     return answer.json()["description"]
 
 
+async def _about_records(org_id: str) -> list[tuple[str, int, int]]:
+    """Who changed the text, and its length before and after."""
+    records = await prisma.auditlog.find_many(
+        where={"organizationId": org_id, "action": "ORGANIZATION_ABOUT_CHANGED"},
+        order={"createdAt": "asc"},
+    )
+    return [
+        (
+            record.actorUserId,
+            _characters(record.beforeJson),
+            _characters(record.afterJson),
+        )
+        for record in records
+    ]
+
+
+def _characters(side: Any) -> int:
+    assert set(side) == {"characters"}
+    return side["characters"]
+
+
 async def test_what_staff_wrote_is_there_at_the_buyers_first_sign_in(
     shop: Shop,
 ) -> None:
@@ -2660,16 +2681,10 @@ async def test_what_staff_wrote_is_there_at_the_buyers_first_sign_in(
         assert changed.status_code == 200, changed.text
         assert await _about(shop, buyer, org["org_id"]) == kept
     # Each write names who made it, and no text.
-    records = await prisma.auditlog.find_many(
-        where={"organizationId": org["org_id"], "action": "ORGANIZATION_ABOUT_CHANGED"},
-        order={"createdAt": "asc"},
-    )
-    assert [
-        (record.actorUserId, record.beforeJson, record.afterJson) for record in records
-    ] == [
-        (shop.staff, {"characters": 0}, {"characters": len(ABOUT)}),
-        (buyer, {"characters": len(ABOUT)}, {"characters": 14}),
-        (buyer, {"characters": 14}, {"characters": 0}),
+    assert await _about_records(org["org_id"]) == [
+        (shop.staff, 0, len(ABOUT)),
+        (buyer, len(ABOUT), 14),
+        (buyer, 14, 0),
     ]
 
 
@@ -2695,7 +2710,12 @@ async def test_the_buyer_who_creates_it_has_the_last_word_on_the_text(
 
     assert default.json()["team_plan_about"] == ABOUT
     assert created.status_code == 200, created.text
+    assert created.json()["description"] == kept
     assert await _about(shop, buyer, created.json()["id"]) == kept
+    # Whose text it was, and only that.
+    records = await _about_records(created.json()["id"])
+    writer = shop.staff if kept == ABOUT else buyer
+    assert records == ([(writer, 0, len(kept))] if kept else [])
 
 
 async def test_an_organization_that_says_what_it_does_keeps_its_own_words(
@@ -2730,3 +2750,7 @@ async def test_a_converted_organization_starts_from_what_staff_wrote(
     await org_db.convert_personal_org(org_id, buyer)
 
     assert await _about(shop, buyer, org_id) == ABOUT
+    assert await _about_records(org_id) == [
+        (buyer, len("My own notes"), 0),
+        (shop.staff, 0, len(ABOUT)),
+    ]

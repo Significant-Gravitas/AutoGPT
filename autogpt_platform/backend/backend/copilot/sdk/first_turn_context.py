@@ -192,6 +192,7 @@ async def rebuild_first_turn_context(
         # The plan the user context names is the one that applies in the
         # chat's organization, as on the first turn.
         organization_id=session.organization_id,
+        company_organization_id=session.company_organization_id,
         skills=skills,
         session_ctx=session_ctx,
         env_ctx=env_ctx,

@@ -9,7 +9,6 @@ interface Props {
   note: string;
   value: string;
   onChange: (value: string) => void;
-  onBlur?: () => void;
   size?: "small" | "medium";
 }
 
@@ -19,7 +18,6 @@ export function CompanyAboutField({
   note,
   value,
   onChange,
-  onBlur,
   size,
 }: Props) {
   const noteID = `${id}-note`;
@@ -39,7 +37,6 @@ export function CompanyAboutField({
         aria-describedby={noteID}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        onBlur={onBlur}
         wrapperClassName="!mb-0"
       />
       <Text id={noteID} variant="small" tone="muted">

@@ -86,6 +86,7 @@ describe("Personal organization settings", () => {
 
   it.each([
     ["leaves the text to the server when it stays empty", "", null],
+    ["leaves it to the server when only spaces are typed", "  ", null],
     ["sends what the company does", "We bake bread.", "We bake bread."],
   ])("creating a team organization %s", async (_, typed, sent) => {
     mockPersonalOrg();

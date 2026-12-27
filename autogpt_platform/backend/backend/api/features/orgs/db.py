@@ -587,6 +587,9 @@ async def create_org(
         )
         if for_team_plan and not has_team_plan:
             raise ConflictError(TEAM_PLAN_NOT_READY)
+        if has_team_plan:
+            # With the text that came with the plan, if any.
+            org = await tx.organization.find_unique_or_raise(where={"id": org.id})
     if has_team_plan:
         await forget_org_access_best_effort(user_id)
 
@@ -927,7 +930,10 @@ async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
     `_check_conversion` took their locks. A description from when it was one
     person's isn't what the company says about itself, so it goes."""
     await enable_for_owner_grant(tx, org_id, user_id)
-    await tx.organization.update(where={"id": org_id}, data={"description": None})
+    org = await tx.organization.find_unique_or_raise(where={"id": org_id})
+    if org.description is not None:
+        await tx.organization.update(where={"id": org_id}, data={"description": None})
+        await log_company_text(tx, org_id, user_id, org.description, None)
     await fill_new_org(tx, org_id, user_id)
     await general_team.name_default_team_general(tx, org_id)
     member_ids = await _active_member_ids(tx, org_id)

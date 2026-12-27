@@ -80,12 +80,36 @@ async def test_an_expert_hears_of_it_after_its_getting_started_card(
     assert answers.count(BLOCK) == answers.count(SAID) == 1
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_messages_sent_together_after_the_card_carry_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: AsyncMock
+) -> None:
+    """Two that waited while the card was written are two rows and one turn."""
+    kickoff = expert_kickoff_metadata("expert-1")
+    waiting = ChatMessage(role="user", content="Start with invoices.")
+    card, together, later = await _ask(
+        tmp_path,
+        monkeypatch,
+        [
+            ("You were just hired.", kickoff),
+            ("Then the reminders.", None),
+            ("And the receipts.", None),
+        ],
+        rows_before={1: waiting},
+    )
+
+    assert BLOCK not in card
+    assert together.count(BLOCK) == later.count(BLOCK) == 1
+    assert waiting.content == "Start with invoices."
+
+
 async def _ask(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     messages: list[tuple[str, dict[str, Any] | None]],
     *,
     sums_up: bool = False,
+    rows_before: dict[int, ChatMessage] | None = None,
 ) -> list[str]:
     """What the model was sent for each of *messages*, one after the other."""
     ledger = PlatformLedger()
@@ -99,6 +123,8 @@ async def _ask(
         session.organization_id = "org-acme"
         for turn, (text, metadata) in enumerate(messages):
             provider.turn = ledger.turn = turn
+            if rows_before and turn in rows_before:
+                session.messages.append(rows_before[turn])
             session.messages.append(
                 ChatMessage(role="user", content=text, metadata=metadata)
             )

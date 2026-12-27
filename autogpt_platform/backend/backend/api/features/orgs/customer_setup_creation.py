@@ -43,9 +43,9 @@ async def fill_new_org(
     elif place.kind != "on_the_one_they_create":
         return False
     await claim_setup(tx, setup, user_id)
-    if keeps_its_text:
-        setup.about = None
-    await apply_setup(tx, setup, org_id, user_id, created=True)
+    await apply_setup(
+        tx, setup, org_id, user_id, created=True, with_about=not keeps_its_text
+    )
     return True
 
 

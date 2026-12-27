@@ -8,8 +8,8 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.api.features.store import media as store_media
+from backend.data.company_profile import CompanyText
 from backend.util.text_limits import (
-    MAX_DESCRIPTION_LENGTH,
     MAX_EMAIL_LENGTH,
     MAX_ID_LENGTH,
     MAX_LIST_ENTRIES,
@@ -29,9 +29,8 @@ class CreateOrgRequest(BaseModel):
         max_length=MAX_NAME_LENGTH,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
-    description: str | None = Field(
+    description: CompanyText = Field(
         default=None,
-        max_length=MAX_DESCRIPTION_LENGTH,
         description=(
             "What the company does. Otto and its experts read it in every chat "
             "there. Left out, it is what AutoGPT wrote when it set the customer "
@@ -55,9 +54,8 @@ class UpdateOrgRequest(BaseModel):
         max_length=MAX_NAME_LENGTH,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
-    description: str | None = Field(
+    description: CompanyText = Field(
         default=None,
-        max_length=MAX_DESCRIPTION_LENGTH,
         description=(
             "What the company does. Otto and its experts read it in every chat "
             "there. Empty clears it; left out, it stays as it is."

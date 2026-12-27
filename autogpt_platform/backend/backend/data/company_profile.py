@@ -3,12 +3,16 @@ with: the "About" text in its organization settings, kept in
 ``Organization.description``. How a chat gets it is in
 ``backend.copilot.company_context``."""
 
+from typing import Annotated
+
 import prisma.types
 from prisma import Prisma
 from prisma.models import AuditLog, Organization
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel, Field
 
+from backend.util.invisible_characters import as_shown
 from backend.util.json import SafeJson
+from backend.util.text_limits import MAX_DESCRIPTION_LENGTH
 
 
 class CompanyProfile(BaseModel):
@@ -37,9 +41,27 @@ async def get_company_profile(
 
 
 def as_company_text(typed: str | None) -> str | None:
-    """*typed* as it is kept: without the space around it, and None when
+    """*typed* as it is kept and read: what a reader of it sees
+    (:func:`as_shown`), line by line, without the space around it. None when
     nothing is left."""
-    return (typed or "").strip() or None
+    lines = (typed or "").replace("\t", " ").splitlines()
+    return "\n".join(as_shown(line) for line in lines).strip() or None
+
+
+def _checked(typed: str | None) -> str | None:
+    if typed is None:
+        return None
+    about = as_company_text(typed) or ""
+    # One character can become several, as a ligature does.
+    if len(about) > MAX_DESCRIPTION_LENGTH:
+        raise ValueError(f"Must be {MAX_DESCRIPTION_LENGTH:,} characters or less")
+    return about
+
+
+# A text somebody sends, as it will be kept; "" says it is meant to be empty.
+CompanyText = Annotated[
+    str | None, Field(max_length=MAX_DESCRIPTION_LENGTH), AfterValidator(_checked)
+]
 
 
 async def fill_company_text(
@@ -55,7 +77,7 @@ async def fill_company_text(
     await Organization.prisma(tx).update(
         where={"id": organization_id}, data={"description": about}
     )
-    await log_company_text(tx, organization_id, admin_id, None, about)
+    await log_company_text(tx, organization_id, admin_id, org.description, about)
 
 
 async def log_company_text(

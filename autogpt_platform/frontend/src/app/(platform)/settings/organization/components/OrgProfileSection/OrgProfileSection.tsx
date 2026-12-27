@@ -90,7 +90,6 @@ export function OrgProfileSection({ org, isAdmin, onSaved }: Props) {
                   note="Otto and your experts read this in every chat here."
                   value={field.value ?? ""}
                   onChange={field.onChange}
-                  onBlur={field.onBlur}
                 />
                 <FormMessage />
               </FormItem>

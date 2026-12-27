@@ -254,8 +254,8 @@ from ..service import (
     _build_system_prompt,
     _set_expert_kickoff_title,
     _update_title_async,
+    company_context_after_kickoff,
     first_message_expert_context,
-    inject_company_context_after_kickoff,
     inject_user_context,
     strip_user_context_tags,
 )
@@ -5019,9 +5019,18 @@ async def _maybe_prepend_company_context(
     if use_resume:
         return query_message
     return (
-        await company_context_again(user_id, session.organization_id, [query_message])
+        await company_context_again(
+            user_id,
+            session.company_organization_id,
+            _MESSAGE_START_RE.split(query_message),
+        )
         + query_message
     )
+
+
+# Where each message begins in a query that carries the history as text
+# (``_build_query_message``).
+_MESSAGE_START_RE = re.compile(r"\nUser: |\n\nNow, the user says:\n")
 
 
 async def _maybe_prepend_interview_state(
@@ -6924,6 +6933,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     user_id=user_id,
                     expert_id=session.expert_id,
                     organization_id=session.organization_id,
+                    company_organization_id=session.company_organization_id,
                     team_id=session.team_id,
                     others_read=own_team_only(session, envelope),
                     expert_blocks=expert_blocks,
@@ -6932,16 +6942,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     current_message = prefixed_message
                     env_context_sent = True
             elif is_user_message and persisted_invocation is None:
-                # The person's first own message in a hire's opening chat.
                 current_message = (
-                    await inject_company_context_after_kickoff(
-                        current_message,
+                    await company_context_after_kickoff(
                         session_id,
                         session.messages,
                         user_id=user_id,
-                        organization_id=session.organization_id,
+                        company_organization_id=session.company_organization_id,
                     )
-                    or current_message
+                    + current_message
                 )
 
             # A ``/skill-name arguments`` send carries the skill's instructions

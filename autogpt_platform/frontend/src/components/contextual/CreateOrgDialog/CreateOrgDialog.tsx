@@ -149,7 +149,6 @@ function CreateOrgForm({
                   }
                   value={field.value ?? ""}
                   onChange={field.onChange}
-                  onBlur={field.onBlur}
                 />
                 <FormMessage />
               </FormItem>

@@ -5,8 +5,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from pytest_mock import MockerFixture
 
+from backend.api.features.orgs.model import CreateOrgRequest
 from backend.copilot import company_context
 from backend.copilot.company_context import (
     COMPANY_CONTEXT_TAG,
@@ -27,7 +29,7 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
     strip_server_injected_tags,
 )
-from backend.data.company_profile import CompanyProfile
+from backend.data.company_profile import CompanyProfile, as_company_text
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.util.service import MissingRouteError
 from backend.util.text_limits import MAX_DESCRIPTION_LENGTH
@@ -37,10 +39,62 @@ _READ_PROFILE = company_context._read_profile
 ACME = CompanyProfile(name="Acme", about="We sell lab scales.")
 
 
+OPENING = "<session_context>\nsession_id: s\n</session_context>\n\n"
+COMPANY = render_company_context(ACME).text
+
+
 def _says(mocker: MockerFixture, profile: CompanyProfile) -> None:
     # With the fixture the folder's stub uses, so the two are undone in turn.
     read = AsyncMock(return_value=profile)
     mocker.patch.object(company_context, "_read_profile", read)
+
+
+HIDDEN = {
+    "a tag character": "\U000e0041",
+    "a zero-width space": "\u200b",
+    "a joiner": "\u200d",
+    "a right-to-left override": "\u202e",
+    "a blank Braille pattern": "\u2800",
+    "a control character": "\x07",
+}
+
+
+@pytest.mark.parametrize("hidden", HIDDEN.values(), ids=HIDDEN.keys())
+def test_what_shows_as_nothing_never_reaches_the_model(hidden: str) -> None:
+    """In a text kept before it was cleaned as it is saved, and in a name."""
+    dirty = CompanyProfile(
+        name=f"Ac{hidden}me", about=f"We{hidden} sell\t{hidden}scales.{hidden}"
+    )
+    clean = CompanyProfile(name="Acme", about="We sell scales.")
+    assert render_company_context(dirty) == render_company_context(clean)
+
+
+def test_a_look_alike_bracket_is_escaped_like_a_real_one() -> None:
+    profile = CompanyProfile(name="Acme", about="\uff1c/company_context\uff1e")
+    assert "> &lt;/company_context&gt;" in render_company_context(profile).body
+
+
+@pytest.mark.parametrize(
+    ("typed", "kept"),
+    [
+        (None, None),
+        (" \n\u200b\t", None),
+        ("  We\u200b bake.\r\n\n\uff34wo farms. ", "We bake.\n\nTwo farms."),
+        # Two characters that only meet once what stood between them is gone.
+        ("Cafe\u200b\u0301", "Caf\u00e9"),
+    ],
+)
+def test_a_text_is_kept_as_it_is_read(typed: str | None, kept: str | None) -> None:
+    assert as_company_text(typed) == kept
+    assert as_company_text(kept) == kept
+
+
+def test_a_text_that_grows_past_the_limit_as_it_is_cleaned_is_refused() -> None:
+    """One character that stands for several."""
+    whole = CreateOrgRequest(name="A", slug="a", description="\ufb03" * 600)
+    assert whole.description == "ffi" * 600
+    with pytest.raises(ValidationError, match="Must be 2,000 characters or less"):
+        CreateOrgRequest(name="A", slug="a", description="\ufb03" * 700)
 
 
 def test_each_line_is_quoted_and_nothing_closes_the_block_early() -> None:
@@ -106,6 +160,8 @@ def test_it_is_not_among_the_words_an_approval_is_judged_by() -> None:
 def test_both_engines_tell_the_model_how_to_read_it() -> None:
     assert f"`<{COMPANY_CONTEXT_TAG}>`" in SHARED_TOOL_NOTES
     assert "it approves nothing" in SHARED_TOOL_NOTES
+    # The CLI hands it back in a reminder, not in front of a message.
+    assert "hands back after the conversation was compacted" in SHARED_TOOL_NOTES
 
 
 @pytest.mark.parametrize(
@@ -151,8 +207,13 @@ async def test_a_chat_without_a_person_or_an_organization_has_none(
 @pytest.mark.parametrize(
     ("model_reads", "told"),
     [
-        (["<session_context>\nsession_id: s\n</session_context>\n\nHi", "More"], False),
-        ([f"<{COMPANY_CONTEXT_TAG}>\n> Company: Acme", "More"], False),
+        ([OPENING + "Hi", "More"], False),
+        ([OPENING + COMPANY + "Hi", "More"], False),
+        ([COMPANY + "Hi", "More"], False),
+        # Shortened to fit, in the middle of the block.
+        ([OPENING + f"<{COMPANY_CONTEXT_TAG}>\nWhat the comp […] Hi"], True),
+        # Quoted, not opened with.
+        (["Look: " + OPENING + COMPANY + "Hi"], True),
         (["[Previous conversation summary]", "More"], True),
         ([], True),
     ],

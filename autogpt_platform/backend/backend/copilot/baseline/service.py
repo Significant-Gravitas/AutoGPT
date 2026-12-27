@@ -172,8 +172,8 @@ from backend.copilot.service import (
     _get_main_client,
     _set_expert_kickoff_title,
     _update_title_async,
+    company_context_after_kickoff,
     config,
-    inject_company_context_after_kickoff,
     inject_user_context,
     strip_user_context_tags,
 )
@@ -985,6 +985,13 @@ def _prepend_skills_notice_to_current_message(
         if msg["role"] == "user":
             _add_message_text(msg, notice, prepend=True)
             break
+
+
+def _message_text(msg: dict[str, Any]) -> str:
+    content = msg.get("content") or ""
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content)
 
 
 def _add_message_text(msg: dict[str, Any], text: str, *, prepend: bool) -> None:
@@ -2605,6 +2612,7 @@ async def stream_chat_completion_baseline(
                 user_id=user_id,
                 expert_id=session.expert_id,
                 organization_id=session.organization_id,
+                company_organization_id=session.company_organization_id,
                 team_id=session.team_id,
                 others_read=own_team_only(session, envelope),
             )
@@ -2621,22 +2629,24 @@ async def stream_chat_completion_baseline(
             else:
                 logger.warning("[Baseline] No user message found for context injection")
         elif is_user_message and persisted_invocation is None:
-            # The person's first own message in a hire's opening chat.
-            user_text = strip_user_context_tags(turn_text)
-            led = await inject_company_context_after_kickoff(
-                user_text,
+            transcript_context_prefix = await company_context_after_kickoff(
                 session_id,
                 session.messages,
                 user_id=user_id,
-                organization_id=session.organization_id,
+                company_organization_id=session.company_organization_id,
             )
-            if led is not None:
+            if transcript_context_prefix:
+                user_message_for_transcript = strip_user_context_tags(turn_text)
                 for msg in reversed(openai_messages):
                     if msg["role"] == "user":
-                        msg["content"] = led
+                        # A turn that runs again reads it on the row already.
+                        if not str(msg["content"]).startswith(
+                            transcript_context_prefix
+                        ):
+                            _add_message_text(
+                                msg, transcript_context_prefix, prepend=True
+                            )
                         break
-                user_message_for_transcript = user_text
-                transcript_context_prefix = led.removesuffix(user_text)
         # A ``/skill-name arguments`` send carries the skill's instructions into
         # this turn and every later one; same row, and same ordering reason, as
         # the injection above.
@@ -2729,8 +2739,8 @@ async def stream_chat_completion_baseline(
     # message, which carries it. For this turn's model input only.
     company_again = await company_context_again(
         user_id,
-        session.organization_id,
-        [str(msg["content"]) for msg in openai_messages if msg["role"] == "user"],
+        session.company_organization_id,
+        [_message_text(msg) for msg in openai_messages if msg["role"] == "user"],
     )
     if company_again:
         for msg in reversed(openai_messages):

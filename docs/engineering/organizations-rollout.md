@@ -365,14 +365,17 @@ Every plan change and credit grant writes an `AuditLog` row (`entityType`
 ## What a company says about itself
 
 **Settings → Organization → About \<name\>** is one text of up to 2,000
-characters, kept in `Organization.description`. The owner and admins write it
+characters, kept in `Organization.description`, without characters that show as
+nothing, so what people read is what the model reads. The owner and admins write it
 (the permission that renames the organization), and every member reads it there.
 **Create organization** and **Set up a customer** have the same field. An empty
 text clears it. Each change writes an `AuditLog` row
 (`ORGANIZATION_ABOUT_CHANGED`) with who made it and the text's length before and
 after, never the text. It follows the organizations gate above and has no flag of
 its own. A personal organization has no such text: its settings don't show one,
-no chat reads its description, and converting it starts from an empty one.
+no chat reads its description, and converting it drops that description, which
+one person wrote for themselves. A customer setup that goes on the converted
+organization still brings its text.
 
 Otto, a person's own expert and a team's expert all get it in a chat of that
 organization, as a `<company_context>` block (`backend/copilot/company_context.py`):
@@ -390,6 +393,9 @@ organization, as a `<company_context>` block (`backend/copilot/company_context.p
   industry and size the person gave are left out of `<user_context>`: they may be
   an earlier job's. Everything else they said still goes along. A team's expert
   gets nothing about the person either way.
+- **A workflow's chat doesn't get it.** The prompt of an Otto block can come from
+  outside the organization, and its answer goes where the workflow sends it. Such
+  a chat, and each one it opens in turn, is marked `for_workflow`.
 - **It is background.** The block says so, and `SHARED_TOOL_NOTES` tells the model
   how to read it. It is escaped, capped and quoted line by line. Its tag is one
   only the server writes, so a typed one is removed, and the chat never shows it.

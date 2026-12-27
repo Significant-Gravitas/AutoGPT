@@ -55,7 +55,12 @@ from backend.util.settings import Settings
 
 from .anthropic_rate_card import compute_anthropic_cost_usd
 from .config import ChatConfig, CopilotLLMModel
-from .context_blocks import ContextBlock, render_context_blocks
+from .context_blocks import (
+    LEADING_BLOCK_RE,
+    ContextBlock,
+    leading_blocks,
+    render_context_blocks,
+)
 from .expert_context import OWNED_BLOCK_TAGS as _EXPERT_BLOCK_TAGS
 from .expert_context import build_expert_context, escape_prompt_xml_tags
 from .expert_kickoff import is_expert_kickoff_message
@@ -382,13 +387,6 @@ _LONE_TAG_RES = {
 _MAX_STRIP_PASSES = 8
 _ANGLE_BRACKETS = re.compile(r"[<>]")
 
-# One leading ``<tag>...</tag>`` block plus the exact ``\n\n`` separator the
-# injectors write. Non-greedy with a backreference, so a block ends at its own
-# closing tag. Unanchored: callers ``match()`` it at a position.
-_LEADING_BLOCK_RE = re.compile(
-    r"<(?P<tag>[A-Za-z_][A-Za-z0-9_]*)>.*?</(?P=tag)>\n\n", re.DOTALL
-)
-
 
 def _sanitize_user_context_field(value: str) -> str:
     """Escape any characters that would let user-controlled text break out of
@@ -530,7 +528,7 @@ def strip_injected_context_for_display(message: str) -> str:
     """
     unknown: list[str] = []
     position = 0
-    while match := _LEADING_BLOCK_RE.match(message, position):
+    while match := LEADING_BLOCK_RE.match(message, position):
         if match["tag"].lower() not in SERVER_INJECTED_BLOCK_TAGS:
             unknown.append(match.group(0))
         position = match.end()
@@ -546,7 +544,7 @@ def split_leading_server_blocks(message: str) -> tuple[str, str]:
     the user's text, as :func:`strip_injected_context_for_display` shows it.
     """
     position = 0
-    while match := _LEADING_BLOCK_RE.match(message, position):
+    while match := LEADING_BLOCK_RE.match(message, position):
         if match["tag"].lower() not in SERVER_INJECTED_BLOCK_TAGS:
             break
         position = match.end()
@@ -773,6 +771,7 @@ async def inject_user_context(
     user_id: str | None = None,
     expert_id: str | None = None,
     organization_id: str | None = None,
+    company_organization_id: str | None = None,
     team_id: str | None = None,
     others_read: bool,
     expert_blocks: list[ContextBlock] | None = None,
@@ -795,7 +794,7 @@ async def inject_user_context(
     A hire's kickoff turn (the server-written message that opens the
     onboarding card) gets neither ``<user_context>`` nor ``<company_context>``
     nor the teammate roster. The person's first own message there gets the
-    company's (:func:`inject_company_context_after_kickoff`).
+    company's (:func:`company_context_after_kickoff`).
     The card must come from the expert's own role, and both blocks are
     exactly the kind of context the model otherwise borrows its questions
     from — a "Finding leads" pain point or a sales teammate's workflows put
@@ -837,6 +836,8 @@ async def inject_user_context(
             here — ``build_expert_identity_suffix`` puts ``<expert_identity>``
             in the system prompt instead, where it outranks message context.
             Lookup failures degrade silently to no block.
+        company_organization_id: The organization whose text about itself the
+            chat gets (``ChatSessionInfo.company_organization_id``).
         others_read: Whether more people than the user read the session, so
             its roster is only its own team's (``expert_reach``).
         expert_blocks: Those blocks when the caller already read them
@@ -870,6 +871,7 @@ async def inject_user_context(
         kickoff_turn=kickoff_turn,
         user_id=user_id,
         organization_id=organization_id,
+        company_organization_id=company_organization_id,
         expert_blocks=expert_blocks,
         skills=_text_block(SKILLS_CONTEXT_TAG, skills_ctx),
         session_ctx=session_ctx,
@@ -902,6 +904,7 @@ async def first_turn_context_blocks(
     user_id: str | None,
     expert_blocks: list[ContextBlock],
     organization_id: str | None = None,
+    company_organization_id: str | None = None,
     skills: ContextBlock | None = None,
     session_ctx: str = "",
     budget_ctx: str = "",
@@ -921,7 +924,7 @@ async def first_turn_context_blocks(
     """
     company = user = None
     if not kickoff_turn:
-        company = await company_context_block(user_id, organization_id)
+        company = await company_context_block(user_id, company_organization_id)
         user = await _user_context_block(
             understanding,
             user_id,
@@ -992,30 +995,38 @@ async def _user_context_block(
     )
 
 
-async def inject_company_context_after_kickoff(
-    message: str,
+async def company_context_after_kickoff(
     session_id: str,
     session_messages: list[ChatMessage],
     *,
     user_id: str | None,
-    organization_id: str | None,
-) -> str | None:
-    """Lead the person's first own message in a hire's opening chat with
-    ``<company_context>``, as any other chat's first message is, and store it.
-    The kickoff before it carries none. None for every other message, and
-    when there is no company text."""
+    company_organization_id: str | None,
+) -> str:
+    """What leads the person's words in this turn's model input in a hire's
+    opening chat, whose kickoff carries no ``<company_context>``: the block, for
+    the first of their messages that finds a company text, and stored with it.
+    ``""`` in every other chat, once a message has it, and while there is no
+    text. Messages sent together may be several rows, so it goes by which rows
+    carry the block, never by how many there are."""
     said = [m for m in session_messages if m.role == "user"]
-    if len(said) != 2 or not is_expert_kickoff_message(said[0]):
-        return None
-    block = await company_context_block(user_id, organization_id)
+    if len(said) < 2 or not is_expert_kickoff_message(said[0]):
+        return ""
+    *earlier, current = [m.content or "" for m in said[1:]]
+    if any(COMPANY_CONTEXT_TAG in leading_blocks(text)[0] for text in earlier):
+        return ""
+    # A turn that runs again finds the block its first try stored.
+    if stored := leading_blocks(current)[0].get(COMPANY_CONTEXT_TAG):
+        return stored
+    block = await company_context_block(user_id, company_organization_id)
     if block is None:
-        return None
-    return await persist_current_user_message(
+        return ""
+    await persist_current_user_message(
         session_id,
         session_messages,
-        block.text + sanitize_user_supplied_context(message),
-        "inject_company_context_after_kickoff",
+        block.text + current,
+        "company_context_after_kickoff",
     )
+    return block.text
 
 
 def _text_block(tag: str, body: str) -> ContextBlock | None:
