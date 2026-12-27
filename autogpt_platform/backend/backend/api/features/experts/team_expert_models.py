@@ -20,11 +20,14 @@ from backend.api.features.experts.experts_db import to_model
 from backend.api.features.experts.models import (
     EXPERT_AVATAR_URL_MAX_LENGTH,
     MAX_ROUTINE_CRONS,
+    WEEKLY_BUDGET_MAX_CREDITS,
+    ExpertBudgetUpdate,
     ExpertSetupStatus,
     ExpertWorkflowRef,
     RaisedExpertProfile,
     strip_expert_name,
 )
+from backend.api.features.experts.spend_approval import threshold_of
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
@@ -103,6 +106,19 @@ class TeamExpertBudgets(BaseModel):
     weekly: int | None
     daily: int | None
     five_hour: int | None
+    approval_threshold: int | None = Field(
+        description="After how many credits its paid work waits until someone who "
+        "manages the team's experts approves more; null is never."
+    )
+
+
+class TeamExpertBudgetUpdate(ExpertBudgetUpdate):
+    """``approval_threshold``: ``None`` falls back to the platform default, ``0`` lets
+    it spend up to its limits without asking."""
+
+    approval_threshold: int | None = Field(
+        default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
 
 
 class TeamExpert(BaseModel):
@@ -186,6 +202,7 @@ class TeamExpert(BaseModel):
                     weekly=expert.weekly_budget,
                     daily=expert.daily_budget,
                     five_hour=expert.five_hour_budget,
+                    approval_threshold=threshold_of(row),
                 )
             ),
             connected_providers=connected_providers,

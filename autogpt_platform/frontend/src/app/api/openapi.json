@@ -18748,7 +18748,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ExpertBudgetUpdate" }
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertBudgetUpdate"
+              }
             }
           }
         },
@@ -36215,6 +36217,12 @@
               { "type": "null" }
             ]
           },
+          "team_expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HomeTeamExpertAction" },
+              { "type": "null" }
+            ]
+          },
           "primary_action": { "$ref": "#/components/schemas/HomeAction" },
           "secondary_action": {
             "anyOf": [
@@ -36560,6 +36568,26 @@
         "type": "object",
         "required": ["id", "category", "event_type", "title", "occurred_at"],
         "title": "HomeRecentWorkItem"
+      },
+      "HomeTeamExpertAction": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["resume", "approve_more", "take_over"],
+            "title": "Action"
+          },
+          "organization_id": { "type": "string", "title": "Organization Id" },
+          "team_id": { "type": "string", "title": "Team Id" },
+          "expert_id": { "type": "string", "title": "Expert Id" },
+          "routine_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Routine Id"
+          }
+        },
+        "type": "object",
+        "required": ["action", "organization_id", "team_id", "expert_id"],
+        "title": "HomeTeamExpertAction",
+        "description": "What someone who manages a team's experts can do about the item right there."
       },
       "HomeTeamSummary": {
         "properties": {
@@ -47670,6 +47698,41 @@
         "required": ["avatar_url"],
         "title": "TeamExpertAvatarUpdate"
       },
+      "TeamExpertBudgetUpdate": {
+        "properties": {
+          "weekly_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Weekly Budget"
+          },
+          "daily_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Daily Budget"
+          },
+          "five_hour_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Budget"
+          },
+          "approval_threshold": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Approval Threshold"
+          }
+        },
+        "type": "object",
+        "title": "TeamExpertBudgetUpdate",
+        "description": "``approval_threshold``: ``None`` falls back to the platform default, ``0`` lets\nit spend up to its limits without asking."
+      },
       "TeamExpertBudgets": {
         "properties": {
           "weekly": {
@@ -47683,10 +47746,15 @@
           "five_hour": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Five Hour"
+          },
+          "approval_threshold": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Approval Threshold",
+            "description": "After how many credits its paid work waits until someone who manages the team's experts approves more; null is never."
           }
         },
         "type": "object",
-        "required": ["weekly", "daily", "five_hour"],
+        "required": ["weekly", "daily", "five_hour", "approval_threshold"],
         "title": "TeamExpertBudgets",
         "description": "The spending limits in force, in credits; null means no limit. Setting a\nweekly one to null puts back the platform's default, and to 0 removes it."
       },

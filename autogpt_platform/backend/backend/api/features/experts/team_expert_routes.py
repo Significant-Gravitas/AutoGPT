@@ -37,7 +37,6 @@ from backend.api.features.experts.errors import (
 )
 from backend.api.features.experts.models import (
     ExpertBudgetReset,
-    ExpertBudgetUpdate,
     ExpertModeUpdate,
     ExpertSoulUpdate,
 )
@@ -50,6 +49,7 @@ from backend.api.features.experts.team_expert_models import (
     RaiseForTeamRequest,
     SwitchTeamExpertRoutineOnRequest,
     TeamExpertAvatarUpdate,
+    TeamExpertBudgetUpdate,
     TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
@@ -202,7 +202,7 @@ async def update_team_expert_budget(
     org_id: str,
     ws_id: str,
     expert_id: str,
-    request: ExpertBudgetUpdate,
+    request: TeamExpertBudgetUpdate,
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_budget(user_id, org_id, ws_id, expert_id, request)
