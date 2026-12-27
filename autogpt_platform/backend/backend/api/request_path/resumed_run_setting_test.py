@@ -67,6 +67,12 @@ class Queue(BaseModel):
         return [e for e in self.entries if e.graph_exec_id == run.graph_exec_id]
 
 
+@pytest.fixture(autouse=True)
+def every_run_in_one_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """However many runs other tests left behind, a test's own is picked."""
+    monkeypatch.setattr(review_service, "PICK_UPS_AT_ONCE", 10_000)
+
+
 @pytest.fixture
 def queue(mocker: MockerFixture) -> Queue:
     handed = Queue()
@@ -281,7 +287,11 @@ async def test_a_run_whose_lookup_fails_is_resumed_later_and_once(
         await _answered_before(nested, timedelta(minutes=5))
         await review_service.resume_answered_runs()
 
-    assert broken.await_count == 2
+    # The answer and the check, for this run and the workflow around it: other tests
+    # may have left some too.
+    ours = {nested.graph_exec_id, scene.outer}
+    looked_up = [{*c.args, *c.kwargs.values()} & ours for c in broken.await_args_list]
+    assert len([each for each in looked_up if each]) == 2
     assert not queue.of(nested)
     assert await _status(nested) == AgentExecutionStatus.REVIEW
 
