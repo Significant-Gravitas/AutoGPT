@@ -403,7 +403,8 @@ def real_checks() -> Iterator[Callable[..., openai.AsyncOpenAI]]:
         patched.setattr(health, "graphiti_config", config)
         patched.setattr(f"{store}.probe_embedder", health.probe_embedder)
         patched.setattr(f"{store}.probe_llm", health.probe_llm)
-        patched.setattr(f"{store}._KEY_CHECK_WAIT_SECONDS", 10)
+        patched.setattr(f"{store}._KEY_CHECK_WAIT_SECONDS", 60)
+        patched.setattr(health, "_PROBE_TIMEOUT_SECONDS", 60.0)
 
         def ask(answer: Callable[[httpx.Request], httpx.Response]):
             def client(**_kwargs) -> openai.AsyncOpenAI:

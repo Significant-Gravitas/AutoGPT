@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import openai
 import pytest
-from graphiti_core.embedder import OpenAIEmbedder
+from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
 from graphiti_core.llm_client import LLMConfig
 from graphiti_core.llm_client.errors import RateLimitError
+from graphiti_core.nodes import EntityNode
 from graphiti_core.prompts.models import Message
 from pydantic import BaseModel
 
@@ -291,6 +292,7 @@ class TestLogging:
 
 
 _COMPLETED = MagicMock(status="completed", error=None, incomplete_details=None)
+_EMBEDDED = MagicMock(data=[MagicMock(embedding=[0.0])])
 
 
 def _openai_client(create: AsyncMock) -> MagicMock:
@@ -314,7 +316,7 @@ class TestProbeEmbedder:
 
     @pytest.mark.asyncio
     async def test_a_working_key_is_ok(self):
-        client = _openai_client(AsyncMock(return_value=object()))
+        client = _openai_client(AsyncMock(return_value=_EMBEDDED))
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
             patch.object(health.openai, "AsyncOpenAI", return_value=client),
@@ -322,6 +324,37 @@ class TestProbeEmbedder:
             result = await health.probe_embedder()
         assert (result.status, result.message) == ("ok", None)
         client.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_check_sends_what_a_save_sends(self):
+        """A server that takes only text, or only a list, would answer the two
+        differently, and the check decides whether a save goes ahead."""
+        sent: list[tuple[str, dict]] = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            sent.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json={"data": [{"embedding": [0.0]}]})
+
+        client = _client_answering(answer)
+        config = _config(embedder_key="k", model="some-embedder")
+        embedder = OpenAIEmbedder(
+            OpenAIEmbedderConfig(embedding_model="some-embedder"), client
+        )
+        await EntityNode(name="a fact", group_id="g").generate_name_embedding(embedder)
+        with (
+            patch.object(health, "graphiti_config", config),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+        ):
+            result = await health.probe_embedder()
+
+        assert (result.status, result.message) == ("ok", None)
+        [(save_path, save), (check_path, check)] = sent
+        assert check_path == save_path
+        assert (save.pop("input"), check.pop("input")) == (
+            ["a fact"],
+            ["memory health check"],
+        )
+        assert check == save
 
     @pytest.mark.asyncio
     async def test_a_rejected_key_is_reported(self):
@@ -370,7 +403,7 @@ class TestProbeEmbedder:
 
     @pytest.mark.asyncio
     async def test_the_result_is_reused_for_a_minute(self):
-        create = AsyncMock(return_value=object())
+        create = AsyncMock(return_value=_EMBEDDED)
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
             patch.object(
@@ -384,7 +417,7 @@ class TestProbeEmbedder:
 
     @pytest.mark.asyncio
     async def test_a_forced_probe_ignores_the_cached_result(self):
-        create = AsyncMock(return_value=object())
+        create = AsyncMock(return_value=_EMBEDDED)
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
             patch.object(
@@ -403,7 +436,7 @@ class TestProbeEmbedder:
         async def slow_create(**_kwargs):
             started.set()
             await release.wait()
-            return object()
+            return _EMBEDDED
 
         create = AsyncMock(side_effect=slow_create)
         with (
@@ -429,9 +462,9 @@ class TestProbeEmbedder:
         async def slow_create(**_kwargs):
             started.set()
             await release.wait()
-            return object()
+            return _EMBEDDED
 
-        create = AsyncMock(return_value=object())
+        create = AsyncMock(return_value=_EMBEDDED)
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
             patch.object(
@@ -915,7 +948,7 @@ class TestProbeDatabase:
 class TestProbeBudget:
     @pytest.mark.asyncio
     async def test_the_embedder_request_uses_the_remaining_budget(self):
-        client = _openai_client(AsyncMock(return_value=object()))
+        client = _openai_client(AsyncMock(return_value=_EMBEDDED))
         factory = MagicMock(return_value=client)
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
@@ -929,7 +962,7 @@ class TestProbeBudget:
     async def test_a_slow_embedder_request_stops_at_the_budget(self):
         async def hang(**_kwargs):
             await asyncio.sleep(_HANG_SECONDS)
-            return object()
+            return _EMBEDDED
 
         client = _openai_client(AsyncMock(side_effect=hang))
         with (

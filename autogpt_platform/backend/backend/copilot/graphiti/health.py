@@ -480,6 +480,9 @@ async def _run_embedder_probe(now: float, deadline: float) -> ProbeResult:
     problem = embedder_setup_problem()
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
+    # Imported here: graphiti-core is heavy, and most of this module needs none.
+    from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
+
     client: openai.AsyncOpenAI | None = None
     try:
         # Built inside the handler: a malformed base URL raises here.
@@ -489,12 +492,11 @@ async def _run_embedder_probe(now: float, deadline: float) -> ProbeResult:
             timeout=max(_remaining(deadline), 0.001),
             max_retries=0,
         )
-        await _await_before(
-            client.embeddings.create(
-                model=graphiti_config.embedder_model, input="memory health check"
-            ),
-            deadline,
+        # Asked as a save asks, with a list: a server may take only one form.
+        embedder = OpenAIEmbedder(
+            OpenAIEmbedderConfig(embedding_model=graphiti_config.embedder_model), client
         )
+        await _await_before(embedder.create(["memory health check"]), deadline)
         return ProbeResult("ok", None, now)
     except openai.AuthenticationError:
         return ProbeResult("rejected", REJECTED_KEY, now)
