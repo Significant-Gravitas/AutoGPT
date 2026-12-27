@@ -67,6 +67,32 @@ def test_a_gateway_never_outranks_what_does_the_job(index, query, leaders, conne
     assert AIMLAPI not in result.ids
 
 
+@pytest.mark.parametrize("connections", [NOTHING, WITH_AIMLAPI], ids=["off", "on"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        # What Otto searched for Amazon reviews: "customer" reads as Customer.io.
+        "Amazon product customer reviews by ASIN",
+        "scrape Amazon reviews (Apify, Bright Data, web scraper)",
+        "reddit search posts comments",
+    ],
+)
+def test_a_named_service_that_covers_less_does_not_hide_a_gateway(
+    index, query, connections
+):
+    result = index.search(query, connections=connections)
+    assert result.service is not None
+    assert _gateway_ids(result) == [AIMLAPI]
+    assert AIMLAPI not in result.ids
+
+
+@pytest.mark.parametrize(
+    "query", ["google maps reviews", "reddit posts", "linear issue", "notion page"]
+)
+def test_a_named_service_that_does_the_job_lists_no_connected_gateway(index, query):
+    assert _gateway_ids(index.search(query, connections=WITH_AIMLAPI)) == []
+
+
 def test_a_connected_gateway_is_offered_for_words_it_does_not_hold(index):
     result = index.search("tarot reading", connections=WITH_AIMLAPI)
     assert _gateway_ids(result) == [AIMLAPI]
@@ -143,6 +169,25 @@ def test_gateways_are_ordered_by_connection_then_fit_and_capped():
 def test_an_unconnected_gateway_has_to_fit_the_query(coverage, best, concepts, listed):
     hits = [_hit("gateway", coverage, 1.0, connected=False)]
     assert bool(select_gateways(hits, best, concepts)) is listed
+
+
+@pytest.mark.parametrize(
+    "coverage, best, connected, listed",
+    [
+        (3.0, 1.0, False, True),
+        (2.0, 1.0, False, True),
+        (2.0, 2.0, False, False),
+        (1.0, 0.0, False, False),
+        (1.5, 1.0, False, False),
+        (1.0, 1.0, True, False),
+    ],
+)
+def test_beside_a_named_service_a_gateway_has_to_cover_more(
+    coverage, best, connected, listed
+):
+    hits = [_hit("gateway", coverage, 1.0, connected)]
+    kept = select_gateways(hits, best, concepts=5, service_named=True)
+    assert bool(kept) is listed
 
 
 def test_how_to_use_a_gateway_names_its_calls_or_points_at_its_own_list():

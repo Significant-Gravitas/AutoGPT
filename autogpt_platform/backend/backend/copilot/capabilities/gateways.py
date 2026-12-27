@@ -24,24 +24,33 @@ def select_gateways(
     candidates: list[SearchHit],
     best_coverage: float,
     concepts: int,
+    *,
+    service_named: bool = False,
     limit: int = GATEWAY_LIMIT,
 ) -> list[SearchHit]:
     """The gateways worth listing beside a search's own hits.
 
-    A connected one always is: only its own search knows all it can do.  One
-    the user has not connected must cover more of the query's *concepts* than
-    the best hit, or as many when that is more than one stray word of it.
+    When the query names no service, a connected one always is: only its own
+    search knows all it can do.  One the user has not connected must cover more
+    of the query's *concepts* than the best hit, or as many when that is more
+    than one stray word of it.
+
+    When the query names a service, the hits are that service's, so a gateway,
+    connected or not, is listed only when it covers more of the query than the
+    best of them, and at least two concepts.
     """
     tie_floor = max(best_coverage, min(concepts, 2))
-    kept = [
-        hit
-        for hit in candidates
-        if hit.connected
-        or (
-            hit.coverage >= 1
-            and (hit.coverage > best_coverage or hit.coverage >= tie_floor)
+
+    def fits(hit: SearchHit) -> bool:
+        if service_named:
+            return hit.coverage > best_coverage and hit.coverage >= 2
+        if hit.connected:
+            return True
+        return hit.coverage >= 1 and (
+            hit.coverage > best_coverage or hit.coverage >= tie_floor
         )
-    ]
+
+    kept = [hit for hit in candidates if fits(hit)]
     kept.sort(
         key=lambda hit: (
             not hit.connected,

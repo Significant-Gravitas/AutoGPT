@@ -67,7 +67,7 @@ class SearchResult(BaseModel):
     # connected, and how many there were before the cap.
     other_kinds: list[SearchHit] = []
     hidden_by_kind: int = 0
-    # Tool gateways beside the hits, for a query that names no service.
+    # Tool gateways beside the hits, which never hold the same one.
     gateways: list[SearchHit] = []
 
     @property
@@ -263,14 +263,11 @@ class CapabilityIndex:
             and service_indices is not None
             and any(self.entries[idx].kind == "mcp_server" for idx in main),
         )
-        beside = (
-            select_gateways(
-                [to_hit(idx, "search") for idx in gateways if idx not in exact],
-                max((hit.coverage for hit in hits), default=0.0),
-                len(query_groups(query)),
-            )
-            if service_indices is None
-            else []
+        beside = select_gateways(
+            [to_hit(idx, "search") for idx in gateways - {*exact, *main}],
+            max((hit.coverage for hit in hits), default=0.0),
+            len(query_groups(query)),
+            service_named=service_indices is not None,
         )
         return SearchResult(
             query=query,
