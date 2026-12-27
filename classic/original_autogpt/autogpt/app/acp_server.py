@@ -861,6 +861,7 @@ class ACPServer:
         # The models that the settings ask for, and the available ones to use for them
         self._checked: dict[tuple[str, str], tuple[ModelName, ModelName]] = {}
         self._settings: dict[Path, WorkspaceSettings] = {}
+        self._reopening = asyncio.Lock()
         self._initialized = False
         self._disconnected = False
 
@@ -1087,15 +1088,17 @@ class ACPServer:
         self, session_id: str, cwd: str, mcp_servers: Optional[list[Any]]
     ) -> Session:
         self._check_initialized()
-        session = self._sessions.get(session_id)
-        if session and session.is_new:
-            return session  # There is nothing to load yet
-        if session_id not in {info.session_id for info in _find_sessions(Path(cwd))}:
-            raise _unknown_session(session_id)
-        await self.close_session(session_id)
-        session = await self._open(session_id, cwd, mcp_servers)
-        await session.restore()
-        return session
+        async with self._reopening:  # so that none is open twice
+            session = self._sessions.get(session_id)
+            if session and session.is_new:
+                return session  # There is nothing to load yet
+            known = {info.session_id for info in _find_sessions(Path(cwd))}
+            if session_id not in known:
+                raise _unknown_session(session_id)
+            await self.close_session(session_id)
+            session = await self._open(session_id, cwd, mcp_servers)
+            await session.restore()
+            return session
 
 
 def _unknown_session(session_id: str) -> acp.RequestError:

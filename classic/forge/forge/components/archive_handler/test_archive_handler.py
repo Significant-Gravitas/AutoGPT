@@ -117,15 +117,16 @@ def test_extracting_into_a_linked_folder(
     archive_handler: ArchiveHandlerComponent, workspace: Path, name: str
 ):
     """The link leads to a folder with another name, but the archive names this one."""
-    (workspace / "out").mkdir()
-    (workspace / "out" / name).symlink_to(workspace / "dir")
+    (workspace / "out/real").mkdir(parents=True)
+    (workspace / "out/real/b.txt").write_text("b")
+    (workspace / "out" / name).symlink_to("real")
     protected = workspace / "out/secret"
     archive_handler.workspace.protected = lambda path: path.is_relative_to(protected)
     with zipfile.ZipFile(workspace / "bad.zip", "w") as archive:
         archive.writestr(f"{name}/b.txt", "changed")
     with pytest.raises(CommandExecutionError, match="Unsafe archive"):
         archive_handler.extract_archive("bad.zip", "out")
-    assert (workspace / "dir/b.txt").read_text() == "b"
+    assert (workspace / "out/real/b.txt").read_text() == "b"
 
 
 def test_extracting_harmless_links(

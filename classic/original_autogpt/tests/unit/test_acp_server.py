@@ -679,6 +679,9 @@ async def test_loading_a_session(replies: list[Any], tmp_path: Path) -> None:
         ]
         # Without a folder, it lists the sessions of all folders
         assert (await connection.list_sessions()).sessions == found.sessions
+        # `start` checks later that none of these is still open
+        again = {"session_id": session.session_id, "cwd": str(tmp_path)}
+        await asyncio.gather(*(connection.resume_session(**again) for _ in range(3)))
         await connection.load_session(cwd=str(tmp_path), session_id=session.session_id)
         said = [("user_message_chunk", text) for text in (first, "Try again")]
         assert [update for update in after.shown if update in said] == said
