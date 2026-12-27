@@ -1216,6 +1216,8 @@ class CapabilityListResponse(ToolResponseBase):
     fallback: list[dict[str, Any]] = Field(default_factory=list)
     # Connected or better-covering entries a ``kind`` filter hid.
     other_kinds: list[dict[str, Any]] = Field(default_factory=list)
+    # Tool gateways that may cover the query, each with ``how`` to use it.
+    gateways: list[dict[str, Any]] = Field(default_factory=list)
     service: str | None = None
 
 
