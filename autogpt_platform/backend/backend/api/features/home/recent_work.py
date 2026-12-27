@@ -149,7 +149,25 @@ def _event_key(
         # A run past the fetch limit still keys by its own execution, so two
         # unknown runs never collapse into one unnamed workflow.
         return ("workflow", execution.graph_id if execution else event.graph_exec_id)
+    if graph_id := scheduled_graph_id(event):
+        return ("workflow", graph_id)
     return ("autopilot", "")
+
+
+def scheduled_graph_id(event: ActivityEvent) -> str | None:
+    """The workflow a ``schedule.created`` row set up, or None for any other row.
+
+    A workflow schedule records its graph as the object and no chat, so one
+    made in the Library or over the API belongs to its workflow. A chat's own
+    follow-up schedule records its session instead and stays Otto's.
+    """
+    if (
+        event.category != "SCHEDULE"
+        or event.event_type != "schedule.created"
+        or event.session_id
+    ):
+        return None
+    return event.object_id or None
 
 
 def _actor(

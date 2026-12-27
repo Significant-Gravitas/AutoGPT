@@ -84,19 +84,42 @@ def _event(
     title: str = "draft.md",
     provider: str | None = None,
     object_id: str | None = None,
+    event_type: str | None = None,
+    schedule_id: str | None = None,
 ) -> ActivityEvent:
     return ActivityEvent(
         id=event_id,
         user_id="user-1",
         created_at=NOW - timedelta(minutes=minutes_ago),
         category=category,
-        event_type="file.created" if category == "FILE" else "integration.action",
+        event_type=event_type
+        or ("file.created" if category == "FILE" else "integration.action"),
         title=title,
         expert_id=expert_id,
         session_id=session_id,
         graph_exec_id=graph_exec_id,
         provider=provider,
         object_id=object_id,
+        schedule_id=schedule_id,
+    )
+
+
+def _schedule_event(
+    *,
+    event_id: str,
+    graph_id: str | None = None,
+    expert_id: str | None = None,
+    session_id: str | None = None,
+) -> ActivityEvent:
+    return _event(
+        event_id=event_id,
+        category="SCHEDULE",
+        event_type="schedule.created",
+        title="Weekly notes",
+        object_id=graph_id,
+        expert_id=expert_id,
+        session_id=session_id,
+        schedule_id=f"sched-{event_id}",
     )
 
 
@@ -361,3 +384,39 @@ def test_an_older_integration_row_is_named_by_its_block() -> None:
         "Airtable Create Table",
         "RetiredBlock",
     ]
+
+
+def test_a_workflow_schedule_is_listed_under_its_workflow() -> None:
+    """A schedule made in the Library run dialog or over the API (#17360)."""
+    work = _compose(events=[_schedule_event(event_id="e1", graph_id="graph-notes")])
+
+    assert len(work.groups) == 1
+    group = work.groups[0]
+    assert group.actor.kind == "workflow"
+    assert group.actor.name == "Release Note Generator"
+    assert group.actor.link == "/library/agents/lib-1"
+    assert [item.id for item in group.items] == ["e1"]
+    assert group.schedule_count == 1
+
+
+def test_a_chats_schedule_stays_ottos() -> None:
+    work = _compose(
+        events=[_schedule_event(event_id="e1", session_id="s1")],
+        session_titles={"s1": "Reminders"},
+    )
+
+    group = work.groups[0]
+    assert group.actor.kind == "autopilot"
+    assert group.items[0].link == "/copilot?sessionId=s1"
+
+
+def test_an_experts_workflow_schedule_stays_the_experts() -> None:
+    maria = _expert("maria", "Maria")
+    work = _compose(
+        events=[
+            _schedule_event(event_id="e1", graph_id="graph-notes", expert_id="maria")
+        ],
+        experts={"maria": maria},
+    )
+
+    assert [group.actor.name for group in work.groups] == ["Maria"]

@@ -10,9 +10,14 @@ from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.data.activity_event import ActivityEvent
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.data.execution_cost_summary import UserExecutionCostSummary
-from backend.executor.scheduler import CopilotTurnJobInfo
+from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 
-from .service import _get_pending_questions, _get_work_events, build_home_dashboard
+from .service import (
+    _get_pending_questions,
+    _get_work_events,
+    _without_deleted_schedules,
+    build_home_dashboard,
+)
 
 
 def _execution() -> GraphExecutionMeta:
@@ -751,3 +756,190 @@ async def test_recent_work_keeps_actions_when_the_file_check_fails(
     )
 
     assert [event.title for event in events] == ["Airtable Create Table"]
+
+
+def _schedule_event(
+    schedule_id: str,
+    *,
+    session_id: str | None = None,
+    organization_id: str | None = None,
+) -> ActivityEvent:
+    return ActivityEvent(
+        id=f"event-{schedule_id}",
+        user_id="user-1",
+        created_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        category="SCHEDULE",
+        event_type="schedule.created",
+        title=f"Schedule {schedule_id}",
+        schedule_id=schedule_id,
+        session_id=session_id,
+        organization_id=organization_id,
+        # A chat's follow-up schedule runs no workflow.
+        object_id=None if session_id else "graph-scheduled",
+    )
+
+
+def _graph_schedule(schedule_id: str, *, paused: bool = False) -> GraphExecutionJobInfo:
+    return GraphExecutionJobInfo(
+        id=schedule_id,
+        schedule_id=schedule_id,
+        name=f"Schedule {schedule_id}",
+        next_run_time="" if paused else "2026-12-28T09:00:00+00:00",
+        user_id="user-1",
+        graph_id="graph-scheduled",
+        graph_version=1,
+        cron="0 9 * * *",
+        input_data={},
+    )
+
+
+def _scheduler(mocker: MockerFixture, **kwargs) -> AsyncMock:
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(**kwargs)
+    mocker.patch(
+        "backend.api.features.home.service.get_scheduler_client", return_value=scheduler
+    )
+    return scheduler.get_execution_schedules
+
+
+@pytest.mark.asyncio
+async def test_recent_work_drops_deleted_schedules_and_keeps_paused_ones(
+    mocker: MockerFixture,
+):
+    """#17360: deleting a schedule writes no row, so its creation row is
+    checked against the schedules that still exist."""
+    read = _scheduler(
+        mocker,
+        return_value=[
+            _graph_schedule("active"),
+            _graph_schedule("paused", paused=True),
+        ],
+    )
+    events = [
+        _schedule_event("active"),
+        _schedule_event("paused"),
+        _schedule_event("deleted"),
+        # A chat's own schedule stays Otto's and is left as it was.
+        _schedule_event("chat", session_id="session-1"),
+        _file_event("e1", "notes.md", "file-1"),
+    ]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id="org-1",
+        team_ids=["team-1"],
+        events=events,
+        schedules=[_graph_schedule("active")],
+    )
+
+    assert [event.id for event in kept] == [
+        "event-active",
+        "event-paused",
+        "event-chat",
+        "e1",
+    ]
+    read.assert_awaited_once_with(
+        user_id="user-1",
+        kind="graph",
+        organization_id="org-1",
+        team_ids=["team-1"],
+        include_paused=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_recent_work_reads_paused_schedules_only_for_an_inactive_one(
+    mocker: MockerFixture,
+):
+    read = _scheduler(mocker, return_value=[])
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        team_ids=[],
+        events=[_schedule_event("active")],
+        schedules=[_graph_schedule("active")],
+    )
+
+    assert [event.id for event in kept] == ["event-active"]
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_schedules_when_the_scheduler_did_not_answer(
+    mocker: MockerFixture,
+):
+    read = _scheduler(mocker, return_value=[])
+    events = [_schedule_event("unknown")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        team_ids=[],
+        events=events,
+        schedules=None,
+    )
+
+    assert kept == events
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_schedules_when_the_paused_read_fails(
+    mocker: MockerFixture,
+):
+    _scheduler(mocker, side_effect=RuntimeError("scheduler unavailable"))
+    events = [_schedule_event("maybe-paused")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        team_ids=[],
+        events=events,
+        schedules=[],
+    )
+
+    assert kept == events
+
+
+@pytest.mark.asyncio
+async def test_recent_work_leaves_schedules_from_other_workspaces(
+    mocker: MockerFixture,
+):
+    """This Home's schedule read can't see another workspace's schedules, so
+    their absence from it says nothing."""
+    read = _scheduler(mocker, return_value=[])
+    events = [_schedule_event("elsewhere", organization_id="org-2")]
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id="org-1",
+        team_ids=[],
+        events=events,
+        schedules=[],
+    )
+
+    assert kept == events
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_home_names_a_scheduled_workflow_from_the_library(
+    mocker: MockerFixture, home_dependencies
+):
+    mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[_schedule_event("sched-1")]),
+    )
+    _scheduler(mocker, return_value=[_graph_schedule("sched-1")])
+    refs = mocker.patch(
+        "backend.api.features.home.service.library_db.get_library_agent_refs_by_graph_ids",
+        AsyncMock(return_value=[]),
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1")
+
+    # The run's workflow and the schedule's, so the schedule's group is named.
+    assert sorted(refs.await_args.args[1]) == ["graph-1", "graph-scheduled"]
+    [group] = [g for g in dashboard.recent_work.groups if g.schedule_count]
+    assert group.actor.kind == "workflow"

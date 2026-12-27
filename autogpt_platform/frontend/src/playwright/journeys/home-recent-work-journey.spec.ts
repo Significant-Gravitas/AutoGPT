@@ -211,14 +211,9 @@ test.describe("Home recent work journey", () => {
       observe(testInfo, `Home lists the schedule in ${listedBy.join(", ")}`);
       await deleteSchedule(page, schedule.id);
       expect(
-        [["the workflow"], ["Otto"]],
-        "Home should list the schedule once, under its workflow or, as #17360 does, under Otto",
-      ).toContainEqual(listedBy);
-      const pinned = pinKnownFailure(
-        "#17360: Home credits a schedule made in the Library to Otto",
-        "Home should list the schedule under its workflow",
-      );
-      expect(listedBy, pinned).toEqual(["the workflow"]);
+        listedBy,
+        "Home should list the schedule once, under its workflow",
+      ).toEqual(["the workflow"]);
     },
   );
 
@@ -243,15 +238,13 @@ test.describe("Home recent work journey", () => {
 
       await deleteScheduleInLibrary(page, workflow, schedule);
 
-      const pinned = pinKnownFailure(
-        "#17360: Home keeps listing a schedule after it is deleted",
+      // The page reads its dashboard once a minute, so wait on the dashboard
+      // itself, then load the card that shows it.
+      await waitForHomeToDrop(
+        page,
+        schedule,
         "Home should no longer list the deleted schedule",
       );
-      // The page reads its dashboard once a minute, so wait on the dashboard
-      // itself, then load the card that shows it. Only a dashboard that still
-      // lists the schedule is the pinned bug: a card that shows a schedule its
-      // dashboard dropped would be a new one.
-      await waitForHomeToDrop(page, schedule, pinned);
       const after = await openHome(page);
       await expect(
         after.getByText(schedule.name, { exact: true }),

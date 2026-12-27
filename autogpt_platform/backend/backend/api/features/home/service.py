@@ -37,6 +37,7 @@ from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .compose import compose_home_dashboard
 from .models import HomeDashboardResponse
+from .recent_work import scheduled_graph_id
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -85,6 +86,12 @@ async def build_home_dashboard(
     graph_ids = list(
         {execution.graph_id for execution in data.executions}
         | {review.graph_id for review in data.reviews if review.graph_id}
+        # A schedule's own workflow names its Recent work group.
+        | {
+            graph_id
+            for event in data.work_events
+            if (graph_id := scheduled_graph_id(event))
+        }
     )
     work_session_ids = list(
         {event.session_id for event in data.work_events if event.session_id}
@@ -299,6 +306,13 @@ async def _load_home_source_data(
     await asyncio.gather(*started)
     user = user_task.result()
     schedules = schedules_task.result()
+    work_events = await _without_deleted_schedules(
+        user_id=user_id,
+        organization_id=organization_id,
+        team_ids=team_ids,
+        events=work_events_task.result(),
+        schedules=schedules,
+    )
     return HomeSourceData(
         experts=experts_task.result(),
         executions=executions_task.result(),
@@ -308,7 +322,7 @@ async def _load_home_source_data(
         schedules_unavailable=schedules is None,
         credits_balance=credits_task.result(),
         questions=questions_task.result(),
-        work_events=work_events_task.result(),
+        work_events=work_events,
         paused_chats=paused_chats_task.result(),
         timezone_name=get_user_timezone_or_utc(user.timezone if user else None),
     )
@@ -338,6 +352,78 @@ async def _get_schedules(
             "Home could not load schedules for user %s", user_id[:_LOG_ID_CHARS]
         )
         return None
+
+
+async def _without_deleted_schedules(
+    *,
+    user_id: str,
+    organization_id: str | None,
+    team_ids: list[str],
+    events: list[activity_db.ActivityEvent],
+    schedules: list[GraphExecutionJobInfo | CopilotTurnJobInfo] | None,
+) -> list[activity_db.ActivityEvent]:
+    """Drop the ``schedule.created`` rows of workflow schedules that were
+    deleted since. Deleting one writes no row, so the log alone can't tell.
+
+    Only rows this Home's schedule read can see are judged: a schedule made
+    in another workspace is missing from that read without being deleted.
+    Home reads active schedules only, so paused ones are looked up, by kind,
+    just when a row's schedule isn't active. Workflow schedules are always
+    recurring, so that read can't bring back a fired one-shot. A read that
+    fails keeps every row: a deleted schedule listed a while longer beats a
+    live one hidden.
+    """
+    if schedules is None:
+        return events
+    judged = {
+        event.schedule_id
+        for event in events
+        if event.schedule_id
+        and scheduled_graph_id(event)
+        and (
+            organization_id is None or event.organization_id in (None, organization_id)
+        )
+    }
+    missing = judged - _graph_schedule_ids(schedules)
+    if not missing:
+        return events
+    try:
+        with_paused = await asyncio.wait_for(
+            get_scheduler_client().get_execution_schedules(
+                user_id=user_id,
+                kind="graph",
+                organization_id=organization_id,
+                team_ids=team_ids,
+                include_paused=True,
+            ),
+            timeout=settings.config.schedule_read_timeout_seconds,
+        )
+    except Exception:
+        logger.warning(
+            "Home could not load paused schedules for user %s",
+            user_id[:_LOG_ID_CHARS],
+        )
+        return events
+    deleted = missing - _graph_schedule_ids(with_paused)
+    return [
+        event
+        for event in events
+        if not (event.schedule_id in deleted and scheduled_graph_id(event))
+    ]
+
+
+def _graph_schedule_ids(
+    schedules: list[GraphExecutionJobInfo | CopilotTurnJobInfo],
+) -> set[str]:
+    # A job is stored under its schedule id; legacy jobs carry none in their
+    # kwargs but also never recorded a ``schedule.created`` row.
+    return {
+        schedule_id
+        for schedule in schedules
+        if isinstance(schedule, GraphExecutionJobInfo)
+        for schedule_id in (schedule.id, schedule.schedule_id)
+        if schedule_id
+    }
 
 
 async def _get_paused_chats(
