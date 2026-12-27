@@ -1755,7 +1755,9 @@ class TestReplyContext:
         replied.author.bot = False
         replied.components = []
 
-        assert "until Monday" in adapter._with_reply_context(replied, "why?")
+        out = adapter._with_reply_context(replied, "why?")
+
+        assert out == "[Replying to Toran]\n⏸️ pausing this until Monday\n\nwhy?"
 
     def test_with_reply_context_noop_without_reply(self):
         adapter, _ = _bare_adapter()
