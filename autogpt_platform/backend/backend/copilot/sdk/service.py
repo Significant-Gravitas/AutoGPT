@@ -254,7 +254,7 @@ from ..service import (
     _build_system_prompt,
     _set_expert_kickoff_title,
     _update_title_async,
-    company_context_after_kickoff,
+    company_context_update,
     first_message_expert_context,
     inject_user_context,
     strip_user_context_tags,
@@ -3615,6 +3615,13 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
     return builder.to_jsonl()
 
 
+# Where each message begins in a query that carries the history as text
+# (``_build_query_message``).
+_USER_LINE = "User: "
+_NOW_SAYS = "\n\nNow, the user says:\n"
+_MESSAGE_START_RE = re.compile(f"\n{re.escape(_USER_LINE)}|{re.escape(_NOW_SAYS)}")
+
+
 def _format_conversation_context(messages: list[ChatMessage]) -> str | None:
     """Format conversation messages into a context prefix for the user message.
 
@@ -3634,7 +3641,7 @@ def _format_conversation_context(messages: list[ChatMessage]) -> str | None:
     for msg in messages:
         if msg.role == "user":
             if msg.content:
-                lines.append(f"User: {msg.content}")
+                lines.append(f"{_USER_LINE}{msg.content}")
         elif msg.role == "assistant":
             if msg.content:
                 lines.append(f"You responded: {msg.content}")
@@ -3797,7 +3804,7 @@ async def _build_query_message(
                     len(gap_context),
                 )
                 return (
-                    f"{gap_context}\n\nNow, the user says:\n{current_message}",
+                    f"{gap_context}{_NOW_SAYS}{current_message}",
                     compaction_stats,
                 )
             logger.warning(
@@ -3843,7 +3850,7 @@ async def _build_query_message(
                     len(gap_context),
                 )
                 return (
-                    f"{gap_context}\n\nNow, the user says:\n{current_message}",
+                    f"{gap_context}{_NOW_SAYS}{current_message}",
                     compaction_stats,
                 )
             logger.warning(
@@ -3909,7 +3916,7 @@ async def _build_query_message(
                 len(history_context),
             )
             return (
-                f"{history_context}\n\nNow, the user says:\n{current_message}",
+                f"{history_context}{_NOW_SAYS}{current_message}",
                 compaction_stats,
             )
         logger.warning(
@@ -5027,11 +5034,6 @@ async def _maybe_prepend_company_context(
         )
         + query_message
     )
-
-
-# Where each message begins in a query that carries the history as text
-# (``_build_query_message``).
-_MESSAGE_START_RE = re.compile(r"\nUser: |\n\nNow, the user says:\n")
 
 
 async def _maybe_prepend_interview_state(
@@ -6938,7 +6940,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     env_context_sent = True
             elif is_user_message and persisted_invocation is None:
                 current_message = (
-                    await company_context_after_kickoff(
+                    await company_context_update(
                         session_id,
                         session.messages,
                         user_id=user_id,

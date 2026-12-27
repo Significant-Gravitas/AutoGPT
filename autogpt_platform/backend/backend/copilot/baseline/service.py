@@ -172,7 +172,7 @@ from backend.copilot.service import (
     _get_main_client,
     _set_expert_kickoff_title,
     _update_title_async,
-    company_context_after_kickoff,
+    company_context_update,
     config,
     inject_user_context,
     strip_user_context_tags,
@@ -2629,7 +2629,7 @@ async def stream_chat_completion_baseline(
             else:
                 logger.warning("[Baseline] No user message found for context injection")
         elif is_user_message and persisted_invocation is None:
-            transcript_context_prefix = await company_context_after_kickoff(
+            transcript_context_prefix = await company_context_update(
                 session_id,
                 session.messages,
                 user_id=user_id,

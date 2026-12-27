@@ -712,7 +712,10 @@ class AutoPilotBlock(Block):
             # `use_codex` let an explicit `platform` node resume a session that
             # was created against codex, which then billed the ChatGPT
             # subscription the user had just opted out of.
-            from backend.copilot.model import get_chat_session_metadata
+            from backend.copilot.model import (
+                continue_for_workflow,
+                get_chat_session_metadata,
+            )
 
             existing_session = await get_chat_session_metadata(
                 sid,
@@ -788,6 +791,18 @@ class AutoPilotBlock(Block):
                     (
                         "The AutoPilot session uses a different transport or connection. "
                         "Start a new session for this selection."
+                    ),
+                )
+                return
+
+            if not await continue_for_workflow(existing_session):
+                yield "session_id", sid
+                yield (
+                    "error",
+                    (
+                        "That chat with Otto knows what your organization says about "
+                        "itself, which a workflow isn't told. Start a new session "
+                        "for this workflow."
                     ),
                 )
                 return

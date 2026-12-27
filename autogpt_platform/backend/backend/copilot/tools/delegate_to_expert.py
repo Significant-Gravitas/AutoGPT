@@ -42,6 +42,7 @@ from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
     child_session_origin,
+    continue_for_workflow,
     create_chat_session,
     delete_chat_session,
     get_chat_session,
@@ -562,6 +563,13 @@ async def _resolve_session(
             "different model connection than this chat does, so it "
             "cannot be resumed from here. Leave delegated_session_id "
             "empty to open a fresh one.",
+            session,
+        )
+    if session.metadata.for_workflow and not await continue_for_workflow(prior):
+        return _error(
+            f"That delegation thread with {target.name} knows what the "
+            "organization says about itself, which a workflow's chat isn't told. "
+            "Leave delegated_session_id empty to open a fresh one.",
             session,
         )
     return delegated_session_id

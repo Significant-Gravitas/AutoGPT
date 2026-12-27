@@ -40,6 +40,7 @@ from backend.util.exceptions import (
 from backend.util.json import SafeJson, dumps, sanitize_string
 from backend.util.sql import escape_like
 
+from .context_blocks import COMPANY_CONTEXT_TAG
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .limit_report import cut_to_limit
 from .model import (
@@ -743,6 +744,25 @@ async def update_chat_session_autopilot_mode(
         user_id,
         mode,
         before,
+    )
+    return result > 0
+
+
+async def mark_chat_session_for_workflow(session_id: str, user_id: str) -> bool:
+    """Set ``for_workflow`` on the owner's chat, unless one of its messages holds
+    what the company says about itself. People can't write that tag: it is taken
+    out of what they send."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" s SET "metadata" = '
+        "COALESCE(s.\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('for_workflow', TRUE) "
+        'WHERE s."id" = $1 AND s."userId" = $2 AND NOT EXISTS ('
+        'SELECT 1 FROM {schema_prefix}"ChatMessage" m '
+        'WHERE m."sessionId" = s."id" AND m."role" = \'user\' '
+        'AND POSITION($3 IN m."content") > 0)',
+        session_id,
+        user_id,
+        f"<{COMPANY_CONTEXT_TAG}>",
     )
     return result > 0
 

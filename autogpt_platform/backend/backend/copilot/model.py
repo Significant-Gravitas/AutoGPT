@@ -262,9 +262,9 @@ class ChatSessionMetadata(BaseModel):
     # would lose what they show. Not the same as ``origin="automation"``: a
     # scheduled follow-up is machine-authored, and a person reads it.
     text_only_result: bool = False
-    # A workflow's Otto block opened it, or a chat it opened did: the prompt can
-    # come from outside the organization, and the answer goes where the workflow
-    # sends it.
+    # A workflow's Otto block opened it or went on with it, or a chat of its did:
+    # the prompt can come from outside the organization, and the answer goes
+    # where the workflow sends it.
     for_workflow: bool = False
 
     # ``None`` means the row was persisted before this field existed, and is
@@ -1567,6 +1567,7 @@ async def upsert_chat_session(
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
+                    "for_workflow": cached_meta.for_workflow,
                     "local_folders": cached_meta.local_folders,
                     "last_folder_number": cached_meta.last_folder_number,
                     "autopilot_mode_before": cached_meta.autopilot_mode_before,
@@ -2923,6 +2924,25 @@ async def _write_autopilot_mode(
     return True
 
 
+async def continue_for_workflow(chat: ChatSessionInfo) -> bool:
+    """Mark *chat*, which a workflow is about to go on with, as one a workflow
+    opened, so it isn't told what its company says about itself from here on
+    (``ChatSessionInfo.company_organization_id``). False when it was told
+    already: the workflow can't go on with that one."""
+    if chat.metadata.for_workflow:
+        return True
+    async with _get_session_lock(chat.session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(f"Could not serialize marking session {chat.session_id}")
+        marked = await chat_db().mark_chat_session_for_workflow(
+            chat.session_id, chat.user_id
+        )
+        if marked:
+            # The turn reads the chat from the cache first.
+            await invalidate_session_cache(chat.session_id)
+        return marked
+
+
 async def reserve_session_folder_id(
     session_id: str,
     user_id: str,
@@ -3050,8 +3070,8 @@ async def record_folder_notice_roots(
 
 
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
-    """``session`` with the database's approval mode and interview stage,
-    ending and first task, the metadata written outside a turn's own copy, or
+    """``session`` with the database's approval mode, workflow mark and interview
+    stage, ending and first task, the metadata written outside a turn's own copy, or
     None if those could not be read."""
     try:
         stored = await chat_db().get_chat_session_metadata(session.session_id)
@@ -3064,6 +3084,7 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
         return session
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
+        "for_workflow": stored.metadata.for_workflow,
         "local_folders": stored.metadata.local_folders,
         "last_folder_number": stored.metadata.last_folder_number,
         "folder_notice_roots": stored.metadata.folder_notice_roots,

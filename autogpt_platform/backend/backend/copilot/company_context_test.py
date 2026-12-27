@@ -28,7 +28,7 @@ from backend.copilot.sdk.after_compaction import (
     utf16_len,
 )
 from backend.copilot.service import (
-    company_context_after_kickoff,
+    company_context_update,
     strip_injected_context_for_display,
     strip_server_injected_tags,
 )
@@ -42,12 +42,15 @@ _READ_PROFILE = company_context._read_profile
 ACME = CompanyProfile(name="Acme", about="We sell lab scales.")
 
 
+ACME_BOATS = CompanyProfile(name="Acme", about="We rent boats.")
 OPENING = "<session_context>\nsession_id: s\n</session_context>\n\n"
 COMPANY = render_company_context(ACME).text
+BOATS = render_company_context(ACME_BOATS).text
+GONE = ContextBlock(tag=COMPANY_CONTEXT_TAG, head=company_context._REMOVED).text
 CUT = f"<{COMPANY_CONTEXT_TAG}>\nWhat the comp […] Hi"
 
 
-def _says(mocker: MockerFixture, profile: CompanyProfile) -> None:
+def _says(mocker: MockerFixture, profile: CompanyProfile | None) -> None:
     # With the fixture the folder's stub uses, so the two are undone in turn.
     read = AsyncMock(return_value=profile)
     mocker.patch.object(company_context, "_read_profile", read)
@@ -240,6 +243,9 @@ async def test_a_chat_without_a_person_or_an_organization_has_none(
             [OPENING + "Hired", "More"],
             True,
         ),
+        # Told twice: the last one counts, whatever is left of the first.
+        ([OPENING + BOATS + "Hi", COMPANY + "More"], [COMPANY + "More"], False),
+        ([OPENING + COMPANY + "Hi", GONE + "More"], ["More"], False),
     ],
 )
 async def test_it_is_given_again_only_when_the_message_that_has_it_is_gone(
@@ -250,6 +256,99 @@ async def test_it_is_given_again_only_when_the_message_that_has_it_is_gone(
     again = await company_context_again("user-1", "org-1", stored, model_reads)
 
     assert again == (render_company_context(ACME).text if told else "")
+
+
+@pytest.mark.parametrize(
+    ("now", "first", "later", "head"),
+    [
+        (ACME, BOATS, COMPANY, company_context._CHANGED),
+        (None, COMPANY, GONE, company_context._REMOVED),
+    ],
+    ids=["changed", "removed"],
+)
+async def test_an_older_text_left_alone_after_a_compaction_is_put_right(
+    mocker: MockerFixture,
+    now: CompanyProfile | None,
+    first: str,
+    later: str,
+    head: str,
+) -> None:
+    """The first message stayed, and the one that replaced it is gone."""
+    _says(mocker, now)
+    stored = [OPENING + first + "Hi", later + "More"]
+
+    again = await company_context_again("user-1", "org-1", stored, [stored[0], "More"])
+
+    assert again.startswith(f"<{COMPANY_CONTEXT_TAG}>\n{head}\n")
+    assert ("> We sell lab scales." in again) is (now is ACME)
+
+
+def _user(content: str, sequence: int) -> ChatMessage:
+    return ChatMessage(role="user", content=content, sequence=sequence)
+
+
+@pytest.mark.parametrize(
+    ("now", "told", "news"),
+    [
+        (ACME, [COMPANY], None),
+        (ACME, [BOATS], company_context._CHANGED),
+        # Back to the first one is a change too.
+        (ACME, [COMPANY, BOATS], company_context._CHANGED),
+        (ACME, [BOATS, COMPANY], None),
+        (ACME, [COMPANY, GONE], company_context._CHANGED),
+        (None, [COMPANY], company_context._REMOVED),
+        (None, [COMPANY, GONE], None),
+        (None, [], None),
+        # Written since the chat began.
+        (ACME, [], company_context._FRAME),
+    ],
+)
+async def test_an_open_chat_is_told_once_what_changed(
+    mocker: MockerFixture,
+    now: CompanyProfile | None,
+    told: list[str],
+    news: str | None,
+) -> None:
+    _says(mocker, now)
+    db = MagicMock(update_message_content_by_sequence=AsyncMock(return_value=True))
+    mocker.patch.object(copilot_service, "chat_db", return_value=db)
+    rows = [_user(OPENING + "Hi", 0)]
+    rows += [_user(block + "More", i + 1) for i, block in enumerate(told)]
+    rows.append(_user("And now?", len(rows)))
+
+    async def update() -> str:
+        return await company_context_update(
+            "session-1", rows, user_id="user-1", company_organization_id="org-1"
+        )
+
+    leads = await update()
+
+    if news is None:
+        assert leads == ""
+    else:
+        assert leads.startswith(f"<{COMPANY_CONTEXT_TAG}>\n{news}\n")
+    assert ("> We sell lab scales." in leads) is (news is not None and now is ACME)
+    assert rows[-1].content == leads + "And now?"
+    # The turn that runs again gets the same, and the next message nothing.
+    assert await update() == leads
+    assert rows[-1].content == leads + "And now?"
+    rows.append(_user("Thanks", len(rows)))
+    assert await update() == ""
+
+
+async def test_a_text_that_cant_be_read_is_not_taken_for_a_removed_one(
+    mocker: MockerFixture,
+) -> None:
+    read = AsyncMock(side_effect=httpx.ReadError("cut off"))
+    mocker.patch.object(company_context, "_read_profile", read)
+    rows = [_user(OPENING + COMPANY + "Hi", 0), _user("More", 1)]
+
+    leads = await company_context_update(
+        "session-1", rows, user_id="user-1", company_organization_id="org-1"
+    )
+
+    read.assert_awaited_once()
+    assert (leads, rows[-1].content) == ("", "More")
 
 
 @pytest.mark.parametrize(
@@ -273,7 +372,7 @@ async def test_a_hires_text_that_cant_be_stored_waits_for_the_next_message(
     )
     answer = ChatMessage(role="user", content="Hi", sequence=2)
 
-    leads = await company_context_after_kickoff(
+    leads = await company_context_update(
         "session-1",
         [kickoff, answer],
         user_id="user-1",
@@ -284,6 +383,9 @@ async def test_a_hires_text_that_cant_be_stored_waits_for_the_next_message(
     assert answer.content == leads + "Hi"
 
 
-def test_a_worker_reads_it_through_the_database_service() -> None:
-    assert "get_company_profile" in DatabaseManager.__dict__
-    assert "get_company_profile" in DatabaseManagerAsyncClient.__dict__
+@pytest.mark.parametrize(
+    "route", ["get_company_profile", "mark_chat_session_for_workflow"]
+)
+def test_a_worker_asks_through_the_database_service(route: str) -> None:
+    assert route in DatabaseManager.__dict__
+    assert route in DatabaseManagerAsyncClient.__dict__

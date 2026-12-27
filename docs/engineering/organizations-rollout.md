@@ -387,17 +387,22 @@ organization, as a `<company_context>` block (`backend/copilot/company_context.p
   hire's getting-started card doesn't get it, and the person's first own message
   after it does. It is read only for an active member of the chat's own
   organization.
-- **An open chat** goes on with the text it began with, since its first message
-  is stored and sent again with every turn. It gets the text of the moment when a
-  compaction or a rebuilt history drops the message that has it. So a change reaches new
-  chats at once and long ones when they are compacted.
+- **An open chat** learns of a changed, removed or newly written text with the
+  person's next message. The block comes again in front of that message, once,
+  and says that it replaces the earlier one, or that there is no text any more.
+  It is stored with the message, so the last block in a chat is the one that
+  counts. When a compaction or a rebuilt history drops the message that has it,
+  the chat gets the text of the moment again.
 - **The person's own answers.** Where there is a company text, the company name,
   industry and size the person gave are left out of `<user_context>`: they may be
   an earlier job's. Everything else they said still goes along. A team's expert
   gets nothing about the person either way.
 - **A workflow's chat doesn't get it.** The prompt of an Otto block can come from
   outside the organization, and its answer goes where the workflow sends it. Such
-  a chat, and each one it opens in turn, is marked `for_workflow`.
+  a chat, and each one it opens in turn, is marked `for_workflow`. One that a
+  workflow goes on with, saved before that mark or opened by a scheduled
+  follow-up, is marked then. If it was told the text already, the workflow is
+  asked to start a new one.
 - **It is background.** The block says so, and `SHARED_TOOL_NOTES` tells the model
   how to read it. It is escaped, capped and quoted line by line. Its tag is one
   only the server writes, so a typed one is removed, and the chat never shows it.

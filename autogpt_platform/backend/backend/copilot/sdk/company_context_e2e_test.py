@@ -65,7 +65,25 @@ async def test_the_text_is_sent_once_and_again_when_the_start_is_gone(
     assert second.count(BLOCK) == second.count(SAID) == 1
     # Still in the first message, or in front of the second.
     assert ("Write to the school." in second) is not summed_up
-    assert profile.await_count == (2 if summed_up else 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_an_open_chat_is_told_of_a_new_text_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: AsyncMock
+) -> None:
+    boats = CompanyProfile(name="Acme", about="We rent boats.")
+    profile.side_effect = [profile.return_value, boats, boats]
+
+    first, second, third = await _ask(
+        tmp_path,
+        monkeypatch,
+        [("The school.", None), ("The other.", None), ("The last.", None)],
+    )
+
+    assert "We rent boats." not in first
+    for later in (second, third):
+        assert later.count(BLOCK) == 2
+        assert later.count("> We rent boats.") == later.count(SAID) == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")

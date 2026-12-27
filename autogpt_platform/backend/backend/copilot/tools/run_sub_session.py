@@ -37,6 +37,7 @@ from backend.copilot.context import get_current_permissions, get_workspace_manag
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
+    continue_for_workflow,
     create_chat_session,
     delete_chat_session,
     get_chat_session,
@@ -304,6 +305,15 @@ class RunSubSessionTool(BaseTool):
             ):
                 return ErrorResponse(
                     message="codex_session_route_mismatch",
+                    session_id=session.session_id,
+                ).from_outside()
+            if session.metadata.for_workflow and not await continue_for_workflow(owned):
+                return ErrorResponse(
+                    message=(
+                        f"sub_autopilot_session_id {sub_session_param} knows what "
+                        "the organization says about itself, which a workflow's "
+                        "chat isn't told. Leave empty to start a fresh sub."
+                    ),
                     session_id=session.session_id,
                 ).from_outside()
             inner_session_id = sub_session_param
