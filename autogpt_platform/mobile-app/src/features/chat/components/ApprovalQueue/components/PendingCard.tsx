@@ -1,5 +1,6 @@
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 
 import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
@@ -16,8 +17,10 @@ import {
 } from "../helpers";
 import { IrreversibleBadge } from "./IrreversibleBadge";
 
-// A small phone with its keyboard open has no more of the window for the request.
-const SHARE_OF_THE_WINDOW = 0.25;
+// How much of the window the request can take. A small phone with its keyboard open has no
+// more for it than the second.
+const SHARE_OF_THE_WINDOW = 0.45;
+const SHARE_WITH_THE_KEYBOARD = 0.25;
 
 interface Props {
   item: ApprovalItem;
@@ -33,6 +36,8 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
   const styles = useStyles();
   const colors = useColors();
   const { height } = useWindowDimensions();
+  const isTyping = useKeyboardState((state) => state.isVisible);
+  const share = isTyping ? SHARE_WITH_THE_KEYBOARD : SHARE_OF_THE_WINDOW;
   const busy = status !== "idle";
   const reason = reasonLine(item);
   const words = item.plainWords;
@@ -45,7 +50,7 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
         bounces={false}
         persistentScrollbar
         keyboardShouldPersistTaps="handled"
-        style={{ maxHeight: height * SHARE_OF_THE_WINDOW }}
+        style={{ maxHeight: height * share }}
       >
         <Pressable
           accessibilityRole="button"
@@ -62,13 +67,6 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
             </Text>
             {item.subject.irreversible ? <IrreversibleBadge /> : null}
             {reason ? <Text style={styles.reason}>{reason}</Text> : null}
-            {words ? (
-              <View style={styles.words}>
-                <Text style={styles.preview}>What it does (automatic summary, can be wrong)</Text>
-                <Text style={styles.title}>{words.title}</Text>
-                <Text style={styles.reason}>{words.undo}</Text>
-              </View>
-            ) : null}
             {item.details.map((line, index) => (
               <Text key={index} style={styles.reason}>
                 {line}
@@ -78,6 +76,13 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
               <Text style={styles.preview} numberOfLines={2}>
                 {preview}
               </Text>
+            ) : null}
+            {words ? (
+              <View style={styles.words}>
+                <Text style={styles.preview}>What it does (automatic summary, can be wrong)</Text>
+                <Text style={styles.title}>{words.title}</Text>
+                <Text style={styles.reason}>{words.undo}</Text>
+              </View>
             ) : null}
           </View>
           <Icon icon={ArrowRight01Icon} size={18} color={colors.textTertiary} />

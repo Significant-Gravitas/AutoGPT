@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react-native";
 import { Dimensions, StyleSheet } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 
 import type { PendingReview } from "@/lib/api/reviews";
 
@@ -137,17 +138,34 @@ it("says on the small card what a command does and what can't be undone, not the
   expect(screen.queryByText(/remind\.py/)).toBeNull();
 });
 
-it("keeps a long request to a part of the screen, where it scrolls", async () => {
-  await renderCard(card({ details: [UNREAD] }));
+it.each([
+  ["half of the window", false, 1 / 2],
+  ["a third of it with the keyboard open", true, 1 / 3],
+])("keeps a long request to less than %s, where it scrolls", async (_, isTyping, most) => {
+  jest.mocked(useKeyboardState).mockReturnValueOnce(isTyping);
+  await renderCard(card());
 
   const request = screen.getByTestId("held-request");
   const { maxHeight } = StyleSheet.flatten(request.props.style);
-  expect(maxHeight).toBeLessThan(Dimensions.get("window").height / 3);
+  const share = maxHeight / Dimensions.get("window").height;
+  expect(share).toBeLessThan(most);
+  expect(share).toBeGreaterThan(most / 2);
   expect(within(request).queryByText("Approve")).toBeNull();
-  // What can't be undone is not below the notes, where it could be out of sight.
-  const lines = within(request).getAllByText(/./);
-  const order = [WORDS.title, WORDS.undo, UNREAD].map((line) =>
-    lines.indexOf(within(request).getByText(line)),
+});
+
+it("says what is known of the call before what a model says of it", async () => {
+  await renderCard(
+    card({
+      arguments: { sql: "DELETE FROM orders", database: "shop-live" },
+      fields: [],
+      folded: { fields: ["sql"], lines: [] },
+      details: [UNREAD],
+    }),
+  );
+
+  const lines = screen.getAllByText(/./);
+  const order = [UNREAD, "Database: shop-live", WORDS.title, WORDS.undo].map((line) =>
+    lines.indexOf(screen.getByText(line)),
   );
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(order).not.toContain(-1);
