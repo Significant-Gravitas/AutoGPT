@@ -494,55 +494,14 @@ async def suspend_workflow_triggers(
     """
     stopped: list[str] = []
     try:
-        scheduler = get_scheduler_client()
-
-        async def pause(
-            schedule_id: str, generation: str | None, install: bool = False
-        ) -> bool:
-            if not await lock.refresh():
-                raise ConflictError("Workflow removal lost its lock. Please retry.")
-            removal_id = uuid.uuid4().hex
-            paused.append((schedule_id, removal_id, generation))
-            pending = asyncio.ensure_future(
-                scheduler.pause_schedule(
-                    schedule_id,
-                    user_id=user_id,
-                    removal_id=removal_id,
-                    generation=generation,
-                    removing_install=install,
-                    removal_workflow=workflow_id,
-                )
-            )
-            try:
-                return await asyncio.shield(pending)
-            except asyncio.CancelledError:
-                # Give an in-flight write time to finish. Even if its reply
-                # never arrives, undo can check the receipt in the job store,
-                # and an undo that arrives first leaves a record there that
-                # makes this pause a no-op when it lands.
-                try:
-                    await asyncio.wait_for(pending, timeout=_PAUSE_SETTLE_SECONDS)
-                except Exception:
-                    logger.warning("Pause reply unavailable during workflow removal")
-                raise
-            except NotFoundError:
-                # Concurrent deletion already stopped this trigger, or the id
-                # now names a newer job, which is left alone.
-                paused.pop()
-                return False
-
+        removal = _RemovalPauses(user_id, lock, paused, workflow_id)
         # By id: a schedule stored before expert attribution is not listed.
         if install_schedule_id:
-            try:
-                install_job = await scheduler.get_execution_schedule(
-                    install_schedule_id, user_id=user_id
+            install_job = await _graph_schedule(user_id, install_schedule_id)
+            if install_job is not None:
+                await removal.pause(
+                    install_schedule_id, install_job.generation, install=True
                 )
-            except NotFoundError:
-                install_job = None
-            # An install-time schedule is a graph job; nothing else under its
-            # id is this workflow's to pause.
-            if isinstance(install_job, GraphExecutionJobInfo):
-                await pause(install_schedule_id, install_job.generation, install=True)
         if graph_id is None:
             return stopped
         for schedule in await _get_expert_schedules(
@@ -555,7 +514,7 @@ async def suspend_workflow_triggers(
             # over, so that undo can't restart the job once this one commits.
             # A job someone else paused, or another installation's removal,
             # is left as it is.
-            if await pause(schedule.id, schedule.generation):
+            if await removal.pause(schedule.id, schedule.generation):
                 stopped.append(schedule.name or schedule.cron or schedule.id)
     except ConflictError:
         raise
@@ -564,6 +523,76 @@ async def suspend_workflow_triggers(
             "The workflow's schedules could not be paused. Retry removal."
         ) from exc
     return stopped
+
+
+async def _graph_schedule(
+    user_id: str, schedule_id: str
+) -> GraphExecutionJobInfo | None:
+    """The graph schedule under *schedule_id*, or None when there is none.
+
+    An install-time schedule is a graph job; nothing else under its id is a
+    workflow's to pause."""
+    try:
+        job = await get_scheduler_client().get_execution_schedule(
+            schedule_id, user_id=user_id
+        )
+    except NotFoundError:
+        return None
+    return job if isinstance(job, GraphExecutionJobInfo) else None
+
+
+class _RemovalPauses:
+    """One removal's pauses, each recorded in *paused* with its own receipt
+    before it is sent, so the removal can undo every pause that may have
+    landed."""
+
+    def __init__(
+        self,
+        user_id: str,
+        lock: "AsyncClusterLock",
+        paused: list[tuple[str, str, str | None]],
+        workflow_id: str | None,
+    ):
+        self._user_id = user_id
+        self._lock = lock
+        self._paused = paused
+        self._workflow_id = workflow_id
+        self._scheduler = get_scheduler_client()
+
+    async def pause(
+        self, schedule_id: str, generation: str | None, install: bool = False
+    ) -> bool:
+        if not await self._lock.refresh():
+            raise ConflictError("Workflow removal lost its lock. Please retry.")
+        removal_id = uuid.uuid4().hex
+        self._paused.append((schedule_id, removal_id, generation))
+        pending = asyncio.ensure_future(
+            self._scheduler.pause_schedule(
+                schedule_id,
+                user_id=self._user_id,
+                removal_id=removal_id,
+                generation=generation,
+                removing_install=install,
+                removal_workflow=self._workflow_id,
+            )
+        )
+        try:
+            return await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            # Give an in-flight write time to finish. Even if its reply
+            # never arrives, undo can check the receipt in the job store,
+            # and an undo that arrives first leaves a record there that
+            # makes this pause a no-op when it lands.
+            try:
+                await asyncio.wait_for(pending, timeout=_PAUSE_SETTLE_SECONDS)
+            except Exception:
+                logger.warning("Pause reply unavailable during workflow removal")
+            raise
+        except NotFoundError:
+            # Concurrent deletion already stopped this trigger, or the id
+            # now names a newer job, which is left alone.
+            self._paused.pop()
+            return False
 
 
 async def resume_paused_triggers(

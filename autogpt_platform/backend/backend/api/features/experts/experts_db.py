@@ -4,7 +4,7 @@ from collections import defaultdict
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -180,6 +180,9 @@ from backend.util.funnel_analytics import emit_funnel_event
 from backend.util.posthog_events import PostHogEvent
 from backend.util.sql import escape_like
 from backend.util.timezone_utils import get_user_timezone_or_utc
+
+if TYPE_CHECKING:
+    from backend.executor.cluster_lock import AsyncClusterLock
 
 logger = logging.getLogger(__name__)
 
@@ -2981,49 +2984,9 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                 raise ExpertScheduleCleanupError(
                     "The workflow's schedules could not be paused. Retry removal."
                 ) from exc
-            async with transaction() as tx:
-                await _lock_installation(tx, row)
-                # Holding the lease all along means no create or resume has
-                # written a job since the sweep listed them.
-                if not await lock.refresh():
-                    raise ConflictError("Workflow removal lost its lock. Please retry.")
-                if graph_id is not None:
-                    disabled = await query_raw_with_schema(
-                        'UPDATE {schema_prefix}"AgentPreset" '
-                        'SET "isActive" = FALSE, "updatedAt" = NOW() '
-                        'WHERE "expertId" = $1 AND "userId" = $2 '
-                        'AND "agentGraphId" = $3 AND NOT "isDeleted" AND "isActive" '
-                        "RETURNING name",
-                        expert_id,
-                        user_id,
-                        graph_id,
-                        client=tx,
-                    )
-                    # A re-hire must not turn these back on for a removed
-                    # workflow.
-                    await execute_raw_with_schema(
-                        'UPDATE {schema_prefix}"AgentPreset" '
-                        'SET "deactivatedByExpertArchive" = FALSE, '
-                        '"updatedAt" = NOW() '
-                        'WHERE "expertId" = $1 AND "userId" = $2 '
-                        'AND "agentGraphId" = $3 AND "deactivatedByExpertArchive"',
-                        expert_id,
-                        user_id,
-                        graph_id,
-                        client=tx,
-                    )
-                    stopped[:0] = [preset["name"] for preset in disabled]
-                await tx.expertworkflow.delete(where={"id": row.id})
+            stopped[:0] = await _unlink_workflow(user_id, row, graph_id, lock)
         except (Exception, asyncio.CancelledError):
-            # Cancellation can also interrupt the unlink. If the transaction
-            # committed but its reply was lost, never restart the removed jobs.
-            try:
-                if paused and await prisma.models.ExpertWorkflow.prisma().find_first(
-                    where={"id": row.id, "expertId": expert_id}
-                ):
-                    await scheduling.resume_paused_triggers(user_id, paused, lock=lock)
-            except Exception:
-                logger.exception("Could not verify workflow removal rollback")
+            await _undo_removal_pauses(user_id, row, paused, lock)
             raise
 
     # The installation is gone. Its install-time schedule is already paused,
@@ -3032,9 +2995,9 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     install = next((entry for entry in paused if entry[0] == row.scheduleId), None)
     if install is not None:
         # Bound to the job removal paused: never a newer one under its id.
-        _, removal_id, generation = install
+        schedule_id, removal_id, generation = install
         await scheduling.delete_workflow_schedule(
-            install[0],
+            schedule_id,
             user_id,
             expert_id,
             removal_id=removal_id,
@@ -3042,6 +3005,82 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
             generation=generation,
         )
     return stopped
+
+
+async def _unlink_workflow(
+    user_id: str,
+    row: prisma.models.ExpertWorkflow,
+    graph_id: str | None,
+    lock: "AsyncClusterLock",
+) -> list[str]:
+    """In one transaction, turn off the workflow's presets and unlink it.
+
+    Returns the names of the presets it turned off. Runs after the sweep
+    paused the workflow's schedules, still under the expert's lease."""
+    disabled: list[str] = []
+    async with transaction() as tx:
+        await _lock_installation(tx, row)
+        # Holding the lease all along means no create or resume has
+        # written a job since the sweep listed them.
+        if not await lock.refresh():
+            raise ConflictError("Workflow removal lost its lock. Please retry.")
+        if graph_id is not None:
+            presets = await query_raw_with_schema(
+                'UPDATE {schema_prefix}"AgentPreset" '
+                'SET "isActive" = FALSE, "updatedAt" = NOW() '
+                'WHERE "expertId" = $1 AND "userId" = $2 '
+                'AND "agentGraphId" = $3 AND NOT "isDeleted" AND "isActive" '
+                "RETURNING name",
+                row.expertId,
+                user_id,
+                graph_id,
+                client=tx,
+            )
+            # A re-hire must not turn these back on for a removed workflow.
+            await execute_raw_with_schema(
+                'UPDATE {schema_prefix}"AgentPreset" '
+                'SET "deactivatedByExpertArchive" = FALSE, '
+                '"updatedAt" = NOW() '
+                'WHERE "expertId" = $1 AND "userId" = $2 '
+                'AND "agentGraphId" = $3 AND "deactivatedByExpertArchive"',
+                row.expertId,
+                user_id,
+                graph_id,
+                client=tx,
+            )
+            disabled = [preset["name"] for preset in presets]
+        await tx.expertworkflow.delete(where={"id": row.id})
+    return disabled
+
+
+async def _still_installed(row: prisma.models.ExpertWorkflow) -> bool:
+    """Whether the installation is still there."""
+    return bool(
+        await prisma.models.ExpertWorkflow.prisma().find_first(
+            where={"id": row.id, "expertId": row.expertId}
+        )
+    )
+
+
+async def _undo_removal_pauses(
+    user_id: str,
+    row: prisma.models.ExpertWorkflow,
+    paused: list[tuple[str, str, str | None]],
+    lock: "AsyncClusterLock",
+) -> None:
+    """Restart the schedules a removal paused, once its unlink is known not
+    to have committed.
+
+    Cancellation can also interrupt the unlink, and a committed unlink whose
+    reply was lost must never restart the removed workflow's jobs. Never
+    raises: the caller re-raises the removal's own error."""
+    if not paused:
+        return
+    try:
+        if await _still_installed(row):
+            await scheduling.resume_paused_triggers(user_id, paused, lock=lock)
+    except Exception:
+        logger.exception("Could not verify workflow removal rollback")
 
 
 async def get_workflow_label(
