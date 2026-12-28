@@ -16,7 +16,9 @@ module.exports = (config) => ({
     working: { light: "#16A34A", dark: "#4ADE80" },
   },
   entitlements: {
-    // The snapshot the app writes; see src/features/homeWidget/widgetStore.ts.
+    // The snapshot the app writes (src/features/homeWidget/widgetStore.ts)
+    // and the expert avatars it saves for the Live Activity
+    // (modules/task-activity/ios/AvatarStore.swift).
     "com.apple.security.application-groups":
       config.ios.entitlements["com.apple.security.application-groups"],
   },

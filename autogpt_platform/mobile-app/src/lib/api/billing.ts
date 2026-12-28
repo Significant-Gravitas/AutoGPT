@@ -55,11 +55,16 @@ export const billingKeys = {
   credits: ["billing", "credits"] as const,
 };
 
-/** Whether this server sells plans at all (`ENABLE_PLATFORM_PAYMENT`). */
+/** The fields the app reads from GET /api/platform-config. */
+export interface PlatformConfig {
+  /** Whether this server sells plans at all (`ENABLE_PLATFORM_PAYMENT`). */
+  payment_enabled: boolean;
+  /** Whether the server can update tasks on the iPhone lock screen. Older servers leave it out. */
+  live_activities_enabled?: boolean;
+}
+
 export function getPlatformConfig({ signal }: Options = {}) {
-  return apiRequest<{ payment_enabled: boolean }>("/api/platform-config", {
-    signal,
-  });
+  return apiRequest<PlatformConfig>("/api/platform-config", { signal });
 }
 
 export function getSubscription({ signal }: Options = {}) {
