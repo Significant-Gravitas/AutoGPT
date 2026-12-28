@@ -54,6 +54,14 @@ def _cost_summary() -> UserExecutionCostSummary:
     )
 
 
+@pytest.fixture(autouse=True)
+def _forget_schedule_checks():
+    """Each test starts with no schedule checked on an earlier Home load."""
+    home_service._SCHEDULE_CHECKS.clear()
+    yield
+    home_service._SCHEDULE_CHECKS.clear()
+
+
 @pytest.fixture
 def home_dependencies(mocker: MockerFixture):
     mocker.patch(
@@ -1003,6 +1011,131 @@ async def test_recent_work_caps_the_schedule_lookups(mocker: MockerFixture):
     assert [event.id for event in kept] == [
         f"event-deleted-{index:02}" for index in range(20, 25)
     ]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_reaches_a_deleted_row_behind_the_newest_paused_ones(
+    mocker: MockerFixture,
+):
+    """Paused schedules are missing from Home's active read on every load.
+    Twenty newer paused rows must not take every lookup each time, leaving an
+    older deleted row unchecked for good: the rows checked before go last."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"paused-{index:02}") for index in range(20)]
+    events.append(_schedule_event("deleted"))
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: schedule_id != "deleted"
+    )
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    first = await load()
+    second = await load()
+
+    [first_call, second_call] = scheduler.execution_schedules_exist.await_args_list
+    assert [key for key, _ in first_call.kwargs["schedules"]] == [
+        f"paused-{index:02}" for index in range(20)
+    ]
+    assert "event-deleted" in [event.id for event in first]
+    # The row never checked leads; the paused rows follow, oldest check first.
+    assert [key for key, _ in second_call.kwargs["schedules"]] == ["deleted"] + [
+        f"paused-{index:02}" for index in range(19)
+    ]
+    assert [event.id for event in second] == [
+        f"event-paused-{index:02}" for index in range(20)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_rotates_the_lookups_through_every_missing_row(
+    mocker: MockerFixture,
+):
+    """With more paused rows than lookups, each load checks the rows waiting
+    longest, so every row's turn comes round."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"paused-{index:02}") for index in range(25)]
+
+    for _ in range(3):
+        await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    calls = [
+        [key for key, _ in call.kwargs["schedules"]]
+        for call in scheduler.execution_schedules_exist.await_args_list
+    ]
+    names = [f"paused-{index:02}" for index in range(25)]
+    assert calls == [
+        names[:20],
+        names[20:] + names[:15],
+        names[15:20] + names[20:] + names[:10],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recent_work_rotates_past_rows_the_scheduler_cannot_read(
+    mocker: MockerFixture,
+):
+    """An unreadable row is kept, but it has had its turn like a paused one."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"unreadable-{index:02}") for index in range(20)]
+    events.append(_schedule_event("deleted"))
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: False if schedule_id == "deleted" else None
+    )
+
+    for _ in range(2):
+        kept = await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    assert "event-deleted" not in [event.id for event in kept]
+    assert len(kept) == 20
+
+
+@pytest.mark.asyncio
+async def test_recent_work_does_not_count_a_failed_check_as_a_turn(
+    mocker: MockerFixture,
+):
+    """A call that got no answer checked nothing, so the same rows go first
+    again on the next load."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event(f"paused-{index:02}") for index in range(25)]
+    scheduler.execution_schedules_exist.side_effect = [
+        RuntimeError("scheduler unavailable"),
+        _answer(lambda _: True)(
+            schedules=[
+                (f"paused-{index:02}", "graph-scheduled") for index in range(20)
+            ],
+            user_id="user-1",
+        ),
+    ]
+
+    for _ in range(2):
+        await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    [first, second] = [
+        [key for key, _ in call.kwargs["schedules"]]
+        for call in scheduler.execution_schedules_exist.await_args_list
+    ]
+    assert first == second == [f"paused-{index:02}" for index in range(20)]
 
 
 @pytest.mark.asyncio

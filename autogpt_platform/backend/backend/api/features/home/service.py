@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -6,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
+from cachetools import TTLCache
 from pydantic import BaseModel, ValidationError
 
 from backend.api.features.experts import experts_db
@@ -48,6 +50,17 @@ _WORK_EVENT_LIMIT = 200
 # Schedules missing from the active list that one Home load checks, all in
 # one scheduler call.
 _MAX_SCHEDULE_LOOKUPS = 20
+# When was each ``(user_id, schedule_id, graph_id)`` last checked and answered
+# other than deleted (stored, paused or not, or unreadable), as a sequence
+# number. Home reads active schedules only, so a paused schedule is missing
+# from that read on every load: without this, the newest twenty paused rows
+# would take every lookup on every load, and an older deleted row would never
+# be checked. Rows never checked go first, then the longest-unchecked, so
+# the lookups rotate through every row. Process-local and best effort: it
+# orders the lookups, never answers one, so another replica or an evicted
+# entry only costs a row its turn. Touched from the event loop alone.
+_SCHEDULE_CHECKS = TTLCache[tuple[str, str, str], int](maxsize=10_000, ttl=60 * 60)
+_SCHEDULE_CHECK_SEQUENCE = itertools.count()
 # Enough of a user id to correlate log lines for one user without writing the
 # whole identifier into logs that are retained and widely readable.
 _LOG_ID_CHARS = 12
@@ -408,8 +421,9 @@ async def _without_deleted_schedules(
     )
     if not missing:
         return events
-    # Rows past the cap stay, unchecked, rather than cost each Home load more.
-    checked = missing[:_MAX_SCHEDULE_LOOKUPS]
+    # Rows past the cap stay, unchecked, rather than cost each Home load more;
+    # they go first on a later load (``_SCHEDULE_CHECKS``).
+    checked = _schedules_to_check(user_id, missing)[:_MAX_SCHEDULE_LOOKUPS]
     found = await _schedules_exist(schedules=checked, user_id=user_id)
     if found is None or None in found:
         logger.warning(
@@ -418,10 +432,30 @@ async def _without_deleted_schedules(
         )
     if found is None:
         return events
+    for (schedule_id, graph_id), exists in zip(checked, found):
+        key = (user_id, schedule_id, graph_id)
+        if exists is False:
+            _SCHEDULE_CHECKS.pop(key, None)
+        else:
+            _SCHEDULE_CHECKS[key] = next(_SCHEDULE_CHECK_SEQUENCE)
     deleted = {key for key, exists in zip(checked, found) if exists is False}
     if not deleted:
         return events
     return [event for event in events if event_key(event) not in deleted]
+
+
+def _schedules_to_check(
+    user_id: str, missing: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """*missing*, newest first, reordered so the rows never checked lead,
+    in feed order, and the rows checked before follow, longest-unchecked
+    first."""
+    unchecked = [key for key in missing if (user_id, *key) not in _SCHEDULE_CHECKS]
+    checked_before = sorted(
+        (key for key in missing if (user_id, *key) in _SCHEDULE_CHECKS),
+        key=lambda key: _SCHEDULE_CHECKS.get((user_id, *key), -1),
+    )
+    return unchecked + checked_before
 
 
 async def _schedules_exist(
