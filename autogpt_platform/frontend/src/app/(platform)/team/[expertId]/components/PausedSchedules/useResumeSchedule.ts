@@ -18,6 +18,9 @@ export function useResumeSchedule(
   const { toast } = useToast();
   const { mutate, isPending } = useResumeExpertWorkflowSchedule({
     mutation: {
+      onSuccess: () => {
+        toast({ title: `Resumed ${name}`, variant: "success" });
+      },
       onError: (error) => {
         toast({
           title: `Could not resume ${name}`,

@@ -7,6 +7,7 @@ import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { okData } from "@/app/api/helpers";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
@@ -284,15 +285,41 @@ test("a failed resume keeps the choice available for a retry", async () => {
       return HttpResponse.json({ detail: "Try again" }, { status: 503 });
     }),
   );
-  render(<PausedSchedules expert={expert} schedules={[morning]} />);
+  render(
+    <>
+      <PausedSchedules expert={expert} schedules={[morning]} />
+      <Toaster />
+    </>,
+  );
   const button = screen.getByRole("button", { name: "Resume Morning report" });
   await user.click(button);
+  expect(
+    await screen.findByText("Could not resume Morning report"),
+  ).toBeDefined();
   await waitFor(() => {
     expect(attempts).toBe(1);
     expect(button).toHaveProperty("disabled", false);
   });
   await user.click(button);
   await waitFor(() => expect(attempts).toBe(2));
+});
+
+test("a successful resume announces the schedule by name", async () => {
+  const user = userEvent.setup();
+  server.use(
+    http.post(resumePath, () => new HttpResponse(null, { status: 204 })),
+  );
+  render(
+    <>
+      <PausedSchedules expert={expert} schedules={[morning]} />
+      <Toaster />
+    </>,
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Resume Morning report" }),
+  );
+  expect(await screen.findByText("Resumed Morning report")).toBeDefined();
+  expect(screen.queryByText("Could not resume Morning report")).toBeNull();
 });
 
 test("a failed resume says why by its status", () => {
