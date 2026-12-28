@@ -58,6 +58,7 @@ def test_every_service_is_on_a_list() -> None:
         ("google", False, True),
         ("database", False, True),
         ("http", True, True),
+        ("luxor", True, True),
         ("mcp_zapier", True, True),
         # Nobody has said yet, so it is taken for both.
         ("added_tomorrow", True, True),
