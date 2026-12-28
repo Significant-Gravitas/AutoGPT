@@ -74,6 +74,9 @@ async def test_copilot_times_out_without_releasing_the_lease_holder(
             await lease.release()
         finally:
             if sweep is not None:
+                # It may still be releasing its lock, which a second cancel
+                # would interrupt.
+                await asyncio.wait({sweep}, timeout=_HANG_SECONDS)
                 await cancel_left_running(sweep)
 
     assert await scenario.redis.exists(*scenario.lock_keys) == 0

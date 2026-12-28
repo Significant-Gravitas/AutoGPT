@@ -34,20 +34,27 @@ _STOP_WRITING_SECONDS = 10.0
 
 
 async def _stop_writing_request_counts() -> None:
-    """End the task that writes the API's request counts to Redis every few
+    """End the tasks that write the API's request counts to Redis every few
     seconds. A write after Redis is disconnected opens a client of its own,
-    and on Python 3.11 the loop's end can leave that one open."""
-    flusher = api_activity._tally._flusher
-    if flusher is None or flusher.get_loop() is not asyncio.get_running_loop():
-        return
+    and on Python 3.11 the loop's end can leave that one open. The tally only
+    knows the last one started, which a request on another loop replaces."""
+    code = api_activity._Tally._flush_periodically.__code__
+    flushers = {
+        task
+        for task in asyncio.all_tasks()
+        if getattr(task.get_coro(), "cr_code", None) is code
+    }
     # Python 3.11 can drop a cancel that comes just as a write ends, and the task
     # goes on. The second one waits, not to cut off what the first one ends.
     for _ in range(2):
-        flusher.cancel()
-        await asyncio.wait({flusher}, timeout=_STOP_WRITING_SECONDS)
-    if not flusher.done():
+        if not flushers:
+            return
+        for flusher in flushers:
+            flusher.cancel()
+        _, flushers = await asyncio.wait(flushers, timeout=_STOP_WRITING_SECONDS)
+    if flushers:
         log.warning(
-            "The task writing API request counts did not stop; it may open a "
+            "A task writing API request counts did not stop; it may open a "
             "Redis client after the disconnect and leave it open"
         )
 

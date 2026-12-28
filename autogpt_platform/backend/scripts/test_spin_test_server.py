@@ -10,6 +10,7 @@ from multiprocessing import Process
 from unittest.mock import AsyncMock
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 
 from backend.api import rest_api
 from backend.data import api_activity
@@ -380,6 +381,30 @@ async def test_a_counter_task_that_drops_its_cancel_is_still_stopped(
             flusher = api_activity._tally._flusher
 
         assert dropped.dropped
+        assert flusher is not None and flusher.done()
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
+
+
+async def test_a_counter_task_another_loop_replaced_is_stopped_too(
+    stand_in_services, mocker
+):
+    """A ``TestClient`` serves requests on a loop of its own, and the task that
+    starts there takes the session's place in the tally."""
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_write", AsyncMock())
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            flusher = api_activity._tally._flusher
+            with start_blocking_portal() as portal:
+                portal.call(
+                    api_activity._tally.add, "api_requests:internal:day", "user"
+                )
+            assert api_activity._tally._flusher is not flusher
+
         assert flusher is not None and flusher.done()
     finally:
         if flusher is not None:
