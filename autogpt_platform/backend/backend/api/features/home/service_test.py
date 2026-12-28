@@ -1105,6 +1105,44 @@ async def test_recent_work_rotates_past_rows_the_scheduler_cannot_read(
     assert len(kept) == 20
 
 
+@pytest.mark.parametrize("count", [21, 25])
+@pytest.mark.asyncio
+async def test_recent_work_reaches_the_oldest_of_more_deleted_rows_than_lookups(
+    mocker: MockerFixture, count: int
+):
+    """A deleted schedule's activity row is read again on every load. A row
+    answered deleted has had its turn too, so the newest twenty deleted rows
+    can't take every lookup for good: the second load reaches the oldest."""
+    scheduler = _scheduler(mocker)
+    names = [f"deleted-{index:02}" for index in range(count)]
+    events = [_schedule_event(name) for name in names]
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    first = await load()
+    second = await load()
+
+    [first_call, second_call] = scheduler.execution_schedules_exist.await_args_list
+    assert [key for key, _ in first_call.kwargs["schedules"]] == names[:20]
+    assert [event.id for event in first] == [f"event-{name}" for name in names[20:]]
+    # The rows never checked lead, then the deleted ones, oldest check first.
+    assert [key for key, _ in second_call.kwargs["schedules"]] == (
+        names[20:] + names[: 40 - count]
+    )
+    # The oldest is gone; the rows whose turn this load didn't reach stay.
+    assert [event.id for event in second] == [
+        f"event-{name}" for name in names[40 - count : 20]
+    ]
+    assert f"event-{names[-1]}" not in [event.id for event in second]
+
+
 @pytest.mark.asyncio
 async def test_recent_work_does_not_count_a_failed_check_as_a_turn(
     mocker: MockerFixture,

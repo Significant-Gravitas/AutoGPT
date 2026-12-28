@@ -50,13 +50,15 @@ _WORK_EVENT_LIMIT = 200
 # Schedules missing from the active list that one Home load checks, all in
 # one scheduler call.
 _MAX_SCHEDULE_LOOKUPS = 20
-# When was each ``(user_id, schedule_id, graph_id)`` last checked and answered
-# other than deleted (stored, paused or not, or unreadable), as a sequence
-# number. Home reads active schedules only, so a paused schedule is missing
-# from that read on every load: without this, the newest twenty paused rows
-# would take every lookup on every load, and an older deleted row would never
-# be checked. Rows never checked go first, then the longest-unchecked, so
-# the lookups rotate through every row. Process-local and best effort: it
+# When was each ``(user_id, schedule_id, graph_id)`` last checked and
+# answered, whatever the answer (stored, paused or not, unreadable, or
+# deleted), as a sequence number. Home reads active schedules only, so a
+# paused schedule is missing from that read on every load, and the activity
+# rows of a deleted one are read again on every load too: without this, the
+# newest twenty such rows would take every lookup on every load, and an older
+# deleted row would never be checked. Rows never checked go first, then the
+# longest-unchecked, so the lookups rotate through every row whatever the
+# answers were. Process-local and best effort: it
 # orders the lookups, never answers one, so another replica or an evicted
 # entry only costs a row its turn. Touched from the event loop alone.
 _SCHEDULE_CHECKS = TTLCache[tuple[str, str, str], int](maxsize=10_000, ttl=60 * 60)
@@ -434,12 +436,13 @@ async def _without_deleted_schedules(
         )
     if found is None:
         return events
-    for (schedule_id, graph_id), exists in zip(checked, found):
-        key = (user_id, schedule_id, graph_id)
-        if exists is False:
-            _SCHEDULE_CHECKS.pop(key, None)
-        else:
-            _SCHEDULE_CHECKS[key] = next(_SCHEDULE_CHECK_SEQUENCE)
+    # Every answered row has had its turn, a deleted one included: its
+    # activity row comes back on the next load, and forgetting the check
+    # would put it first again ahead of the rows still waiting.
+    for schedule_id, graph_id in checked:
+        _SCHEDULE_CHECKS[(user_id, schedule_id, graph_id)] = next(
+            _SCHEDULE_CHECK_SEQUENCE
+        )
     deleted = {key for key, exists in zip(checked, found) if exists is False}
     if not deleted:
         return events
