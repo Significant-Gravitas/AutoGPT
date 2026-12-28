@@ -143,7 +143,9 @@ async def _final_content(
         return ActivityContent(phase="needs_you")
     if status == "failed":
         return ActivityContent(phase="failed", ended_at=ended_at)
-    context = await load_reply_context(user_id, session_id, status, turn_origin)
+    context = await load_reply_context(
+        user_id, session_id, status, turn_origin, respect_mute=False
+    )
     if context and context.question_text:
         # Waits on the person even when no line of it reads as text.
         return ActivityContent(

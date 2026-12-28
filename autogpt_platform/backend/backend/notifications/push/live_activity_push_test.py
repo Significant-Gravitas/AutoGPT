@@ -14,6 +14,9 @@ from backend.notifications.push.live_activity_push import (
     finish_live_activities,
     push_content,
 )
+from backend.notifications.push.triggers_test import EXPERT, _chat, chat
+
+__all__ = ["chat"]
 
 CREDENTIALS = ApnsCredentials(
     key_id="k", team_id="t", auth_key="p8", topic="co.agpt.autogpt.app", sandbox=False
@@ -266,3 +269,21 @@ async def test_the_end_carries_when_the_turn_ended(db, apns, reply):
 
     [aps] = sent(apns)
     assert aps["content-state"]["endedAt"] == REGISTERED_AT + 30
+
+
+@pytest.mark.asyncio
+async def test_a_muted_expert_waiting_on_a_question_still_needs_you(
+    db, apns, chat, mutes
+):
+    # Muting silences the expert's pushes, not a task the person follows.
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        expert_id=EXPERT, question="Which inbox?"
+    )
+    mutes.is_expert_muted.return_value = True
+
+    await finish_live_activities("user-a", "chat-a", "completed", False, "chat")
+
+    [aps] = sent(apns)
+    assert aps["event"] == "update"
+    assert aps["content-state"] == {"phase": "needs_you", "text": "Which inbox?"}
+    db.delete_live_activities.assert_not_awaited()
