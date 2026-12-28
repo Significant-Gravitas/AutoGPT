@@ -1,4 +1,4 @@
-import { useSavedCron } from "@/lib/hooks/useSavedCron";
+import { getKeptScheduleNote, useSavedCron } from "@/lib/hooks/useSavedCron";
 import React, { useEffect, useId, useState } from "react";
 import {
   Select,
@@ -238,14 +238,10 @@ export function CronScheduler({
   });
   // A saved schedule the fields can't show (two times a day, say) is kept
   // as it is, so say what will be saved instead of only the first time.
-  const keptLabel =
-    preservedCron && !savedStep
-      ? safeHumanizeCronExpression(preservedCron)
-      : undefined;
-  const keptNote =
-    keptLabel && keptLabel !== safeHumanizeCronExpression(fieldsCron)
-      ? keptLabel
-      : undefined;
+  // A saved uneven step is described under the interval field instead.
+  const keptNote = savedStep
+    ? undefined
+    : getKeptScheduleNote(preservedCron, fieldsCron);
 
   useEffect(() => {
     onCronExpressionChange(preservedCron ?? fieldsCron);
@@ -603,7 +599,7 @@ export function CronScheduler({
 
       {keptNote && (
         <Text variant="body" leading="5" tone="muted">
-          Keeps your current schedule: {keptNote}
+          {keptNote}
         </Text>
       )}
     </div>

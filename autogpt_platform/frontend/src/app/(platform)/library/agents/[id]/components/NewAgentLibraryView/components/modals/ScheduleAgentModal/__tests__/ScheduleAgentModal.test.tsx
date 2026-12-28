@@ -56,6 +56,18 @@ async function chooseUnit(
 
 const UNEVEN_MINUTES = "Use a number that divides 60, such as 10, 15, 20 or 30";
 
+function renderRecommended(cron: string) {
+  render(
+    <ScheduleAgentModal
+      isOpen
+      onClose={vi.fn()}
+      agent={{ ...agent, recommended_schedule_cron: cron }}
+      inputValues={{}}
+      inputCredentials={{}}
+    />,
+  );
+}
+
 function scheduleButton() {
   return screen.getByRole("button", { name: "Schedule" });
 }
@@ -202,6 +214,77 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     await user.type(field, "12");
     await user.click(scheduleButton());
     await waitFor(() => expect(crons).toEqual(["0 */12 * * *"]));
+  });
+});
+
+describe("ScheduleAgentModal recommended schedule the fields can't show", () => {
+  test.each([
+    // Weekly at 9:00 AM in the fields, but every minute 9:00-9:59.
+    ["* 9 * * 1-5", "0 9 * * 1,2,3,4,5"],
+    // Daily at 00:00 in the fields, but every 5 hours with a short last gap.
+    ["0 0-23/5 * * *", "0 0 * * *"],
+  ])(
+    "sends what the fields show for %s, which can't be said exactly",
+    async (cron, shown) => {
+      const user = userEvent.setup();
+      const crons = captureSentCrons();
+      renderRecommended(cron);
+      await screen.findByRole("combobox", { name: "Repeats" });
+      expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+      await user.click(scheduleButton());
+      await waitFor(() => expect(crons).toEqual([shown]));
+    },
+  );
+
+  test("says a kept every-minute recommendation runs every minute, though the fields show Every Hour", async () => {
+    const user = userEvent.setup();
+    const crons = captureSentCrons();
+    renderRecommended("0-59 * * * *");
+    expect(
+      await screen.findByText("Keeps your current schedule: Every minute"),
+    ).toBeDefined();
+    await user.click(scheduleButton());
+    await waitFor(() => expect(crons).toEqual(["0-59 * * * *"]));
+  });
+
+  test("says a kept recommendation with two times a day runs at both", async () => {
+    const user = userEvent.setup();
+    const crons = captureSentCrons();
+    renderRecommended("0 9,17 * * *");
+    expect(
+      await screen.findByText(
+        "Keeps your current schedule: Every day at 09:00, 17:00",
+      ),
+    ).toBeDefined();
+    await user.click(scheduleButton());
+    await waitFor(() => expect(crons).toEqual(["0 9,17 * * *"]));
+  });
+
+  test("a weekday range the fields show as it is gets no note", async () => {
+    const user = userEvent.setup();
+    const crons = captureSentCrons();
+    renderRecommended("0 8 * * 1-5");
+    await screen.findByRole("combobox", { name: "Repeats" });
+    expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+    await user.click(scheduleButton());
+    await waitFor(() => expect(crons).toEqual(["0 8 * * 1-5"]));
+  });
+
+  test("editing a kept recommendation drops the note and sends the fields", async () => {
+    const user = userEvent.setup();
+    const crons = captureSentCrons();
+    renderRecommended("0 9,17 * * *");
+    await screen.findByText(/Keeps your current schedule/);
+    await user.click(screen.getByRole("combobox", { name: "Repeats" }));
+    await user.click(await screen.findByRole("option", { name: "Custom" }));
+    expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+    const field = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Every",
+    });
+    await user.clear(field);
+    await user.type(field, "30");
+    await user.click(scheduleButton());
+    await waitFor(() => expect(crons).toEqual(["*/30 * * * *"]));
   });
 });
 

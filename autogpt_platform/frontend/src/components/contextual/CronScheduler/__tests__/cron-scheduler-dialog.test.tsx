@@ -83,6 +83,23 @@ describe("CronExpressionDialog", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  test("says a kept schedule runs every minute when the fields show one minute of the hour", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="0-59 * * * *"
+      />,
+    );
+    expect(
+      await screen.findByText("Keeps your current schedule: Every minute"),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("0-59 * * * *");
+  });
+
   test("says a kept daily schedule runs at every saved time", async () => {
     const onSubmit = vi.fn();
     render(

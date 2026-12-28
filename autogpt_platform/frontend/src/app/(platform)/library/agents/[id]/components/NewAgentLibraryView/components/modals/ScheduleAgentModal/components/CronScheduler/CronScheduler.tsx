@@ -4,11 +4,10 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   makeCronExpression,
   expandWeekDays,
-  safeHumanizeCronExpression,
   parseCustomInterval,
 } from "@/lib/cron-expression-utils";
 import { type CustomIntervalDraft } from "@/lib/hooks/useCustomIntervalField";
-import { useSavedCron } from "@/lib/hooks/useSavedCron";
+import { getKeptScheduleNote, useSavedCron } from "@/lib/hooks/useSavedCron";
 import { Text } from "@/components/atoms/Text/Text";
 import { FrequencySelect } from "./FrequencySelect";
 import { WeeklyPicker } from "./WeeklyPicker";
@@ -49,7 +48,12 @@ export function CronScheduler({
     unit: "minutes",
   });
 
-  const { preservedCron, edit } = useSavedCron(initialCronExpression);
+  // A recommendation is sent untouched only when it can be described exactly,
+  // so the note below says what will run; otherwise what the fields show is
+  // sent (`* 9 * * 1-5` would otherwise run every minute from 9:00 to 9:59).
+  const { preservedCron, edit } = useSavedCron(initialCronExpression, {
+    onlyWhenDescribed: true,
+  });
 
   const [initialized, setInitialized] = useState(false);
 
@@ -238,13 +242,12 @@ export function CronScheduler({
     if (initialized) onCronExpressionChange(preservedCron ?? cronExpression);
   }, [initialized, preservedCron, cronExpression, onCronExpressionChange]);
 
+  const keptNote = initialized
+    ? getKeptScheduleNote(preservedCron, cronExpression)
+    : undefined;
+
   return (
     <div>
-      {preservedCron && preservedCron !== cronExpression && (
-        <Text variant="body" tone="muted">
-          {safeHumanizeCronExpression(preservedCron)}
-        </Text>
-      )}
       <FrequencySelect
         value={frequency}
         onChange={edit(setFrequency)}
@@ -293,6 +296,12 @@ export function CronScheduler({
             }
           />
         )}
+
+      {keptNote && (
+        <Text variant="body" tone="muted">
+          {keptNote}
+        </Text>
+      )}
     </div>
   );
 }
