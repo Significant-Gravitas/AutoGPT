@@ -73,16 +73,25 @@ test("same-name schedules show their cadence and timezone in words", () => {
   }
 });
 
-test("identical labels and cadences show which schedule will resume", () => {
+test("identical labels and cadences are numbered, never shown by id", () => {
   const other = { ...morning, id: "second", input_data: { channel: "other" } };
   render(<PausedSchedules expert={expert} schedules={[morning, other]} />);
-  for (const id of ["morning", "second"]) {
-    const label = `Morning report (Every day at 09:00, UTC) · ${id}`;
+  for (const ordinal of [1, 2]) {
+    const label = `Morning report (Every day at 09:00, UTC) #${ordinal}`;
     expect(screen.getByText(label)).not.toBeNull();
     expect(
       screen.getByRole("button", { name: `Resume ${label}` }),
     ).not.toBeNull();
   }
+  expect(screen.queryByText(/second/)).toBeNull();
+});
+
+test("the banner says why the schedules are paused and what resuming costs", () => {
+  render(<PausedSchedules expert={expert} schedules={[morning]} />);
+  const note = screen.getByText(/Otto won't run these workflows/);
+  expect(note.textContent).toMatch(/paused by you/);
+  expect(note.textContent).toMatch(/spends credits/);
+  expect(note.textContent).not.toMatch(/\b(agent|graph)s?\b/i);
 });
 
 test("a typed name cannot shadow a generated schedule label", () => {
@@ -90,7 +99,7 @@ test("a typed name cannot shadow a generated schedule label", () => {
   const collision = {
     ...morning,
     id: "third",
-    name: "Morning report (Every day at 09:00, UTC) · morning",
+    name: "Morning report (Every day at 09:00, UTC) #1",
   };
   render(
     <PausedSchedules

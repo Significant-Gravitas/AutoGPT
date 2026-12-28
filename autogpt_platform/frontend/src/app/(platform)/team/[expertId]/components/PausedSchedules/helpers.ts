@@ -73,15 +73,21 @@ export function pausedSchedules(
   });
   const counts = new Map<string, number>();
   for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  // Schedules alike in name, cadence and timezone are numbered in list order.
+  const ordinals = new Map<string, number>();
   // An owner can also type the entire generated label as a name.
   const used = new Set<string>();
   return paused.map(({ schedule, workflowID }, index) => {
-    const details = labels[index];
-    const base =
-      counts.get(details) === 1 ? details : `${details} · ${schedule.id}`;
-    let label = base;
-    for (let n = 2; used.has(label); n++) label = `${base} (${n})`;
-    used.add(label);
-    return { schedule, workflowID, label };
+    const label = labels[index];
+    let base = label;
+    if (counts.get(label) !== 1) {
+      const ordinal = (ordinals.get(label) ?? 0) + 1;
+      ordinals.set(label, ordinal);
+      base = `${label} #${ordinal}`;
+    }
+    let unique = base;
+    for (let n = 2; used.has(unique); n++) unique = `${base} (${n})`;
+    used.add(unique);
+    return { schedule, workflowID, label: unique };
   });
 }

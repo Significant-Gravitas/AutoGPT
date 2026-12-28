@@ -19,6 +19,11 @@ export function PausedSchedules({ expert, schedules }: Props) {
         <Text as="h2" variant="body-md" weight="medium" tone="warning">
           Paused schedules
         </Text>
+        <Text variant="small">
+          Otto won&apos;t run these workflows until you resume them, since they
+          were paused by you or stopped when this expert was fired or a workflow
+          changed; each run of a resumed schedule spends credits.
+        </Text>
         <ul aria-label="Paused schedules" className="space-y-2">
           {paused.map(({ schedule, workflowID, label }) => (
             <PausedSchedule
