@@ -1175,3 +1175,39 @@ async def test_personal_home_credits_only_its_own_workspaces_schedules(
     assert groups["workflow"] == ["event-sched-1"]
     assert groups["autopilot"] == ["event-team-sched"]
     assert refs.await_args.kwargs["organization_id"] == "org-1"
+
+
+@pytest.mark.asyncio
+async def test_home_checks_schedules_without_waiting_on_other_cards(
+    mocker: MockerFixture, home_dependencies
+):
+    """The deleted-schedule check needs only the activity rows and the
+    schedule list, so a slow read for another card doesn't hold it back."""
+    mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[_schedule_event("deleted")]),
+    )
+    checked = asyncio.Event()
+    scheduler = _scheduler(mocker, return_value=[])
+
+    async def exists(*, schedules, user_id):
+        checked.set()
+        return [False for _ in schedules]
+
+    scheduler.execution_schedules_exist.side_effect = exists
+
+    async def slow_user(_user_id):
+        # Answers only once the check has started; were the check waiting on
+        # this read, the deadline would fail the test instead of hanging it.
+        await asyncio.wait_for(checked.wait(), timeout=5)
+        return None
+
+    mocker.patch(
+        "backend.api.features.home.service.user_db.get_user_by_id",
+        AsyncMock(side_effect=slow_user),
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1")
+
+    items = [item.id for group in dashboard.recent_work.groups for item in group.items]
+    assert "event-deleted" not in items

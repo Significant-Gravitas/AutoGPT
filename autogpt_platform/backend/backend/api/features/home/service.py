@@ -293,6 +293,18 @@ async def _load_home_source_data(
         )
     )
     user_task = asyncio.create_task(user_db.get_user_by_id(user_id))
+
+    async def work_events_still_scheduled() -> list[activity_db.ActivityEvent]:
+        # Starts once its own two reads are in, not after every other card's.
+        events, schedules = await asyncio.gather(work_events_task, schedules_task)
+        return await _without_deleted_schedules(
+            user_id=user_id,
+            organization_id=organization_id,
+            events=events,
+            schedules=schedules,
+        )
+
+    filtered_work_events_task = asyncio.create_task(work_events_still_scheduled())
     # Gather rather than awaiting one by one: a failure in the first task would
     # otherwise leave the rest detached with their exceptions never retrieved.
     started: list[asyncio.Task[Any]] = [
@@ -306,16 +318,11 @@ async def _load_home_source_data(
         work_events_task,
         paused_chats_task,
         user_task,
+        filtered_work_events_task,
     ]
     await asyncio.gather(*started)
     user = user_task.result()
     schedules = schedules_task.result()
-    work_events = await _without_deleted_schedules(
-        user_id=user_id,
-        organization_id=organization_id,
-        events=work_events_task.result(),
-        schedules=schedules,
-    )
     return HomeSourceData(
         experts=experts_task.result(),
         executions=executions_task.result(),
@@ -325,7 +332,7 @@ async def _load_home_source_data(
         schedules_unavailable=schedules is None,
         credits_balance=credits_task.result(),
         questions=questions_task.result(),
-        work_events=work_events,
+        work_events=filtered_work_events_task.result(),
         paused_chats=paused_chats_task.result(),
         timezone_name=get_user_timezone_or_utc(user.timezone if user else None),
     )
