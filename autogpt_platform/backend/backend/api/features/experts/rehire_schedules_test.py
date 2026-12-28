@@ -314,3 +314,61 @@ async def test_a_rehire_a_removal_holds_off_leaves_the_spend_counters_alone(
         window: await get_spend(hire.expert_id, window) for window in ALL_WINDOWS
     } == dict.fromkeys(ALL_WINDOWS, 0)
     assert (await _schedules(hire))[schedule].next_run_time
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_removal_that_fails_between_a_rehires_commit_and_its_sweep(
+    hire: _Hire, monkeypatch: pytest.MonkeyPatch
+):
+    """Re-hire marks the expert active before it takes the expert's lease, so
+    a removal can run in between: its pause takes the archive mark off the
+    schedule, and its undo, under that same lease, gives it back. The
+    re-hire's sweep waits for the lease, so it finds the mark and resumes
+    the schedule, and the workflow stays installed."""
+    library_agent = await prisma.models.LibraryAgent.prisma().find_first(
+        where={"userId": hire.owner_id, "agentGraphId": hire.graph_id}
+    )
+    assert library_agent is not None
+    installed = await experts_db.install_workflow(
+        hire.owner_id, hire.expert_id, library_agent_id=library_agent.id
+    )
+    schedule = await _schedule(hire, "Morning report")
+    await experts_db.archive_expert(hire.owner_id, hire.expert_id)
+    assert (await _schedules(hire))[schedule].paused_by_expert_archive
+
+    lock_installation = experts_db._lock_installation
+    calls = 0
+
+    async def unlink_fails(tx, row) -> None:
+        # The first lock waits out earlier writes; the second is the unlink's.
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ConflictError("The unlink did not commit.")
+        await lock_installation(tx, row)
+
+    resume_revived_hire = experts_db._resume_revived_hire
+    seen: dict[str, GraphExecutionJobInfo] = {}
+
+    async def removal_first(row: prisma.models.Expert) -> prisma.models.Expert:
+        with pytest.raises(ConflictError):
+            await experts_db.remove_workflow(
+                hire.owner_id, hire.expert_id, installed.id
+            )
+        seen.update(await _schedules(hire))
+        return await resume_revived_hire(row)
+
+    monkeypatch.setattr(experts_db, "_lock_installation", unlink_fails)
+    monkeypatch.setattr(experts_db, "_resume_revived_hire", removal_first)
+
+    await _hire_again(hire)
+
+    assert calls == 2
+    # The removal's undo put the mark back before the re-hire's sweep ran.
+    assert seen[schedule].paused_by_expert_archive
+    assert not seen[schedule].next_run_time
+    back = (await _schedules(hire))[schedule]
+    assert back.next_run_time and not back.paused_by_expert_archive
+    assert await prisma.models.ExpertWorkflow.prisma().find_unique(
+        where={"id": installed.id}
+    )
