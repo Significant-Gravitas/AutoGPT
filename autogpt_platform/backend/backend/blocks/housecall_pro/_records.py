@@ -24,6 +24,12 @@ Moment = Annotated[datetime | None, BeforeValidator(lambda value: value or None)
 RecordId = Annotated[str, Field(min_length=1)]
 
 
+def not_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("Must not be blank.")
+    return value
+
+
 class Company(BaseModel):
     time_zone: Text = ""
 

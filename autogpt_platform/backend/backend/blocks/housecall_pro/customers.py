@@ -37,6 +37,7 @@ from ._records import (
     CustomerRecord,
     HousecallProCustomer,
     ServiceAddress,
+    not_blank,
 )
 
 CUSTOMERS_URL = "/customers"
@@ -61,12 +62,6 @@ _TEST_CUSTOMER = HousecallProCustomer(
         )
     ],
 )
-
-
-def not_blank(value: str) -> str:
-    if not value.strip():
-        raise ValueError("Must not be blank.")
-    return value
 
 
 class _Customers(Listing):
@@ -350,9 +345,9 @@ async def _find_existing(
 ) -> CustomerRecord | None:
     # The search takes up to a minute to learn of a new customer, so the latest
     # ones are read beside it. It covers mobile, home and work numbers, and finds
-    # nothing for one with a country code, so a phone also goes out as bare digits.
-    records = (await _customers_page(api, "", 1)).customers
-    for term in dict.fromkeys(t for t in (email, phone, _digits(phone)) if t):
+    # nothing for one with a country code, so a phone goes out as bare digits.
+    records = list((await _customers_page(api, "", 1)).customers)
+    for term in filter(None, (email, _digits(phone))):
         records += await _search_all(api, term)
     by_email = {r.id: r for r in records if _same_email(email, r)}
     by_phone = {r.id: r for r in records if _same_phone(phone, r)}

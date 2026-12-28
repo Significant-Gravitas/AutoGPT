@@ -1,5 +1,6 @@
 """List, create and reschedule Housecall Pro jobs."""
 
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Any
@@ -43,8 +44,8 @@ from ._records import (
     Visit,
     assume_utc,
     iso,
+    not_blank,
 )
-from .customers import not_blank
 
 JOBS_URL = "/jobs"
 MAX_ARRIVAL_WINDOW_MINUTES = 24 * 60
@@ -398,11 +399,10 @@ class HousecallProRescheduleJobBlock(Block):
         plan = _plan(job, visits)
         zone = await company_zone(api)
         # Shown on the clock at the job's address, as jobs are in every list.
-        shown = (
-            parse_zone(job.schedule.time_zone)
-            if job.schedule and job.schedule.time_zone
-            else zone
-        )
+        shown = zone
+        if job.schedule and job.schedule.time_zone:
+            with suppress(ValueError):
+                shown = parse_zone(job.schedule.time_zone)
         start = on_clock(input_data.start, zone)
         if input_data.end:
             end = on_clock(input_data.end, zone)
@@ -422,8 +422,8 @@ class HousecallProRescheduleJobBlock(Block):
         )
         # Compared in UTC: in the hour that repeats as clocks go back, a time in a
         # zone never equals the same moment with a fixed offset.
-        now = (_utc(plan.start), _utc(plan.end), plan.arrival_window)
-        if (_utc(start), _utc(end), window) == now:
+        now = (_in_utc(plan.start), _in_utc(plan.end), plan.arrival_window)
+        if (_in_utc(start), _in_utc(end), window) == now:
             return result.model_copy(update={"changed": False})
         body: dict[str, Any] = {
             "start_time": utc_text(start),
@@ -515,5 +515,5 @@ def _plan(job: JobRecord, visits: list[_Appointment]) -> _Plan:
     )
 
 
-def _utc(moment: datetime | None) -> datetime | None:
+def _in_utc(moment: datetime | None) -> datetime | None:
     return moment and moment.astimezone(timezone.utc)

@@ -29,7 +29,7 @@ Lists estimates for a period, a customer or a status, newest first, each with it
 | start_date | First day, on the company's calendar. With a day given, only ones scheduled to start in the period are listed | str (date) | No |
 | end_date | Last day, all of it included | str (date) | No |
 | customer_id | Only this customer's, by ID from Find Housecall Pro Customers | str | No |
-| status | Only these statuses; empty for all of them | List["unscheduled" \| "scheduled" \| "in_progress" \| "completed" \| "canceled"] | No |
+| status | Only these statuses; empty for all of them. The results name some of them differently: needs scheduling is unscheduled, and complete rated or unrated is completed | List["unscheduled" \| "scheduled" \| "in_progress" \| "completed" \| "canceled"] | No |
 
 ### Outputs
 

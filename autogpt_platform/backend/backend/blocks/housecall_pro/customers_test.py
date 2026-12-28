@@ -86,7 +86,7 @@ async def test_a_new_customer_is_added_with_the_address():
     }
     assert (saved["created"], saved["address_id"]) == (True, "adr_1")
     searched = [call["params"].get("q") for call in fake.sent(CUSTOMERS)]
-    assert searched == [None, "sam@example.com", "(918) 555-0100", "9185550100"]
+    assert searched == [None, "sam@example.com", "9185550100"]
 
 
 @pytest.mark.parametrize(

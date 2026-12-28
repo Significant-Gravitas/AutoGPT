@@ -21,8 +21,7 @@ from ._config import (
     HousecallProCredentialsInput,
     housecall_pro_credentials_field,
 )
-from ._records import PersonRecord, RecordId, Text
-from .customers import not_blank
+from ._records import PersonRecord, RecordId, Text, not_blank
 
 
 class HousecallProLead(BaseModel):

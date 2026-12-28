@@ -163,6 +163,9 @@ def fake_housecall_pro() -> Iterator[FakeHousecallPro]:
         patch("backend.blocks.housecall_pro._api.sleep", fake.sleep),
     ):
         yield fake
+        # Only one try: a second one could make the same change twice.
+        one_try = {"raise_for_status": False, "retry_max_attempts": 1}
+        assert all(call.kwargs == one_try for call in client.call_args_list)
 
 
 async def run(block: Block, **inputs: Any) -> dict[str, Any]:

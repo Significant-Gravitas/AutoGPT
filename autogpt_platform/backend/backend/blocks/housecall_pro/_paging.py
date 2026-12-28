@@ -108,7 +108,11 @@ class ScheduledListInput(ListInput):
     )
     status: list[WorkStatus] = SchemaField(
         default_factory=list,
-        description="Only these statuses; empty for all of them",
+        description=(
+            "Only these statuses; empty for all of them. The results name some "
+            "of them differently: needs scheduling is unscheduled, and complete "
+            "rated or unrated is completed"
+        ),
         advanced=False,
     )
 

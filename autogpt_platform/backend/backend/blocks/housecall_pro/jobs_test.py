@@ -403,3 +403,13 @@ async def test_a_visit_moved_while_the_job_was_being_read_is_still_moved():
     assert moved["changed"] is True
     assert moved["previous_start"] == "2026-03-23T10:00:00-05:00"
     assert fake.body(MOVE_VISIT)["end_time"] == "2026-03-23T17:00:00Z"
+
+
+async def test_a_job_zone_nobody_knows_does_not_stop_a_move():
+    odd = {**job()["schedule"], "time_zone": "Mars/Olympus"}
+    with fake_housecall_pro() as fake:
+        fake.on(JOB, job(schedule=odd))
+        fake.on(VISITS, {"appointments": [appointment()]})
+        fake.on(MOVE_VISIT, appointment())
+        moved = await run(RESCHEDULE, job_id="job_1", start="2026-03-24T09:00")
+    assert moved["start"] == "2026-03-24T09:00:00-05:00"
