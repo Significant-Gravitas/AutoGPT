@@ -128,16 +128,15 @@ class HostedJourneysEnvTests(unittest.TestCase):
             "http://rest_server:8006/api/credits/stripe_webhook",
         )
 
-    def test_journeys_turn_tasks_and_auto_mode_on_for_their_own_accounts(self):
-        """Each journey stores an "on" arm for its own account; every other
-        account keeps today's product. The switch acts only with no PostHog
-        key, which the hosted configuration never sets."""
-        self.assertEqual(
-            sorted(compose_json_setting("TEST_ACCOUNT_FLAGS")),
-            ["copilot-auto-mode", "expert-tasks"],
-        )
-        settings = dict(line.split("=", 1) for line in hosted_env_lines({}))
-        self.assertFalse(settings.get("POSTHOG_API_KEY"))
+    def test_journeys_turn_flags_on_for_their_own_accounts_through_the_fake_posthog(
+        self,
+    ):
+        """A journey sets its own account's flags in the fake PostHog the
+        stack points the backend at; no test-only switch in the backend's flag
+        reads stands in for it."""
+        self.assertEqual(compose_setting("POSTHOG_HOST"), "http://scripted_model:4010")
+        text = JOURNEYS_COMPOSE.read_text(encoding="utf-8")
+        self.assertNotIn("TEST_ACCOUNT_FLAGS", text)
 
     def test_the_task_email_goes_out_within_seconds(self):
         self.assertEqual(compose_setting("TASK_EMAIL_CHECK_INTERVAL_SECS"), "5")

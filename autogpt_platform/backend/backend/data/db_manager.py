@@ -884,9 +884,6 @@ class DatabaseManager(AppService):
     # Prisma connection.
     get_experiment_assignment = _(experiments_data.get_experiment_assignment)
     assign = _(experiments_data.assign)
-    # A test account's arm for a flag, on a stack with no PostHog
-    # (``util/feature_flag/account_arms.py``).
-    get_stored_arm = _(experiments_data.get_stored_arm)
 
     # ============ Expert Tasks ============ #
     # The task keeper runs in the copilot executor, which keeps no Prisma
@@ -1691,7 +1688,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Experiments ============ #
     get_experiment_assignment = d.get_experiment_assignment
     assign = d.assign
-    get_stored_arm = d.get_stored_arm
 
     # ============ Expert Tasks ============ #
     create_expert_task = d.create_expert_task

@@ -1939,18 +1939,6 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "from PostHog directly.",
     )
 
-    test_account_flags: List[str] = Field(
-        default=[],
-        description=(
-            "Test stacks only: flags a test account may turn on for itself, as "
-            "a JSON list, e.g. '[\"expert-tasks\"]'. A listed flag is on for an "
-            "account whose stored '<flag>-test' experiment arm is 'on'. Read "
-            "only while POSTHOG_API_KEY is empty, so it never acts where "
-            "PostHog serves the flags. The journeys stack lists the flags its "
-            "journeys turn on for their own accounts."
-        ),
-    )
-
     behave_as: BehaveAs = Field(
         default=BehaveAs.LOCAL,
         description="What environment to behave as: local or cloud",

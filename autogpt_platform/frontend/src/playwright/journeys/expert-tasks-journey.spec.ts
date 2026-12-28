@@ -40,7 +40,6 @@ import {
   emailLink,
   QUEUED_EMAIL_TIMEOUT_MS,
   requireCapturedEmail,
-  verifyAddress,
   waitForEmails,
 } from "./fake-postmark";
 import { connectCards } from "./connect-card";
@@ -149,10 +148,11 @@ import {
   taskQuotes,
   taskResult,
 } from "./task-card";
+import { verifyAddress } from "./verified-address";
 
 // Tasks and the new Home (docs/engineering/tasks-and-home.md), end to end
 // against the scripted model, with tasks on for each journey's own account
-// (the journeys stack's per-account switch, README "Tasks"). Each journey is
+// (set in the journeys stack's fake PostHog, README "Tasks"). Each journey is
 // a chain of numbered steps, so a failure names the journey and the step.
 // The flag-off journeys are in expert-tasks-flag-off-journey.spec.ts.
 

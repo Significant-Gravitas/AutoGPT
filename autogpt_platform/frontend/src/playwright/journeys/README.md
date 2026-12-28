@@ -595,25 +595,22 @@ deployed app.
 ### Tasks
 
 Tasks and the new Home are behind the `expert-tasks` flag, which is off for
-every account on the journeys stack: it has no PostHog key. A journey turns
-tasks on for its own account in two places. Every other journey sets neither,
-so it keeps today's product.
+every account on the journeys stack: its fake PostHog serves no flags unless
+a journey sets them. A journey turns tasks on for its own account in two
+places. Every other journey sets neither, so it keeps today's product.
 
-- **The backend: a stored arm.** `TEST_ACCOUNT_FLAGS` in
-  `docker-compose.journeys.yml` lists the flags a test account may turn on for
-  itself (`backend/util/feature_flag/account_arms.py`). A listed flag is on
-  for an account whose stored `<flag>-test` arm is `on`:
-  ```sql
-  INSERT INTO platform."ExperimentAssignment"
-    (id, "userId", "experimentKey", variant, source)
-  VALUES (gen_random_uuid()::text, $1, 'expert-tasks-test', 'on', 'backend');
-  ```
-  Write it right after sign-up, before onboarding or any page asks whether
-  tasks are on: each backend process keeps an answer for a minute, a "no"
-  included. The setting is read only while the stack has no PostHog key, so it
-  never acts on a deployed app. The `accountFlags` option writes it at that
-  point: `test.use({ accountFlags: ["expert-tasks"] })` for `journeyUser`,
-  or `provisionNewJourneyUser(page, { accountFlags })` and
+- **The backend: the fake PostHog.** The fake answers the backend's flag
+  reads with the flags a journey set for that account, through
+  `PUT /__posthog__/flags?distinct_id=<user id>` with `{flag_key: value}`
+  (`setAccountFlags` in `fake-posthog.ts`; the scripted model README's "Fake
+  PostHog" section). The backend reads them as it reads PostHog, so
+  `expert-tasks: true` turns tasks on for the account through the flag (tasks
+  group `flag`). Set them right after sign-up, before onboarding or any page
+  asks whether tasks are on: each backend process keeps the tasks switch's
+  answer for a minute, a "no" included. The `accountFlags` option sets them
+  at that point (`turnOnForAccount` in `expert-tasks.ts`):
+  `test.use({ accountFlags: ["expert-tasks"] })` for `journeyUser`, or
+  `provisionNewJourneyUser(page, { accountFlags })` and
   `signUpForOnboarding(page, { accountFlags })` for a user the journey makes
   itself.
 - **The page: `flagOverrides`.** A Playwright build serves the hosted flag
@@ -625,8 +622,9 @@ so it keeps today's product.
 - **Approval cards** park only while `copilot-auto-mode` is on. PostHog
   serves it as a variant, and the code reads `true` or `"enforce"` as on and
   `"shadow"` as off (it judges every call and holds none). It is off on this
-  stack, which has no PostHog. The same switch turns it on for one account:
-  store `copilot-auto-mode-test` as `on`, and add
+  stack unless a journey sets it. The same switch turns it on for one
+  account: `accountFlags: ["expert-tasks", "copilot-auto-mode"]` serves it as
+  `true` (`setAccountFlags` takes `"enforce"` too), and add
   `"copilot-auto-mode": true` to `flagOverrides` so the page shows the
   chat's approval mode too. Create the chat with `autopilot_mode: "ask_first"`
   (`POST /api/proxy/api/chat/sessions`), where platform tools always ask, so

@@ -383,11 +383,24 @@ may hold, so a journeys stack never sends real analytics.
 | Platform call | What the fake does |
 | --- | --- |
 | `capture` (`POST /batch/`, gzipped or not) | keeps each event, in the order received; a batch without the project key gets PostHog's 401 |
-| A flag read (`POST /flags/?v=2`) | no flag is defined, so every read falls back to its default, as with PostHog off; a `FORCE_FLAG_<NAME>` value still wins before the read |
+| A flag read (`POST /flags/?v=2`) | answers, in PostHog's v2 shape, the flags a journey set for the `distinct_id` the read names (the backend's user id), only those in its `flag_keys_to_evaluate`; a flag nobody set is left out, so its read falls back to its default, as with PostHog off; a `FORCE_FLAG_<NAME>` value still wins before the read |
 
 With the key set and no `POSTHOG_SECRET_KEY`, each backend flag read is one
-such request instead of none, and `/api/feature-flags` says `configured`; the
-values are the same as with PostHog off.
+such request instead of none, and `/api/feature-flags` says `configured`; an
+account nobody set flags for reads them as with PostHog off.
+
+**Flags for one account** (`setAccountFlags` in
+`frontend/src/playwright/journeys/fake-posthog.ts` wraps it; the journeys
+README's "Tasks" section says when to call it):
+
+- `PUT /__posthog__/flags?distinct_id=<id>` with a JSON object
+  `{flag_key: value}` sets the person's flags, replacing what was set before.
+  A value is `true` or `false`, a variant key such as `"enforce"` (served
+  enabled, with that variant), or a JSON object or array, served as the
+  flag's payload. Anything else, or no `distinct_id`, gets a 400.
+- `GET /__posthog__/flags?distinct_id=<id>`: the person's flags as set.
+
+Set flags live in memory for the stack's lifetime.
 
 **The inbox** (`frontend/src/playwright/journeys/fake-posthog.ts` wraps it):
 

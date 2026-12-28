@@ -13,10 +13,7 @@ backend-decided experiments assign at their decision point. An account the
 flag already turns on is never bucketed. The arm is read only while PostHog
 may define the test group's flag: with no such flag, or no PostHog key at
 all, nobody can be enrolled, so no query is spent, and deleting the flag ends
-the test group. A test stack with no PostHog key that lists ``expert-tasks``
-in ``TEST_ACCOUNT_FLAGS`` (``util/feature_flag/account_arms.py``) reads a
-stored arm too, and enrols nobody: a test turns tasks on for its own account
-by storing "on". A read that takes longer than a second and a half reads as
+the test group. A read that takes longer than a second and a half reads as
 off and is asked again next time, so a slow database never holds a turn.
 
 ``tasks_group`` says which way tasks are on for an account, for analytics:
@@ -42,7 +39,6 @@ from backend.util.feature_flag import (
     is_feature_enabled,
     is_forced_on,
 )
-from backend.util.feature_flag.account_arms import arm_may_turn_on
 
 logger = logging.getLogger(__name__)
 
@@ -120,9 +116,9 @@ async def on_tasks_test_arm(user_id: str | None) -> bool:
 
 
 def tasks_may_be_on() -> bool:
-    """Whether tasks can be on for anyone at all: the flag forced on here,
-    either flag possibly defined in PostHog, or a test account's stored arm
-    on a test stack. With no PostHog key neither flag can be, as on a
+    """Whether tasks can be on for anyone at all: the flag forced on here, or
+    either flag possibly defined in PostHog. With no PostHog key neither flag
+    can be, as on a
     self-hosted or local stack. A job over every account asks this first
     and, on False, spends no query. Never raises: with a key, an error or
     definitions not loaded yet read as "may be on", so a job never skips
@@ -166,10 +162,7 @@ async def _read_on_arm(user_id: str) -> bool | None:
     """Whether the user's arm is "on", enrolling them on the first read."""
     if not _test_flag_may_exist():
         return False
-    store = experiments_db()
-    # With no PostHog key nobody can be enrolled: a test account's arm is read.
-    read = store.assign if flags_configured() else store.get_experiment_assignment
-    return await _arm_is_on(read, user_id)
+    return await _arm_is_on(experiments_db().assign, user_id)
 
 
 async def _stored_on_arm(user_id: str) -> bool:
@@ -227,10 +220,7 @@ def _flag_known_absent(key: str) -> bool:
 
 def _test_flag_may_exist() -> bool:
     """Whether an arm may be stored: PostHog's loaded definitions may hold the
-    test group's flag, or, on a stack with no PostHog key, test accounts may
-    turn tasks on for themselves (``TEST_ACCOUNT_FLAGS``)."""
-    if arm_may_turn_on(Flag.EXPERT_TASKS.value):
-        return True
+    test group's flag."""
     return _flag_may_exist(Experiment.EXPERT_TASKS.value)
 
 

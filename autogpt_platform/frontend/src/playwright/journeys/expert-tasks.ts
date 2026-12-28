@@ -1,4 +1,5 @@
 import { expect, type Page, type Request } from "@playwright/test";
+import { setAccountFlags } from "./fake-posthog";
 import { withJourneyDatabase } from "./journey-database";
 
 // The tasks journeys' reads: what the tasks API answers and what the stack's
@@ -104,22 +105,17 @@ export interface HomeFeed {
 // ── Turning tasks on for one account ───────────────────────────────────
 
 /**
- * Turns `flags` on for the account alone, through the journeys stack's
- * per-account switch (`TEST_ACCOUNT_FLAGS`): an "on" arm of `<flag>-test`.
- * Store it before anything asks whether the flag is on for the account: each
- * backend process keeps an answer, a "no" included, for a minute.
+ * Turns `flags` on for the account alone: the journeys stack's fake PostHog
+ * serves them to the backend as true for this account
+ * (`setAccountFlags` in `fake-posthog.ts`). Set them before anything asks
+ * whether a flag is on for the account: each backend process keeps the tasks
+ * switch's answer, a "no" included, for a minute.
  */
 export async function turnOnForAccount(userID: string, flags: string[]) {
   if (flags.length === 0) return;
-  await withJourneyDatabase("turning flags on for the account", (db) =>
-    db.query(
-      `INSERT INTO platform."ExperimentAssignment"
-         (id, "userId", "experimentKey", variant, source)
-       SELECT gen_random_uuid()::text, $1, flag || '-test', 'on', 'backend'
-       FROM unnest($2::text[]) AS flag
-       ON CONFLICT ("userId", "experimentKey") DO UPDATE SET variant = 'on'`,
-      [userID, flags],
-    ),
+  await setAccountFlags(
+    userID,
+    Object.fromEntries(flags.map((flag) => [flag, true])),
   );
 }
 
