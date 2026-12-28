@@ -300,6 +300,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Exa Create Enrichment](block-integrations/exa/websets_enrichment.md#exa-create-enrichment) | Create enrichments to extract additional structured data from webset items |
 | [Exa Create Research](block-integrations/exa/research.md#exa-create-research) | Create a research task with optional waiting |
 | [Get Google Maps Platform Coding Instructions](block-integrations/google/maps_platform_docs.md#get-google-maps-platform-coding-instructions) | Get Google's system prompt for AI assistants that write Google Maps Platform code |
+| [Grades Draft Reply](block-integrations/grades/replies.md#grades-draft-reply) | Write a suggested reply to one review in the business's own voice |
 | [Ideogram Model](block-integrations/llm.md#ideogram-model) | This block runs Ideogram models with both simple and advanced settings |
 | [Jev Ask Many](block-integrations/typesafe/ask_many.md#jev-ask-many) | Ask multiple Choice, Score, or Noul questions of one shared state with Jev in a single call |
 | [Jev Choice](block-integrations/typesafe/choice.md#jev-choice) | Make a typed choice with Jev |
@@ -609,6 +610,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Remove Label](block-integrations/google/gmail.md#gmail-remove-label) | A block that removes a label from a specific email message in a Gmail account |
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
+| [Grades Send Review Request](block-integrations/grades/review_requests.md#grades-send-review-request) | Email one real customer of a business a request to leave a review |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
 | [Outlook Create Draft](block-integrations/outlook/write_mail.md#outlook-create-draft) | Save an email in your Outlook Drafts folder, with files if you like, for you to check and send yourself |
 | [Outlook Draft Reply](block-integrations/outlook/answer_mail.md#outlook-draft-reply) | Write a reply to an email and save it in your Outlook Drafts folder, in the same conversation and with the original quoted below, for you to check and send yourself |
@@ -910,3 +912,11 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Compass AI Trigger](block-integrations/compass/triggers.md#compass-ai-trigger) | This block will output the contents of the compass transcription |
 | [RMFG Event Trigger](block-integrations/rmfg/triggers.md#rmfg-event-trigger) | Triggers when an RMFG design, quote, cart or order changes |
 | [RMFG Get Image](block-integrations/rmfg/images.md#rmfg-get-image) | Downloads RMFG's rendered picture of a design or part, with holes and bends labelled |
+
+## Marketing
+
+| Block Name | Description |
+|------------|-------------|
+| [Grades List Businesses](block-integrations/grades/businesses.md#grades-list-businesses) | List the businesses (locations) your API key can reach |
+| [Grades Review Summary](block-integrations/grades/reviews.md#grades-review-summary) | Get a business's review totals for a period: the number of reviews, average rating, count per star and per review site, and how many still have no reply |
+| [Grades Search Reviews](block-integrations/grades/reviews.md#grades-search-reviews) | Search a business's customer reviews from Google and other review sites by words, star rating, date, or only those that still need a reply |

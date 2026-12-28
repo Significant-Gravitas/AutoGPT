@@ -147,6 +147,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "generic_webhook",
         "github",
         "google",
+        "grades",
         "gusto",
         "hubspot",
         "jobber",

@@ -53,6 +53,7 @@ describe("formatProviderName", () => {
     expect(formatProviderName("anysearch")).toBe("AnySearch");
     expect(formatProviderName("quickbooks")).toBe("QuickBooks");
     expect(formatProviderName("sam_gov")).toBe("SAM.gov");
+    expect(formatProviderName("grades")).toBe("Grades.com");
   });
 
   test("title-cases unknown snake_case slugs", () => {
