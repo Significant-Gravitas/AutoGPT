@@ -69,8 +69,11 @@ class TeamExpertRun(BaseModel):
 class TeamExpertRunList(BaseModel):
     runs: list[TeamExpertRun]
     has_more: bool = Field(
-        description="Whether there are older ones: ask with the last one's id as "
-        "'before'."
+        description="Whether there are older ones: ask with 'next_before' as 'before'."
+    )
+    next_before: str | None = Field(
+        description="Where the next page begins, if there is one. It isn't always the "
+        "last run of this one: an entry that can't be read is left out."
     )
 
 
@@ -107,7 +110,7 @@ async def list_team_runs(
     if before is not None and not await prisma.models.ActivityEvent.prisma().count(
         where={"AND": [{"id": before}, where]}
     ):
-        return TeamExpertRunList(runs=[], has_more=False)
+        return TeamExpertRunList(runs=[], has_more=False, next_before=None)
     rows = await prisma.models.ActivityEvent.prisma().find_many(
         where=where,
         order=[{"createdAt": "desc"}, {"id": "desc"}],
@@ -115,8 +118,11 @@ async def list_team_runs(
         **({"cursor": {"id": before}, "skip": 1} if before else {}),
     )
     firsts = [ActivityEvent.from_db(row) for row in rows[:limit]]
+    has_more = len(rows) > limit
     return TeamExpertRunList(
-        runs=await _runs(expert_id, firsts), has_more=len(rows) > limit
+        runs=await _runs(expert_id, firsts),
+        has_more=has_more,
+        next_before=firsts[-1].id if has_more else None,
     )
 
 

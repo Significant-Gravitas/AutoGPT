@@ -10,7 +10,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { MapAwarePre } from "@/components/contextual/MapEmbed/MapAwarePre";
 import {
-  DiagramsContext,
+  LiveContentContext,
   OutsidePicturesContext,
 } from "@/providers/known-pictures/known-pictures";
 import { cn } from "@/lib/utils";
@@ -509,7 +509,7 @@ export const MessageResponse = memo(function MessageResponse({
   );
   const from = useContext(MessageRoleContext);
   const allowOutside = useContext(OutsidePicturesContext);
-  const drawsDiagrams = useContext(DiagramsContext);
+  const isLive = useContext(LiveContentContext);
   const plugins = allowOutside ? REHYPE_PLUGINS : KNOWN_PICTURES_REHYPE_PLUGINS;
   return (
     <Streamdown
@@ -542,7 +542,7 @@ export const MessageResponse = memo(function MessageResponse({
         className,
       )}
       components={mergedComponents}
-      plugins={drawsDiagrams ? STREAMDOWN_PLUGINS : PLUGINS_WITHOUT_DIAGRAMS}
+      plugins={isLive ? STREAMDOWN_PLUGINS : PLUGINS_WITHOUT_DIAGRAMS}
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={from === "user" ? plugins.user : plugins.reply}
       linkSafety={LINK_SAFETY}

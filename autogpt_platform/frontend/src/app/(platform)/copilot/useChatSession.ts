@@ -166,6 +166,9 @@ export function useChatSession({
   const [sessionId, setSessionId] = useQueryState("sessionId", parseAsString);
   const chatBegunHere = useCopilotUIStore((state) => state.chatBegunHere);
   const setChatBegunHere = useCopilotUIStore((state) => state.setChatBegunHere);
+  const setChatThatIsNoRun = useCopilotUIStore(
+    (state) => state.setChatThatIsNoRun,
+  );
   const [{ organizationId, teamId }] = useQueryStates({
     organizationId: parseAsString,
     teamId: parseAsString,
@@ -722,6 +725,9 @@ export function useChatSession({
   const isUnread = !!sessionId && sessionQuery.data?.status !== 200;
   const mayBeRoutineRun =
     isRoutineRun || (isUnread && sessionId !== chatBegunHere);
+  useEffect(() => {
+    if (sessionId && !mayBeRoutineRun) setChatThatIsNoRun(sessionId);
+  }, [sessionId, mayBeRoutineRun, setChatThatIsNoRun]);
 
   // Several people talk in a multiplayer chat.
   const sessionIsMultiplayer =

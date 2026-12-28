@@ -48102,11 +48102,16 @@
           "has_more": {
             "type": "boolean",
             "title": "Has More",
-            "description": "Whether there are older ones: ask with the last one's id as 'before'."
+            "description": "Whether there are older ones: ask with 'next_before' as 'before'."
+          },
+          "next_before": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Next Before",
+            "description": "Where the next page begins, if there is one. It isn't always the last run of this one: an entry that can't be read is left out."
           }
         },
         "type": "object",
-        "required": ["runs", "has_more"],
+        "required": ["runs", "has_more", "next_before"],
         "title": "TeamExpertRunList"
       },
       "TeamMemberResponse": {

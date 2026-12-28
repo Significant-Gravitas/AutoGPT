@@ -10,7 +10,6 @@ from datetime import datetime
 from typing import Literal
 
 import prisma.models
-from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
 from backend.api.features.experts.experts_db import to_model
@@ -20,7 +19,7 @@ from backend.api.features.experts.scheduling import (
     has_open_weekly_budget_pause,
 )
 from backend.api.features.experts.spend_approval import approval_needed_by_team
-from backend.data.expert_access import manages_team_experts
+from backend.data.expert_access import all_team_experts_where, manages_team_experts
 from backend.data.expert_spend import get_weekly_spend
 from backend.data.tenancy import get_user_team_ids
 
@@ -64,12 +63,7 @@ async def list_team_expert_needs(
         return []
     rows = await prisma.models.Expert.prisma().find_many(
         where={
-            "ownerType": OwnerType.TEAM,
-            "visibility": ResourceVisibility.TEAM,
-            "organizationId": organization_id,
-            "teamId": {"in": team_ids},
-            "ownerUserId": None,
-            "isTemplate": False,
+            "OR": [all_team_experts_where(organization_id, id) for id in team_ids],
             "isArchived": False,
         },
         include={

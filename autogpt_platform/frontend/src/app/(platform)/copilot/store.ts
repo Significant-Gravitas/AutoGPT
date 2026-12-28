@@ -360,6 +360,11 @@ interface CopilotUIState {
   chatBegunHere: string | null;
   setChatBegunHere: (sessionId: string) => void;
 
+  /** The open chat, once it is known to be no run of a routine. What stands
+   *  beside the chat's host asks (`useMayBeRoutineRun`). */
+  chatThatIsNoRun: string | null;
+  setChatThatIsNoRun: (sessionId: string) => void;
+
   newChatExecutionTarget: NewChatExecutionTarget;
   setNewChatExecutionTarget: (target: NewChatExecutionTarget) => void;
   resetNewChatExecutionTarget: () => void;
@@ -417,6 +422,9 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
 
   chatBegunHere: null,
   setChatBegunHere: (sessionId) => set({ chatBegunHere: sessionId }),
+
+  chatThatIsNoRun: null,
+  setChatThatIsNoRun: (sessionId) => set({ chatThatIsNoRun: sessionId }),
 
   adoptedExpertThreads: new Set<string>(),
   markExpertThreadAdopted: (expertId) =>

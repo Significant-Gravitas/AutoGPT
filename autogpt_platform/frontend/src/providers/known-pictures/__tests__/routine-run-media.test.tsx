@@ -1,5 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { markdownRenderer } from "@/components/contextual/OutputRenderers/renderers/MarkdownRenderer";
+import { videoRenderer } from "@/components/contextual/OutputRenderers/renderers/VideoRenderer";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
 import { MessageResponse } from "@/components/organisms/Message/Message";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,6 +28,30 @@ describe("a routine's run", () => {
     expect(await drawn()).toBeNull();
     expect(await drawn(true)).toBeNull();
     expect(await drawn(false)).toBe(PICTURE);
+  });
+
+  it("gets a link or its text for a player, a page and a map", async () => {
+    const page = "<p>Hi</p><script src='https://a.example/x.js'></script>";
+    const map = '```map\n{"pins":[{"lat":1,"lng":2,"label":"Here"}]}\n```';
+    const parts = (isRun: boolean) => (
+      <RoutineRunMedia isRun={isRun}>
+        {videoRenderer.render("https://vimeo.com/123456789")}
+        {markdownRenderer.render("![video:x](https://vimeo.com/123456789)")}
+        <SandboxedHtmlFrame html={page} title="Page" />
+        <MessageResponse>{map}</MessageResponse>
+      </RoutineRunMedia>
+    );
+    const { container } = render(parts(true));
+    await waitFor(() => expect(container.textContent).toContain(page));
+    expect(container.querySelector("iframe, video, img")).toBeNull();
+    expect(container.querySelector('a[href*="vimeo.com"]')).not.toBeNull();
+    await waitFor(() => expect(container.textContent).toContain('"pins"'));
+    cleanup();
+
+    const chat = render(parts(false)).container;
+    await waitFor(() =>
+      expect(chat.querySelectorAll("iframe").length).toBeGreaterThan(1),
+    );
   });
 
   // What reads a run from the API, and the file that puts the guard around it.
