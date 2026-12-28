@@ -73,6 +73,7 @@
   "raise_expert",
   "read_expert_chat",
   "read_file",
+  "read_last_result",
   "read_skill",
   "read_tool_result",
   "read_workspace_file",

@@ -73,6 +73,20 @@ describe("humanizeCronExpression", () => {
   );
 });
 
+describe("humanizeCronExpression with several times a day", () => {
+  it.each([
+    ["0 9,17 * * *", "Every day at 09:00, 17:00"],
+    ["0,30 9 * * 1", "Every Monday at 09:00, 09:30"],
+    ["0 */6 * * 1", "Every Monday at 00:00, 06:00, 12:00, 18:00"],
+    // Too many to name.
+    ["0 * * * 1", "Cron Expression: 0 * * * 1"],
+    ["0 9-17 * * *", "Cron Expression: 0 9-17 * * *"],
+    ["* 9 * * *", "Cron Expression: * 9 * * *"],
+  ])("says each or shows the cron: %s", (cron, said) => {
+    expect(humanizeCronExpression(cron)).toBe(said);
+  });
+});
+
 describe("humanizeCronExpression with fields out of range", () => {
   it.each([
     "0 9 * * 1-999999999",

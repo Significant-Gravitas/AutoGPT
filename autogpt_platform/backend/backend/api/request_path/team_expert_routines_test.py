@@ -374,7 +374,8 @@ async def test_whoever_switches_it_on_or_changes_what_it_does_is_responsible(
     org = await db.organization.find_unique_or_raise(where={"id": scene.org_id})
     assert switched.json()["notice"] == (
         f"It runs on your usage in {org.name}, and everyone in the team who can work "
-        f"with Ada can read its runs. {team_expert_routines.NOT_YET}"
+        "with Ada can read its runs. It reads and writes its result, and sends or "
+        "changes nothing. It may use no connected account."
     )
     assert await responsible() == lead.user_id
     await _change(api, scene, expert_id, routine["id"], {"title": "Ours"}, member)
@@ -635,7 +636,7 @@ async def test_a_manager_sets_one_up_in_a_chat(
     made = await _tool(chat, "schedule_routine", enabled=True, **DIGEST)
     assert made["type"] == "routine", made
     assert "It runs on your usage in" in made["message"]
-    assert team_expert_routines.NOT_YET in made["message"]
+    assert "It may use no connected account." in made["message"]
     [row] = await _rows(expert_id)
     assert (row.title, row.responsibleUserId) == ("Digest", scene.lead.user_id)
     assert (row.sessionMode, row.grantsCredentials) == ("FRESH", False)
@@ -803,9 +804,10 @@ async def test_a_member_who_doesnt_manage_is_told_so_in_a_chat(
         ),
         (
             {"grants_credentials": True},
-            "connections_not_available",
-            team_routines.NO_CONNECTIONS_YET,
+            "which_connections",
+            "It has: none.",
         ),
+        ({"integrations": ["github"]}, "which_connections", "It has: none."),
         ({"crons": ["never"]}, "invalid_schedule", "not valid"),
         ({"crons": None}, "invalid_routine", "Say when it runs"),
         ({"title": None, "routine_id": "not-one"}, "routine_not_found", "not-one"),

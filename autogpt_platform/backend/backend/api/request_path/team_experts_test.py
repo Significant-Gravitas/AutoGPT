@@ -455,7 +455,12 @@ async def test_the_limits_and_who_hired_it_are_for_the_team_and_the_organization
         budgets[name] = listed["budgets"]
         hirers[name] = listed["created_by_user_id"]
 
-    limits = {"weekly": None, "daily": 500, "five_hour": None}
+    limits = {
+        "weekly": None,
+        "daily": 500,
+        "five_hour": None,
+        "approval_threshold": 250,
+    }
     assert budgets == {
         **dict.fromkeys(("lead", "member", "owner"), limits),
         "outsider": None,
@@ -834,6 +839,9 @@ async def test_hiring_again_brings_the_archived_expert_back_at_work(
     expert_id = (await _hire(api, scene)).json()["expert"]["id"]
     in_squad = scene.headers(scene.lead)
     paused = await api.post(scene.experts(f"/{expert_id}/pause"), headers=in_squad)
+    await prisma.expert.update(
+        where={"id": expert_id}, data={"spendApprovalThreshold": 0, "dailyBudget": 7}
+    )
     await api.delete(scene.experts(f"/{expert_id}"), headers=in_squad)
 
     # As an older server leaves it, which archives and takes nothing away.
@@ -844,6 +852,9 @@ async def test_hiring_again_brings_the_archived_expert_back_at_work(
     assert again.json()["expert"]["id"] == expert_id
     assert not await prisma.expertcredential.count(where={"expertId": expert_id})
     assert again.json()["expert"]["paused_at"] is None
+    # It asks for approval as a new one does, whatever was said of its last stay.
+    row = await prisma.expert.find_unique_or_raise(where={"id": expert_id})
+    assert (row.spendApprovalThreshold, row.dailyBudget) == (None, 7)
     assert len(again.json()["expert"]["workflows"]) == 1
     assert not await prisma.expertpauseevent.count(
         where={"expertId": expert_id, "clearedAt": None}

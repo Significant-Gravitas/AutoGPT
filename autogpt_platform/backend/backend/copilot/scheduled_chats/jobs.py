@@ -15,9 +15,11 @@ from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
 from prisma.models import ExpertRoutine
-from prisma.types import ExpertRoutineWhereInput
+from prisma.types import ExpertRoutineUpdateManyMutationInput, ExpertRoutineWhereInput
 
+from backend.data.expert_access import manages_team_experts
 from backend.util.clients import get_scheduler_client
+from backend.util.cron import next_run
 from backend.util.exceptions import NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -42,16 +44,33 @@ async def _switch_team_routine(user_id: str, routine_id: str, *, on: bool) -> bo
         "responsibleUserId": user_id,
         "firedAt": None,
     }
+    data: ExpertRoutineUpdateManyMutationInput = {"enabledAt": None, "nextRunAt": None}
     if on:
         where["enabledAt"] = None
+        row = await ExpertRoutine.prisma().find_first(where=where)
+        if row is None:
+            return False
+        now = datetime.now(UTC)
+        time = next_run(row.crons, row.runAt, row.timezone or "UTC", after=now)
+        data = {"enabledAt": now, "nextRunAt": time or now}
     else:
         where["NOT"] = [{"enabledAt": None}]
-    changed = await ExpertRoutine.prisma().update_many(
-        where=where,
-        # The next check that finds it on without a next time gives it one.
-        data={"enabledAt": datetime.now(UTC) if on else None, "nextRunAt": None},
+    return await ExpertRoutine.prisma().update_many(where=where, data=data) > 0
+
+
+async def may_resume(user_id: str, schedule_ids: list[str]) -> bool:
+    """Whether what was paused is still *user_id*'s to resume. A routine of a team's
+    expert is while they manage the team's experts, as for switching it on."""
+    routine_id = _team_routine(schedule_ids)
+    if routine_id is None:
+        return True
+    row = await ExpertRoutine.prisma().find_unique(
+        where={"id": routine_id}, include={"Expert": True}
     )
-    return changed > 0
+    expert = row.Expert if row else None
+    if expert is None or expert.organizationId is None or expert.teamId is None:
+        return False
+    return await manages_team_experts(user_id, expert.organizationId, expert.teamId)
 
 
 async def pause_jobs(user_id: str, schedule_ids: list[str]) -> list[str] | None:
