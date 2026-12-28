@@ -319,3 +319,22 @@ async def test_missing_details_are_asked_for_before_anything_is_sent(
         with pytest.raises(BlockExecutionError, match=problem):
             await run(CREATE, **inputs)
     assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "search, sent",
+    [
+        ("+1 (918) 555-0100", "9185550100"),
+        ("918.555.0100", "9185550100"),
+        ("555-0100", "555-0100"),
+        ("74103", "74103"),
+        ("123 Main St", "123 Main St"),
+    ],
+)
+async def test_a_phone_number_is_searched_without_its_country_code(
+    search: str, sent: str
+):
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, listing("customers"))
+        await run(FIND, search=search)
+    assert fake.params(CUSTOMERS)["q"] == sent

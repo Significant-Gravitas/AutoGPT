@@ -202,3 +202,13 @@ async def test_a_read_that_never_gets_an_answer_says_so():
         with pytest.raises(HousecallProUnavailableError, match="Try again in a few"):
             await read()
     assert len(fake.sent(COMPANY)) == 3
+
+
+async def test_a_reason_that_repeats_the_key_is_shown_without_it():
+    key = "0123456789abcdef0123456789abcdef"
+    with fake_housecall_pro() as fake:
+        body = {"message": f"{key} may not use job_{key}"}
+        fake.on(ADD_CUSTOMER, reply(body, 422))
+        with pytest.raises(HousecallProError) as caught:
+            await add()
+    assert str(caught.value).endswith(f"the API key may not use job_{key}")

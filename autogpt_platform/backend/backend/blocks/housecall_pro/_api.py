@@ -6,6 +6,7 @@ API refuses some and silently ignores others.
 """
 
 import random
+import re
 from asyncio import sleep
 from time import time
 from typing import Any, Literal, TypeVar
@@ -29,6 +30,7 @@ MAX_ATTEMPTS = 3
 # The longest a throttled read waits for the limit to reset before giving up.
 MAX_RESET_WAIT_SECONDS = 30
 _DETAIL_LIMIT = 200
+_KEY = re.compile(r"\b[0-9a-f]{32}\b")
 _UNANSWERED = (ClientError, TimeoutError, UnresolvableHostError)
 
 Model = TypeVar("Model", bound=BaseModel)
@@ -226,4 +228,5 @@ def _detail(body: bytes) -> str:
         reason = _Refusal.model_validate_json(body).reason()
     except ValidationError:
         return ""
-    return " ".join(reason.split())[:_DETAIL_LIMIT]
+    # A refusal can repeat the API key it was sent.
+    return _KEY.sub("the API key", " ".join(reason.split()))[:_DETAIL_LIMIT]

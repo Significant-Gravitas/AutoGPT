@@ -260,15 +260,17 @@ async def test_moving_a_job_keeps_its_length_window_and_crew():
     }
 
 
-async def test_moving_a_job_reads_the_time_on_the_jobs_own_clock():
+async def test_a_move_is_on_the_companys_clock_even_for_a_job_in_another_zone():
+    """As when the job was created. The reply shows the clock at the job."""
     denver = {**job()["schedule"], "time_zone": "America/Denver"}
     with fake_housecall_pro() as fake:
         fake.on(JOB, job(schedule=denver))
         fake.on(VISITS, {"appointments": [appointment()]})
         fake.on(MOVE_VISIT, appointment())
-        await run(RESCHEDULE, job_id="job_1", start="2026-03-24T09:00")
-    assert fake.body(MOVE_VISIT)["start_time"] == "2026-03-24T15:00:00Z"
-    assert fake.sent(COMPANY) == []
+        moved = await run(RESCHEDULE, job_id="job_1", start="2026-03-24T09:00")
+    assert fake.body(MOVE_VISIT)["start_time"] == "2026-03-24T14:00:00Z"
+    assert moved["start"] == "2026-03-24T08:00:00-06:00"
+    assert moved["previous_start"] == "2026-03-23T08:00:00-06:00"
 
 
 async def test_a_new_end_and_arrival_window_are_sent():

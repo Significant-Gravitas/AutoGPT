@@ -169,7 +169,9 @@ class HousecallProCreateJobBlock(Block):
             default=None,
             description=(
                 "Start, as the clock reads at the company, such as "
-                "2026-03-23T09:00. Left out, the job waits to be scheduled"
+                "2026-03-23T09:00. For a customer in another time zone, add "
+                "theirs, such as 2026-03-23T09:00-07:00. Left out, the job "
+                "waits to be scheduled"
             ),
             advanced=False,
         )
@@ -217,8 +219,8 @@ class HousecallProCreateJobBlock(Block):
                 "schedule, and Housecall Pro may text and email the customer "
                 "that it is booked; that depends on the notification settings "
                 "in Housecall Pro and can't be turned off here. Without them it "
-                "waits unscheduled. No employee is assigned. Every run adds "
-                "another job."
+                "waits unscheduled. Housecall Pro may assign an employee itself; "
+                "the job's crew shows who. Every run adds another job."
             ),
             categories={BlockCategory.CRM},
             input_schema=HousecallProCreateJobBlock.Input,
@@ -298,7 +300,8 @@ class HousecallProRescheduleJobBlock(Block):
         start: datetime = SchemaField(
             description=(
                 "New start, as the clock reads at the company, such as "
-                "2026-03-23T09:00"
+                "2026-03-23T09:00. For a customer in another time zone, add "
+                "theirs, such as 2026-03-23T09:00-07:00"
             )
         )
         end: datetime | None = SchemaField(
@@ -336,8 +339,8 @@ class HousecallProRescheduleJobBlock(Block):
                 "Move a Housecall Pro job to a new time, or put an unscheduled "
                 "one on the schedule. The assigned employees stay the same. "
                 "Housecall Pro may text and email the customer and alert the "
-                "assigned employees; that depends on the notification settings "
-                "in Housecall Pro and can't be turned off here. It refuses jobs "
+                "assigned employees, or send nothing; that can't be set here, so "
+                "don't count on it to tell the customer. It refuses jobs "
                 "with several visits, and ones already started, finished or "
                 "canceled."
             ),
@@ -385,10 +388,12 @@ class HousecallProRescheduleJobBlock(Block):
             )
         visits = (await api.get(_Appointments, f"{job_url}/appointments")).appointments
         plan = _plan(job, visits)
-        zone = (
+        zone = await company_zone(api)
+        # Shown on the clock at the job's address, as jobs are in every list.
+        shown = (
             parse_zone(job.schedule.time_zone)
             if job.schedule and job.schedule.time_zone
-            else await company_zone(api)
+            else zone
         )
         start = on_clock(input_data.start, zone)
         if input_data.end:
@@ -403,9 +408,9 @@ class HousecallProRescheduleJobBlock(Block):
         if window is None:
             window = plan.arrival_window
         result = Rescheduled(
-            start=iso(start),
-            end=iso(end),
-            previous_start=iso(plan.start.astimezone(zone)) if plan.start else "",
+            start=iso(start.astimezone(shown)),
+            end=iso(end.astimezone(shown)),
+            previous_start=iso(plan.start.astimezone(shown)) if plan.start else "",
         )
         # Compared in UTC: in the hour that repeats as clocks go back, a time in a
         # zone never equals the same moment with a fixed offset.

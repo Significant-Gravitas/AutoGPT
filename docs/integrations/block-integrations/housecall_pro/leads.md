@@ -17,7 +17,7 @@ Add a lead to Housecall Pro for a customer who is already there, for the office 
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Adds a lead for a customer who is already in Housecall Pro, with a note, an address and a lead source if given. It schedules no work. Every run adds another lead, and the change is sent once: if Housecall Pro's reply is lost, the error says to check there before trying again.
+Adds a lead for a customer who is already in Housecall Pro, with a note, an address and a lead source if given. Housecall Pro leaves out a lead source it doesn't have, without an error, so check that it comes back on the lead. It schedules no work. Every run adds another lead, and the change is sent once: if Housecall Pro's reply is lost, the error says to check there before trying again.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -27,7 +27,7 @@ Adds a lead for a customer who is already in Housecall Pro, with a note, an addr
 | customer_id | Customer ID from Find Housecall Pro Customers or Create Housecall Pro Customer | str | Yes |
 | note | What they need, such as 'Wants a quote for a new furnace' | str | Yes |
 | address_id | ID of the service address the lead is about | str | No |
-| lead_source | Where the lead came from, named as in Housecall Pro's own lead sources | str | No |
+| lead_source | Where the lead came from, named as in Housecall Pro's own lead sources. It leaves out a name it does not have, without an error | str | No |
 
 ### Outputs
 

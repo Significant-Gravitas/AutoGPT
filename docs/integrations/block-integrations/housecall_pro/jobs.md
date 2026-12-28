@@ -13,11 +13,11 @@ List, create and reschedule jobs in Housecall Pro.
 ## Housecall Pro Create Job
 
 ### What it is
-Create a job in Housecall Pro for a customer and address that are already there. With a start and end it goes on the schedule, and Housecall Pro may text and email the customer that it is booked; that depends on the notification settings in Housecall Pro and can't be turned off here. Without them it waits unscheduled. No employee is assigned. Every run adds another job.
+Create a job in Housecall Pro for a customer and address that are already there. With a start and end it goes on the schedule, and Housecall Pro may text and email the customer that it is booked; that depends on the notification settings in Housecall Pro and can't be turned off here. Without them it waits unscheduled. Housecall Pro may assign an employee itself; the job's crew shows who. Every run adds another job.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Creates a job for a customer and one of their addresses, both by ID. With a start and an end, read as the clock at the company, it goes on the schedule, and Housecall Pro may text and email the customer, depending on the notification settings there. Without them it waits unscheduled. No employee is assigned.
+Creates a job for a customer and one of their addresses, both by ID. With a start and an end, read as the clock at the company, it goes on the schedule, and Housecall Pro may text and email the customer, depending on the notification settings there. Without them it waits unscheduled. Times are the company's own; for a customer in another time zone, give the time with their UTC offset. Housecall Pro may assign an employee itself, and the job's crew shows who.
 
 Every run adds another job, and the change is sent once: if Housecall Pro's reply is lost, the error says to check there before trying again.
 <!-- END MANUAL -->
@@ -28,7 +28,7 @@ Every run adds another job, and the change is sent once: if Housecall Pro's repl
 |-------|-------------|------|----------|
 | customer_id | Customer ID from Find Housecall Pro Customers or Create Housecall Pro Customer | str | Yes |
 | address_id | ID of the customer's service address, from the same block | str | Yes |
-| start | Start, as the clock reads at the company, such as 2026-03-23T09:00. Left out, the job waits to be scheduled | str (date-time) | No |
+| start | Start, as the clock reads at the company, such as 2026-03-23T09:00. For a customer in another time zone, add theirs, such as 2026-03-23T09:00-07:00. Left out, the job waits to be scheduled | str (date-time) | No |
 | end | End. Needed when there is a start | str (date-time) | No |
 | arrival_window_minutes | How long after the start the crew may arrive, in minutes | int | No |
 | line_items | What the job is for, with quantities and prices | List[JobLineItem] | No |
@@ -95,11 +95,11 @@ Lists jobs for a period, a customer or a status, most recently created first, wi
 ## Housecall Pro Reschedule Job
 
 ### What it is
-Move a Housecall Pro job to a new time, or put an unscheduled one on the schedule. The assigned employees stay the same. Housecall Pro may text and email the customer and alert the assigned employees; that depends on the notification settings in Housecall Pro and can't be turned off here. It refuses jobs with several visits, and ones already started, finished or canceled.
+Move a Housecall Pro job to a new time, or put an unscheduled one on the schedule. The assigned employees stay the same. Housecall Pro may text and email the customer and alert the assigned employees, or send nothing; that can't be set here, so don't count on it to tell the customer. It refuses jobs with several visits, and ones already started, finished or canceled.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Moves the job's visit to a new time, or gives an unscheduled job its first one. Without an end, the job stays as long as it was. The crew stays the same, and so does the arrival window unless a new one is given. Housecall Pro takes the whole crew list with a move, so a crew change made at the same moment can be undone. Housecall Pro may text and email the customer and alert the crew, depending on the notification settings there.
+Moves the job's visit to a new time, or gives an unscheduled job its first one. Without an end, the job stays as long as it was. The crew stays the same, and so does the arrival window unless a new one is given. Housecall Pro may text and email the customer and alert the crew, or send nothing, so don't count on it to tell the customer. Times are read as the clock at the company, and shown on the clock at the job's address.
 
 Jobs with several visits are refused, and so are ones already started, finished or canceled. If the job is already at that time, nothing is sent and `changed` is false.
 <!-- END MANUAL -->
@@ -109,7 +109,7 @@ Jobs with several visits are refused, and so are ones already started, finished 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | job_id | Job ID from List Housecall Pro Jobs | str | Yes |
-| start | New start, as the clock reads at the company, such as 2026-03-23T09:00 | str (date-time) | Yes |
+| start | New start, as the clock reads at the company, such as 2026-03-23T09:00. For a customer in another time zone, add theirs, such as 2026-03-23T09:00-07:00 | str (date-time) | Yes |
 | end | New end. Left out, the job stays as long as it was; a job with no time yet needs one | str (date-time) | No |
 | arrival_window_minutes | New arrival window. Left out, it stays as it was | int | No |
 

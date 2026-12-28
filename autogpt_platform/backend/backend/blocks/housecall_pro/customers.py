@@ -132,7 +132,7 @@ class HousecallProFindCustomersBlock(Block):
             CUSTOMERS_URL,
             {
                 **input_data.paging(),
-                "q": input_data.search.strip(),
+                "q": _search_term(input_data.search),
                 "expand[]": ["do_not_service"],
             },
         )
@@ -454,6 +454,14 @@ def _same_phone(phone: str, customer: CustomerRecord) -> bool:
 
 def _same_number(phone: str, other: str) -> bool:
     return bool(_digits(phone)) and _digits(phone) == _digits(other)
+
+
+def _search_term(search: str) -> str:
+    """The search as given, but a phone number as bare digits: Housecall Pro finds
+    nothing for one with a country code."""
+    looks_like_phone = re.fullmatch(r"\+?[\d\s().-]+", search.strip())
+    digits = _digits(search)
+    return digits if looks_like_phone and len(digits) == 10 else search.strip()
 
 
 def _digits(phone: str) -> str:

@@ -39,7 +39,12 @@ class HousecallProInvoice(BaseModel):
     invoice_date: str = Field(default="", description="As Housecall Pro gives it")
     due_at: str = Field(default="", description="As Housecall Pro gives it, in UTC")
     sent_at: str = Field(default="", description="Empty when it was not sent")
-    paid_at: str = Field(default="", description="Empty when it is not paid")
+    paid_at: str = Field(
+        default="",
+        description=(
+            "The last payment. A part-paid invoice has one too, so go by what is owed"
+        ),
+    )
 
 
 class _InvoiceRecord(BaseModel):
@@ -116,7 +121,10 @@ class HousecallProListInvoicesBlock(Block):
         )
         date_type: Literal["created", "due", "paid"] = SchemaField(
             default="created",
-            description="Which of the invoice's dates the first and last day are for",
+            description=(
+                "Which of the invoice's dates the first and last day are for. "
+                "Part-paid invoices count as paid on the day of a payment"
+            ),
             advanced=False,
         )
 

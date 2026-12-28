@@ -88,7 +88,8 @@ class HousecallProCreateLeadBlock(Block):
         lead_source: str = SchemaField(
             default="",
             description=(
-                "Where the lead came from, named as in Housecall Pro's own lead sources"
+                "Where the lead came from, named as in Housecall Pro's own lead "
+                "sources. It leaves out a name it does not have, without an error"
             ),
         )
 
