@@ -5,7 +5,7 @@ layout:
     visible: false
 ---
 
-# Callrail Call Updates
+# CallRail Call Updates
 <!-- MANUAL: file_description -->
 Change what CallRail keeps about a call. The API key needs Allow Writes turned on.
 <!-- END MANUAL -->

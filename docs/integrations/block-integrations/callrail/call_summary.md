@@ -5,7 +5,7 @@ layout:
     visible: false
 ---
 
-# Callrail Call Summary
+# CallRail Call Summary
 <!-- MANUAL: file_description -->
 See which marketing makes customers call.
 <!-- END MANUAL -->

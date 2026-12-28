@@ -5,7 +5,7 @@ layout:
     visible: false
 ---
 
-# Callrail Calls
+# CallRail Calls
 <!-- MANUAL: file_description -->
 Find the calls CallRail tracked, with the marketing behind each. The CallRail blocks need an API key, made in CallRail under Integrations > Data Access > API Keys. The key sees what the person who made it can see, and needs Allow Writes turned on before it can change anything.
 <!-- END MANUAL -->

@@ -5,7 +5,7 @@ layout:
     visible: false
 ---
 
-# Callrail Forms
+# CallRail Forms
 <!-- MANUAL: file_description -->
 Find the website forms people filled in, with the marketing behind each.
 <!-- END MANUAL -->
