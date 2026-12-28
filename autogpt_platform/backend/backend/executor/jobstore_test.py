@@ -15,10 +15,12 @@ import pytest
 from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.util import datetime_to_utc_timestamp
-from sqlalchemy import select, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from backend.executor.jobstore import (
+    BoundedCheckoutPool,
     ResilientSQLAlchemyJobStore,
     UnreadableJobError,
     limited_reads,
@@ -119,6 +121,9 @@ class _DeadEngine:
     def begin(self):
         raise OperationalError("SELECT job_state", {}, Exception("database is gone"))
 
+    def connect(self):
+        raise OperationalError("SELECT job_state", {}, Exception("database is gone"))
+
     def dispose(self):
         pass
 
@@ -143,6 +148,51 @@ def test_a_batch_read_answers_for_each_job_and_writes_nothing():
         assert _next_run_time(store, "poisoned") is not None
         assert _next_run_time(store, "paused") is None
         assert stored_jobs(store, []) == {}
+
+
+def test_a_limited_read_waits_for_a_pooled_connection_no_longer_than_its_limit():
+    """The database limits start once a connection is held; on a busy
+    ``BoundedCheckoutPool`` the checkout itself gives up after
+    ``READ_TIMEOUT`` with SQLAlchemy's pool timeout, not the pool's own."""
+    fd, path = tempfile.mkstemp(suffix=".sqlite")
+    os.close(fd)
+    engine = create_engine(
+        f"sqlite:///{path}",
+        poolclass=BoundedCheckoutPool,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=30,
+    )
+    store = ResilientSQLAlchemyJobStore(engine=engine)
+    scheduler = BackgroundScheduler()
+    scheduler.add_jobstore(store, "default")
+    scheduler.start(paused=True)
+    try:
+        scheduler.add_job(noop, "interval", seconds=3600, id="job")
+        with engine.connect():
+            started = time.monotonic()
+            with limited_reads(0.2), pytest.raises(PoolTimeoutError):
+                stored_jobs(store, ["job"])
+            assert time.monotonic() - started < 5
+            # Only the limited read's checkout is bounded.
+            assert engine.pool.timeout() == 30
+        with limited_reads(0.2):
+            assert sorted(stored_jobs(store, ["job"])) == ["job"]
+    finally:
+        scheduler.shutdown(wait=False)
+        engine.dispose()
+        os.unlink(path)
+
+
+def test_a_bounded_pool_keeps_its_own_timeout_outside_limited_reads():
+    """Writes, listings and a pool rebuilt by ``dispose`` keep the configured
+    checkout wait; a limited read never shortens it for them."""
+    pool = BoundedCheckoutPool(lambda: None, pool_size=1, max_overflow=0, timeout=30)
+
+    assert pool.timeout() == 30
+    with limited_reads(0.2):
+        assert pool.timeout() == 30
+    assert pool.recreate().timeout() == 30
 
 
 def test_active_jobs_read_parks_the_row_then_stops_unpickling_it():

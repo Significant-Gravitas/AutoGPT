@@ -2,14 +2,20 @@
 read (#17360): only an absent job, or one that is not the asker's schedule of
 that workflow, answers False."""
 
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from apscheduler.schedulers.background import BackgroundScheduler
+from sqlalchemy import create_engine
 
 from backend.executor import scheduler as scheduler_module
-from backend.executor.jobstore import READ_TIMEOUT, ResilientSQLAlchemyJobStore
+from backend.executor.jobstore import (
+    READ_TIMEOUT,
+    BoundedCheckoutPool,
+    ResilientSQLAlchemyJobStore,
+)
 from backend.executor.scheduler import Scheduler, config
 from backend.executor.scheduler_jobstore_test_helpers import (
     STORE,
@@ -130,6 +136,44 @@ def test_another_accounts_unparseable_job_is_still_unknown(scheduler: Scheduler)
     add_graph_job(scheduler, kwargs={"kind": "graph", "user_id": "user-2"})
 
     assert scheduler.execution_schedules_exist([("job-1", "graph-1")], USER) == [None]
+
+
+def test_a_busy_connection_pool_answers_unknown_without_waiting_it_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Every pooled connection is taken: the check gives up after Home's read
+    timeout, not the pool's own 30 seconds, and keeps every row."""
+    engine = create_engine(
+        f"sqlite:///{tmp_path}/jobs.sqlite",
+        poolclass=BoundedCheckoutPool,
+        pool_size=1,
+        max_overflow=0,
+    )
+    store = ResilientSQLAlchemyJobStore(engine=engine)
+    aps = BackgroundScheduler()
+    aps.add_jobstore(store, STORE)
+    aps.start(paused=True)
+    scheduler = Scheduler.__new__(Scheduler)
+    scheduler.scheduler = aps
+    monkeypatch.setattr(config, "schedule_read_timeout_seconds", 0.2)
+    try:
+        add_graph_job(scheduler)
+        with engine.connect():
+            started = time.monotonic()
+            answers = scheduler.execution_schedules_exist(
+                [("job-1", "graph-1"), ("job-2", "graph-1")], USER
+            )
+            waited = time.monotonic() - started
+
+        assert answers == [None, None]
+        assert waited < 5
+        # A free connection again: the next check answers.
+        assert scheduler.execution_schedules_exist([("job-1", "graph-1")], USER) == [
+            True
+        ]
+    finally:
+        aps.shutdown(wait=False)
+        engine.dispose()
 
 
 def test_every_schedule_is_read_in_one_bounded_statement(

@@ -10,6 +10,7 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.util import datetime_to_utc_timestamp
 from sqlalchemy import Connection, Engine, and_, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.pool import QueuePool
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,42 @@ WRITE_TIMEOUT: ContextVar[float | None] = ContextVar(
 READ_TIMEOUT: ContextVar[float | None] = ContextVar(
     "jobstore_read_timeout", default=None
 )
+
+
+# Seconds the connection checkout of a limited read may wait for a free
+# connection; set by ``_read`` around its checkout alone, and honored only by a
+# ``BoundedCheckoutPool``.
+_CHECKOUT_TIMEOUT: ContextVar[float | None] = ContextVar(
+    "jobstore_checkout_timeout", default=None
+)
+
+
+class BoundedCheckoutPool(QueuePool):
+    """A ``QueuePool`` whose checkout for a limited read (``READ_TIMEOUT``)
+    waits at most that long for a free connection, then raises SQLAlchemy's
+    ``TimeoutError``. The database limits of such a read only start once it
+    holds a connection, and the scheduler's small pool would otherwise keep
+    the reader waiting for the pool's own timeout, 30 seconds by default.
+    Every other checkout waits as the pool is configured."""
+
+    @property
+    def _timeout(self) -> float:  # pyright: ignore[reportIncompatibleVariableOverride]
+        limit = _CHECKOUT_TIMEOUT.get()
+        if limit is None:
+            return self._configured_timeout
+        return min(limit, self._configured_timeout)
+
+    @_timeout.setter
+    def _timeout(self, value: float) -> None:
+        self._configured_timeout = value
+
+    def recreate(self) -> QueuePool:
+        # The new pool copies ``_timeout``: give it the configured one.
+        token = _CHECKOUT_TIMEOUT.set(None)
+        try:
+            return super().recreate()
+        finally:
+            _CHECKOUT_TIMEOUT.reset(token)
 
 
 @contextmanager
@@ -377,9 +414,15 @@ def write_job_if_unchanged(
 def _read(engine: Engine) -> Iterator[Connection]:
     """A read's transaction, its lock waits and statements limited to
     ``READ_TIMEOUT`` when this context sets it: the read then fails instead
-    of holding its thread, and the jobstore lock its caller holds."""
-    with engine.begin() as connection:
-        timeout = READ_TIMEOUT.get()
+    of holding its thread, and the jobstore lock its caller holds. On a
+    ``BoundedCheckoutPool`` the wait for a connection is limited too."""
+    timeout = READ_TIMEOUT.get()
+    token = _CHECKOUT_TIMEOUT.set(timeout)
+    try:
+        connection = engine.connect()
+    finally:
+        _CHECKOUT_TIMEOUT.reset(token)
+    with connection, connection.begin():
         if timeout is not None:
             _limit(connection, timeout, "lock_timeout", "statement_timeout")
         yield connection
