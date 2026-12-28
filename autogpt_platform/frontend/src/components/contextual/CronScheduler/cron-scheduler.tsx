@@ -214,41 +214,42 @@ export function CronScheduler({
     }
   }, [initialCronExpression]);
 
-  useEffect(() => {
-    const cronExpr = makeCronExpression({
-      frequency,
-      minute:
-        frequency === "hourly"
-          ? parseInt(selectedMinute)
-          : parseInt(selectedTime.split(":")[1]),
-      hour: parseInt(selectedTime.split(":")[0]),
-      days:
-        frequency === "weekly"
-          ? selectedWeekDays
-          : frequency === "monthly"
-            ? selectedMonthDays
-            : [],
-      months: frequency === "yearly" ? selectedMonths : [],
-      customInterval:
-        frequency === "custom"
-          ? {
-              unit: customInterval.unit,
-              value: parseCustomInterval(customInterval.value),
-            }
-          : { unit: "minutes", value: 1 },
-    });
-    onCronExpressionChange(preservedCron ?? cronExpr);
-  }, [
-    preservedCron,
+  const fieldsCron = makeCronExpression({
     frequency,
-    selectedMinute,
-    selectedTime,
-    selectedWeekDays,
-    selectedMonthDays,
-    selectedMonths,
-    customInterval,
-    onCronExpressionChange,
-  ]);
+    minute:
+      frequency === "hourly"
+        ? parseInt(selectedMinute)
+        : parseInt(selectedTime.split(":")[1]),
+    hour: parseInt(selectedTime.split(":")[0]),
+    days:
+      frequency === "weekly"
+        ? selectedWeekDays
+        : frequency === "monthly"
+          ? selectedMonthDays
+          : [],
+    months: frequency === "yearly" ? selectedMonths : [],
+    customInterval:
+      frequency === "custom"
+        ? {
+            unit: customInterval.unit,
+            value: parseCustomInterval(customInterval.value),
+          }
+        : { unit: "minutes", value: 1 },
+  });
+  // A saved schedule the fields can't show (two times a day, say) is kept
+  // as it is, so say what will be saved instead of only the first time.
+  const keptLabel =
+    preservedCron && !savedStep
+      ? safeHumanizeCronExpression(preservedCron)
+      : undefined;
+  const keptNote =
+    keptLabel && keptLabel !== safeHumanizeCronExpression(fieldsCron)
+      ? keptLabel
+      : undefined;
+
+  useEffect(() => {
+    onCronExpressionChange(preservedCron ?? fieldsCron);
+  }, [preservedCron, fieldsCron, onCronExpressionChange]);
 
   return (
     <div className="max-w-md space-y-6">
@@ -599,6 +600,12 @@ export function CronScheduler({
             />
           </div>
         )}
+
+      {keptNote && (
+        <Text variant="body" leading="5" tone="muted">
+          Keeps your current schedule: {keptNote}
+        </Text>
+      )}
     </div>
   );
 }

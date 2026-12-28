@@ -81,6 +81,59 @@ describe("CronExpressionDialog", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  test("says a kept daily schedule runs at every saved time", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="0,30 8 * * *"
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "Keeps your current schedule: Every day at 08:00, 08:30",
+      ),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("0,30 8 * * *");
+  });
+
+  test("changing a kept daily schedule's time drops the note and saves one time", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="0,30 8 * * *"
+      />,
+    );
+    fireEvent.change(await screen.findByDisplayValue("08:00"), {
+      target: { value: "09:15" },
+    });
+    expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("15 9 * * *");
+  });
+
+  test.each(["0 8 * * *", "0 8 * * 1-5"])(
+    "a saved schedule the fields show as it is gets no note: %s",
+    async (cron) => {
+      render(
+        <CronExpressionDialog
+          open
+          setOpen={vi.fn()}
+          onSubmit={vi.fn()}
+          defaultCronExpression={cron}
+        />,
+      );
+      await screen.findByDisplayValue("08:00");
+      expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+    },
+  );
+
   test("Cancel closes the dialog without submitting", async () => {
     const setOpen = vi.fn();
     const onSubmit = vi.fn();
