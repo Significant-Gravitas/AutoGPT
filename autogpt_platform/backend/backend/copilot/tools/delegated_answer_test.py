@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -9,10 +9,12 @@ from backend.copilot.gate.held import _WAKE_KEY, HeldCall, _result_row
 from backend.copilot.hidden_rows import HIDDEN_FROM_MODEL_KEY
 from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.sdk.response_adapter import INTERRUPTED_TOOL_OUTPUT
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY, root_envelope
 from backend.copilot.turn_queue import _refusal
+from backend.util import json
 
 from . import delegated_answer
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
@@ -54,6 +56,9 @@ def _found(content: str = "{}") -> ChatMessage:
 
 def _thought(content: str = "hm") -> ChatMessage:
     return ChatMessage(role="reasoning", content=content)
+
+
+_CUT_SHORT = _found(json.dumps(INTERRUPTED_TOOL_OUTPUT))
 
 
 async def _answer(
@@ -126,6 +131,7 @@ async def test_a_message_taken_up_before_the_answer_leaves_none(monkeypatch):
         pytest.param([_said("Let me look", _CALL)], id="its call"),
         pytest.param([_said("Let me look", _CALL), _found()], id="its call's result"),
         pytest.param([_thought()], id="what it thought"),
+        pytest.param([_said("", _CALL), _CUT_SHORT], id="a call that was cut short"),
         pytest.param(
             [
                 _said("", _CALL),
@@ -376,6 +382,15 @@ async def test_a_save_that_outlasts_one_try_for_its_lock_is_waited_for(
 
 
 @pytest.mark.asyncio
+async def test_a_save_is_not_waited_for_when_asked_not_to(monkeypatch):
+    lock = Mock(side_effect=AssertionError("waited"))
+    monkeypatch.setattr(model, "_get_session_lock", lock)
+    monkeypatch.setattr(model, "_get_session_from_db", AsyncMock(return_value=None))
+
+    assert await model.get_saved_chat_session("thread", wait_for_save=False) is None
+
+
+@pytest.mark.asyncio
 async def test_a_redis_that_does_not_answer_is_not_waited_for_again(monkeypatch):
     now = 0.0
     tries = 0
@@ -410,13 +425,14 @@ async def test_files_are_not_listed_when_the_task_has_no_known_time(monkeypatch,
 
 @pytest.mark.asyncio
 async def test_only_files_the_tasks_own_calls_wrote_are_named(monkeypatch):
-    """The user can write one after the rows were read. A screenshot is named by the
-    output of another tool than a write is."""
+    """The user can write one after the rows were read, and its id can be the start of
+    one of the task's. Tools and blocks name a file in ways of their own."""
+    own = ["id-report", "id-shot", "id-look", "id-block", "id-inner", "id-long"]
     listed = [
         WorkspaceFileInfoData(
             file_id=name, name=name, path=name, mime_type="", size_bytes=1
         )
-        for name in ("id-report", "id-screenshot", "id-users")
+        for name in (*own, "id-users", "id-rep", "id-old")
     ]
     monkeypatch.setattr(
         delegated_answer, "list_sub_workspace_files", AsyncMock(return_value=listed)
@@ -426,8 +442,13 @@ async def test_only_files_the_tasks_own_calls_wrote_are_named(monkeypatch):
             tool_call_id=name, tool_name=name, input={}, output=output, success=None
         )
         for name, output in {
-            "write_workspace_file": '{"file_id": "id-report"}',
-            "desktop_browser": '{"result": {"file_id": "id-screenshot"}}',
+            "write_workspace_file": '{"file_id": "id-report", "replaced_file_id": "id-old"}',
+            "browser_screenshot": '{"result": {"file_id": "id-shot"}}',
+            "desktop_browser": {"screenshot_file_id": "id-look"},
+            "run_block": '{"outputs": {"file_out": ["workspace://id-block#image/png"]}}',
+            "bash_exec": json.dumps({"stdout": json.dumps({"file_id": "id-inner"})}),
+            "run_agent": '<tool-output-truncated>\n$: {file_id="id-long", rows=[…',
+            "deep": "[" * 100_000 + "]" * 100_000,
             "web_search": None,
         }.items()
     ]
@@ -437,4 +458,16 @@ async def test_only_files_the_tasks_own_calls_wrote_are_named(monkeypatch):
         "user-1", "thread", task, None, calls
     )
 
-    assert [file.name for file in files or []] == ["id-report", "id-screenshot"]
+    assert [file.name for file in files or []] == own
+
+
+@pytest.mark.asyncio
+async def test_a_redis_that_cannot_be_reached_is_tried_once(monkeypatch, caplog):
+    unreachable = AsyncMock(side_effect=ConnectionError("no redis"))
+    monkeypatch.setattr(model, "get_redis_async", unreachable)
+    monkeypatch.setattr(model, "_get_session_from_db", AsyncMock(return_value=None))
+
+    assert await model.get_saved_chat_session("thread") is None
+
+    unreachable.assert_awaited_once()
+    assert caplog.text.count("Redis unavailable for session lock") == 1

@@ -128,6 +128,8 @@ from backend.copilot.scheduled_chats.notices import (
     schedule_title,
     skip_notice,
 )
+from backend.copilot.session_file_sweep import refusal as session_file_sweep_refusal
+from backend.copilot.session_file_sweep import sweep_session_files
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
@@ -166,6 +168,7 @@ from backend.executor.scheduler_models import (
 from backend.executor.scheduler_models import ScheduleInfo as ScheduleInfo
 from backend.executor.scheduler_models import _next_run_time_iso, _timezone_from_job
 from backend.executor.scheduler_shutdown import StopSafeBackgroundScheduler
+from backend.executor.team_routines import start_due_team_routines
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.monitoring import (
     flush_matured_alerts,
@@ -252,6 +255,11 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+# Less than the five minutes between two rounds.
+RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS = 4 * 60
+# As many as start at once, each at its own limit.
+TEAM_ROUTINES_TIMEOUT_SECONDS = 10 * 60
+SESSION_FILE_SWEEP_TIMEOUT_SECONDS = 30 * 60
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
 _RUNS_SKIPPED_WRITE_ATTEMPTS = 3
@@ -373,7 +381,7 @@ def run_async(
     back. By default the coroutine is left running after a timeout.
     ``cancel_on_timeout`` requests its cancellation (requested, not awaited:
     it stops at its next await, possibly after this returns); only callers
-    whose coroutine is safe to stop anywhere pass it, today the memory
+    whose coroutine is safe to stop anywhere pass it, such as the memory
     registry bridges. Graph dispatch is not: ``_add_graph_execution``
     creates the execution row before its remaining lookups, and cancelled
     there it leaves that row INCOMPLETE, never published or failed. Making
@@ -2927,6 +2935,21 @@ def reconcile_paid_top_ups():
     run_async(_reconcile(), timeout=TOP_UP_RECONCILE_TIMEOUT_SECONDS)
 
 
+def resume_answered_runs():
+    """Pick up runs whose last review was answered but which weren't queued again."""
+
+    async def _resume():
+        db = get_database_manager_async_client()
+        return await db.resume_answered_runs()
+
+    run_async(_resume(), timeout=RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS)
+
+
+def start_team_routines():
+    """Start the runs of team experts' routines that are due."""
+    run_async(start_due_team_routines(), timeout=TEAM_ROUTINES_TIMEOUT_SECONDS)
+
+
 def send_trial_last_calls():
     """Queue the one-day reminder for trials set not to renew (SECRT-3324)."""
 
@@ -2966,6 +2989,23 @@ def erase_closed_accounts():
         return await db.start_account_erasure_sweep()
 
     run_async(_start())
+
+
+def sweep_copilot_session_files():
+    """Delete the Otto session files whose chat is gone (SECRT-4257).
+
+    Runs here: the scheduler has the bucket, and asks the database manager
+    which chats exist. The sweep itself refuses while switched off, also for a
+    job persisted while it was on, and in a preview.
+
+    Stopped at its timeout, so it never runs beside the next day's. It can stop
+    anywhere: what is left is found again by the next run.
+    """
+    run_async(
+        sweep_session_files(config),
+        timeout=SESSION_FILE_SWEEP_TIMEOUT_SECONDS,
+        cancel_on_timeout=True,
+    )
 
 
 def execution_accuracy_alerts():
@@ -3695,6 +3735,29 @@ class Scheduler(AppService):
                 jobstore=Jobstores.EXECUTION.value,
             )
 
+            # Runs whose last answer was saved, but which weren't queued again
+            system_jobs.add_job(
+                resume_answered_runs,
+                id="resume_answered_runs",
+                trigger="interval",
+                minutes=5,
+                replace_existing=True,
+                max_instances=1,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # What a team's expert does on its own: one check for all of them, as a
+            # job of its own would belong to one person.
+            system_jobs.add_job(
+                start_team_routines,
+                id="start_team_routines",
+                trigger="interval",
+                minutes=1,
+                replace_existing=True,
+                max_instances=1,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
             # Block Error Rate Monitoring
             system_jobs.add_job(
                 report_block_error_rates,
@@ -3728,6 +3791,19 @@ class Scheduler(AppService):
                     replace_existing=True,
                     max_instances=1,
                     seconds=config.account_erasure_sweep_interval_secs,
+                    jobstore=Jobstores.EXECUTION.value,
+                )
+
+            # Otto session files of chats that are gone, daily. Off by default
+            # (copilot_session_file_sweep), and never in a preview.
+            if session_file_sweep_refusal(config) is None:
+                system_jobs.add_job(
+                    sweep_copilot_session_files,
+                    id="sweep_copilot_session_files",
+                    trigger="interval",
+                    hours=24,
+                    replace_existing=True,
+                    max_instances=1,
                     jobstore=Jobstores.EXECUTION.value,
                 )
 

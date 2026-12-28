@@ -13,13 +13,12 @@ import prisma.models
 from backend.api.features.experts.team_expert_models import (
     TeamExpertConnection,
     TeamExpertConnectionList,
-    TeamExpertPermissions,
 )
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
     changing_team_experts,
 )
-from backend.api.features.experts.team_experts import team_standing
+from backend.api.features.experts.team_experts import permissions_of, team_standing
 from backend.data.expert_access import ExpertAccess, team_experts_where
 from backend.data.shared_credentials import to_shared_credential
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
@@ -58,7 +57,7 @@ async def list_connections(
             for row in rows
             if (shared := to_shared_credential(row))
         ],
-        permissions=TeamExpertPermissions.of(standing),
+        permissions=await permissions_of(user_id, standing),
     )
 
 
@@ -117,12 +116,22 @@ async def revoke_connection(
         NotAuthorizedError: *user_id* may not manage the team's experts.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        await change.expert(expert_id)
+        # So the expert isn't archived, hired again and given it anew in between.
+        await change.lock_team()
+        await change.lock_expert(expert_id)
         taken = await change.tx.expertcredential.delete_many(
             where={"expertId": expert_id, "credentialId": credential_id}
         )
         if taken == 0:
             raise NotFoundError("This expert doesn't have that connection.")
+        # Or a routine would have it again as soon as somebody gives it back.
+        for routine in await change.tx.expertroutine.find_many(
+            where={"expertId": expert_id, "connectionIds": {"has": credential_id}}
+        ):
+            kept = [id for id in routine.connectionIds if id != credential_id]
+            await change.tx.expertroutine.update(
+                where={"id": routine.id}, data={"connectionIds": kept}
+            )
         await change.record(
             "TEAM_EXPERT_CONNECTION_REVOKED", expert_id, credentialId=credential_id
         )

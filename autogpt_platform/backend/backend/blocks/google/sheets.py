@@ -5,7 +5,6 @@ import re
 from enum import Enum
 
 from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 
 from backend.blocks._base import (
     Block,
@@ -196,6 +195,8 @@ def sheet_id_by_name(service, spreadsheet_id: str, sheet_name: str) -> int | Non
 
 def _build_sheets_service(credentials: GoogleCredentials):
     """Build Sheets service from platform credentials (with refresh token)."""
+    from googleapiclient.discovery import build
+
     settings = Settings()
     creds = Credentials(
         token=(
@@ -218,6 +219,8 @@ def _build_sheets_service(credentials: GoogleCredentials):
 
 def _build_drive_service(credentials: GoogleCredentials):
     """Build Drive service from platform credentials (with refresh token)."""
+    from googleapiclient.discovery import build
+
     settings = Settings()
     creds = Credentials(
         token=(

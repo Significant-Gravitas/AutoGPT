@@ -1579,6 +1579,50 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/admin/memory/health": {
+      "get": {
+        "tags": ["v2", "admin", "admin", "memory"],
+        "summary": "Get Memory Health",
+        "description": "Can memory work? Checks the database, the embeddings key (with one\ntiny real request, cached for a minute) and the extraction key.\n\nThe keys are read from this process's settings; the copilot executor\nthat runs memory is configured from the same environment. ``refresh``\nskips the cached probe results so an explicit recheck asks again.",
+        "operationId": "getV2GetMemoryHealth",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Refresh"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryHealthResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/memory/{user_id}/communities": {
       "get": {
         "tags": ["v2", "admin", "admin", "memory"],
@@ -6256,6 +6300,110 @@
         }
       }
     },
+    "/api/chat/sessions/{session_id}/folders": {
+      "post": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Add Local Folder",
+        "description": "Add a folder on the chat's computer; the expert can use it from the\nchat's next message.",
+        "operationId": "postV2AddLocalFolder",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AddLocalFolderRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Session not found or not a Local PC session"
+          },
+          "409": { "description": "The folder cannot be added" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/folders/{folder_id}": {
+      "delete": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Remove Local Folder",
+        "description": "Remove a folder added after the first. A command still running in it\nis stopped; the chat's other folders are untouched.",
+        "operationId": "deleteV2RemoveLocalFolder",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          },
+          {
+            "name": "folder_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^f[0-9]{1,3}$",
+              "title": "Folder Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Session or folder not found" },
+          "409": { "description": "The first folder cannot be removed" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/chat/sessions/{session_id}/messages/pending": {
       "get": {
         "tags": ["v2", "chat", "chat"],
@@ -7173,7 +7321,7 @@
       "get": {
         "tags": ["experimental", "local-executor", "copilot"],
         "summary": "List Local Executors",
-        "description": "List this user's currently connected persistent Local PC executors.",
+        "description": "List this user's currently connected persistent Local PC executors, or\nsay that the organization they are in doesn't allow members' computers.",
         "operationId": "getExperimentalListLocalExecutors",
         "responses": {
           "200": {
@@ -11170,7 +11318,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -11280,7 +11435,14 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Graph Version"
             }
           },
@@ -11871,7 +12033,14 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -13553,7 +13722,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           }
@@ -18572,7 +18748,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ExpertBudgetUpdate" }
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertBudgetUpdate"
+              }
             }
           }
         },
@@ -18600,6 +18778,69 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget/reset": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Reset one of a team expert's spending limits",
+        "description": "The limit counts from zero again, and the weekly one also ends the pause\nit caused. Billing is unaffected.",
+        "operationId": "reset_team_expert_budget_window",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertBudgetReset" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": { "description": "Could not reach the spend counter" }
         }
       }
     },
@@ -18774,11 +19015,73 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/mode": {
+      "patch": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Change the approval mode of a team expert's new chats",
+        "description": "Whoever manages the team's experts sets it, for every member's new chats.",
+        "operationId": "update_team_expert_mode",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertModeUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause": {
       "post": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Pause a team's expert",
-        "description": "Also for the organization's owner and admins, in the team or not.",
+        "description": "It runs no routine, workflow or paid tool until it is resumed. Also for the\norganization's owner and admins, in the team or not.",
         "operationId": "pause_team_expert",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -18893,6 +19196,7 @@
       "post": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Resume a team's expert",
+        "description": "Its limits count from zero again, as for one's own expert.",
         "operationId": "resume_team_expert",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -18939,6 +19243,619 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "List a team expert's routines",
+        "description": "What it does on its own, on or off. For the team, and for the organization's\nowner and admins.",
+        "operationId": "list_team_expert_routines",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Add a routine to a team's expert",
+        "description": "It starts switched off.",
+        "operationId": "add_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTeamExpertRoutineRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+              }
+            }
+          },
+          "400": { "description": "Its times don't work" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}": {
+      "delete": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Remove a team expert's routine",
+        "operationId": "remove_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Change a team expert's routine",
+        "description": "New instructions or a new time make the caller responsible for a routine that\nis on.",
+        "operationId": "update_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeTeamExpertRoutineRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineChanged"
+                }
+              }
+            }
+          },
+          "400": { "description": "Its times don't work" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Switch a team expert's routine off",
+        "description": "Also for the organization's owner and admins, in the team or not.",
+        "operationId": "disable_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/enable": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Switch a team expert's routine on",
+        "description": "The caller becomes responsible for it, also when it was on already.",
+        "operationId": "enable_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SwitchTeamExpertRoutineOnRequest"
+                  },
+                  { "type": "null" }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineSwitchedOn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Its times don't work, e.g. one that has passed"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": {
+            "description": "It has questions to answer first, or has changed"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "List the runs of a team expert's routines",
+        "description": "What it did on its own, newest first, and what it found. For the team.",
+        "operationId": "list_team_expert_runs",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "Only the runs of this routine.",
+              "title": "Routine Id"
+            },
+            "description": "Only the runs of this routine."
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "Only runs older than the one with this id.",
+              "title": "Before"
+            },
+            "description": "Only runs older than the one with this id."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRunList" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Read a run of a team expert's routine",
+        "description": "What was said and done in it. For the team, and to read only: nobody writes in a\nrun.",
+        "operationId": "read_team_expert_run",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before_sequence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "description": "Only messages before this one.",
+              "title": "Before Sequence"
+            },
+            "description": "Only messages before this one."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedChatMessagesPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/spending/approve": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Let a team's expert spend past the approval threshold",
+        "description": "For every member's work with it, until the week or day the threshold\ncounts ends. Its limits still hold.",
+        "operationId": "approve_team_expert_spending",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": { "description": "Could not reach the spend counter" }
         }
       }
     },
@@ -20000,6 +20917,66 @@
               "schema": {
                 "$ref": "#/components/schemas/MobilePushDeviceRequest"
               }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/push/live-activities": {
+      "delete": {
+        "tags": ["push"],
+        "summary": "Remove a Live Activity",
+        "operationId": "deletePushRemove a live activity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveActivityRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["push"],
+        "summary": "Register a Live Activity",
+        "operationId": "postPushRegister a live activity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LiveActivityRequest" }
             }
           },
           "required": true
@@ -25083,6 +26060,31 @@
         "title": "ActiveStreamInfo",
         "description": "Information about an active stream for reconnection."
       },
+      "AddLocalFolderRequest": {
+        "properties": {
+          "expected_connection_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Connection Id"
+          },
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": ["expected_connection_id", "browse_id", "directory_ref"],
+        "title": "AddLocalFolderRequest"
+      },
       "AddOrgCreditsRequest": {
         "properties": {
           "amount": {
@@ -25141,6 +26143,53 @@
         "type": "object",
         "required": ["credentials"],
         "title": "AddSharedCredentialRequest"
+      },
+      "AddTeamExpertRoutineRequest": {
+        "properties": {
+          "session_mode": {
+            "type": "string",
+            "const": "FRESH",
+            "title": "Session Mode",
+            "description": "A routine of a team's expert starts a new chat for each run.",
+            "default": "FRESH"
+          },
+          "crons": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 200 },
+                "type": "array",
+                "maxItems": 24,
+                "minItems": 1
+              },
+              { "type": "null" }
+            ],
+            "title": "Crons",
+            "description": "When it repeats: 5-field crons in the caller's time zone, which it keeps. 'H' for the minute picks one."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "When it runs, for one that runs once."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Prompt"
+          }
+        },
+        "type": "object",
+        "required": ["title", "prompt"],
+        "title": "AddTeamExpertRoutineRequest"
       },
       "AddTeamExpertWorkflowRequest": {
         "properties": {
@@ -25881,7 +26930,7 @@
           "scopes": {
             "items": { "type": "string" },
             "type": "array",
-            "maxItems": 26,
+            "maxItems": 27,
             "title": "Scopes",
             "description": "List of scopes"
           },
@@ -25964,7 +27013,13 @@
       "BaseGraph-Input": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -25985,7 +27040,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -26007,7 +27069,13 @@
       "BaseGraph-Output": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -26028,7 +27096,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -27210,6 +28285,55 @@
         "title": "ChangeSessionConnectionRequest",
         "description": "The connection the rest of this chat should run on."
       },
+      "ChangeTeamExpertRoutineRequest": {
+        "properties": {
+          "session_mode": {
+            "type": "string",
+            "const": "FRESH",
+            "title": "Session Mode",
+            "description": "A routine of a team's expert starts a new chat for each run.",
+            "default": "FRESH"
+          },
+          "crons": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 200 },
+                "type": "array",
+                "maxItems": 24,
+                "minItems": 1
+              },
+              { "type": "null" }
+            ],
+            "title": "Crons",
+            "description": "When it repeats: 5-field crons in the caller's time zone, which it keeps. 'H' for the minute picks one."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "When it runs, for one that runs once."
+          },
+          "title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Title"
+          },
+          "prompt": {
+            "anyOf": [
+              { "type": "string", "maxLength": 20000, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Prompt"
+          }
+        },
+        "type": "object",
+        "title": "ChangeTeamExpertRoutineRequest",
+        "description": "What to change; the rest stays."
+      },
       "ChangedCustomerSetup": {
         "properties": {
           "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
@@ -27269,6 +28393,14 @@
             ],
             "title": "Organization Id",
             "description": "The organization of theirs it goes on. With neither this nor a name: their only one without a plan, or the one they create."
+          },
+          "about": {
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
+            "title": "About",
+            "description": "What the company does, for its description. The customer reads it and can change it. One that already says something keeps that."
           },
           "create_another": {
             "type": "boolean",
@@ -28808,7 +29940,14 @@
             "title": "Principal Id"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version"
           },
           "capability": {
@@ -28951,7 +30090,8 @@
               { "type": "string", "maxLength": 2000 },
               { "type": "null" }
             ],
-            "title": "Description"
+            "title": "Description",
+            "description": "What the company does. Otto and its experts read it in every chat there. Left out, it is what AutoGPT wrote when it set the customer up, if anything."
           },
           "for_team_plan": {
             "type": "boolean",
@@ -29157,6 +30297,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -29879,6 +31020,18 @@
             "title": "Memory Hold Buffer",
             "default": true
           },
+          "members_computers_allowed": {
+            "type": "boolean",
+            "title": "Members Computers Allowed",
+            "description": "Whether members may use their own computers in this organization's chats. A personal organization always allows it.",
+            "default": true
+          },
+          "members_screens_allowed": {
+            "type": "boolean",
+            "title": "Members Screens Allowed",
+            "description": "Whether Otto may see and control the screens of members' computers there. Never while members_computers_allowed is false.",
+            "default": true
+          },
           "default_team": {
             "anyOf": [
               { "$ref": "#/components/schemas/TeamResponse" },
@@ -29906,6 +31059,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Plan Organization Name",
             "description": "The name that organization has to have, when the plan was set up for one."
+          },
+          "team_plan_about": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Plan About",
+            "description": "What AutoGPT wrote about the company when it set that plan up, to start its description from."
           }
         },
         "type": "object",
@@ -31353,7 +32511,14 @@
             "description": "Graph ID to analyze"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version",
             "description": "Optional graph version"
           },
@@ -31751,6 +32916,11 @@
             "enum": ["pending", "approved", "denied"],
             "title": "Computer Use Consent"
           },
+          "computer_use_asks_on_a_card": {
+            "type": "boolean",
+            "title": "Computer Use Asks On A Card",
+            "default": false
+          },
           "platform": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Platform"
@@ -31802,6 +32972,13 @@
               { "type": "null" }
             ],
             "title": "Recording Routes"
+          },
+          "organization_refusal": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrganizationRefusal" },
+              { "type": "null" }
+            ],
+            "description": "What the chat's organization doesn't allow: the computer, which then reads as none, or only its screen."
           }
         },
         "type": "object",
@@ -31814,6 +32991,13 @@
             "items": { "$ref": "#/components/schemas/ExecutorMachine" },
             "type": "array",
             "title": "Executors"
+          },
+          "organization_refusal": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrganizationRefusal" },
+              { "type": "null" }
+            ],
+            "description": "Set, and no computer listed, where the organization the request names doesn't allow members' own computers."
           }
         },
         "type": "object",
@@ -33142,6 +34326,26 @@
         ],
         "title": "ExpertWorkflowRef"
       },
+      "ExtraDirectoryRequest": {
+        "properties": {
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": ["browse_id", "directory_ref"],
+        "title": "ExtraDirectoryRequest",
+        "description": "A folder picked in its own browse, as the folder picker opens a new\nbrowse each time."
+      },
       "FactListResponse": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
@@ -33899,7 +35103,13 @@
       "Graph": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -33920,7 +35130,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -34484,7 +35701,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -34528,7 +35752,13 @@
       "GraphModel": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -34549,7 +35779,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -34647,7 +35884,13 @@
       "GraphModelWithoutNodes": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -34668,7 +35911,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -35029,6 +36279,12 @@
               { "type": "null" }
             ]
           },
+          "team_expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HomeTeamExpertAction" },
+              { "type": "null" }
+            ]
+          },
           "primary_action": { "$ref": "#/components/schemas/HomeAction" },
           "secondary_action": {
             "anyOf": [
@@ -35374,6 +36630,31 @@
         "type": "object",
         "required": ["id", "category", "event_type", "title", "occurred_at"],
         "title": "HomeRecentWorkItem"
+      },
+      "HomeTeamExpertAction": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["resume", "approve_more", "take_over"],
+            "title": "Action"
+          },
+          "organization_id": { "type": "string", "title": "Organization Id" },
+          "team_id": { "type": "string", "title": "Team Id" },
+          "expert_id": { "type": "string", "title": "Expert Id" },
+          "routine_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Routine Id"
+          },
+          "paused_by_a_person": {
+            "type": "boolean",
+            "title": "Paused By A Person",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["action", "organization_id", "team_id", "expert_id"],
+        "title": "HomeTeamExpertAction",
+        "description": "What someone who manages a team's experts can do about the item right there."
       },
       "HomeTeamSummary": {
         "properties": {
@@ -36491,7 +37772,12 @@
       "LibraryAgentPreset": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -36566,7 +37852,12 @@
       "LibraryAgentPresetCreatable": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -36714,7 +38005,14 @@
             "description": "Auto-update the agent version"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version",
             "description": "Specific graph version to update to"
           },
@@ -36952,6 +38250,57 @@
         "title": "ListSessionsResponse",
         "description": "Response model for listing chat sessions."
       },
+      "LiveActivityRemoveRequest": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[0-9A-Fa-f-]{32,64}$",
+            "title": "Activity Id"
+          }
+        },
+        "type": "object",
+        "required": ["activity_id"],
+        "title": "LiveActivityRemoveRequest"
+      },
+      "LiveActivityRequest": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[0-9A-Fa-f-]{32,64}$",
+            "title": "Activity Id"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "push_token": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 32,
+            "pattern": "^[0-9a-fA-F]+$",
+            "title": "Push Token"
+          },
+          "show_previews": {
+            "type": "boolean",
+            "title": "Show Previews",
+            "default": true
+          },
+          "started_seconds_ago": {
+            "anyOf": [
+              { "type": "number", "maximum": 86400.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Started Seconds Ago"
+          }
+        },
+        "type": "object",
+        "required": ["activity_id", "session_id", "push_token"],
+        "title": "LiveActivityRequest"
+      },
       "LiveStoreSubmission": {
         "properties": {
           "listing_id": { "type": "string", "title": "Listing Id" },
@@ -37101,6 +38450,13 @@
             "maxLength": 256,
             "minLength": 1,
             "title": "Directory Ref"
+          },
+          "extra_directories": {
+            "items": { "$ref": "#/components/schemas/ExtraDirectoryRequest" },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Extra Directories",
+            "description": "More folders to start the chat with. directory_ref stays the chat's first folder."
           }
         },
         "type": "object",
@@ -37148,6 +38504,19 @@
         "type": "object",
         "required": ["client_id", "registered", "outcome"],
         "title": "LocalExecutorRegistration"
+      },
+      "LocalFoldersResponse": {
+        "properties": {
+          "folders": {
+            "items": { "$ref": "#/components/schemas/PublicLocalFolder" },
+            "type": "array",
+            "title": "Folders"
+          }
+        },
+        "type": "object",
+        "required": ["folders"],
+        "title": "LocalFoldersResponse",
+        "description": "Every folder of a Local PC chat, the first one first."
       },
       "LoginResponse": {
         "properties": {
@@ -37435,7 +38804,7 @@
               { "type": "null" }
             ],
             "title": "Input Schema",
-            "description": "Full input schema. Omitted in discovery responses to keep them small; the execution error path returns the failed tool's full schema on demand."
+            "description": "The tool's input schema; filled only when one tool is described."
           }
         },
         "type": "object",
@@ -37495,6 +38864,27 @@
             "items": { "$ref": "#/components/schemas/MCPToolInfo" },
             "type": "array",
             "title": "Tools"
+          },
+          "listing": {
+            "type": "string",
+            "enum": ["all", "names", "search", "tool"],
+            "title": "Listing",
+            "default": "all"
+          },
+          "total_tools": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Total Tools"
+          },
+          "tool_names": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Tool Names"
+          },
+          "query": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Query"
           }
         },
         "type": "object",
@@ -37789,6 +39179,34 @@
         "enum": ["no_match", "query_error", "cleanup_error", "busy"],
         "title": "MemoryForgetFailureCode",
         "description": "Stable, machine-switchable reason a forget delete failed.\n\nThe frontend/model can branch on this code (retry vs. give up) without\nparsing the free-text ``reason``. New codes may be added over time, so\nconsumers must tolerate unknown values."
+      },
+      "MemoryHealthCheck": {
+        "properties": {
+          "name": { "type": "string", "title": "Name" },
+          "ok": { "type": "boolean", "title": "Ok" },
+          "message": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": ["name", "ok"],
+        "title": "MemoryHealthCheck",
+        "description": "One thing memory needs, and whether it works."
+      },
+      "MemoryHealthResponse": {
+        "properties": {
+          "healthy": { "type": "boolean", "title": "Healthy" },
+          "checks": {
+            "items": { "$ref": "#/components/schemas/MemoryHealthCheck" },
+            "type": "array",
+            "title": "Checks"
+          }
+        },
+        "type": "object",
+        "required": ["healthy", "checks"],
+        "title": "MemoryHealthResponse",
+        "description": "Whether memory can save and search right now."
       },
       "MemoryKind": {
         "type": "string",
@@ -38317,6 +39735,14 @@
             ],
             "title": "Organization Id",
             "description": "The organization of theirs it goes on. With neither this nor a name: their only one without a plan, or the one they create."
+          },
+          "about": {
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
+            "title": "About",
+            "description": "What the company does, for its description. The customer reads it and can change it. One that already says something keeps that."
           },
           "create_another": {
             "type": "boolean",
@@ -38866,7 +40292,11 @@
       },
       "OAuthApplicationPublicInfo": {
         "properties": {
-          "name": { "type": "string", "title": "Name" },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The application's name, or for one that registered itself with a verified client's callbacks, that client's"
+          },
           "description": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Description"
@@ -38888,12 +40318,12 @@
           "client_host": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Client Host",
-            "description": "The host of a client identified by a metadata document, whose URL is its client ID"
+            "description": "The host that identifies the client: its metadata document's, or the verified callback's the sign-in returns to"
           },
           "verified": {
             "type": "boolean",
             "title": "Verified",
-            "description": "client_host is one the instance lists as verified",
+            "description": "The instance lists the client as verified",
             "default": false
           },
           "local_pc": {
@@ -39538,6 +40968,18 @@
             "type": "boolean",
             "title": "Memory Hold Buffer",
             "default": true
+          },
+          "members_computers_allowed": {
+            "type": "boolean",
+            "title": "Members Computers Allowed",
+            "description": "Whether members may use their own computers in this organization's chats. A personal organization always allows it.",
+            "default": true
+          },
+          "members_screens_allowed": {
+            "type": "boolean",
+            "title": "Members Screens Allowed",
+            "description": "Whether Otto may see and control the screens of members' computers there. Never while members_computers_allowed is false.",
+            "default": true
           }
         },
         "type": "object",
@@ -39638,6 +41080,30 @@
         "type": "object",
         "required": ["id", "name"],
         "title": "OrganizationOption"
+      },
+      "OrganizationRefusal": {
+        "properties": {
+          "organization": {
+            "type": "string",
+            "title": "Organization",
+            "description": "Its name, as the page shows it."
+          },
+          "refuses": {
+            "type": "string",
+            "enum": ["computers", "screens"],
+            "title": "Refuses",
+            "description": "The computer altogether, or only its screen."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "What the page tells the person."
+          }
+        },
+        "type": "object",
+        "required": ["organization", "refuses", "message"],
+        "title": "OrganizationRefusal",
+        "description": "What an organization doesn't allow of its members' own computers."
       },
       "OrphanedScheduleDetail": {
         "properties": {
@@ -39855,6 +41321,10 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Organization Name"
           },
+          "about": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "About"
+          },
           "gave_access": { "type": "boolean", "title": "Gave Access" },
           "created_at": {
             "type": "string",
@@ -39875,6 +41345,7 @@
           "credit_reference",
           "organization_id",
           "organization_name",
+          "about",
           "gave_access",
           "created_at"
         ],
@@ -40287,6 +41758,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Mobile Min Version",
             "description": "Oldest mobile app version still allowed in; an older app asks to be updated (`MOBILE_MIN_APP_VERSION`). Null means no minimum."
+          },
+          "live_activities_enabled": {
+            "type": "boolean",
+            "title": "Live Activities Enabled",
+            "description": "Whether the iPhone app may show running tasks on the lock screen: true once the APNs settings (`APNS_AUTH_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`) are all set.",
+            "default": false
           }
         },
         "type": "object",
@@ -41290,6 +42767,16 @@
             ],
             "title": "Autopilot Mode"
           },
+          "team_expert": {
+            "type": "boolean",
+            "title": "Team Expert",
+            "default": false
+          },
+          "team_routine_run": {
+            "type": "boolean",
+            "title": "Team Routine Run",
+            "default": false
+          },
           "kind": { "type": "string", "title": "Kind", "default": "normal" },
           "dream_pass_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -41507,11 +42994,26 @@
           "kind": { "type": "string", "const": "local", "title": "Kind" },
           "machine_id": { "type": "string", "title": "Machine Id" },
           "allowed_root": { "type": "string", "title": "Allowed Root" },
-          "revision": { "type": "integer", "title": "Revision" }
+          "revision": { "type": "integer", "title": "Revision" },
+          "folders": {
+            "items": { "$ref": "#/components/schemas/PublicLocalFolder" },
+            "type": "array",
+            "title": "Folders"
+          }
         },
         "type": "object",
         "required": ["kind", "machine_id", "allowed_root", "revision"],
         "title": "PublicLocalExecutionTargetMetadata"
+      },
+      "PublicLocalFolder": {
+        "properties": {
+          "folder_id": { "type": "string", "title": "Folder Id" },
+          "allowed_root": { "type": "string", "title": "Allowed Root" }
+        },
+        "type": "object",
+        "required": ["folder_id", "allowed_root"],
+        "title": "PublicLocalFolder",
+        "description": "What a client sees of a folder: never the grant."
       },
       "PushSubscribeRequest": {
         "properties": {
@@ -42503,6 +44005,7 @@
           "input_validation_error",
           "execution_started",
           "agent_output",
+          "run_share",
           "understanding_updated",
           "suggested_goal",
           "agent_builder_guide",
@@ -42559,6 +44062,7 @@
           "desktop_stream",
           "web_fetch",
           "web_search",
+          "last_result",
           "feature_request_search",
           "feature_request_created",
           "memory_store",
@@ -42964,7 +44468,14 @@
       "ScheduleCreationRequest": {
         "properties": {
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version"
           },
           "name": {
@@ -43484,6 +44995,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -43650,6 +45162,8 @@
         "properties": {
           "active_graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
             "title": "Active Graph Version"
           }
         },
@@ -45396,6 +46910,7 @@
           },
           "graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
             "exclusiveMinimum": 0.0,
             "title": "Graph Version",
             "description": "Graph version must be greater than 0"
@@ -46068,6 +47583,32 @@
         "required": ["recent_searches", "providers", "top_blocks"],
         "title": "SuggestionsResponse"
       },
+      "SwitchTeamExpertRoutineOnRequest": {
+        "properties": {
+          "connection_ids": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 128, "minLength": 1 },
+                "type": "array",
+                "maxItems": 100
+              },
+              { "type": "null" }
+            ],
+            "title": "Connection Ids",
+            "description": "Which of the expert's connections its runs may use, replacing those it had. Left out, it keeps them; a new routine has none."
+          },
+          "version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Version",
+            "description": "The routine's version that was agreed to. It is refused with 409 if the routine has changed since."
+          }
+        },
+        "type": "object",
+        "title": "SwitchTeamExpertRoutineOnRequest"
+      },
       "TableBlock": {
         "properties": {
           "type": { "type": "string", "const": "table", "title": "Type" },
@@ -46215,6 +47756,17 @@
             "title": "Connected Providers",
             "description": "Services it may use now, for their logos; each once."
           },
+          "autopilot_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["ask_first", "auto", "unsupervised"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Autopilot Mode",
+            "description": "The approval mode new chats with it start on, and the loosest a member may choose; null is the platform's default."
+          },
           "paused_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -46231,7 +47783,7 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Setup Failures",
-            "description": "Workflows the hire couldn't install; hiring again retries them."
+            "description": "Workflows and routines the hire couldn't install; hiring again retries them."
           }
         },
         "type": "object",
@@ -46278,6 +47830,41 @@
         "required": ["avatar_url"],
         "title": "TeamExpertAvatarUpdate"
       },
+      "TeamExpertBudgetUpdate": {
+        "properties": {
+          "weekly_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Weekly Budget"
+          },
+          "daily_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Daily Budget"
+          },
+          "five_hour_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Budget"
+          },
+          "approval_threshold": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Approval Threshold"
+          }
+        },
+        "type": "object",
+        "title": "TeamExpertBudgetUpdate",
+        "description": "``approval_threshold``: ``None`` falls back to the platform default, ``0`` lets\nit spend up to its limits without asking."
+      },
       "TeamExpertBudgets": {
         "properties": {
           "weekly": {
@@ -46291,10 +47878,15 @@
           "five_hour": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Five Hour"
+          },
+          "approval_threshold": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Approval Threshold",
+            "description": "After how many credits its paid work waits until someone who manages the team's experts approves more; null is never. The web app has no field for it yet."
           }
         },
         "type": "object",
-        "required": ["weekly", "daily", "five_hour"],
+        "required": ["weekly", "daily", "five_hour", "approval_threshold"],
         "title": "TeamExpertBudgets",
         "description": "The spending limits in force, in credits; null means no limit. Setting a\nweekly one to null puts back the platform's default, and to 0 removes it."
       },
@@ -46360,6 +47952,12 @@
           "expert": { "$ref": "#/components/schemas/TeamExpert" },
           "permissions": {
             "$ref": "#/components/schemas/TeamExpertPermissions"
+          },
+          "waits_for_spend_approval": {
+            "type": "boolean",
+            "title": "Waits For Spend Approval",
+            "description": "It reached the approval threshold: its paid work is refused until someone who manages the team's experts approves more.",
+            "default": false
           }
         },
         "type": "object",
@@ -46397,12 +47995,12 @@
           "can_stop": {
             "type": "boolean",
             "title": "Can Stop",
-            "description": "Pause and archive them."
+            "description": "Pause and archive them, and switch their routines off."
           },
           "can_chat": {
             "type": "boolean",
             "title": "Can Chat",
-            "description": "Always false: a team's expert has no chats yet.",
+            "description": "Start a chat with one of its experts.",
             "default": false
           }
         },
@@ -46410,6 +48008,228 @@
         "required": ["access", "can_manage", "can_stop"],
         "title": "TeamExpertPermissions",
         "description": "What the caller may do with a team's experts."
+      },
+      "TeamExpertRoutine": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "expert_id": { "type": "string", "title": "Expert Id" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "title": { "type": "string", "title": "Title" },
+          "prompt": { "type": "string", "title": "Prompt" },
+          "crons": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Crons",
+            "description": "When it repeats, in its time zone. Empty for one that runs once. One from the roster may say 'H' for the minute, which is picked when it is switched on."
+          },
+          "timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Timezone",
+            "description": "The time zone it repeats in: that of whoever set its times. Null for one that runs once, and for one from the roster until it is switched on."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "When it runs, if only once."
+          },
+          "asks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Asks",
+            "description": "What it needs to know before it can be switched on. New instructions or a new time answer it."
+          },
+          "from_roster": {
+            "type": "boolean",
+            "title": "From Roster",
+            "description": "It came with the expert, rather than from the team."
+          },
+          "enabled": { "type": "boolean", "title": "Enabled" },
+          "responsible_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Responsible User Id",
+            "description": "Who switched it on, or last changed what it does while it was on. It runs on their usage in the organization. Null while it is off, and once their account is erased."
+          },
+          "connection_ids": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Connection Ids",
+            "description": "Which of the expert's connections its runs may use. Null for someone outside the team."
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["nobody_responsible", "not_a_manager"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Stopped By",
+            "description": "Why it doesn't run although it is on, in the list: whoever was responsible has no account any more, or doesn't manage the team's experts now. Switching it on makes the caller responsible. A run can also be left out for another reason, such as an organization without a plan."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Stands for what it does, when, with which accounts and for whom. Sent along when switching it on, it is refused if any of that has changed."
+          },
+          "notice": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Notice",
+            "description": "What whoever switches it on, or takes it over, should know first, in the list and for those who can."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "expert_id",
+          "created_at",
+          "title",
+          "prompt",
+          "crons",
+          "timezone",
+          "run_at",
+          "asks",
+          "from_roster",
+          "enabled",
+          "responsible_user_id",
+          "version"
+        ],
+        "title": "TeamExpertRoutine",
+        "description": "Work a team's expert does on its own, each run in a new chat."
+      },
+      "TeamExpertRoutineChanged": {
+        "properties": {
+          "routine": { "$ref": "#/components/schemas/TeamExpertRoutine" },
+          "notice": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Notice",
+            "description": "Whose usage it runs on and who can read its runs, where the change made the caller responsible for it."
+          }
+        },
+        "type": "object",
+        "required": ["routine", "notice"],
+        "title": "TeamExpertRoutineChanged"
+      },
+      "TeamExpertRoutineList": {
+        "properties": {
+          "routines": {
+            "items": { "$ref": "#/components/schemas/TeamExpertRoutine" },
+            "type": "array",
+            "title": "Routines"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/TeamExpertPermissions"
+          }
+        },
+        "type": "object",
+        "required": ["routines", "permissions"],
+        "title": "TeamExpertRoutineList"
+      },
+      "TeamExpertRoutineSwitchedOn": {
+        "properties": {
+          "routine": { "$ref": "#/components/schemas/TeamExpertRoutine" },
+          "notice": {
+            "type": "string",
+            "title": "Notice",
+            "description": "Whose usage it runs on, who can read its runs and which connections they use, to show whoever switched it on."
+          }
+        },
+        "type": "object",
+        "required": ["routine", "notice"],
+        "title": "TeamExpertRoutineSwitchedOn"
+      },
+      "TeamExpertRun": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "routine_id": { "type": "string", "title": "Routine Id" },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "The routine's, as it is called now."
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "succeeded", "failed"],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Reason",
+            "description": "Why it failed or didn't run, or what it went ahead without."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ended At"
+          },
+          "responsible_user_id": {
+            "type": "string",
+            "title": "Responsible User Id",
+            "description": "Whose usage it ran on."
+          },
+          "result": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Result",
+            "description": "What the expert found, in Markdown: its first 2,000 characters."
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id",
+            "description": "What to read its messages by. Null for one that didn't run, and once its chat is deleted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "routine_id",
+          "title",
+          "status",
+          "reason",
+          "started_at",
+          "ended_at",
+          "responsible_user_id",
+          "result",
+          "session_id"
+        ],
+        "title": "TeamExpertRun",
+        "description": "One time a team's expert did a routine, or should have."
+      },
+      "TeamExpertRunList": {
+        "properties": {
+          "runs": {
+            "items": { "$ref": "#/components/schemas/TeamExpertRun" },
+            "type": "array",
+            "title": "Runs"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "description": "Whether there are older ones: ask with 'next_before' as 'before'."
+          },
+          "next_before": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Next Before",
+            "description": "Where the next page begins, if there is one. It isn't always the last run of this one: an entry that can't be read is left out."
+          }
+        },
+        "type": "object",
+        "required": ["runs", "has_more", "next_before"],
+        "title": "TeamExpertRunList"
       },
       "TeamMemberResponse": {
         "properties": {
@@ -47578,7 +49398,11 @@
       },
       "TrialRejectionReason": {
         "type": "string",
-        "enum": ["intro_offer_already_used", "card_verification_failed"],
+        "enum": [
+          "intro_offer_already_used",
+          "card_verification_failed",
+          "prepaid_card"
+        ],
         "title": "TrialRejectionReason"
       },
       "TrialStatusResponse": {
@@ -47662,7 +49486,12 @@
             "maxLength": 100,
             "title": "Graph Id"
           },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "trigger_config": {
             "additionalProperties": true,
             "type": "object",
@@ -47953,18 +49782,22 @@
               { "type": "string", "maxLength": 2000 },
               { "type": "null" }
             ],
-            "title": "Description"
-          },
-          "avatar_url": {
-            "anyOf": [
-              { "type": "string", "maxLength": 2048 },
-              { "type": "null" }
-            ],
-            "title": "Avatar Url"
+            "title": "Description",
+            "description": "What the company does. Otto and its experts read it in every chat there. Empty clears it; left out, it stays as it is."
           },
           "memory_hold_buffer": {
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Memory Hold Buffer"
+          },
+          "members_computers_allowed": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Members Computers Allowed",
+            "description": "Whether members may use their own computers in this team organization's chats. Left out, it stays as it is."
+          },
+          "members_screens_allowed": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Members Screens Allowed",
+            "description": "Whether Otto may see and control the screens of members' computers there. Left out, it stays as it is."
           }
         },
         "type": "object",

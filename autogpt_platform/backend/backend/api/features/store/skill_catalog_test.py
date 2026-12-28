@@ -16,6 +16,7 @@ from backend.api.features.store.skill_catalog import (
     publish_catalog,
 )
 from backend.api.features.store.skill_catalog_fixture import (
+    drop_hashes,
     expert_yaml,
     skill_md,
     write_catalog,
@@ -121,6 +122,25 @@ async def test_republishing_the_same_commit_changes_nothing(tmp_path: Path):
 
     assert first.created == ["cold-email"]
     assert (second.created, second.updated, second.unchanged) == ([], [], 1)
+    assert len(await _versions("cold-email")) == 1
+
+
+async def test_dropping_the_hashes_from_the_release_creates_no_versions(
+    tmp_path: Path,
+):
+    key = _key()
+    write_catalog(
+        tmp_path,
+        {"cold-email": {"scripts/run.py": "print(1)\n"}, "warm-intro": {}},
+        experts={key: expert_yaml(key, ["cold-email"])},
+        executable={"cold-email/scripts/run.py"},
+    )
+    await _publish(tmp_path)
+
+    second = await _publish(drop_hashes(tmp_path))
+
+    assert (second.created, second.updated, second.unchanged) == ([], [], 2)
+    assert second.experts == {"created": [], "updated": [key], "retired": []}
     assert len(await _versions("cold-email")) == 1
 
 

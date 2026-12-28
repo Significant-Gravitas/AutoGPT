@@ -13,10 +13,11 @@ turn is kept to these connections is in `backend.integrations.expert_connections
 """
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from prisma import Prisma
 from prisma.enums import CredentialOwnerType, OwnerType
-from prisma.models import Expert, IntegrationCredential
+from prisma.models import ChatSession, Expert, IntegrationCredential
 from prisma.types import IntegrationCredentialWhereInput
 from pydantic import BaseModel
 
@@ -25,6 +26,9 @@ from backend.data.expert_access import team_expert_at_work_where
 from backend.data.shared_credentials import SharedCredential, to_shared_credential
 from backend.integrations.credential_scope import TeamExpertActor
 from backend.util.exceptions import ExpertNotFoundError
+
+if TYPE_CHECKING:
+    from backend.copilot.model import ChatSessionMetadata
 
 
 class ConnectionPlace(BaseModel):
@@ -39,6 +43,44 @@ async def is_team_expert(expert_id: str) -> bool | None:
     An expert's owner type never changes."""
     row = await prisma.expert.find_unique(where={"id": expert_id})
     return None if row is None else row.ownerType == OwnerType.TEAM
+
+
+class ChatTeamExpert(BaseModel):
+    """The team's expert a chat is with, or that it's with none."""
+
+    expert_id: str | None
+    # Set for a run of one of the expert's routines: the connections it may use.
+    only_connections: list[str] | None = None
+
+
+async def team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
+    """Which team's expert the chat is with; None when there is no such chat.
+    Says nothing about who may work with it. A chat's expert never changes.
+
+    Raises:
+        ExpertNotFoundError: the chat was with one, which is gone.
+    """
+    chat = await prisma.chatsession.find_unique(
+        where={"id": session_id}, include={"Expert": True}
+    )
+    if chat is None:
+        return None
+    metadata = _metadata(chat)
+    if chat.expertId is None and metadata.team_expert:
+        raise ExpertNotFoundError(session_id)
+    expert = chat.Expert
+    teams = expert is not None and expert.ownerType == OwnerType.TEAM
+    return ChatTeamExpert(
+        expert_id=chat.expertId if teams else None,
+        only_connections=metadata.run_connection_ids,
+    )
+
+
+def _metadata(chat: ChatSession) -> "ChatSessionMetadata":
+    # Imported here: the chat's model imports this module.
+    from backend.copilot.model import ChatSessionMetadata
+
+    return ChatSessionMetadata.model_validate(chat.metadata or {})
 
 
 async def team_expert_actor(user_id: str, expert_id: str) -> TeamExpertActor:
@@ -70,6 +112,17 @@ async def list_team_expert_connections(
     expert = await _expert_at_work(user_id, expert_id)
     rows = await granted_rows(_place(expert), _granted_ids(expert))
     return [shared for row in rows if (shared := to_shared_credential(row))]
+
+
+async def team_expert_connection_ids(user_id: str, expert_id: str) -> list[str]:
+    """Which connections it may use, without reading what is in them: whether one
+    is still granted is asked far more often than for the connection itself.
+
+    Raises:
+        ExpertNotFoundError: as `team_expert_actor`.
+    """
+    expert = await _expert_at_work(user_id, expert_id)
+    return [row.id for row in await granted_rows(_place(expert), _granted_ids(expert))]
 
 
 async def get_team_expert_connection(

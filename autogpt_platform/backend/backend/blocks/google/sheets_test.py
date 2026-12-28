@@ -67,7 +67,7 @@ async def test_sheets_read_upstream_chained_value_skips_guard(mocker):
     # Patch out the real Google Sheets client build so we don't hit the
     # network and can detect we reached the provider SDK.
     mocker.patch(
-        "backend.blocks.google.sheets.build",
+        "googleapiclient.discovery.build",
         side_effect=RuntimeError("api-boundary-reached"),
     )
 
@@ -109,7 +109,7 @@ async def test_sheets_read_upstream_chained_with_explicit_none_cred_id_skips_gua
     its truthiness — is what signals "trust the skip". A dict with
     ``_credentials_id: None`` must not preempt run()."""
     mocker.patch(
-        "backend.blocks.google.sheets.build",
+        "googleapiclient.discovery.build",
         side_effect=RuntimeError("api-boundary-reached"),
     )
 

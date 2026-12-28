@@ -491,7 +491,7 @@ async def background_child_result(
     if task is None:
         return None
     if task.outcome is None:
-        return BackgroundChildResult()
+        return BackgroundChildResult(parent_session_id=task.parent_session_id)
     if task.result_sequence is None:
         # Ended without an answer row: the turn's window still bounds its
         # files, from its launch to the next user row after it.
@@ -511,6 +511,7 @@ async def background_child_result(
             outcome=task.outcome,
             written_from=window.written_from if window else None,
             written_until=window.written_until if window else None,
+            parent_session_id=task.parent_session_id,
         )
     rows = await db.query_raw_with_schema(
         """SELECT message.content, message."toolCalls",
@@ -534,6 +535,7 @@ async def background_child_result(
         tool_calls=[call for row in rows for call in _tool_calls_of(row.tool_calls)],
         written_from=rows[0].written_from if rows else None,
         written_until=rows[0].written_until if rows else None,
+        parent_session_id=task.parent_session_id,
     )
 
 

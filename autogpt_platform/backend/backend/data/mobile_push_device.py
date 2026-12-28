@@ -90,7 +90,7 @@ async def _register(
     # The lock, purge, count and upsert share one transaction, so the cap
     # holds against parallel registrations.
     async with transaction() as tx:
-        await _check_session(tx, user_id, auth_session_id)
+        await check_push_session(tx, user_id, auth_session_id)
         await _lock_user_devices(tx, user_id)
         previous_owner = await _make_room(tx, user_id, expo_push_token)
         row = await MobilePushDevice.prisma(tx).upsert(
@@ -122,7 +122,7 @@ async def _register(
     return MobilePushDeviceDTO.from_db(row)
 
 
-async def _check_session(tx: Prisma, user_id: str, auth_session_id: str) -> None:
+async def check_push_session(tx: Prisma, user_id: str, auth_session_id: str) -> None:
     """Refuse a session that is not this user's own live, real session."""
     session = await AuthSession.prisma(tx).find_unique(where={"id": auth_session_id})
     if (
@@ -152,7 +152,7 @@ async def _make_room(tx: Prisma, user_id: str, expo_push_token: str) -> str | No
     # place before the cap is counted.
     devices = MobilePushDevice.prisma(tx)
     await devices.delete_many(
-        where={"userId": user_id, "AuthSession": {"is_not": _deliverable_session()}}
+        where={"userId": user_id, "AuthSession": {"is_not": deliverable_session()}}
     )
     current = await devices.find_unique(where={"expoPushToken": expo_push_token})
     previous_owner = current.userId if current else None
@@ -171,13 +171,13 @@ async def get_deliverable_mobile_push_devices(
     rows = await MobilePushDevice.prisma().find_many(
         where={
             "userId": user_id,
-            "AuthSession": {"is": _deliverable_session()},
+            "AuthSession": {"is": deliverable_session()},
         }
     )
     return [MobilePushDeviceDTO.from_db(row) for row in rows]
 
 
-def _deliverable_session() -> AuthSessionWhereInput:
+def deliverable_session() -> AuthSessionWhereInput:
     """A session that may receive pushes: real, and not yet expired."""
     return {
         "expiresAt": {"gt": datetime.now(timezone.utc)},

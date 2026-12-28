@@ -15,6 +15,7 @@ import hashlib
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -25,7 +26,12 @@ from prisma.enums import CredentialOwnerType, OwnerType, ResourceVisibility
 from pydantic import BaseModel, SecretStr
 
 from backend.api.features.experts import team_expert_grants
-from backend.api.request_path.conftest import Account, Accounts, waiting_on
+from backend.api.request_path.conftest import (
+    Account,
+    Accounts,
+    held_exclusively,
+    waiting_on,
+)
 from backend.blocks.mcp.helpers import (
     auto_lookup_mcp_credential,
     invalidate_mcp_credential,
@@ -35,7 +41,7 @@ from backend.copilot.capabilities.resolve import load_connection_state
 from backend.copilot.gate import references
 from backend.copilot.tools import ayrshare_managed
 from backend.copilot.tools import base as tools_base
-from backend.copilot.tools import bash_exec, team_expert_answers
+from backend.copilot.tools import bash_exec, e2b_sandbox, team_expert_answers
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.bash_exec_test import _make_sandbox
@@ -56,6 +62,7 @@ from backend.data import user as user_db
 from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.model import APIKeyCredentials, Credentials, OAuth2Credentials
+from backend.data.redis_client import get_redis_async
 from backend.executor import manager as executor_manager
 from backend.executor import utils as executor_utils
 from backend.executor.run_credentials import read_run_credentials
@@ -75,9 +82,10 @@ from backend.integrations.expert_connections import (
     team_expert_actor,
 )
 from backend.integrations.service_identity import UNKNOWN_MCP_SERVICE
-from backend.util import e2b_network
+from backend.util import cache, e2b_network, feature_flag
 from backend.util import service as service_module
 from backend.util.exceptions import ExpertNotFoundError
+from backend.util.json import SafeJson
 from backend.util.service import get_service_client
 from backend.util.service_auth import internal_auth_headers
 from backend.util.testing import cancel_left_running
@@ -120,6 +128,12 @@ class Scene(BaseModel):
         return actor
 
 
+@pytest.fixture
+def chats_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Chats with a team's expert, which the swap asks about."""
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
+
+
 class Opened(BaseModel):
     """How many times a person's own store was read or written."""
 
@@ -138,6 +152,8 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> Non
     )
     # What a test cached isn't another's.
     integration_creds._invalidate_all_provider_caches()
+    # Nor is what one gave to the box whose id they share.
+    monkeypatch.setattr(swap_credentials, "given_to_box", AsyncMock(return_value=set()))
 
 
 @pytest.fixture
@@ -520,6 +536,36 @@ async def test_each_place_reads_what_the_expert_was_given_and_no_persons(
         assert opened.times == before
 
 
+@pytest.mark.parametrize("place", PLACES)
+async def test_each_place_reads_only_what_a_routine_was_given_of_it(
+    scene: Scene, place: str
+) -> None:
+    await _grant(scene, scene.github, scene.mcp, scene.org_github)
+    ask, expected = PLACES[place]
+    person, whole = scene.member, await scene.actor()
+    await _own_chat_caches(person, scene)
+    with _acting(whole.limited_to([scene.github, scene.mcp]), scene):
+        assert _said(await ask(scene, person)) == _said(expected(scene))
+    with _acting(whole.limited_to([]), scene):
+        nothing = repr(_said(await ask(scene, person)))
+    for theirs in ("TEAM", "ORG", "OWN", scene.github, scene.org_github):
+        assert theirs not in nothing, nothing
+
+
+async def test_work_inside_other_work_never_has_more_connections(scene: Scene) -> None:
+    whole = await scene.actor()
+    less = whole.limited_to([scene.github, scene.mcp])
+    assert less.limited_to([scene.org_github, scene.mcp]).only_connections == {
+        scene.mcp
+    }
+    assert less.limited_to(None) == less
+    with acting_as(less), acting_as(whole):
+        assert acting_team_expert() == less
+    # A step, say, whose run says itself what it may use.
+    with acting_as(less), acting_only_as(whole):
+        assert acting_team_expert() == whole
+
+
 @pytest.mark.parametrize("end", ["revoked", "removed", "moved", "left", "archived"])
 async def test_a_connection_is_gone_at_the_next_call_of_a_turn(
     scene: Scene, opened: Opened, end: str
@@ -723,6 +769,34 @@ async def test_a_grant_taken_while_a_lease_waits_gives_nothing(
             await cancel_left_running(waiting)
 
 
+@pytest.mark.parametrize("way", ["acquire_lease", "get"])
+async def test_a_connection_given_a_moment_late_isnt_leased_as_the_persons(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Given between the look for its owner and the next: nothing this time, and
+    from then on under its owner's lock."""
+    real = expert_connections.TeamExpertConnections.granted
+
+    async def late(self: Any, credentials_id: str) -> Any:
+        found = await real(self, credentials_id)
+        if found is None:
+            await _grant(scene, credentials_id)
+        return found
+
+    monkeypatch.setattr(expert_connections.TeamExpertConnections, "granted", late)
+    person = scene.member.user_id
+    with _acting(await scene.actor(), scene):
+        theirs = expert_connections.turn_connections()
+        if way == "get":
+            assert await theirs.get(person, scene.github) is None
+            assert await theirs.get(person, scene.github)
+            return
+        with pytest.raises(ValueError, match="not found"):
+            await theirs.acquire_lease(person, scene.github)
+        lease = await theirs.acquire_lease(person, scene.github)
+        await lease.release()
+
+
 async def test_a_worker_reads_the_same_through_the_database_manager(
     scene: Scene, opened: Opened, worker: list[str]
 ) -> None:
@@ -753,6 +827,7 @@ async def test_a_worker_reads_the_same_through_the_database_manager(
         "team_expert_actor",
         "list_team_expert_connections",
         "get_team_expert_connection",
+        "team_expert_connection_ids",
     } <= set(worker)
     assert opened.times == before
 
@@ -871,7 +946,8 @@ class _Probe(BaseTool):
 
     @property
     def name(self) -> str:
-        return "connection_probe"
+        # One that a team's expert may call.
+        return "web_search"
 
     @property
     def description(self) -> str:
@@ -903,6 +979,8 @@ async def test_a_tool_and_a_step_run_as_the_teams_expert(scene: Scene) -> None:
     assert "closed" in str(answered.output)
     assert probe.seen == [await scene.actor()]
     assert await _step_runs_as(scene, scene.expert_id) == await scene.actor()
+    less = (await scene.actor()).limited_to([scene.github])
+    assert await _step_runs_as(scene, scene.expert_id, [scene.github]) == less
 
 
 @pytest.mark.parametrize("gone", ["archived", "deleted"])
@@ -957,7 +1035,7 @@ async def test_a_call_that_may_not_run_as_the_expert_is_answered(
     unanswered = await probe.execute(scene.member.user_id, session, "call-2")
 
     assert (refused.success, unanswered.success) == (False, False)
-    assert "archived it" in str(refused.output)
+    assert "expert_unavailable" in str(refused.output)
     assert "could not be checked" in str(unanswered.output)
     ended = [call.kwargs["outcome"] for call in sent.call_args_list]
     assert [(outcome.is_error, outcome.error) for outcome in ended] == [
@@ -981,7 +1059,9 @@ async def _own_expert(scene: Scene) -> str:
     return mine.id
 
 
-async def _step_runs_as(scene: Scene, expert_id: str | None) -> TeamExpertActor | None:
+async def _step_runs_as(
+    scene: Scene, expert_id: str | None, only: list[str] | None = None
+) -> TeamExpertActor | None:
     seen: list[TeamExpertActor | None] = []
 
     async def step(*_args: Any) -> AsyncIterator[tuple[str, str]]:
@@ -991,6 +1071,7 @@ async def _step_runs_as(scene: Scene, expert_id: str | None) -> TeamExpertActor 
     entry = MagicMock(user_id=scene.member.user_id)
     entry.execution_context.expert_id = expert_id
     entry.execution_context.organization_id = scene.org_id
+    entry.execution_context.only_connections = only
     with patch.object(executor_manager, "_execute_node_authorized", step):
         outputs = [
             output
@@ -1063,7 +1144,7 @@ async def test_the_shell_never_holds_a_teams_key(
         assert "GH_TOKEN" not in envs
         to_box.assert_not_awaited()
         identity.assert_not_awaited()
-        assert "The shell can't use the team's connection to GitHub" in ran.message
+        assert "The shell can't use this expert's connection to GitHub" in ran.message
         assert ".." not in ran.message
 
 
@@ -1151,13 +1232,33 @@ async def test_a_connection_given_while_the_expert_is_archived_goes_with_it(
     assert not await prisma.expertcredential.count(where={"expertId": scene.expert_id})
 
 
+async def test_a_connection_is_taken_away_only_between_other_changes(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """So one that was given again after an archive and a new hire isn't taken by
+    a request that looked before."""
+    await _grant(scene, scene.github)
+    lock = f"team-experts:{scene.squad}"
+    taking = scene.path(f"/connections/{scene.github}")
+    lead = scene.headers(scene.lead)
+    async with asyncio.timeout(60), asyncio.TaskGroup() as both:
+        async with held_exclusively(lock) as commit:
+            taken = both.create_task(api.delete(taking, headers=lead))
+            assert await waiting_on([lock]) == lock
+            await commit()
+    assert taken.result().status_code == 204, taken.result().text
+
+
+@pytest.mark.usefixtures("chats_on")
+@pytest.mark.parametrize("box", ["the expert's", "the chat's"])
 async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
-    scene: Scene, opened: Opened
+    scene: Scene, opened: Opened, box: str
 ) -> None:
     own = await _own_ids(scene.member)
     before = opened.times
+    chat = await _chat(scene, scene.expert_id)
     record = {
-        "owner": f"expert:{scene.expert_id}",
+        "owner": f"session:{chat}" if "chat" in box else f"expert:{scene.expert_id}",
         "user_id": scene.member.user_id,
         "organization_id": scene.org_id,
         "swaps": True,
@@ -1189,7 +1290,412 @@ async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
     assert opened.times == before
 
 
+@pytest.mark.parametrize(
+    "now",
+    [
+        "organizations off",
+        "approvals off",
+        "read without the account",
+        "not read",
+        "not read in time",
+    ],
+)
+async def test_with_the_chats_off_only_the_teams_swaps_end(
+    scene: Scene,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    chats_on: None,
+    now: str,
+) -> None:
+    """A person's own never ask about it: not when it's off, and not when nothing
+    can say."""
+    # An answer is kept for a moment, however long this test takes.
+    monkeypatch.setattr(cache, "time", SimpleNamespace(time=lambda: 1_000_000.0))
+    swap_credentials._team_expert_chats_on.cache_clear()
+    person = scene.member.user_id
+    await _grant(scene, scene.github)
+    [own, *_] = await _own_ids(scene.member, scene.org_id)
+    monkeypatch.setattr(
+        swap_credentials, "granted_to_box", AsyncMock(return_value={scene.github, own})
+    )
+
+    async def swapped(owner: SandboxOwner) -> dict[str, str]:
+        name = f"{owner.id}-{uuid.uuid4()}"
+        box = e2b_network.ProxyCredential(username=name, secret="s")
+        with credential_scope(scene.org_id):
+            await e2b_network._remember(
+                box, owner.egress_owner(person), sandbox_id=f"sb-{name}"
+            )
+        found = await swap_credentials.resolve_swap_credential(
+            person, "github", "api.github.com", name
+        )
+        return found.values if found else {}
+
+    teams = SandboxOwner(
+        kind="session",
+        id=await _chat(scene, scene.expert_id),
+        teams_expert=scene.expert_id,
+    )
+    plain = SandboxOwner(kind="session", id=await _chat(scene, None))
+    assert await swapped(teams) == {scene.github: "SECRET-TEAM"}
+
+    asked = AsyncMock(wraps=swap_credentials.team_expert_chats_enabled)
+    if now == "organizations off":
+        monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
+    elif now == "approvals off":
+        monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    elif now == "read without the account":
+        monkeypatch.delenv("FORCE_FLAG_COPILOT_AUTO_MODE")
+        monkeypatch.setattr(
+            feature_flag, "_evaluate_flag_value", AsyncMock(return_value=(True, False))
+        )
+    elif now == "not read":
+        asked = AsyncMock(side_effect=RuntimeError("PostHog is down"))
+    else:
+
+        async def never(_: str) -> bool:
+            return await asyncio.Event().wait()
+
+        asked = AsyncMock(side_effect=never)
+        monkeypatch.setattr(swap_credentials, "_CHATS_ON_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(swap_credentials, "team_expert_chats_enabled", asked)
+    # Kept for a moment, then asked again.
+    assert await swapped(teams) == {scene.github: "SECRET-TEAM"}
+    asked.assert_not_awaited()
+    swap_credentials._team_expert_chats_on.cache_clear()
+
+    assert await swapped(plain) == {own: f"SECRET-OWN-{person}"}
+    asked.assert_not_awaited()
+    for _ in range(2):
+        with pytest.raises(swap_credentials.NoLiveBox):
+            await swapped(teams)
+    asked.assert_awaited_once_with(person)
+    # A read that hangs refuses every team's computer until it answers.
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    slow = [each for each in errors if "team expert chats are on took over" in each]
+    assert len(slow) == (now == "not read in time")
+
+
+@pytest.mark.usefixtures("chats_on")
+async def test_a_chats_computer_is_cleaned_of_what_its_expert_lost_while_chats_are_on(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the box's real grants and its real list. Once the chats are off nothing is
+    answered, so the proxy withholds what it can't clean."""
+    monkeypatch.setattr(
+        swap_credentials, "given_to_box", integration_creds.given_to_box
+    )
+    swap_credentials._team_expert_chats_on.cache_clear()
+    person, sandbox_id = scene.member.user_id, f"sb-{uuid.uuid4()}"
+    box = e2b_network.ProxyCredential(username=uuid.uuid4().hex, secret="s")
+    owner = SandboxOwner(
+        kind="session",
+        id=await _chat(scene, scene.expert_id),
+        teams_expert=scene.expert_id,
+    )
+    await _grant(scene, scene.github, scene.org_github)
+    with credential_scope(scene.org_id):
+        await e2b_network._remember(
+            box, owner.egress_owner(person), sandbox_id=sandbox_id
+        )
+    for login in (scene.github, scene.org_github):
+        await integration_creds.grant_to_box(sandbox_id, {"github": login})
+
+    async def answer() -> swap_credentials.SwapCredential:
+        found = await swap_credentials.resolve_swap_credential(
+            person, "github", "api.github.com", box.username
+        )
+        assert found is not None and not found.incomplete
+        return found
+
+    before = await answer()
+    assert before.values.keys() == {scene.github, scene.org_github}
+    assert before.scrub_only == {}
+
+    await prisma.expertcredential.delete_many(where={"credentialId": scene.github})
+    since = await answer()
+    assert since.values == {scene.org_github: before.values[scene.org_github]}
+    assert since.scrub_only == {scene.github: "SECRET-TEAM"}
+
+    # The grants run out after two days, the list after thirty.
+    redis = await get_redis_async()
+    await redis.delete(integration_creds._grant_key(sandbox_id, "github"))
+    later = await answer()
+    assert (later.values, later.scrub_only) == ({}, before.values)
+
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    swap_credentials._team_expert_chats_on.cache_clear()
+    with pytest.raises(swap_credentials.NoLiveBox):
+        await answer()
+
+
+@pytest.mark.usefixtures("chats_on")
+@pytest.mark.parametrize("since", ["deleted", "taken by a plain chat"])
+async def test_the_proxy_swaps_nothing_for_a_chat_that_is_gone(
+    scene: Scene, opened: Opened, since: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its computer isn't the person's own instead. A plain chat's is, also before
+    the chat is saved."""
+    person = scene.member.user_id
+    await _grant(scene, scene.github)
+    [own, *_] = await _own_ids(scene.member, scene.org_id)
+    monkeypatch.setattr(
+        swap_credentials, "granted_to_box", AsyncMock(return_value={scene.github, own})
+    )
+
+    async def swapped(owner: SandboxOwner) -> dict[str, str]:
+        # One computer for each chat.
+        name = f"{owner.id}-{owner.teams_expert}"
+        box = e2b_network.ProxyCredential(username=name, secret="s")
+        with credential_scope(scene.org_id):
+            await e2b_network._remember(
+                box, owner.egress_owner(person), sandbox_id=f"sb-{name}"
+            )
+        found = await swap_credentials.resolve_swap_credential(
+            person, "github", "api.github.com", box.username
+        )
+        return found.values if found else {}
+
+    chat = await _chat(scene, scene.expert_id)
+    made_for = SandboxOwner(kind="session", id=chat, teams_expert=scene.expert_id)
+    # Asked just before too, as a command running on it does.
+    assert await swapped(made_for) == {scene.github: "SECRET-TEAM"}
+
+    await prisma.chatsession.delete(where={"id": chat})
+    if since != "deleted":
+        await prisma.chatsession.create(
+            data={
+                "id": chat,
+                "userId": person,
+                "organizationId": scene.org_id,
+                "teamId": scene.squad,
+            }
+        )
+    before = opened.times
+    with pytest.raises(swap_credentials.NoLiveBox):
+        await swapped(made_for)
+    assert opened.times == before
+
+    unsaved = SandboxOwner(kind="session", id=str(uuid.uuid4()))
+    assert await swapped(unsaved) == {own: f"SECRET-OWN-{person}"}
+
+
+@pytest.mark.usefixtures("chats_on")
+async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
+    scene: Scene, worker: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And puts in none that went while it looked up another: that one is only
+    removed."""
+    both = sorted([scene.github, scene.org_github])
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    monkeypatch.setattr(
+        swap_credentials, "credential_record", AsyncMock(return_value=record)
+    )
+    monkeypatch.setattr(
+        swap_credentials, "granted_to_box", AsyncMock(return_value=set(both))
+    )
+
+    async def answer() -> swap_credentials.SwapCredential:
+        found = await swap_credentials.resolve_swap_credential(
+            scene.member.user_id, "github", "api.github.com", BOX
+        )
+        assert found is not None
+        return found
+
+    async def swapped() -> set[str]:
+        return set((await answer()).values)
+
+    await _grant(scene, scene.github)
+    assert await swapped() == {scene.github}
+    worker.clear()
+    assert await swapped() == {scene.github}
+    for_one = list(worker)
+    await _grant(scene, scene.org_github)
+    worker.clear()
+    assert await swapped() == set(both)
+    assert worker == for_one
+
+    real = swap_credentials.get_provider_token
+
+    async def waits(*args: Any, **kwargs: Any) -> str | None:
+        token = await real(*args, **kwargs)
+        if kwargs["credential_id"] == both[1]:
+            await prisma.expertcredential.delete_many(
+                where={"expertId": scene.expert_id, "credentialId": both[0]}
+            )
+        return token
+
+    before = (await answer()).values
+    monkeypatch.setattr(swap_credentials, "get_provider_token", waits)
+    since = await answer()
+    assert since.values == {both[1]: before[both[1]]}
+    assert since.scrub_only == {both[0]: before[both[0]]}
+
+
+@pytest.mark.usefixtures("chats_on")
+@pytest.mark.parametrize("how", ["taken from the expert", "removed from the team"])
+async def test_a_login_the_expert_no_longer_has_is_removed_and_not_put_in(
+    scene: Scene, opened: Opened, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The other one it has goes on working, in the same answer."""
+    await _grant(scene, scene.github, scene.org_github)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    given = {scene.github, scene.org_github}
+    for name, answer in (("credential_record", record), ("granted_to_box", given)):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+
+    async def swapped() -> swap_credentials.SwapCredential:
+        found = await swap_credentials.resolve_swap_credential(
+            scene.member.user_id, "github", "api.github.com", BOX
+        )
+        assert found is not None
+        return found
+
+    before = await swapped()
+    assert before.values.keys() == given
+    assert before.scrub_only == {}
+    opened_before = opened.times
+
+    if how == "taken from the expert":
+        await prisma.expertcredential.delete_many(where={"credentialId": scene.github})
+    else:
+        await shared_credential_access.remove_shared_credential(
+            scene.github, user_id=scene.lead.user_id, organization_id=scene.org_id
+        )
+
+    since = await swapped()
+    assert since.values == {scene.org_github: before.values[scene.org_github]}
+    assert since.scrub_only == {scene.github: "SECRET-TEAM"}
+    assert not since.incomplete
+    assert opened.times == opened_before
+
+
+@pytest.mark.usefixtures("chats_on")
+async def test_a_login_whose_grant_ran_out_is_removed_and_not_put_in(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The expert still has both, and both work. The box was given one of them too
+    long ago to go on using it, and that one is still on its list."""
+    await _grant(scene, scene.github, scene.org_github)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    for name, answer in (
+        ("credential_record", record),
+        ("granted_to_box", {scene.org_github}),
+        ("given_to_box", {scene.github, scene.org_github}),
+    ):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+
+    found = await swap_credentials.resolve_swap_credential(
+        scene.member.user_id, "github", "api.github.com", BOX
+    )
+
+    assert found is not None
+    assert found.values.keys() == {scene.org_github}
+    assert found.scrub_only == {scene.github: "SECRET-TEAM"}
+    assert not found.incomplete
+
+
+@pytest.mark.usefixtures("chats_on")
+async def test_a_teams_login_that_cant_be_refreshed_is_named_beside_its_key(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The box may have used it before."""
+    login = await _teams_login(scene)
+    await _grant(scene, login.id, scene.github)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    given = {login.id, scene.github}
+    for name, answer in (("credential_record", record), ("granted_to_box", given)):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+    due = MagicMock(
+        needs_refresh=MagicMock(return_value=True),
+        refresh_tokens=AsyncMock(side_effect=ConnectionError()),
+    )
+    monkeypatch.setattr(
+        creds_manager, "_get_provider_oauth_handler", AsyncMock(return_value=due)
+    )
+
+    found = await swap_credentials.resolve_swap_credential(
+        scene.member.user_id, "github", "api.github.com", BOX
+    )
+
+    assert found is not None
+    assert found.values == {scene.github: "SECRET-TEAM"}
+    assert found.scrub_only == {login.id: login.access_token.get_secret_value()}
+    assert not found.incomplete
+
+
 # ------------------------------------------------------------ what people read
+
+
+async def test_a_new_box_for_the_chat_starts_with_the_teams_keys_only(
+    scene: Scene, opened: Opened
+) -> None:
+    """As the page opens it, outside any turn."""
+    await _grant(scene, scene.github)
+    before, person = opened.times, scene.member.user_id
+    with_team = await _chat(scene, scene.expert_id)
+    with_otto = await _chat(scene, None)
+
+    async def starts_with(chat: str) -> set[str]:
+        owner = SandboxOwner.for_session(chat, None).egress_owner(person)
+        with credential_scope(scene.org_id):
+            grants = await e2b_sandbox._placeholder_grants(owner, address, chat)
+            return set(grants.values())
+
+    # Nothing in a box that isn't behind the proxy, whoever else's is.
+    address = None
+    assert await starts_with(with_team) == set()
+    address = "proxy:1080"
+    assert await starts_with(with_team) == {scene.github}
+    assert opened.times == before
+    own = await starts_with(with_otto)
+    assert own and own <= set(await _own_ids(scene.member))
+
+
+async def test_the_page_shows_the_chats_own_computer_with_no_volume(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page's routes run outside any turn, so nothing there says who acts."""
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
+
+    async def computer(chat: str) -> tuple[str, str, dict[str, str]]:
+        answer = await api.get(
+            f"/api/chat/sessions/{chat}/computer",
+            headers=scene.member.headers(scene.org_id, scene.squad),
+        )
+        assert answer.status_code == 200, answer.text
+        found = answer.json()
+        return found["owner_kind"], found["owner_id"], found["mounts"]
+
+    with_team = await _chat(scene, scene.expert_id)
+    with_otto = await _chat(scene, None)
+    assert await computer(with_team) == ("session", with_team, {})
+    kind, owner, mounts = await computer(with_otto)
+    assert (kind, owner, len(mounts)) == ("session", with_otto, 1)
 
 
 async def test_an_approval_card_names_the_teams_connection(scene: Scene) -> None:
@@ -1243,7 +1749,7 @@ async def test_a_missing_connection_is_said_plainly_with_no_card(
     assert "team_connection_missing" in said and "setup_requirements" not in said
     assert "don't ask the user to connect an account of their own" in said
     expected = (
-        "The shell can't use the team's connection to GitHub"
+        "The shell can't use this expert's connection to GitHub"
         if granted and box != "behind the proxy"
         else "This expert has no connection to GitHub"
     )
@@ -1257,6 +1763,8 @@ async def test_a_missing_connection_is_said_plainly_with_no_card(
         ("has to be reconnected", "no longer works", "The shell"),
         ("in use", "already uses the team's connection to Notion", "no longer"),
         ("in use, but refused", "no longer works", "already uses"),
+        ("picked for a file, and refused", "connection to Google this", "Notion"),
+        ("names no service", "connection to the service this needs", "None"),
     ],
 )
 async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
@@ -1264,12 +1772,18 @@ async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
 ) -> None:
     await _grant(scene, scene.github)
     in_use = card.startswith("in use")
+    named = not in_use and "picked" not in card
     gap = CredentialGap(
         kind="missing_scopes" if "permission" in card else "reconnect_required",
         credential_id=scene.github,
         missing_scopes=["repo"] if "permission" in card else [],
     )
-    missing = {"provider_name": "GitHub", "credential_gap": gap.model_dump()}
+    missing: dict[str, Any] = {
+        "provider_name": "GitHub",
+        "credential_gap": gap.model_dump(),
+    }
+    if card == "names no service":
+        missing = {"provider": None}
     shown = SetupRequirementsResponse(
         message="Your account is connected. Use Reconnect to swap accounts.",
         setup_info=SetupInfo(
@@ -1277,12 +1791,12 @@ async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
             agent_name="Notion",
             user_readiness=UserReadiness(
                 has_all_credentials=in_use,
-                missing_credentials={} if in_use else {"github": missing},
+                missing_credentials={"github": missing} if named else {},
                 ready_to_run=in_use,
             ),
         ),
         rejection=(
-            CredentialRejection(provider="mcp", detail="Refused")
+            CredentialRejection(provider="google", detail="Refused")
             if "refused" in card
             else None
         ),
@@ -1297,6 +1811,7 @@ async def test_a_card_about_the_teams_own_connection_asks_nobody_to_reconnect(
     assert await team_expert_answers.answer_for_team_expert(shown) is shown
     for_input = shown.model_copy(deep=True)
     for_input.setup_info.user_readiness = UserReadiness(has_all_credentials=True)
+    for_input.rejection = None
     with _acting(await scene.actor(), scene):
         kept = await team_expert_answers.answer_for_team_expert(for_input)
     assert kept is for_input
@@ -1309,20 +1824,16 @@ async def test_what_belongs_to_one_person_stays_out_of_a_teams_expert(
     A server that refuses the team's connection doesn't remove it either."""
     await _grant(scene, scene.mcp)
     user_id = scene.member.user_id
-    from backend.copilot.computer import mounts_for
 
     with (
         _acting(await scene.actor(), scene),
         patch.object(ayrshare_managed, "provision_profile", AsyncMock()) as made,
     ):
         refused = await ayrshare_managed.ensure_profile(user_id)
-        mounts = mounts_for(user_id, scene.expert_id)
         await invalidate_mcp_credential(user_id, scene.mcp)
 
     assert refused and refused.error == "ayrshare_not_for_team_experts"
     made.assert_not_awaited()
-    assert len(mounts) == 1
-    assert len(mounts_for(user_id, "an expert of their own")) == 2
     assert await prisma.integrationcredential.count(
         where={"id": scene.mcp, "status": "active"}
     )
@@ -1367,6 +1878,21 @@ async def _own_chat_caches(person: Account, scene: Scene) -> None:
             person.user_id, "github", SCOPES, allowed_ids=None
         )
     assert token == f"SECRET-OWN-{person.user_id}"
+
+
+async def _chat(scene: Scene, expert_id: str | None) -> str:
+    """A chat of the member's, as creating one leaves it."""
+    chat = await prisma.chatsession.create(
+        data={
+            "id": str(uuid.uuid4()),
+            "userId": scene.member.user_id,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+            "metadata": SafeJson({"team_expert": expert_id is not None}),
+            **({"expertId": expert_id} if expert_id else {}),
+        }
+    )
+    return chat.id
 
 
 async def _grant(scene: Scene, *credential_ids: str) -> None:
