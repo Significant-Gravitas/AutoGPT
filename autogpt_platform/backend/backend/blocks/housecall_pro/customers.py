@@ -42,8 +42,6 @@ from ._records import (
 CUSTOMERS_URL = "/customers"
 # How far one search for a duplicate reads before it says it can't be sure.
 MAX_SEARCH_PAGES = 10
-# How many pages of all customers one run reads for a home or work number.
-MAX_SCAN_PAGES = 50
 
 _TEST_CUSTOMER = HousecallProCustomer(
     id="cus_1",
@@ -76,13 +74,13 @@ class _Customers(Listing):
 
 
 class HousecallProFindCustomersBlock(Block):
-    """Find customers by name, email, mobile number or address."""
+    """Find customers by name, email, phone number or address."""
 
     person_use = PersonUse.CANT_TELL
 
     class Input(ListInput):
         search: str = SchemaField(
-            description="Name, email, mobile number or address to look for",
+            description="Name, email, phone number or address to look for",
             min_length=1,
         )
 
@@ -100,7 +98,7 @@ class HousecallProFindCustomersBlock(Block):
         super().__init__(
             id="f3c511d6-c168-4615-a7ae-a5e94c292f5d",
             description=(
-                "Find Housecall Pro customers by name, email, mobile number or "
+                "Find Housecall Pro customers by name, email, phone number or "
                 "address, most recently added first. Shows their contact "
                 "details, their addresses, and whether they are marked as do "
                 "not service."
@@ -154,7 +152,6 @@ class SavedCustomer(BaseModel):
     customer: HousecallProCustomer
     created: bool
     address_id: str = ""
-    checked_all: bool = True
 
 
 class HousecallProCreateCustomerBlock(Block):
@@ -191,7 +188,9 @@ class HousecallProCreateCustomerBlock(Block):
         )
         city: str = SchemaField(default="", description="City", advanced=False)
         state: str = SchemaField(
-            default="", description="State or province, such as OK", advanced=False
+            default="",
+            description="State or province, as its two letters, such as OK",
+            advanced=False,
         )
         zip_code: str = SchemaField(
             default="", description="ZIP or postal code", advanced=False
@@ -267,12 +266,6 @@ class HousecallProCreateCustomerBlock(Block):
         customer: HousecallProCustomer = SchemaField(
             description="The customer as Housecall Pro has them"
         )
-        may_be_duplicate: bool = SchemaField(
-            description=(
-                "True when there are too many customers to compare them all, so "
-                "another one with this as their home or work number may exist"
-            )
-        )
 
     def __init__(self):
         super().__init__(
@@ -304,7 +297,6 @@ class HousecallProCreateCustomerBlock(Block):
                 ("created", True),
                 ("address_id", "adr_1"),
                 ("customer", _TEST_CUSTOMER),
-                ("may_be_duplicate", False),
             ],
             test_mock={
                 "save_customer": lambda *args: SavedCustomer(
@@ -320,7 +312,7 @@ class HousecallProCreateCustomerBlock(Block):
         credentials: HousecallProCredentials, input_data: Input
     ) -> SavedCustomer:
         api = HousecallProAPI(credentials)
-        existing, checked_all = await _find_existing(
+        existing = await _find_existing(
             api, input_data.email.strip(), input_data.phone.strip()
         )
         customer = existing or await api.write(
@@ -328,9 +320,6 @@ class HousecallProCreateCustomerBlock(Block):
         )
         address = input_data.address()
         place = _find_place(customer, address) if address else None
-        if address and not place and not existing and len(customer.places) == 1:
-            # Housecall Pro may have written the new address its own way.
-            place = customer.places[0]
         if existing and address and not place:
             place = await api.write(
                 AddressRecord,
@@ -343,7 +332,6 @@ class HousecallProCreateCustomerBlock(Block):
             customer=customer.customer(),
             created=existing is None,
             address_id=place.id if place else "",
-            checked_all=checked_all,
         )
 
     async def run(
@@ -355,30 +343,17 @@ class HousecallProCreateCustomerBlock(Block):
         if saved.address_id:
             yield "address_id", saved.address_id
         yield "customer", saved.customer
-        yield "may_be_duplicate", not saved.checked_all
 
 
 async def _find_existing(
     api: HousecallProAPI, email: str, phone: str
-) -> tuple[CustomerRecord | None, bool]:
-    """The customer with this email or phone, and whether everyone was checked."""
-    # Nothing says how soon a new customer is searchable, so the latest ones
-    # are read beside the searches. The search covers mobile numbers only, in
-    # a format nobody documents, so a phone also goes out as bare digits.
-    latest = await _customers_page(api, "", 1)
-    records = latest.customers
+) -> CustomerRecord | None:
+    # The search takes up to a minute to learn of a new customer, so the latest
+    # ones are read beside it. It covers mobile, home and work numbers, and finds
+    # nothing for one with a country code, so a phone also goes out as bare digits.
+    records = (await _customers_page(api, "", 1)).customers
     for term in dict.fromkeys(t for t in (email, phone, _digits(phone)) if t):
         records += await _search_all(api, term)
-    checked_all = True
-    if phone and not any(_same_number(phone, r.mobile_number) for r in records):
-        # The searches found every mobile number. Only reading the customers finds
-        # a home or work number, and whether several share it.
-        for page in range(2, min(latest.total_pages, MAX_SCAN_PAGES) + 1):
-            records += (await _customers_page(api, "", page)).customers
-        checked_all = latest.total_pages <= MAX_SCAN_PAGES
-        if not checked_all and any(_same_phone(phone, r) for r in records):
-            # Someone not read could have this number too.
-            raise _too_many_alike()
     by_email = {r.id: r for r in records if _same_email(email, r)}
     by_phone = {r.id: r for r in records if _same_phone(phone, r)}
     # People in one household or office can share a phone or email, so the
@@ -391,7 +366,7 @@ async def _find_existing(
             "Pick the right one with Find Housecall Pro Customers.",
             422,
         )
-    return (same[0] if same else None), checked_all
+    return same[0] if same else None
 
 
 async def _search_all(api: HousecallProAPI, term: str) -> list[CustomerRecord]:

@@ -89,14 +89,6 @@ async def test_a_new_customer_is_added_with_the_address():
     assert searched == [None, "sam@example.com", "(918) 555-0100", "9185550100"]
 
 
-async def test_a_new_address_saved_in_other_words_still_gives_its_id():
-    reworded = {**ADDRESS, "street": "123 W Main St", "zip": "74103"}
-    with fake_housecall_pro() as fake:
-        fake.on(ADD_CUSTOMER, reply({**CUSTOMER, "addresses": [reworded]}, 201))
-        saved = await run(CREATE, **SAM, **HOME)
-    assert saved["address_id"] == "adr_1"
-
-
 @pytest.mark.parametrize(
     "given, on_file",
     [
@@ -156,43 +148,16 @@ async def test_a_match_in_a_search_cut_short_is_not_trusted():
     assert fake.changes() == []
 
 
-def _by_page(*pages: list[dict[str, Any]], count: int):
-    """Everyone when nothing is searched for, and no search results."""
-
-    async def answer(params: dict[str, Any]) -> dict:
-        if "q" in params:
-            return listing("customers")
-        number = int(params["page"])
-        rows = pages[number - 1] if number <= len(pages) else []
-        return listing("customers", *rows, pages=count)
-
-    return answer
-
-
-async def test_a_home_number_is_found_among_older_customers():
-    old = {**CUSTOMER, "mobile_number": None, "home_number": "9185550100"}
+async def test_one_persons_mobile_that_is_anothers_home_number_needs_a_choice():
+    home = {"mobile_number": None, "home_number": "9185550100"}
     with fake_housecall_pro() as fake:
-        fake.on(CUSTOMERS, _by_page([], [], [old], count=3))
-        saved = await run(CREATE, first_name="Sam", phone="9185550100")
-    assert (saved["customer_id"], saved["created"]) == ("cus_1", False)
-    assert fake.changes() == []
-
-
-async def test_a_home_number_shared_with_an_older_customer_needs_a_choice():
-    home = {**CUSTOMER, "mobile_number": None, "home_number": "9185550100"}
-    with fake_housecall_pro() as fake:
-        fake.on(CUSTOMERS, _by_page([home], [{**home, "id": "cus_2"}], count=2))
+        fake.on(
+            CUSTOMERS,
+            listing("customers"),
+            listing("customers", CUSTOMER, {**CUSTOMER, **home, "id": "cus_2"}),
+        )
         with pytest.raises(BlockExecutionError, match="has 2 customers"):
             await run(CREATE, first_name="Sam", phone="9185550100")
-    assert fake.changes() == []
-
-
-async def test_a_home_number_found_among_too_many_customers_is_not_trusted():
-    old = {**CUSTOMER, "mobile_number": None, "home_number": "9185550100"}
-    with fake_housecall_pro() as fake:
-        fake.on(CUSTOMERS, _by_page([], [old], count=51))
-        with pytest.raises(BlockExecutionError, match="too many"):
-            await run(CREATE, **SAM, **HOME)
     assert fake.changes() == []
 
 
@@ -212,25 +177,6 @@ async def test_only_the_north_american_code_can_be_left_out(given, on_file, same
         fake.on(f"POST {CUSTOMERS.removeprefix('GET ')}", {**CUSTOMER, "id": "new"})
         saved = await run(CREATE, first_name="Sam", phone=given)
     assert (saved["customer_id"] == "cus_1") is same
-
-
-async def test_a_match_by_email_among_too_many_customers_carries_the_doubt():
-    known = {**CUSTOMER, "mobile_number": None}
-    with fake_housecall_pro() as fake:
-        fake.on(CUSTOMERS, _by_page([known], count=51))
-        saved = await run(CREATE, **{**SAM, "email": CUSTOMER["email"]})
-    assert (saved["customer_id"], saved["created"]) == ("cus_1", False)
-    assert saved["may_be_duplicate"] is True
-
-
-@pytest.mark.parametrize("pages, doubt", [(50, False), (51, True)])
-async def test_a_new_customer_among_too_many_may_be_a_duplicate(pages, doubt):
-    with fake_housecall_pro() as fake:
-        fake.on(CUSTOMERS, _by_page(count=pages))
-        fake.on(f"POST {CUSTOMERS.removeprefix('GET ')}", CUSTOMER)
-        saved = await run(CREATE, first_name="Sam", phone="9185550100")
-    assert (saved["created"], saved["may_be_duplicate"]) == (True, doubt)
-    assert len(fake.sent(CUSTOMERS)) == 51
 
 
 async def test_two_customers_sharing_a_phone_need_a_person_to_choose():

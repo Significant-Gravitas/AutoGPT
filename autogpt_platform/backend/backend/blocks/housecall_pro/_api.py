@@ -91,8 +91,10 @@ class HousecallProAPI:
         path: str,
         body: dict[str, Any],
     ) -> Model:
-        """A change, sent once: Housecall Pro has no idempotency keys, so
-        repeating a call whose reply was lost could make the change twice."""
+        """A change that is not retried here: Housecall Pro has no idempotency keys,
+        so repeating a call whose reply was lost could make the change twice. The
+        HTTP client can still send a PUT again when the connection drops, which
+        only sets the same values again."""
         try:
             response = await self._send(method, path, body=body)
         except _UNANSWERED:
