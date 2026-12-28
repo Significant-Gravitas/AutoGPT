@@ -54,6 +54,8 @@ async function chooseUnit(
   await user.click(await screen.findByRole("option", { name: unit }));
 }
 
+const UNEVEN_MINUTES = "Use a number that divides 60, such as 10, 15, 20 or 30";
+
 function scheduleButton() {
   return screen.getByRole("button", { name: "Schedule" });
 }
@@ -80,7 +82,7 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
         />,
       );
       await screen.findByRole("combobox", { name: "Repeats" });
-      expect(screen.queryByText("Try 15 or 30 minutes")).toBeNull();
+      expect(screen.queryByText(UNEVEN_MINUTES)).toBeNull();
       await user.click(scheduleButton());
       await waitFor(() => expect(crons).toEqual([cron]));
     },
@@ -116,13 +118,13 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     expect(field.value).toBe("");
     await user.type(field, "45");
     expect(field.value).toBe("45");
-    expect(screen.getByText("Try 15 or 30 minutes")).toBeDefined();
+    expect(screen.getByText(UNEVEN_MINUTES)).toBeDefined();
     expect(scheduleButton()).toHaveProperty("disabled", true);
     await user.click(scheduleButton());
 
     await user.clear(field);
     await user.type(field, "30");
-    expect(screen.queryByText("Try 15 or 30 minutes")).toBeNull();
+    expect(screen.queryByText(UNEVEN_MINUTES)).toBeNull();
     await user.click(scheduleButton());
 
     await waitFor(() => expect(crons).toEqual(["*/30 * * * *"]));

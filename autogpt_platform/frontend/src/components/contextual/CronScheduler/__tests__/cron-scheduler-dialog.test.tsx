@@ -3,6 +3,8 @@ import { describe, expect, test, vi } from "vitest";
 
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 
+const UNEVEN_MINUTES = "Use a number that divides 60, such as 10, 15, 20 or 30";
+
 import {
   CronExpressionDialog,
   CronSchedulerDialog,
@@ -215,7 +217,7 @@ describe("CronExpressionDialog", () => {
     await user.type(field, "45");
     expect(field.value).toBe("45");
     expect(field.getAttribute("aria-describedby")).toBe(
-      screen.getByText("Try 15 or 30 minutes").id,
+      screen.getByText(UNEVEN_MINUTES).id,
     );
     rerender(
       <CronExpressionDialog

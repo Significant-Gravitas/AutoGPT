@@ -70,7 +70,7 @@ export function getCustomIntervalError(
   }
   // Cron starts counting at minute zero again at the top of each hour.
   if (unit === "minutes" && 60 % value !== 0) {
-    return "Try 15 or 30 minutes";
+    return "Use a number that divides 60, such as 10, 15, 20 or 30";
   }
 }
 

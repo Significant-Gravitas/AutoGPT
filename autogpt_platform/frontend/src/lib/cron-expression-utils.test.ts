@@ -337,4 +337,10 @@ describe("custom interval field", () => {
     );
     expect(getCustomIntervalError("days", 31)).toBe("Enter 1 to 30 days");
   });
+
+  it("states the rule for an uneven minute interval", () => {
+    expect(getCustomIntervalError("minutes", 45)).toBe(
+      "Use a number that divides 60, such as 10, 15, 20 or 30",
+    );
+  });
 });
