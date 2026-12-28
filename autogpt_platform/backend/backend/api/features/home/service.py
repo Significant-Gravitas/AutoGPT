@@ -45,7 +45,8 @@ settings = Settings()
 _EXECUTION_LIMIT = 300
 _REVIEW_LIMIT = 100
 _WORK_EVENT_LIMIT = 200
-# Point reads per Home load for schedules missing from the active list.
+# Schedules missing from the active list that one Home load checks, all in
+# one scheduler call.
 _MAX_SCHEDULE_LOOKUPS = 20
 # Enough of a user id to correlate log lines for one user without writing the
 # whole identifier into logs that are retained and widely readable.
@@ -368,12 +369,12 @@ async def _without_deleted_schedules(
 
     Only rows this Home's schedule read can see are judged: a schedule made
     in another workspace is missing from that read without being deleted.
-    Home reads active schedules only, so a row whose schedule isn't among
-    them is looked up by its id, paused ones included. A point read neither
-    scans the jobstore nor restores parked jobs, as a paused listing would.
-    A missing or replaced job drops a row; a read that fails or times out, or a job
-    the scheduler can't read, keeps it: a deleted schedule listed a while
-    longer beats a live one hidden.
+    Home reads active schedules only, so the rows whose schedule isn't among
+    them are checked by id, paused ones included, in one scheduler call. That
+    read neither scans the jobstore nor restores parked jobs, as a paused
+    listing would. A missing or replaced job drops a row; a call that fails
+    or times out, or a job the scheduler can't read, keeps it: a deleted
+    schedule listed a while longer beats a live one hidden.
     """
     if schedules is None:
         return events
@@ -389,7 +390,7 @@ async def _without_deleted_schedules(
         return event.schedule_id, graph_id
 
     known = _graph_schedule_ids(schedules)
-    # Events arrive newest-first; keep that order so the lookups go to the
+    # Events arrive newest-first; keep that order so the checks go to the
     # rows nearest the top of the feed.
     missing = list(
         dict.fromkeys(
@@ -402,41 +403,37 @@ async def _without_deleted_schedules(
         return events
     # Rows past the cap stay, unchecked, rather than cost each Home load more.
     checked = missing[:_MAX_SCHEDULE_LOOKUPS]
-    found = await asyncio.gather(
-        *(
-            _schedule_exists(
-                schedule_id=schedule_id, graph_id=graph_id, user_id=user_id
-            )
-            for schedule_id, graph_id in checked
-        )
-    )
-    if None in found:
+    found = await _schedules_exist(schedules=checked, user_id=user_id)
+    if found is None or None in found:
         logger.warning(
             "Home could not check every schedule for user %s",
             user_id[:_LOG_ID_CHARS],
         )
+    if found is None:
+        return events
     deleted = {key for key, exists in zip(checked, found) if exists is False}
     if not deleted:
         return events
     return [event for event in events if event_key(event) not in deleted]
 
 
-async def _schedule_exists(
-    *, schedule_id: str, graph_id: str, user_id: str
-) -> bool | None:
-    """Whether the schedule is still stored, paused or not; None when the
-    scheduler can't say. Each lookup has its own deadline, so one slow
-    lookup leaves the others' answers. Only an absent job or a job the
-    owner recreated for a different workflow drops the row."""
+async def _schedules_exist(
+    *, schedules: list[tuple[str, str]], user_id: str
+) -> list[bool | None] | None:
+    """Whether each ``(schedule_id, graph_id)`` is still stored, paused or
+    not, in the order given; an answer is None when the scheduler can't say
+    for that schedule, and the whole result None when the call fails, times
+    out, or doesn't answer for every schedule asked about."""
     try:
-        return await asyncio.wait_for(
-            get_scheduler_client().execution_schedule_exists(
-                schedule_id=schedule_id, graph_id=graph_id, user_id=user_id
+        found = await asyncio.wait_for(
+            get_scheduler_client().execution_schedules_exist(
+                schedules=schedules, user_id=user_id
             ),
             timeout=settings.config.schedule_read_timeout_seconds,
         )
     except Exception:
         return None
+    return found if len(found) == len(schedules) else None
 
 
 def _graph_schedule_ids(

@@ -1,4 +1,4 @@
-"""``execution_schedule_exists`` tells a deleted schedule from one Home can't
+"""``execution_schedules_exist`` tells a deleted schedule from one Home can't
 read (#17360): only an absent or replaced job answers False."""
 
 from collections.abc import Iterator
@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from apscheduler.schedulers.background import BackgroundScheduler
 
+from backend.executor import scheduler as scheduler_module
 from backend.executor.jobstore import READ_TIMEOUT, ResilientSQLAlchemyJobStore
 from backend.executor.scheduler import Scheduler, config
 from backend.executor.scheduler_jobstore_test_helpers import (
@@ -28,38 +29,60 @@ def test_a_stored_schedule_exists(scheduler: Scheduler):
     # point read would reject it, but it still exists.
     add_graph_job(scheduler)
 
-    assert scheduler.execution_schedule_exists("job-1", USER) is True
+    assert scheduler.execution_schedules_exist([("job-1", "graph-1")], USER) == [True]
 
 
 def test_a_paused_schedule_exists(scheduler: Scheduler):
     add_graph_job(scheduler)
     scheduler.scheduler.pause_job("job-1", jobstore=STORE)
 
-    assert scheduler.execution_schedule_exists("job-1", USER) is True
+    assert scheduler.execution_schedules_exist([("job-1", "graph-1")], USER) == [True]
 
 
 def test_a_replacement_is_not_the_old_workflows_paused_job(scheduler: Scheduler):
     add_graph_job(scheduler)
     scheduler.scheduler.pause_job("job-1", jobstore=STORE)
 
-    assert scheduler.execution_schedule_exists("job-1", USER, "old-graph") is False
-    assert scheduler.execution_schedule_exists("job-1", USER, "graph-1") is True
-    assert scheduler.execution_schedule_exists("job-1", "other", "old-graph") is None
+    assert scheduler.execution_schedules_exist(
+        [("job-1", "old-graph"), ("job-1", "graph-1")], USER
+    ) == [False, True]
+    assert scheduler.execution_schedules_exist([("job-1", "old-graph")], "other") == [
+        None
+    ]
 
 
 def test_a_deleted_schedule_does_not_exist(scheduler: Scheduler):
-    assert scheduler.execution_schedule_exists("job-1", USER) is False
+    assert scheduler.execution_schedules_exist([("job-1", "graph-1")], USER) == [False]
+
+
+def test_answers_come_back_in_the_order_asked(scheduler: Scheduler):
+    add_graph_job(scheduler, job_id="job-2")
+    add_graph_job(scheduler, job_id="job-4")
+
+    assert scheduler.execution_schedules_exist(
+        [
+            ("job-4", "graph-1"),
+            ("job-3", "graph-1"),
+            ("job-2", "graph-1"),
+            ("job-1", "graph-1"),
+        ],
+        USER,
+    ) == [True, False, True, False]
+
+
+def test_no_schedules_need_no_read(scheduler: Scheduler):
+    assert scheduler.execution_schedules_exist([], USER) == []
 
 
 def test_a_schedule_whose_data_no_longer_parses_is_unknown(scheduler: Scheduler):
     add_graph_job(scheduler, kwargs={"kind": "graph", "user_id": USER})
 
-    assert scheduler.execution_schedule_exists("job-1", USER) is None
+    assert scheduler.execution_schedules_exist([("job-1", "graph-1")], USER) == [None]
 
 
 def test_a_schedule_whose_row_cannot_be_restored_is_unknown(tmp_path: Path):
-    """The production store raises for a row it can't unpickle; Home keeps
-    the row instead of failing the lookup."""
+    """The production store can't unpickle the row; Home keeps it instead of
+    failing the other answers, and the read leaves the row unparked."""
     store = ResilientSQLAlchemyJobStore(url=f"sqlite:///{tmp_path}/jobs.sqlite")
     aps = BackgroundScheduler()
     aps.add_jobstore(store, STORE)
@@ -75,8 +98,14 @@ def test_a_schedule_whose_row_cannot_be_restored_is_unknown(tmp_path: Path):
                 .values(job_state=b"not a pickle")
             )
 
-        assert scheduler.execution_schedule_exists("job-1", USER) is None
-        assert scheduler.execution_schedule_exists("job-2", USER) is False
+        assert scheduler.execution_schedules_exist(
+            [("job-1", "graph-1"), ("job-2", "graph-1")], USER
+        ) == [None, False]
+        with store.engine.begin() as conn:
+            next_run_time = conn.execute(
+                store.jobs_t.select().where(store.jobs_t.c.id == "job-1")
+            ).one()
+        assert next_run_time.next_run_time is not None
     finally:
         aps.shutdown(wait=False)
 
@@ -84,19 +113,27 @@ def test_a_schedule_whose_row_cannot_be_restored_is_unknown(tmp_path: Path):
 def test_another_users_schedule_is_unknown(scheduler: Scheduler):
     add_graph_job(scheduler)
 
-    assert scheduler.execution_schedule_exists("job-1", "user-2") is None
+    assert scheduler.execution_schedules_exist([("job-1", "graph-1")], "user-2") == [
+        None
+    ]
 
 
-def test_home_bounds_the_read_while_the_scheduler_lock_is_held(
+def test_every_schedule_is_read_in_one_bounded_statement(
     scheduler: Scheduler, monkeypatch: pytest.MonkeyPatch
 ):
-    original = scheduler.scheduler.get_job
+    add_graph_job(scheduler)
+    original = scheduler_module.stored_jobs
     previous = READ_TIMEOUT.get()
+    reads: list[list[str]] = []
 
-    def check_timeout(*args, **kwargs):
+    def check_timeout(store, job_ids):
         assert READ_TIMEOUT.get() == config.schedule_read_timeout_seconds
-        return original(*args, **kwargs)
+        reads.append(list(job_ids))
+        return original(store, job_ids)
 
-    monkeypatch.setattr(scheduler.scheduler, "get_job", check_timeout)
-    assert scheduler.execution_schedule_exists("missing", USER) is False
+    monkeypatch.setattr(scheduler_module, "stored_jobs", check_timeout)
+    assert scheduler.execution_schedules_exist(
+        [("job-1", "graph-1"), ("missing", "graph-1"), ("job-1", "old-graph")], USER
+    ) == [True, False, False]
+    assert reads == [["job-1", "missing"]]
     assert READ_TIMEOUT.get() == previous

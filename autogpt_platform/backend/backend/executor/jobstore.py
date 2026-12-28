@@ -1,6 +1,6 @@
 import logging
 import pickle
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -321,6 +321,32 @@ def stored_job(store: SQLAlchemyJobStore, job_id: str) -> tuple[Job, bytes] | No
     if state is None:
         return None
     return store._reconstitute_job(state), state
+
+
+def stored_jobs(
+    store: SQLAlchemyJobStore, job_ids: Sequence[str]
+) -> dict[str, Job | None]:
+    """The jobs stored under *job_ids*, read in one statement and bounded by
+    ``READ_TIMEOUT`` when this context sets it. An id with no row is left
+    out; a row that can't be restored maps to None. Unlike a listing, an
+    unrestorable row is neither parked nor reported, and a parked one is not
+    resumed: the read writes nothing."""
+    if not job_ids:
+        return {}
+    selectable = select(store.jobs_t.c.id, store.jobs_t.c.job_state).where(
+        store.jobs_t.c.id.in_(list(job_ids))
+    )
+    with _read(store.engine) as connection:
+        rows = connection.execute(selectable).all()
+    jobs: dict[str, Job | None] = {}
+    for row in rows:
+        try:
+            jobs[row.id] = store._reconstitute_job(row.job_state)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:
+            jobs[row.id] = None
+    return jobs
 
 
 def write_job_if_unchanged(

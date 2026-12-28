@@ -23,6 +23,7 @@ from backend.executor.jobstore import (
     UnreadableJobError,
     limited_reads,
     stored_job,
+    stored_jobs,
     write_job_if_unchanged,
 )
 from backend.executor.jobstore_backfill import _strip_enums
@@ -120,6 +121,28 @@ class _DeadEngine:
 
     def dispose(self):
         pass
+
+
+def test_a_batch_read_answers_for_each_job_and_writes_nothing():
+    """Home checks many schedules in one read: an absent id is left out, an
+    unrestorable row maps to None and stays unparked, and a paused job
+    stays paused."""
+    with _store() as (store, scheduler):
+        scheduler.add_job(noop, "interval", seconds=3600, id="good")
+        scheduler.add_job(noop, "interval", seconds=3600, id="paused")
+        scheduler.add_job(noop, "interval", seconds=3600, id="poisoned")
+        scheduler.pause_job("paused")
+        _poison(store, "poisoned")
+
+        jobs = stored_jobs(store, ["good", "paused", "poisoned", "absent"])
+
+        assert sorted(jobs) == ["good", "paused", "poisoned"]
+        assert jobs["good"] is not None and jobs["good"].id == "good"
+        assert jobs["paused"] is not None and jobs["paused"].next_run_time is None
+        assert jobs["poisoned"] is None
+        assert _next_run_time(store, "poisoned") is not None
+        assert _next_run_time(store, "paused") is None
+        assert stored_jobs(store, []) == {}
 
 
 def test_active_jobs_read_parks_the_row_then_stops_unpickling_it():
