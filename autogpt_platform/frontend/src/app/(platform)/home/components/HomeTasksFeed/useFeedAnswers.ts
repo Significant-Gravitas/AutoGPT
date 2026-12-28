@@ -10,8 +10,9 @@ import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import { okData } from "@/app/api/helpers";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import type { HomeTaskAnswerOutcome } from "../HomeTasks/handlerTypes";
-import { reviewIdOf } from "./approvalCard";
+import { reviewIdOf, reviewScopeOf } from "./approvalCard";
 import { toExpertView } from "./expertHelpers";
 import {
   ANSWER_FAILED,
@@ -40,6 +41,8 @@ interface Args {
  *  answered elsewhere; still there, what is left of it stays to answer. */
 export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
   const { processReviews } = useProcessReviews();
+  const orgID = useOrgTeamStore((state) => state.activeOrgID);
+  const teamID = useOrgTeamStore((state) => state.activeTeamID);
 
   // While an answer is on its way its card stays put, whatever a feed read
   // says meanwhile; once it settles, the card goes only if it was answered.
@@ -84,8 +87,11 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
         const part = parts.get(id);
         return part ? [{ node_exec_id: reviewIdOf(part), approved }] : [];
       });
-    const reviews = [...parts.values()].flatMap((part) =>
-      part.review ? [part.review] : [],
+    const reviews = [...parts.values()].map((part) =>
+      reviewScopeOf(part, card.task.session_id, {
+        organization_id: orgID,
+        team_id: teamID,
+      }),
     );
     return sending(card, async () => {
       try {

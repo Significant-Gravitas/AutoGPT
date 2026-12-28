@@ -421,7 +421,9 @@ describe("getAnimationText", () => {
       input: { prompt },
     });
     expect(getAnimationText(part, "agent")).toContain("…");
-    expect(getAnimationText(part, "agent", Infinity)).toContain(prompt);
+    expect(
+      getAnimationText(part, "agent", { summaryLimit: Infinity }),
+    ).toContain(prompt);
   });
 
   it("shows agent streaming text with description", () => {

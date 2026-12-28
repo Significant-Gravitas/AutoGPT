@@ -2,6 +2,7 @@ import { focusManager, QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getGetHomeFeedQueryKey } from "@/app/api/__generated__/endpoints/tasks/tasks";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import { server } from "@/mocks/mock-server";
 import {
@@ -151,13 +152,13 @@ function renderHome(queryClient: QueryClient) {
   return view;
 }
 
-/** A feed the cache holds from before this visit, as a response. */
+/** A feed the cache holds from before this visit, as a response, under
+ *  the key Home reads for the workspace in view (the personal one). */
 function seed(queryClient: QueryClient, feed: HomeFeed) {
-  queryClient.setQueryData(getGetHomeFeedQueryKey(), {
-    status: 200,
-    data: feed,
-    headers: new Headers(),
-  });
+  queryClient.setQueryData(
+    getTeamScopedQueryKey(getGetHomeFeedQueryKey(), null, null),
+    { status: 200, data: feed, headers: new Headers() },
+  );
 }
 
 function loading() {

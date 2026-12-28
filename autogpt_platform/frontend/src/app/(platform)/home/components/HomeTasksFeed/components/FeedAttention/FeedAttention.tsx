@@ -17,9 +17,10 @@ interface Props {
  *  row's approve is secondary, so it never adds a second primary button
  *  to Home. */
 export function FeedAttention({ items }: Props) {
+  const refreshKey = getGetHomeFeedQueryKey();
   const { visibleRows, pendingIDs, decide, held, carousel } = useNeedsYou({
     items,
-    refreshKey: getGetHomeFeedQueryKey(),
+    refreshKey,
   });
   if (!visibleRows.length) return null;
 
@@ -45,6 +46,7 @@ export function FeedAttention({ items }: Props) {
               isProcessing={pendingIDs.has(item.id)}
               onDecision={decide}
               approveVariant="secondary"
+              refreshKey={refreshKey}
             />
           ),
         )}

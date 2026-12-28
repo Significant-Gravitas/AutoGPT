@@ -1,7 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { cn } from "@/lib/utils";
 import { approveOneLabel, rejectOneLabel } from "../actionWords";
-import type { ApprovalItem } from "../helpers";
+import { type ApprovalItem, approveLabel } from "../helpers";
 import type { CardStatus } from "./ApprovalCard/ApprovalCard";
 import { ApprovalHeadline } from "./ApprovalHeadline";
 
@@ -63,7 +63,9 @@ export function CompactApprovalLine({
             disabled={busy}
             onClick={onApprove}
           >
-            {approveOneLabel(verb)}
+            {verb && !item.approveCoversChat
+              ? approveOneLabel(verb)
+              : approveLabel(item)}
           </Button>
           <Button
             size="xs"

@@ -6,6 +6,8 @@ import {
 } from "@/app/api/__generated__/endpoints/tasks/tasks";
 import { okData } from "@/app/api/helpers";
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
 import { cardsById, feedRefreshMs, toHomeTasksView } from "./helpers";
 import { useFeedCallbacks } from "./useFeedCallbacks";
@@ -32,8 +34,12 @@ export function useHomeTasksFeed({
   onMessageExpert,
   isViewCounted = false,
 }: Args) {
+  const orgID = useOrgTeamStore((state) => state.activeOrgID);
+  const teamID = useOrgTeamStore((state) => state.activeTeamID);
   const query = useGetHomeFeed({
     query: {
+      // Each organization and team in view reads its own feed.
+      queryKey: getTeamScopedQueryKey(getGetHomeFeedQueryKey(), orgID, teamID),
       select: (response) => okData(response) ?? null,
       staleTime: 0,
       // Dropped when Home closes, and read again on every visit.

@@ -70,6 +70,10 @@ const MESSAGES = [
 ] as unknown as UIMessage[];
 
 const props: ChatContainerProps = {
+  createTeamId: null,
+  onCreateTeamChange: vi.fn(),
+  isTeamContextReady: true,
+  canSelectCreateTeam: false,
   messages: MESSAGES,
   status: "ready",
   error: undefined,

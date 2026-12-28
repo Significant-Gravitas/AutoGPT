@@ -120,3 +120,82 @@ test.each([
     expect(screen.queryByText(/Otto/)).toBeNull();
   },
 );
+
+function stoppedDetail(stopped: string | undefined, answerer?: string | null) {
+  const held: HeldRowInfo = { state: "stopped", reviewId: null, stopped };
+  const view = <HeldCallDetail held={held} showArgs={false} />;
+  return render(
+    answerer === undefined ? (
+      view
+    ) : (
+      <ChatCopyContext value={{ answerer, tasksOn: answerer !== "Otto" }}>
+        {view}
+      </ChatCopyContext>
+    ),
+  );
+}
+
+// dev's lines for a call the automatic check stopped, word for word.
+const DEV_STOPPED = [
+  [
+    "against_word",
+    "The automatic check stopped this because it goes against what you asked for. Nothing ran. If you do want it, tell Otto.",
+  ],
+  [
+    "own_idea",
+    "The automatic check stopped this because you didn't ask for it and it would be hard to undo. Nothing ran. If you do want it, tell Otto.",
+  ],
+  [
+    "check_refused",
+    "The automatic check wouldn't pass this. Nothing ran. If you do want it, tell Otto.",
+  ],
+  [
+    "refused_again",
+    "The automatic check had already stopped this. Nothing ran. If you do want it, tell Otto.",
+  ],
+  [
+    "a code from a newer server",
+    "The automatic check stopped this, so nothing ran. If you do want it, tell Otto.",
+  ],
+  [
+    undefined,
+    "The automatic check stopped this, so nothing ran. If you do want it, tell Otto.",
+  ],
+] as const;
+
+test.each(DEV_STOPPED)(
+  "with tasks off, a call the check stopped (%s) reads as on dev",
+  (stopped, text) => {
+    const { container } = stoppedDetail(stopped, "Otto");
+    expect(container.querySelector("p")?.textContent).toBe(text);
+  },
+);
+
+test.each(DEV_STOPPED)(
+  "outside a chat, a call the check stopped (%s) reads as on dev",
+  (stopped, text) => {
+    const { container } = stoppedDetail(stopped);
+    expect(container.querySelector("p")?.textContent).toBe(text);
+  },
+);
+
+test.each(DEV_STOPPED)(
+  "in Max's chat, a call the check stopped (%s) says to tell Max",
+  (stopped, text) => {
+    const { container } = stoppedDetail(stopped, "Max");
+    expect(container.querySelector("p")?.textContent).toBe(
+      text.replace("tell Otto.", "tell Max."),
+    );
+    expect(screen.queryByText(/Otto/)).toBeNull();
+  },
+);
+
+test.each(DEV_STOPPED)(
+  "while the chat's Expert loads, a call the check stopped (%s) names no one",
+  (stopped, text) => {
+    const { container } = stoppedDetail(stopped, null);
+    expect(container.querySelector("p")?.textContent).toBe(
+      text.replace("tell Otto.", "ask again."),
+    );
+  },
+);

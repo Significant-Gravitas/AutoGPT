@@ -68,6 +68,23 @@ export function reviewIdOf(part: ApprovalPart) {
   return part.review?.node_exec_id ?? part.review_id;
 }
 
+/** Where an answer to the part goes: its card's own organization and team,
+ *  or, for a part the feed sent without its card, the task's chat in the
+ *  organization and team Home read it for. */
+export function reviewScopeOf(
+  part: ApprovalPart,
+  sessionID: string,
+  inView: { organization_id: string | null; team_id: string | null },
+) {
+  return (
+    part.review ?? {
+      node_exec_id: reviewIdOf(part),
+      session_id: sessionID,
+      ...inView,
+    }
+  );
+}
+
 function toPart(
   { part, read }: ReadPart,
   varying: Set<string>,

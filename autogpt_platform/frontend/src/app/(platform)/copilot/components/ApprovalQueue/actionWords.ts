@@ -63,12 +63,13 @@ export function rejectOneLabel(verb: string | null) {
   return verb ? `Don't ${verb} it` : "Reject";
 }
 
-/** "Send all 3", "Send both", else "Approve all 3". */
-export function approveManyLabel(count: number, verb: string | null) {
-  if (!verb) return approveAllLabel(count);
-  return count === 2
+/** "Send all 3", "Send both", else dev's "Approve all 3", which also says
+ *  when the yes covers the whole chat. */
+export function approveManyLabel(items: ApprovalItem[], verb: string | null) {
+  if (!verb || items[0]?.approveCoversChat) return approveAllLabel(items);
+  return items.length === 2
     ? `${capital(verb)} both`
-    : `${capital(verb)} all ${count}`;
+    : `${capital(verb)} all ${items.length}`;
 }
 
 /** "Don't send any", else "Reject all 3" (and "Reject all" to confirm). */

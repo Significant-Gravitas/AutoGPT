@@ -50,6 +50,10 @@ function renderHome() {
   const view = render(
     <Wrapper>
       <EmptySession
+        createTeamId={null}
+        onCreateTeamChange={() => {}}
+        isTeamContextReady
+        canSelectCreateTeam={false}
         isCreatingSession={false}
         onCreateSession={() => {}}
         onSend={vi.fn()}

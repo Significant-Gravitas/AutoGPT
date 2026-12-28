@@ -46,7 +46,7 @@ function part(
 
 function rowText(p: ToolUIPart, tasksOn: boolean) {
   const tool = p.type.replace(/^tool-/, "");
-  return getAnimationText(p, getToolCategory(tool), tasksOn);
+  return getAnimationText(p, getToolCategory(tool), { tasksOn });
 }
 
 function catalog(

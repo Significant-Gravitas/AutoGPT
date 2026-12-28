@@ -1,10 +1,18 @@
-import { useGetV2GetAnsweredReviewsWaitingToRunForChatSession } from "@/app/api/__generated__/endpoints/executions/executions";
+import {
+  getGetV2GetAnsweredReviewsWaitingToRunForChatSessionQueryKey,
+  useGetV2GetAnsweredReviewsWaitingToRunForChatSession,
+} from "@/app/api/__generated__/endpoints/executions/executions";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { okData } from "@/app/api/helpers";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { usePendingReviewsForChatSession } from "@/hooks/usePendingReviews";
 import { useContext } from "react";
 import { isGateReview, toApprovalItem } from "../../../ApprovalQueue/helpers";
 import { CopilotChatActionsContext } from "../../../CopilotChatActionsProvider/useCopilotChatActions";
+import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import {
   approvalKey,
@@ -13,8 +21,8 @@ import {
 } from "../../ChatTasksContext";
 
 /** The approval cards this task waits on, read from the chat's own queue
- *  (the same request the queue makes), answered the way the queue answers
- *  them. */
+ *  (the same request the queue makes, in the chat's organization and team),
+ *  answered the way the queue answers them. */
 export function useTaskAskSlot(view: TaskView) {
   const tasks = useChatTasks();
   const chat = useContext(CopilotChatActionsContext);
@@ -25,10 +33,27 @@ export function useTaskAskSlot(view: TaskView) {
         approvalKey(approval.review_id, approval.tool_call_id),
       ),
   );
-  const pending = usePendingReviewsForChatSession(view.session_id);
+  const { organizationId, teamId } = useCopilotTenantScope();
+  const pending = usePendingReviewsForChatSession(
+    view.session_id,
+    organizationId,
+    teamId,
+  );
   const { data: answered } =
     useGetV2GetAnsweredReviewsWaitingToRunForChatSession(view.session_id, {
-      query: { select: okData, gcTime: 0, refetchOnWindowFocus: false },
+      query: {
+        queryKey: getTeamScopedQueryKey(
+          getGetV2GetAnsweredReviewsWaitingToRunForChatSessionQueryKey(
+            view.session_id,
+          ),
+          organizationId,
+          teamId,
+        ),
+        select: okData,
+        gcTime: 0,
+        refetchOnWindowFocus: false,
+      },
+      request: getTenantRequestInit(organizationId, teamId),
     });
 
   const reviews = pending.pendingReviews

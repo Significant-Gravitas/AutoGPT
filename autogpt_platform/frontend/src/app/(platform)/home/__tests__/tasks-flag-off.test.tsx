@@ -67,6 +67,10 @@ test("with tasks off, Home is today's Home and asks for no tasks", async () => {
   render(
     <Wrapper>
       <EmptySession
+        createTeamId={null}
+        onCreateTeamChange={() => {}}
+        isTeamContextReady
+        canSelectCreateTeam={false}
         isCreatingSession={false}
         onCreateSession={() => {}}
         onSend={() => {}}
@@ -105,6 +109,10 @@ test.each([
     render(
       <Wrapper>
         <EmptySession
+          createTeamId={null}
+          onCreateTeamChange={() => {}}
+          isTeamContextReady
+          canSelectCreateTeam={false}
           isCreatingSession={false}
           onCreateSession={() => {}}
           onSend={() => {}}
@@ -147,6 +155,10 @@ test("with tasks off, Home draws today's Home before the flag answers", async ()
     render(
       <Wrapper>
         <EmptySession
+          createTeamId={null}
+          onCreateTeamChange={() => {}}
+          isTeamContextReady
+          canSelectCreateTeam={false}
           isCreatingSession={false}
           onCreateSession={() => {}}
           onSend={() => {}}
@@ -179,6 +191,10 @@ test("with tasks on, a Home view is counted once when today's Home showed first"
   render(
     <Wrapper>
       <EmptySession
+        createTeamId={null}
+        onCreateTeamChange={() => {}}
+        isTeamContextReady
+        canSelectCreateTeam={false}
         isCreatingSession={false}
         onCreateSession={() => {}}
         onSend={() => {}}
@@ -219,6 +235,10 @@ test("with tasks on, the tasks Home takes today's Home's place once the flag ans
   render(
     <Wrapper>
       <EmptySession
+        createTeamId={null}
+        onCreateTeamChange={() => {}}
+        isTeamContextReady
+        canSelectCreateTeam={false}
         isCreatingSession={false}
         onCreateSession={() => {}}
         onSend={() => {}}
