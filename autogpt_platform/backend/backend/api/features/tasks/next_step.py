@@ -28,9 +28,9 @@ from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
 from backend.copilot import db as chat_db
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.data import expert_tasks
+from backend.data.entitlement import enforce_entitlement
 from backend.data.expert_task_models import (
     NEXT_STEP_REF_PREFIX,
     AnswerSurface,
@@ -161,9 +161,16 @@ async def _switched_on_routine(
     their connected accounts until they grant it that (the routine's own
     setting), and its turns run under the chat's own filter, as a routine the
     chat's ``schedule_routine`` sets up runs under its turn's. Setting it up
-    needs a plan, as a schedule does: 402 without one."""
-    await enforce_payment_paywall(user_id)
+    needs a plan, as a schedule does: 402 without one, judged by the plan of
+    the organization the chat runs in. A team's Expert has no routines of a
+    person's own, so its chat takes no repeat (409)."""
     chat = await chat_db.get_chat_session_metadata(task.session_id)
+    if chat is not None and chat.metadata.team_expert:
+        raise HTTPException(
+            status_code=409,
+            detail="A team's Expert can't set up a repeat from here.",
+        )
+    await enforce_entitlement(user_id, chat.organization_id if chat else None)
     try:
         routine = await experts_db.create_routine(
             user_id,

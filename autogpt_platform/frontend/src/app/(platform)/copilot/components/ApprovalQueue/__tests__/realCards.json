@@ -12,12 +12,17 @@
       "payload": {
         "tool": "run_capability",
         "arguments": {
-          "to": ["dana@acme.com"],
-          "cc": ["finance@acme.com"],
+          "to": [
+            "dana@acme.com"
+          ],
+          "cc": [
+            "finance@acme.com"
+          ],
           "subject": "Q3 invoices missing PO numbers",
           "body": "Hi Dana,\n\nThe Q3 invoice pack is in the shared Invoices folder. Three of them are still missing a PO number:\n\n- INV-2041\n- INV-2044\n- INV-2051\n\nCould you look before Friday?\n\nThanks,\nOtto"
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "to",
@@ -56,11 +61,15 @@
         "reason": "Runs Gmail Send, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
@@ -78,8 +87,12 @@
     "schema": {
       "properties": {
         "credentials": {
-          "credentials_provider": ["google"],
-          "credentials_types": ["oauth2"],
+          "credentials_provider": [
+            "google"
+          ],
+          "credentials_types": [
+            "oauth2"
+          ],
           "properties": {
             "id": {
               "title": "Id",
@@ -108,10 +121,16 @@
               "type": "string"
             }
           },
-          "required": ["id", "provider", "type"],
+          "required": [
+            "id",
+            "provider",
+            "type"
+          ],
           "title": "CredentialsMetaInput[Literal[<ProviderName.GOOGLE: 'google'>], Literal['oauth2']]",
           "type": "object",
-          "credentials_scopes": ["https://www.googleapis.com/auth/gmail.send"],
+          "credentials_scopes": [
+            "https://www.googleapis.com/auth/gmail.send"
+          ],
           "description": "The Google integration requires OAuth2 authentication."
         },
         "to": {
@@ -163,7 +182,11 @@
           "advanced": true,
           "anyOf": [
             {
-              "enum": ["auto", "plain", "html"],
+              "enum": [
+                "auto",
+                "plain",
+                "html"
+              ],
               "type": "string"
             },
             {
@@ -187,7 +210,12 @@
           "type": "array"
         }
       },
-      "required": ["credentials", "to", "subject", "body"],
+      "required": [
+        "credentials",
+        "to",
+        "subject",
+        "body"
+      ],
       "title": "Input",
       "type": "object"
     }
@@ -213,9 +241,14 @@
           },
           "sheet_name": "October",
           "row_index": 7,
-          "values": ["INV-2044", "4,210.00", "Paid"]
+          "values": [
+            "INV-2044",
+            "4,210.00",
+            "Paid"
+          ]
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "spreadsheet",
@@ -254,11 +287,15 @@
         "reason": "Runs Google Sheets Update Row, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
@@ -362,30 +399,42 @@
               "title": "Credentials Id"
             }
           },
-          "required": ["id"],
+          "required": [
+            "id"
+          ],
           "title": "Spreadsheet",
           "type": "object",
           "advanced": false,
           "auto_credentials": {
             "kwarg_name": "credentials",
             "provider": "google",
-            "scopes": ["https://www.googleapis.com/auth/drive.file"],
+            "scopes": [
+              "https://www.googleapis.com/auth/drive.file"
+            ],
             "type": "oauth2"
           },
           "default": null,
           "format": "google-drive-picker",
           "google_drive_picker_config": {
             "allow_folder_selection": false,
-            "allowed_mime_types": ["application/vnd.google-apps.spreadsheet"],
-            "allowed_views": ["SPREADSHEETS"],
+            "allowed_mime_types": [
+              "application/vnd.google-apps.spreadsheet"
+            ],
+            "allowed_views": [
+              "SPREADSHEETS"
+            ],
             "auto_credentials": {
               "kwarg_name": "credentials",
               "provider": "google",
-              "scopes": ["https://www.googleapis.com/auth/drive.file"],
+              "scopes": [
+                "https://www.googleapis.com/auth/drive.file"
+              ],
               "type": "oauth2"
             },
             "multiselect": false,
-            "scopes": ["https://www.googleapis.com/auth/drive.file"]
+            "scopes": [
+              "https://www.googleapis.com/auth/drive.file"
+            ]
           },
           "placeholder": "Select from Google Drive",
           "secret": false
@@ -428,7 +477,9 @@
           "type": "object"
         }
       },
-      "required": ["row_index"],
+      "required": [
+        "row_index"
+      ],
       "title": "Input",
       "type": "object"
     }
@@ -451,6 +502,7 @@
           "step_code": "import pandas as pd\n\ndf = pd.read_csv('invoices.csv')\nmissing = df[df.po_number.isna()]\nprint(missing[['id', 'amount']].to_markdown())\n"
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "sandbox_id",
@@ -484,11 +536,15 @@
         "reason": "it reads a local file of invoices and prints what it finds.",
         "reason_kind": "supervisor",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
@@ -506,8 +562,12 @@
     "schema": {
       "properties": {
         "credentials": {
-          "credentials_provider": ["e2b"],
-          "credentials_types": ["api_key"],
+          "credentials_provider": [
+            "e2b"
+          ],
+          "credentials_types": [
+            "api_key"
+          ],
           "properties": {
             "id": {
               "title": "Id",
@@ -536,7 +596,11 @@
               "type": "string"
             }
           },
-          "required": ["id", "provider", "type"],
+          "required": [
+            "id",
+            "provider",
+            "type"
+          ],
           "title": "CredentialsMetaInput[Literal[<ProviderName.E2B: 'e2b'>], Literal['api_key']]",
           "type": "object",
           "description": "Enter your API key for the E2B platform. You can get it in here - https://e2b.dev/docs"
@@ -558,7 +622,13 @@
           "type": "string"
         },
         "language": {
-          "enum": ["python", "js", "bash", "r", "java"],
+          "enum": [
+            "python",
+            "js",
+            "bash",
+            "r",
+            "java"
+          ],
           "title": "ProgrammingLanguage",
           "type": "string",
           "advanced": false,
@@ -575,7 +645,10 @@
           "type": "boolean"
         }
       },
-      "required": ["credentials", "sandbox_id"],
+      "required": [
+        "credentials",
+        "sandbox_id"
+      ],
       "title": "Input",
       "type": "object"
     }
@@ -602,10 +675,15 @@
           "body": {
             "status": "paid",
             "paid_at": "2026-09-24",
-            "lines": [1, 2, 3]
+            "lines": [
+              1,
+              2,
+              3
+            ]
           }
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "url",
@@ -644,11 +722,15 @@
         "reason": "Runs Send Web Request, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
@@ -674,7 +756,15 @@
           "type": "string"
         },
         "method": {
-          "enum": ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"],
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "PATCH",
+            "OPTIONS",
+            "HEAD"
+          ],
           "title": "HttpMethod",
           "type": "string",
           "advanced": true,
@@ -736,7 +826,9 @@
           "type": "array"
         }
       },
-      "required": ["url"],
+      "required": [
+        "url"
+      ],
       "title": "Input",
       "type": "object"
     }
@@ -755,11 +847,16 @@
         "tool": "run_capability",
         "arguments": {
           "post": "Q3 is closed. Thanks to everyone who got their invoices in on time.",
-          "media_urls": ["https://cdn.acme.com/q3-chart.png"],
-          "alt_text": ["Bar chart of Q3 revenue by month"],
+          "media_urls": [
+            "https://cdn.acme.com/q3-chart.png"
+          ],
+          "alt_text": [
+            "Bar chart of Q3 revenue by month"
+          ],
           "shorten_links": true
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "post",
@@ -798,11 +895,15 @@
         "reason": "Runs Post To X, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
@@ -821,8 +922,12 @@
       "description": "Input schema for X / Twitter posts.",
       "properties": {
         "credentials": {
-          "credentials_provider": ["ayrshare"],
-          "credentials_types": ["api_key"],
+          "credentials_provider": [
+            "ayrshare"
+          ],
+          "credentials_types": [
+            "api_key"
+          ],
           "properties": {
             "id": {
               "title": "Id",
@@ -857,7 +962,11 @@
               "type": "string"
             }
           },
-          "required": ["id", "provider", "type"],
+          "required": [
+            "id",
+            "provider",
+            "type"
+          ],
           "title": "CredentialsMetaInput",
           "type": "object",
           "description": "Ayrshare profile credential. AutoGPT provisions this managed credential automatically — the user does not create it. After it's in place, the user links each social account via the Ayrshare SSO popup in the Builder."
@@ -1098,7 +1207,10 @@
           "type": "string"
         }
       },
-      "required": ["credentials", "post"],
+      "required": [
+        "credentials",
+        "post"
+      ],
       "title": "Input",
       "type": "object"
     }
@@ -1155,6 +1267,7 @@
           ]
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "base_id",
@@ -1188,11 +1301,15 @@
         "reason": "Nothing changes in your account until you approve.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Add a table to your Airtable:",
@@ -1237,7 +1354,10 @@
               ]
             }
           ],
-          "covers": ["table_name", "table_fields"]
+          "covers": [
+            "table_name",
+            "table_fields"
+          ]
         }
       },
       "instructions": "Airtable Create Table",
@@ -1247,8 +1367,12 @@
     "schema": {
       "properties": {
         "credentials": {
-          "credentials_provider": ["airtable"],
-          "credentials_types": ["api_key"],
+          "credentials_provider": [
+            "airtable"
+          ],
+          "credentials_types": [
+            "api_key"
+          ],
           "properties": {
             "id": {
               "title": "Id",
@@ -1272,12 +1396,20 @@
               "type": "string"
             },
             "type": {
-              "enum": ["api_key", "oauth2", "user_password"],
+              "enum": [
+                "api_key",
+                "oauth2",
+                "user_password"
+              ],
               "title": "Type",
               "type": "string"
             }
           },
-          "required": ["id", "provider", "type"],
+          "required": [
+            "id",
+            "provider",
+            "type"
+          ],
           "title": "CredentialsMetaInput[ProviderName, Literal['api_key', 'oauth2', 'user_password']]",
           "type": "object",
           "description": "Airtable API credentials"
@@ -1319,7 +1451,11 @@
           "type": "array"
         }
       },
-      "required": ["credentials", "base_id", "table_name"],
+      "required": [
+        "credentials",
+        "base_id",
+        "table_name"
+      ],
       "title": "Input",
       "type": "object"
     }
@@ -1337,11 +1473,14 @@
       "payload": {
         "tool": "run_capability",
         "arguments": {
-          "to": ["subscribers@acme.com"],
+          "to": [
+            "subscribers@acme.com"
+          ],
           "subject": "How to write social posts people actually stop for",
           "body": "# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n# How to Write Social Posts People Actually Stop For\n\nYou have about two seconds. That's roughly how long someone scrolling gives your post before deciding to move on.\n\n## 1. The hook: earn the next sentence\n\nYour first line has one job, which is to make the second line worth reading:\n\n- **Name a specific problem.** \"Your posts get likes but no customers.\"\n- **Share a surprising result.** \"We doubled saves by deleting half our hashtags.\"\n- **Make a promise.** \"Three edits that turn a lecture into a thread.\"\n\n"
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "to",
@@ -1375,11 +1514,15 @@
         "reason": "Runs Gmail Send, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
@@ -1397,8 +1540,12 @@
     "schema": {
       "properties": {
         "credentials": {
-          "credentials_provider": ["google"],
-          "credentials_types": ["oauth2"],
+          "credentials_provider": [
+            "google"
+          ],
+          "credentials_types": [
+            "oauth2"
+          ],
           "properties": {
             "id": {
               "title": "Id",
@@ -1427,10 +1574,16 @@
               "type": "string"
             }
           },
-          "required": ["id", "provider", "type"],
+          "required": [
+            "id",
+            "provider",
+            "type"
+          ],
           "title": "CredentialsMetaInput[Literal[<ProviderName.GOOGLE: 'google'>], Literal['oauth2']]",
           "type": "object",
-          "credentials_scopes": ["https://www.googleapis.com/auth/gmail.send"],
+          "credentials_scopes": [
+            "https://www.googleapis.com/auth/gmail.send"
+          ],
           "description": "The Google integration requires OAuth2 authentication."
         },
         "to": {
@@ -1482,7 +1635,11 @@
           "advanced": true,
           "anyOf": [
             {
-              "enum": ["auto", "plain", "html"],
+              "enum": [
+                "auto",
+                "plain",
+                "html"
+              ],
               "type": "string"
             },
             {
@@ -1506,7 +1663,12 @@
           "type": "array"
         }
       },
-      "required": ["credentials", "to", "subject", "body"],
+      "required": [
+        "credentials",
+        "to",
+        "subject",
+        "body"
+      ],
       "title": "Input",
       "type": "object"
     }
@@ -1530,12 +1692,10 @@
           }
         },
         "clipped": [],
+        "shown": [
+          "inputs"
+        ],
         "fields": [
-          {
-            "key": "library_agent_id",
-            "label": "Library workflow",
-            "format": null
-          },
           {
             "key": "inputs",
             "label": "Inputs",
@@ -1558,11 +1718,15 @@
         "reason": "Runs Morning digest; its step Gmail Send reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
@@ -1596,16 +1760,14 @@
           "timeout": 60
         },
         "clipped": [],
+        "shown": [
+          "command"
+        ],
         "fields": [
           {
             "key": "command",
             "label": "Command",
             "format": null
-          },
-          {
-            "key": "timeout",
-            "label": "Time limit",
-            "format": "seconds"
           }
         ],
         "references": [],
@@ -1616,7 +1778,7 @@
         "subject": {
           "kind": "tool",
           "key": "bash_exec",
-          "name": "Run a command in the sandbox",
+          "name": "Run a command",
           "effect": "shell",
           "irreversible": false,
           "block_id": null
@@ -1624,14 +1786,18 @@
         "reason": "it overwrites a file in the blog folder if one exists.",
         "reason_kind": "supervisor",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
-          "ask": "Run a command in the sandbox",
+          "ask": "Run a command",
           "object": null,
           "object_key": null
         },
@@ -1639,7 +1805,7 @@
         "workflow": null,
         "preview": null
       },
-      "instructions": "Run a command in the sandbox",
+      "instructions": "Run a command",
       "editable": false,
       "status": "WAITING"
     },
@@ -1662,16 +1828,14 @@
           "timeout": 60
         },
         "clipped": [],
+        "shown": [
+          "command"
+        ],
         "fields": [
           {
             "key": "command",
             "label": "Command",
             "format": null
-          },
-          {
-            "key": "timeout",
-            "label": "Time limit",
-            "format": "seconds"
           }
         ],
         "references": [],
@@ -1682,7 +1846,7 @@
         "subject": {
           "kind": "tool",
           "key": "bash_exec",
-          "name": "Run a command in the sandbox",
+          "name": "Run a command",
           "effect": "shell",
           "irreversible": false,
           "block_id": null
@@ -1690,6 +1854,7 @@
         "reason": "You didn't ask for this, so Otto is asking first.",
         "reason_kind": "subject",
         "decided_by": "llm",
+        "doubt": null,
         "judge": "tuned",
         "reason_code": "table",
         "check_note": "Publishes the site, though only a preview was asked for.",
@@ -1697,10 +1862,13 @@
           "The check's note: “Publishes the site, though only a preview was asked for.”",
           "It runs code from /home/user/app/deploy.sh, which the check read."
         ],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
-          "ask": "Run a command in the sandbox",
+          "ask": "Run a command",
           "object": null,
           "object_key": null
         },
@@ -1708,7 +1876,7 @@
         "workflow": null,
         "preview": null
       },
-      "instructions": "Run a command in the sandbox",
+      "instructions": "Run a command",
       "editable": false,
       "status": "WAITING"
     },
@@ -1727,12 +1895,17 @@
       "payload": {
         "tool": "workflow_step",
         "arguments": {
-          "to": ["dana@acme.com"],
-          "cc": ["finance@acme.com"],
+          "to": [
+            "dana@acme.com"
+          ],
+          "cc": [
+            "finance@acme.com"
+          ],
           "subject": "Q3 invoices missing PO numbers",
           "body": "Hi Dana,\n\nThe Q3 invoice pack is in the shared Invoices folder. Three of them are still missing a PO number:\n\n- INV-2041\n- INV-2044\n- INV-2051\n\nCould you look before Friday?\n\nThanks,\nOtto"
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "to",
@@ -1771,11 +1944,15 @@
         "reason": "A step of Morning digest, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
@@ -1799,8 +1976,12 @@
     "schema": {
       "properties": {
         "credentials": {
-          "credentials_provider": ["google"],
-          "credentials_types": ["oauth2"],
+          "credentials_provider": [
+            "google"
+          ],
+          "credentials_types": [
+            "oauth2"
+          ],
           "properties": {
             "id": {
               "title": "Id",
@@ -1829,10 +2010,16 @@
               "type": "string"
             }
           },
-          "required": ["id", "provider", "type"],
+          "required": [
+            "id",
+            "provider",
+            "type"
+          ],
           "title": "CredentialsMetaInput[Literal[<ProviderName.GOOGLE: 'google'>], Literal['oauth2']]",
           "type": "object",
-          "credentials_scopes": ["https://www.googleapis.com/auth/gmail.send"],
+          "credentials_scopes": [
+            "https://www.googleapis.com/auth/gmail.send"
+          ],
           "description": "The Google integration requires OAuth2 authentication."
         },
         "to": {
@@ -1884,7 +2071,11 @@
           "advanced": true,
           "anyOf": [
             {
-              "enum": ["auto", "plain", "html"],
+              "enum": [
+                "auto",
+                "plain",
+                "html"
+              ],
               "type": "string"
             },
             {
@@ -1908,7 +2099,12 @@
           "type": "array"
         }
       },
-      "required": ["credentials", "to", "subject", "body"],
+      "required": [
+        "credentials",
+        "to",
+        "subject",
+        "body"
+      ],
       "title": "Input",
       "type": "object"
     }
@@ -1933,6 +2129,7 @@
           }
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "tool",
@@ -1961,11 +2158,15 @@
         "reason": "Otto can see what is on this computer's screen, and click and type in its apps. That reaches past the folder you shared, so he asks first.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": true,
         "headline": {
           "ask": "Use your computer",
@@ -1978,7 +2179,11 @@
           "ask": "Use your computer",
           "object": "OFFICE-PC",
           "tables": [],
-          "covers": ["tool", "arguments", "timeout_seconds"]
+          "covers": [
+            "tool",
+            "arguments",
+            "timeout_seconds"
+          ]
         }
       },
       "instructions": "computer use on “OFFICE-PC”",
@@ -2006,6 +2211,7 @@
           }
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "tool",
@@ -2034,11 +2240,15 @@
         "reason": "Otto can see what is on this computer's screen, and click and type in its apps. That reaches past the folder you shared, so he asks first.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": true,
         "headline": {
           "ask": "Use your computer",
@@ -2051,7 +2261,11 @@
           "ask": "Use your computer",
           "object": "OFFICE-PC",
           "tables": [],
-          "covers": ["tool", "arguments", "timeout_seconds"]
+          "covers": [
+            "tool",
+            "arguments",
+            "timeout_seconds"
+          ]
         }
       },
       "instructions": "computer use on “OFFICE-PC” in Acme",
@@ -2079,6 +2293,7 @@
           }
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "tool",
@@ -2107,11 +2322,15 @@
         "reason": "Otto can read this computer's clipboard and put text on it. Something you copied may be there, so he asks about the clipboard apart from computer use.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Use your computer's clipboard",
@@ -2152,6 +2371,7 @@
           }
         },
         "clipped": [],
+        "shown": null,
         "fields": [
           {
             "key": "tool",
@@ -2180,11 +2400,15 @@
         "reason": "`run_script` runs this script, which drives apps, can start any program and can save a screenshot to any file. That reaches past the folder you shared, so Otto asks first.",
         "reason_kind": "subject",
         "decided_by": null,
+        "doubt": null,
         "judge": null,
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": ["allow", "judge"],
+        "chat_rules_allowed": [
+          "allow",
+          "judge"
+        ],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Run a script on your computer",
