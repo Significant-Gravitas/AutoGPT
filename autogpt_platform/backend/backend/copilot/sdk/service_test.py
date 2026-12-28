@@ -39,6 +39,7 @@ from backend.copilot.model_router import ResolvedModel
 from backend.copilot.permissions import CopilotPermissions, all_known_tool_names
 from backend.copilot.response_model import (
     StreamCompactionProgress,
+    StreamError,
     StreamFinishStep,
     StreamToolOutputAvailable,
 )
@@ -49,7 +50,7 @@ from backend.copilot.turn_tracing import TurnTrace
 from backend.data.sharing.workspace_refs import extract_workspace_file_ids
 
 from .codex_compat_gateway import CodexAnthropicGateway
-from .compaction import CompactionStats, CompactionTracker
+from .compaction import CompactionStats, CompactionTracker, sdk_compaction_stats
 from .cost_tracking import TokenUsage
 from .response_adapter import SDKResponseAdapter
 from .service import (
@@ -2651,7 +2652,10 @@ class TestConsumeSdkUntilDone:
 
         async def fake_iter(client, wake=None, tool_display_wake=None):
             for msg in sdk_messages:
-                yield msg
+                if callable(msg):
+                    msg(loop_state)
+                else:
+                    yield msg
 
         with patch(
             "backend.copilot.sdk.service._iter_sdk_messages",
@@ -2764,11 +2768,22 @@ class TestConsumeSdkUntilDone:
         transcript = tmp_path / "session.jsonl"
         transcript.write_text("", encoding="utf-8")
         replaced_entries = [{"role": "user", "content": "hi"}]
+        order: list[str] = []
 
-        with patch(
-            "backend.copilot.sdk.service.read_compacted_entries",
-            return_value=replaced_entries,
-        ) as read_mock:
+        def _record_stats(*args, **kwargs):
+            order.append("stats")
+            return sdk_compaction_stats(*args, **kwargs)
+
+        with (
+            patch(
+                "backend.copilot.sdk.service.read_compacted_entries",
+                return_value=replaced_entries,
+            ) as read_mock,
+            patch(
+                "backend.copilot.sdk.service.sdk_compaction_stats",
+                side_effect=_record_stats,
+            ),
+        ):
             ctx, state, events, compaction_outputs, persisted_tools = (
                 await self._run_compaction_stream(
                     [
@@ -2783,6 +2798,7 @@ class TestConsumeSdkUntilDone:
                             uuid="r1",
                             session_id="s1",
                         ),
+                        lambda _: order.append("boundary"),
                         SystemMessage(subtype="compact_boundary", data={}),
                         AssistantMessage(
                             content=[TextBlock(text="after buffered")], model="test"
@@ -2801,6 +2817,7 @@ class TestConsumeSdkUntilDone:
                 )
             )
 
+        assert order == ["boundary", "stats"]
         assert read_mock.call_count >= 1
         assert len(compaction_outputs) == 1
         assert json.loads(str(compaction_outputs[0].output)) == {
@@ -2816,6 +2833,32 @@ class TestConsumeSdkUntilDone:
         state.transcript_builder.replace_entries.assert_called_once_with(
             replaced_entries, log_prefix=ctx.log_prefix
         )
+
+    @pytest.mark.asyncio
+    async def test_sdk_compaction_retires_before_idle_timeout_error(self):
+        """An idle timeout after ``status`` must retire the open compaction
+        row before emitting ``StreamError`` so the client spinner closes."""
+        ctx, _, events, compaction_outputs, persisted_tools = (
+            await self._run_compaction_stream(
+                [
+                    SystemMessage(subtype="status", data={"status": "compacting"}),
+                    lambda ls: setattr(
+                        ls,
+                        "last_real_msg_time",
+                        ls.last_real_msg_time - (_IDLE_TIMEOUT_SECONDS + 10),
+                    ),
+                    None,
+                ]
+            )
+        )
+
+        assert len(compaction_outputs) == 1
+        assert compaction_outputs[0].output == ""
+        out_idx = events.index(compaction_outputs[0])
+        err_idx = next(i for i, e in enumerate(events) if isinstance(e, StreamError))
+        assert out_idx < err_idx
+        assert COMPACTION_TOOL_NAME not in persisted_tools
+        assert ctx.compaction.completed_count == 0
 
     @pytest.mark.asyncio
     async def test_empty_tool_calls_breaker_increments_counter(self):

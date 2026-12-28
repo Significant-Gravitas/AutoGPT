@@ -477,6 +477,25 @@ async def _measure_sdk_compaction(
     return True, compacted, stats
 
 
+def _emit_compaction_events(
+    events: Sequence[StreamBaseResponse], state: "_RetryState"
+) -> list[StreamBaseResponse]:
+    """Close any open adapter blocks before yielding compaction events."""
+    if not events:
+        return []
+    out: list[StreamBaseResponse] = []
+    # Compaction events end with StreamFinishStep; open blocks must
+    # close before it (see ``SDKResponseAdapter.end_open_blocks``).
+    state.adapter.end_open_blocks(out)
+    # Compaction events bypass the adapter, so sync step state
+    # when a StreamFinishStep is present — otherwise the adapter
+    # will skip StreamStartStep on the next AssistantMessage.
+    if any(isinstance(ev, StreamFinishStep) for ev in events):
+        state.adapter.step_open = False
+    out.extend(events)
+    return out
+
+
 async def _consume_sdk_until_done(
     client: ClaudeSDKClient,
     ctx: "_StreamContext",
@@ -551,6 +570,10 @@ async def _consume_sdk_until_done(
                 _append_error_marker(
                     ctx.session, loop_state.stream_error_msg, retryable=True
                 )
+                for ev in _emit_compaction_events(
+                    ctx.compaction.abort_sdk_compaction(), state
+                ):
+                    yield ev
                 yield StreamError(
                     errorText=loop_state.stream_error_msg,
                     code=loop_state.stream_error_code,
@@ -859,19 +882,7 @@ async def _consume_sdk_until_done(
         else:
             abort_events = ctx.compaction.abort_sdk_compaction()
             compact_result = CompactionResult(events=abort_events)
-        if compact_result.events:
-            # Compaction events end with StreamFinishStep; open blocks must
-            # close before it (see ``SDKResponseAdapter.end_open_blocks``).
-            pre_close: list[StreamBaseResponse] = []
-            state.adapter.end_open_blocks(pre_close)
-            # Compaction events bypass the adapter, so sync step state
-            # when a StreamFinishStep is present — otherwise the adapter
-            # will skip StreamStartStep on the next AssistantMessage.
-            if any(isinstance(ev, StreamFinishStep) for ev in compact_result.events):
-                state.adapter.step_open = False
-            for r in pre_close:
-                yield r
-        for ev in compact_result.events:
+        for ev in _emit_compaction_events(compact_result.events, state):
             yield ev
         entries_replaced = False
         if compact_result.just_ended:
