@@ -113,6 +113,30 @@ test("a change the server refuses goes back and says so", async () => {
   expect(screen.getByRole("switch", { name: LABEL })).not.toBeChecked();
 });
 
+test("the bell waits for a change to be saved, and says nothing once its panel is gone", async () => {
+  jest.mocked(getExpertNotifications).mockResolvedValue({ enabled: true });
+  let save: (settings: ExpertNotificationSettings) => void = () => undefined;
+  jest.mocked(setExpertNotifications).mockReturnValue(
+    new Promise((resolve) => {
+      save = resolve;
+    }),
+  );
+  const { onToast } = await renderBell();
+
+  await fireEvent.press(await screen.findByRole("switch", { name: LABEL }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: LABEL })).toBeDisabled());
+
+  await cleanup();
+  await act(async () => {
+    save({ enabled: false });
+  });
+
+  expect(onToast).not.toHaveBeenCalled();
+  expect(client.getQueryData(expertNotificationKeys.settings("expert-1"))).toEqual({
+    enabled: false,
+  });
+});
+
 test("a server without the setting shows no bell", async () => {
   jest.mocked(getExpertNotifications).mockRejectedValue(new ApiError(404, "Not Found"));
   await renderBell();

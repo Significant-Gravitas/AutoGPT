@@ -14,7 +14,7 @@ interface Props {
 
 /** The bell that turns this expert's notifications on and off. */
 export function NotificationsButton(props: Props) {
-  const { enabled, toggle } = useExpertNotifications(props);
+  const { enabled, isSaving, toggle } = useExpertNotifications(props);
   if (enabled === undefined) return null;
 
   return (
@@ -22,6 +22,7 @@ export function NotificationsButton(props: Props) {
       icon={enabled ? Notification01Icon : NotificationOff01Icon}
       label={`Notifications from ${props.expertName}`}
       isOn={enabled}
+      disabled={isSaving}
       onPress={toggle}
       variant="floating"
     />

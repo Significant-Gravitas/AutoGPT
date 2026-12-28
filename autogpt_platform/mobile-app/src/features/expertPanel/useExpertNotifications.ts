@@ -36,28 +36,36 @@ export function useExpertNotifications({ expertID, expertName, isOpen, onToast }
     },
     onError(_error, _enabled, context) {
       queryClient.setQueryData(key, context?.previous);
-      onToast({ message: "Couldn't change notifications. Try again.", tone: "error" });
     },
     onSuccess(saved) {
       queryClient.setQueryData(key, saved);
-      onToast({
-        message: saved.enabled
-          ? `You'll hear when ${expertName} finishes or needs you.`
-          : `Notifications from ${expertName} are off.`,
-        tone: "success",
-      });
     },
   });
   const enabled = settings.data?.enabled;
 
   function toggleNotifications() {
     if (enabled === undefined || toggle.isPending) return;
-    toggle.mutate(!enabled);
+    // Passed here, not above, so they don't run once the panel is gone: a
+    // screen reader would announce this expert's change over the next one's.
+    toggle.mutate(!enabled, {
+      onError() {
+        onToast({ message: "Couldn't change notifications. Try again.", tone: "error" });
+      },
+      onSuccess(saved) {
+        onToast({
+          message: saved.enabled
+            ? `You'll hear when ${expertName} finishes or needs you.`
+            : `Notifications from ${expertName} are off.`,
+          tone: "success",
+        });
+      },
+    });
   }
 
   return {
     // Unknown until the server answers; a server without the switch never does.
     enabled,
+    isSaving: toggle.isPending,
     toggle: toggleNotifications,
   };
 }

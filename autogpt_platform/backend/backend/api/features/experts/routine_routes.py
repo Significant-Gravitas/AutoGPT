@@ -26,6 +26,7 @@ from backend.api.features.experts.tenancy import expert_paid_for
 from backend.copilot.scheduled_chats.run_log import RoutineRun, list_routine_runs
 from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import (
+    NotAuthorizedError,
     RoutineNotFoundError,
     RoutineUnansweredAsksError,
     RoutineUnreadableLimitsError,
@@ -245,7 +246,8 @@ def _delete_errors(routine_id: str) -> Iterator[None]:
     try:
         with _missing_routine():
             yield
-    except HTTPException:
+    except (HTTPException, NotAuthorizedError):
+        # Trying again can't help either; the app answers the second with 403.
         raise
     except Exception as e:
         logger.exception(f"Could not delete routine #{routine_id}")

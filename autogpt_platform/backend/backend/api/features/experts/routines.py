@@ -721,18 +721,20 @@ async def delete_routine(
     """
     for _ in range(_DELETE_ATTEMPTS):
         row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
-        saved_org = await saved_personal_org(row)
+        saved_org, team_id = await saved_personal_org(row), None
         if saved_org is not None:
-            await personal_routine_scope(user_id, saved_org, "delete")
+            _, team_id = await personal_routine_scope(user_id, saved_org, "delete")
         scheduler = get_scheduler_client()
         for schedule_id in row.scheduleIds:
             try:
                 await scheduler.delete_schedule(schedule_id, user_id=user_id)
             except NotFoundError:
                 pass  # already gone, which is what the delete wants
-        removed = await prisma.models.ExpertRoutine.prisma().delete_many(
-            where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}}
-        )
+        # Checked again where the row goes: access can end while its jobs do.
+        async with checked_writes(user_id, saved_org, team_id, "delete"):
+            removed = await prisma.models.ExpertRoutine.prisma().delete_many(
+                where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}}
+            )
         if removed:
             break
     else:

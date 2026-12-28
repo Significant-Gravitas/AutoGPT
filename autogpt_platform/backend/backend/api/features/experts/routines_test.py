@@ -53,6 +53,7 @@ from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.scheduler import CopilotTurnJobInfo
 from backend.util import clients
 from backend.util.exceptions import (
+    NotAuthorizedError,
     RoutineChangingError,
     RoutineUnreadableLimitsError,
 )
@@ -736,6 +737,34 @@ async def test_delete_routine_removes_jobs_a_switch_armed_mid_delete():
     }
 
 
+async def test_delete_routine_keeps_the_row_when_access_ends_before_it_goes():
+    @asynccontextmanager
+    async def refused(*args):
+        assert args == ("user-1", "org-1", "team-1", "delete")
+        raise NotAuthorizedError("Resource scope is inactive")
+        yield
+
+    table = MagicMock(delete_many=AsyncMock())
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_with_jobs("j"))),
+        patch(f"{_ROUTINES}.saved_personal_org", AsyncMock(return_value="org-1")),
+        patch(
+            f"{_ROUTINES}.personal_routine_scope",
+            AsyncMock(return_value=("org-1", "team-1")),
+        ),
+        patch(
+            f"{_ROUTINES}.get_scheduler_client",
+            return_value=MagicMock(delete_schedule=AsyncMock()),
+        ),
+        patch(f"{_ROUTINES}.checked_writes", refused),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table),
+        pytest.raises(NotAuthorizedError),
+    ):
+        await delete_routine("user-1", None, "routine-1")
+
+    table.delete_many.assert_not_awaited()
+
+
 async def test_delete_routine_gives_up_on_a_routine_that_keeps_changing():
     table = MagicMock(delete_many=AsyncMock(return_value=0))
     forget = AsyncMock()
@@ -1178,5 +1207,5 @@ async def test_get_owned_routine_answers_the_owners_routine():
     ):
         assert await get_owned_routine("user-1", "expert-1", "routine-1") is routine
 
-    owned.assert_awaited_once_with("user-1", "expert-1", "routine-1")
+    owned.assert_awaited_once_with("user-1", "expert-1", "routine-1", None)
     built.assert_awaited_once_with(row)
