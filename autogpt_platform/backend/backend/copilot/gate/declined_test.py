@@ -201,7 +201,9 @@ async def test_an_ask_stored_for_the_whole_shell_leaves_it_to_the_supervisor(
     if scope == "team":
         await chat_rules.set_scoped_rule("team", "user-1", None, "bash_exec", "ask")
     else:
-        await chat_rules.set_ask("session-1", "bash_exec", "user-1", None)
+        await chat_rules.set_ask(
+            "session-1", "bash_exec", "user-1", None, this_chat_only=False
+        )
     assert await chat.run("ls") is None
     chat.supervisor.assert_awaited_once()
     assert await _why(chat, SHIP) == WHY

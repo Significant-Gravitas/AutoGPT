@@ -42,6 +42,7 @@ from backend.copilot.tree import (
     root_envelope,
 )
 from backend.copilot.trial_cost_context import TrialCostContext
+from backend.copilot.unwatched_run import LastResult
 from backend.data.db_accessors import chat_db
 from backend.data.rabbitmq import Exchange, ExchangeType, Queue, RabbitMQConfig
 from backend.data.tenancy import live_resource_access_barrier
@@ -212,6 +213,11 @@ class ScheduledTurnOrigin(BaseModel):
 
     schedule_id: str | None = None
     routine_id: str | None = None
+    # The team's expert whose routine it is; its runs have a chat each. None for a
+    # person's own.
+    team_expert_id: str | None = None
+    # What such a routine's last run found, which this one is handed.
+    last_result: LastResult | None = None
     cron: str | None = None
     # A scheduled chat its owner set up, or a chat's own turn resumed or
     # sent at its budget reset. Both alert; only a scheduled chat has a

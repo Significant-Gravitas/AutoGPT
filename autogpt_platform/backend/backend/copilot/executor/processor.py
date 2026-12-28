@@ -33,6 +33,7 @@ from backend.copilot.background_execution import (
 from backend.copilot.background_task import BACKGROUND_TIMEOUT_MESSAGE
 from backend.copilot.baseline import stream_chat_completion_baseline
 from backend.copilot.budget_gate import record_refusal, refusal_for
+from backend.copilot.chats.sessions import A_ROUTINES_RUN
 from backend.copilot.config import ChatConfig
 from backend.copilot.context import set_current_turn_id, set_turn_unattended
 from backend.copilot.credential_selection import set_turn_credential_pins
@@ -81,6 +82,10 @@ from backend.copilot.response_model import (
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.dummy import stream_chat_completion_dummy
 from backend.copilot.service import strip_user_context_tags
+from backend.copilot.session_permissions import (
+    is_unwatched_run,
+    resolve_session_permissions,
+)
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
 from backend.copilot.tools.agent_browser import (
     browser_daemon_may_run,
@@ -95,6 +100,7 @@ from backend.copilot.turn_tracing import (
     turn_origin,
     turn_transaction,
 )
+from backend.copilot.unwatched_run import UnwatchedRun, running_unwatched
 from backend.data.acting_for import acting_for, set_acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -350,6 +356,15 @@ async def _as_stored(session: "ChatSession") -> "ChatSession":
     if stored is None:
         return session
     return session.model_copy(update={"metadata": stored.metadata})
+
+
+def _may_run_in(session: "ChatSession", entry: CoPilotExecutionEntry) -> bool:
+    """A chat that is a run of a team expert's routine takes that routine's turn and
+    no other, whatever queued it, and that turn runs in no chat that doesn't say so."""
+    routine_id, scheduled = session.metadata.team_routine_id, entry.scheduled
+    if routine_id is None:
+        return scheduled is None or scheduled.team_expert_id is None
+    return scheduled is not None and scheduled.routine_id == routine_id
 
 
 async def _normalize_private_expert_session_tenancy(
@@ -1016,6 +1031,11 @@ class CoPilotProcessor:
                 ),
             )
 
+            if not _may_run_in(session, entry):
+                log.warning("Turn not started: the chat is a run of a routine")
+                error_msg = A_ROUTINES_RUN
+                return
+
             session = await _normalize_private_expert_session_tenancy(session)
             # An onboarding interview runs before the plan step, on bounds of
             # its own (``onboarding_dump.interview``) instead of the
@@ -1058,9 +1078,32 @@ class CoPilotProcessor:
             cost_context_stack.enter_context(credential_scope(session.organization_id))
             cost_context_stack.enter_context(
                 acting_only_as(
-                    await team_expert_actor(session.user_id, session.expert_id)
+                    await team_expert_actor(
+                        session.user_id,
+                        session.expert_id,
+                        only=session.metadata.run_connection_ids,
+                    )
                 )
             )
+            if is_unwatched_run(session):
+                if entry.scheduled is None:
+                    # `_may_run_in` lets no turn but the routine's own get here.
+                    raise RuntimeError("team_routine_without_its_schedule")
+                from backend.copilot.model import get_chat_session_metadata
+
+                # As stored: a turn that is started again goes on where it was.
+                stored = await get_chat_session_metadata(
+                    session.session_id, session.user_id
+                )
+                run = UnwatchedRun(
+                    session.session_id,
+                    entry.message,
+                    entry.scheduled.last_result,
+                    # What can't be read there counts as read.
+                    has_read=stored is None
+                    or stored.metadata.team_routine_has_read is not False,
+                )
+                cost_context_stack.enter_context(running_unwatched(run))
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.
@@ -1313,7 +1356,12 @@ class CoPilotProcessor:
                 file_ids=entry.file_ids,
                 message_metadata=entry.message_metadata,
                 model=entry.model,
-                permissions=entry.permissions,
+                permissions=(
+                    # Its chat says what a run has, whatever queued the turn.
+                    resolve_session_permissions(session)
+                    if is_unwatched_run(session)
+                    else entry.permissions
+                ),
                 envelope=envelope,
                 request_arrival_at=entry.request_arrival_at,
                 organization_id=session.organization_id,

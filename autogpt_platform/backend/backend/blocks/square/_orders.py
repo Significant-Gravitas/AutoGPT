@@ -22,13 +22,19 @@ class SquareInvoiceLineInput(BaseModel):
         default="",
         description="A saved item's variation ID, from Find Square Items, in place of a name",
     )
-    quantity: float = Field(default=1, gt=0, description="E.g. 2, or 1.5 for hours")
+    quantity: float = Field(
+        default=1,
+        gt=0,
+        allow_inf_nan=False,
+        description="E.g. 2, or 1.5 for hours",
+    )
     unit: str = Field(
         default="", description="What one of them is, e.g. hour; not for a saved item"
     )
     unit_price: float | None = Field(
         default=None,
         ge=0,
+        allow_inf_nan=False,
         description="Price for one, e.g. 75.00. For a saved item, empty uses its price",
     )
     note: str = Field(default="", description="Extra detail printed under the line")

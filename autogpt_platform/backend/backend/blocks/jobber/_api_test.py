@@ -47,6 +47,14 @@ def throttled(requested: float, available: float, maximum: float = 10000) -> Moc
     )
 
 
+def with_cost(requested: str) -> Mock:
+    """A throttled reply whose cost is written this way in the JSON itself."""
+    answer = throttled(requested=12345, available=0)
+    answer.content = answer.content.replace(b"12345", requested.encode())
+    assert requested.encode() in answer.content
+    return answer
+
+
 @pytest.fixture
 def http():
     """Jobber as `Requests` reaches it; records how each client was built."""
@@ -228,6 +236,16 @@ async def test_other_graphql_errors_are_quoted_briefly(http):
     assert len(str(caught.value)) < 400
 
 
+@pytest.mark.parametrize("extensions", [None, {}, {"code": None}])
+async def test_a_graphql_error_without_a_code_is_still_quoted(http, extensions):
+    http.post.return_value = reply(
+        {"errors": [{"message": "Something is off", "extensions": extensions}]}
+    )
+
+    with pytest.raises(JobberError, match="Something is off"):
+        await api().read(QUERY)
+
+
 async def test_a_server_failure_on_a_write_says_to_check_jobber(http):
     http.post.return_value = reply({}, 502)
 
@@ -300,8 +318,15 @@ async def test_a_version_warning_is_logged(http, caplog):
         },
         {"cost": "unexpected", "versioning": ["unexpected"]},
         ["unexpected"],
+        None,
     ],
-    ids=["cost without throttle status", "no restore rate", "odd shapes", "a list"],
+    ids=[
+        "cost without throttle status",
+        "no restore rate",
+        "odd shapes",
+        "a list",
+        "null",
+    ],
 )
 async def test_unexpected_cost_metadata_never_fails_a_good_reply(http, extensions):
     http.post.return_value = reply(
@@ -331,13 +356,24 @@ async def test_an_unclear_answer_to_a_write_says_to_check_jobber_first(http, ans
     assert "Check Jobber" not in str(caught.value)
 
 
-async def test_a_throttle_without_readable_cost_says_to_wait_a_minute(http):
-    http.post.return_value = reply(
-        {
-            "errors": [{"message": "Throttled", "extensions": {"code": "THROTTLED"}}],
-            "extensions": {"cost": {"requestedQueryCost": 10}},
-        }
-    )
+@pytest.mark.parametrize(
+    "answer",
+    [
+        reply(
+            {
+                "errors": [
+                    {"message": "Throttled", "extensions": {"code": "THROTTLED"}}
+                ],
+                "extensions": {"cost": {"requestedQueryCost": 10}},
+            }
+        ),
+        with_cost("NaN"),
+        with_cost("1e999"),
+    ],
+    ids=["no throttle status", "not a number", "infinite"],
+)
+async def test_a_throttle_without_readable_cost_says_to_wait_a_minute(http, answer):
+    http.post.return_value = answer
 
     with patch("backend.blocks.jobber._api.sleep", AsyncMock()) as sleep:
         with pytest.raises(JobberError, match="Wait a minute"):

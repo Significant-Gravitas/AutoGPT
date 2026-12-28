@@ -8,7 +8,8 @@ import {
   ImageIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { useLayoutEffect, useRef, useState } from "react";
+import { OutsidePicturesContext } from "@/providers/known-pictures/known-pictures";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import type { ChainRow } from "./helpers";
 import { CARD, HALF } from "./ResultCards";
 import {
@@ -46,7 +47,8 @@ interface ValueProps {
 
 function ResultFavicon({ domain }: { domain: string | null }) {
   const [failed, setFailed] = useState(false);
-  if (!domain || failed) {
+  const allowOutside = useContext(OutsidePicturesContext);
+  if (!domain || failed || !allowOutside) {
     return (
       <Icon icon={GlobeIcon} size={14} tone="subtle" className="shrink-0" />
     );

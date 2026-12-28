@@ -5,7 +5,6 @@ import {
   deleteV2RemoveLocalFolder,
   postV2AddLocalFolder,
 } from "@/app/api/__generated__/endpoints/chat/chat";
-import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEntry";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
@@ -14,8 +13,8 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
-
-const NO_MACHINES: ExecutorMachine[] = [];
+import { useConnectedComputers } from "../../hooks/useConnectedComputers";
+import { organizationRefusal } from "../../organizationRefusal";
 
 interface Props {
   sessionID: string | null;
@@ -36,17 +35,7 @@ export function useChatFolders({ sessionID, machineID }: Props) {
   const [isPickerOpen, setPickerOpen] = useState(false);
   const [isBusy, setBusy] = useState(false);
 
-  const machinesQuery = useGetExperimentalListLocalExecutors({
-    query: {
-      enabled: isPickerOpen,
-      refetchInterval: 3_000,
-      staleTime: 2_000,
-    },
-  });
-  const machines =
-    machinesQuery.data?.status === 200
-      ? machinesQuery.data.data.executors
-      : NO_MACHINES;
+  const computers = useConnectedComputers({ isLooking: isPickerOpen });
 
   function refreshSession() {
     if (!sessionID) return Promise.resolve();
@@ -120,11 +109,12 @@ export function useChatFolders({ sessionID, machineID }: Props) {
     isPickerOpen,
     setPickerOpen,
     isBusy,
-    machines,
-    isLoadingMachines: machinesQuery.isLoading,
-    isMachinesError: machinesQuery.isError,
-    isRefreshingMachines: machinesQuery.isFetching,
-    retryMachines: machinesQuery.refetch,
+    machines: computers.machines,
+    refusal: computers.refusal,
+    isLoadingMachines: computers.isLoading,
+    isMachinesError: computers.isError,
+    isRefreshingMachines: computers.isRefreshing,
+    retryMachines: computers.retry,
     addFolder,
     removeFolder,
   };
@@ -132,9 +122,11 @@ export function useChatFolders({ sessionID, machineID }: Props) {
 
 // The server's own reason when it refused the request (every answer but a
 // success is thrown, as an ApiError): the folder is in the chat already, the
-// chat is full, or the computer isn't connected. Any other failure gets the
-// advice in *fallback*.
+// chat is full, the computer isn't connected, or the organization is why. Any
+// other failure gets the advice in *fallback*.
 function refusalText(error: unknown, fallback: string) {
+  const byOrganization = organizationRefusal(error);
+  if (byOrganization) return byOrganization.message;
   const isRefusal =
     error instanceof ApiError && error.status >= 400 && error.status < 500;
   return (isRefusal && error.message) || fallback;
