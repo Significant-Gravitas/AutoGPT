@@ -26,8 +26,7 @@ Demo made by <a href=https://twitter.com/BlakeWerlinger>Blake Werlinger</a>
 ## Setting up AutoGPT
 
 ### Prerequisites
-- Python 3.12+
-- [Poetry](https://python-poetry.org/docs/#installation)
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), which also gets a suitable Python (3.12 or 3.13) if you don't have one
 - OpenAI [API Key](https://platform.openai.com/account/api-keys)
 
 ### Installation
@@ -36,7 +35,7 @@ All commands run from the `classic/` directory (parent of this directory):
 
 ```bash
 cd classic
-poetry install
+uv sync
 cp original_autogpt/.env.template .env
 # Edit .env with your OPENAI_API_KEY
 ```

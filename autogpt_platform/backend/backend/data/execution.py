@@ -163,6 +163,9 @@ class ExecutionContext(BaseModel):
     # The chat whose files a team's expert may open and add to in the run. It
     # opens no others: they are the files of the person the run is for.
     files_session_id: Optional[str] = None
+    # Which of its connections the run may use, where a run of a team expert's
+    # routine started it. None for all it was given.
+    only_connections: Optional[list[str]] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -687,6 +690,7 @@ async def get_graph_executions(
     personal_only: bool = False,
     expert_id: Optional[str] = None,
     deleted: bool = False,
+    trigger_ref: Optional[str] = None,
 ) -> list[GraphExecutionMeta]:
     """
     Get graph executions with optional filters and ordering.
@@ -703,10 +707,13 @@ async def get_graph_executions(
             runs other members shared with the user's team or organization
         deleted: List the executions deleted from history instead of the
             visible ones
+        trigger_ref: Only those started by it, such as a chat
     """
     where_filter: AgentGraphExecutionWhereInput = {
         "isDeleted": deleted,
     }
+    if trigger_ref is not None:
+        where_filter["triggerRef"] = trigger_ref
     if graph_exec_id:
         where_filter["id"] = graph_exec_id
     elif execution_ids:

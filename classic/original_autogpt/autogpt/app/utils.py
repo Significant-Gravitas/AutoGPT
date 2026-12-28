@@ -74,6 +74,9 @@ def vcs_state_diverges_from_master() -> bool:
             # Original AutoGPT remote is not configured: assume local codebase diverges
             return True
 
+        if "master" not in og_remote.refs:
+            # This can't tell, for example in a clone of a single branch
+            return True
         master_branch = og_remote.refs.master
         with contextlib.suppress(StopIteration):
             next(repo.iter_commits(f"HEAD..{master_branch}", paths=paths_we_care_about))

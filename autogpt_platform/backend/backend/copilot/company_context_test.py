@@ -1,6 +1,7 @@
 """The ``<company_context>`` block apart from the engines; with them and a real
 database it is tested in ``api/request_path/company_context_test.py``."""
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -15,6 +16,7 @@ from backend.copilot.company_context import (
     COMPANY_CONTEXT_TAG,
     company_context_again,
     company_context_block,
+    company_context_now,
     render_company_context,
 )
 from backend.copilot.context_blocks import ContextBlock
@@ -250,6 +252,74 @@ async def test_it_is_given_again_only_when_the_message_that_has_it_is_gone(
     again = await company_context_again("user-1", "org-1", stored, model_reads)
 
     assert again == (render_company_context(ACME).text if told else "")
+
+
+def _chat(*texts: str, for_workflow: bool = False) -> ChatSession:
+    chat = ChatSession.new(
+        "user-1", dry_run=False, organization_id="org-1", for_workflow=for_workflow
+    )
+    chat.messages = [ChatMessage(role="user", content=text) for text in texts]
+    return chat
+
+
+@pytest.mark.parametrize("model_reads", [None, [OPENING + COMPANY + "Hi", "More"], []])
+@pytest.mark.parametrize("about", ["We rent boats.", ACME.about, ""])
+async def test_a_chat_that_saw_a_change_gets_the_text_with_each_message(
+    mocker: MockerFixture, about: str, model_reads: list[str] | None
+) -> None:
+    """Also the text it began with, whatever the model still reads."""
+    now = CompanyProfile(name="Acme", about=about, changed=True)
+    read = AsyncMock(return_value=now)
+    mocker.patch.object(company_context, "_read_profile", read)
+    chat = _chat(OPENING + COMPANY + "Hi", "More")
+    chat.updated_at = chat.started_at + timedelta(days=1)
+
+    told = await company_context_now("user-1", chat, model_reads)
+
+    read.assert_awaited_once_with(
+        "org-1", "user-1", chat.started_at - timedelta(minutes=1)
+    )
+    said = render_company_context(now).head if about else company_context._NONE_NOW
+    block = ContextBlock(
+        tag=COMPANY_CONTEXT_TAG, head=f"{company_context._NOW}\n{said}"
+    )
+    assert told == block.text
+
+
+@pytest.mark.parametrize(
+    ("chat", "model_reads", "told"),
+    [
+        (_chat(OPENING + COMPANY + "Hi", "More"), None, ""),
+        (_chat(OPENING + COMPANY + "Hi", "More"), [OPENING + COMPANY + "Hi"], ""),
+        (_chat(OPENING + COMPANY + "Hi", "More"), ["More"], COMPANY),
+        (_chat(OPENING + COMPANY + "Hi", "More", for_workflow=True), ["More"], ""),
+    ],
+    ids=["resumed", "there", "dropped", "a workflow's"],
+)
+async def test_a_chat_that_saw_none_gets_it_only_when_the_message_is_gone(
+    mocker: MockerFixture, chat: ChatSession, model_reads: list[str] | None, told: str
+) -> None:
+    _says(mocker, ACME)
+    assert await company_context_now("user-1", chat, model_reads) == told
+
+
+async def test_a_chats_first_message_and_one_that_cant_be_read_for_get_nothing(
+    mocker: MockerFixture,
+) -> None:
+    """The first was given the text already; a kickoff goes without."""
+    read = AsyncMock(side_effect=httpx.ReadError("cut off"))
+    mocker.patch.object(company_context, "_read_profile", read)
+
+    assert await company_context_now("user-1", _chat(OPENING + "Hi")) == ""
+    read.assert_not_awaited()
+    # A long chat's loaded messages can have none of the person's but this one.
+    late = _chat("More")
+    late.messages.insert(0, ChatMessage(role="assistant", content="Done."))
+    assert await company_context_now("user-1", late) == ""
+    read.assert_awaited_once()
+    read.reset_mock()
+    assert await company_context_now("user-1", _chat(OPENING + "Hi", "More")) == ""
+    read.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

@@ -18,16 +18,18 @@ from backend.data.db_accessors import (
     experts_db,
     library_db,
     store_db,
+    team_expert_connections_db,
     team_expert_routines_db,
 )
 from backend.data.redis_client import get_redis_async
 from backend.executor.scheduler_models import GraphExecutionJobInfo
-from backend.integrations.credential_scope import acting_team_expert
+from backend.integrations.credential_scope import TeamExpertActor, acting_team_expert
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.expert_connections import (
     TeamExpertConnections,
     team_expert_actor,
 )
+from backend.integrations.service_identity import credential_display_name
 from backend.util.clients import get_scheduler_client
 
 logger = logging.getLogger(__name__)
@@ -319,7 +321,11 @@ async def _expert_workflow(workflow_id: str, call: _Call) -> _Found | None:
 
 
 async def _credential(credential_id: str, call: _Call) -> _Found | None:
-    actor = await team_expert_actor(call.user_id, call.session.expert_id)
+    actor = await team_expert_actor(
+        call.user_id,
+        call.session.expert_id,
+        only=call.session.metadata.run_connection_ids,
+    )
     if actor is not None:
         return await _team_connection(TeamExpertConnections(actor), credential_id)
     creds = await IntegrationCredentialsManager().store.get_creds_by_id(
@@ -359,7 +365,11 @@ async def _routine(routine_id: str, call: _Call) -> _Found | None:
             team.user_id, team.organization_id, team.team_id, team.expert_id
         )
         theirs = next((r for r in listed.routines if r.id == routine_id), None)
-        return _routine_found(theirs) if theirs else None
+        if theirs is None:
+            return None
+        found = _routine_found(theirs)
+        found.meta.append(await _may_use(team, theirs.connection_ids or []))
+        return found
     expert_id = call.args.get("expert_id") or call.session.expert_id
     routines = await experts_db().list_routines(
         call.user_id, expert_id, organization_id=call.session.organization_id
@@ -369,6 +379,19 @@ async def _routine(routine_id: str, call: _Call) -> _Found | None:
         return None
     href = _team_href(routine.expert_id) if routine.expert_id else None
     return _routine_found(routine, href=href)
+
+
+async def _may_use(team: TeamExpertActor, connection_ids: list[str]) -> str:
+    """Which connected accounts its runs may use, unless the call says others."""
+    shared = await team_expert_connections_db().list_team_expert_connections(
+        team.user_id, team.expert_id
+    )
+    names = [
+        credential_display_name(s.credentials)
+        for s in shared
+        if s.credentials.id in connection_ids
+    ]
+    return f"May use {', '.join(names)}" if names else "May use no connected account"
 
 
 def _routine_found(

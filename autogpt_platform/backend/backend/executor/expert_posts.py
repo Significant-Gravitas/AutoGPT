@@ -220,8 +220,8 @@ def build_expert_run_message(
         else ""
     )
     what_next = (
-        "Ask me if you want to run it again. If this keeps happening, someone who "
-        "manages your team's experts can check the workflow's setup."
+        "Ask me in a chat if you want to run it again. If this keeps happening, "
+        "someone who manages your team's experts can check the workflow's setup."
         if asked_in_chat
         else "I'll try again on the next schedule — if this keeps happening, "
         "check the workflow's setup in your library."
