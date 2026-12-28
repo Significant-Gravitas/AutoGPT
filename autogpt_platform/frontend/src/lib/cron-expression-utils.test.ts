@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   type CustomIntervalUnit,
   describeCronExactly,
+  expandWeekDays,
   getCustomIntervalError,
   humanizeCronExpression,
   isCronFrequency,
@@ -89,10 +90,10 @@ describe("humanizeCronExpression", () => {
 
   it.each([
     ["Mon-Wed,Fri", "Monday, Tuesday, Wednesday, Friday"],
-    ["5-1", "Friday, Saturday, Sunday, Monday"],
+    ["5-1", "Sunday, Monday, Friday, Saturday"],
     ["1/2", "Monday, Wednesday, Friday"],
     ["7/2", "Sunday"],
-    ["fri-mon", "Friday, Saturday, Sunday, Monday"],
+    ["fri-mon", "Sunday, Monday, Friday, Saturday"],
     ["sun,7", "Sunday"],
   ])("renders weekdays from %s", (field, days) => {
     expect(humanizeCronExpression(`0 9 * * ${field}`)).toBe(
@@ -102,12 +103,12 @@ describe("humanizeCronExpression", () => {
 
   it.each([
     ["mon-fri/2", "Monday, Wednesday, Friday"],
-    ["2,MON-FRI/2", "Tuesday, Monday, Wednesday, Friday"],
-    ["fri-mon/2", "Friday, Sunday"],
-    ["2,mon-fri/9007199254740993", "Tuesday, Monday"],
-    ["2,?/2", "Tuesday, Sunday, Thursday, Saturday"],
+    ["2,MON-FRI/2", "Monday, Tuesday, Wednesday, Friday"],
+    ["fri-mon/2", "Sunday, Friday"],
+    ["2,mon-fri/9007199254740993", "Monday, Tuesday"],
+    ["2,?/2", "Sunday, Tuesday, Thursday, Saturday"],
     ["?/2", "Sunday, Tuesday, Thursday, Saturday"],
-    ["1,?", "Monday, Sunday, Tuesday, Wednesday, Thursday, Friday, Saturday"],
+    ["1,?", "Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday"],
   ])("accepts and describes named weekday steps for %s", (weekday, label) => {
     const cron = `0 9 * * ${weekday}`;
     expect(isSupportedCronExpression(cron)).toBe(true);
@@ -267,6 +268,38 @@ describe("describeCronExactly", () => {
       expect(describeCronExactly(cron)).toBeUndefined();
     },
   );
+});
+
+describe("weekdays in week order", () => {
+  it.each([
+    ["5,1", [1, 5]],
+    ["fri,mon", [1, 5]],
+    ["5-1", [0, 1, 5, 6]],
+    ["7,1", [0, 1]],
+    ["1,0", [0, 1]],
+  ])("expands %s in week order", (dayOfWeek, days) => {
+    expect(expandWeekDays(dayOfWeek)).toEqual(days);
+  });
+
+  it.each([
+    ["0 9 * * 5,1", "0 9 * * 1,5"],
+    ["0 9 * * 5-1", "0 9 * * 0,1,5,6"],
+    ["0 9 * * 7,1", "0 9 * * 0,1"],
+  ])("reads %s the same as %s", (listed, sorted) => {
+    expect(humanizeCronExpression(listed)).toBe(humanizeCronExpression(sorted));
+  });
+
+  it("names days in week order", () => {
+    expect(humanizeCronExpression("0 9 * * 5,1")).toBe(
+      "Every Monday, Friday at 09:00",
+    );
+  });
+
+  it("reads minutes and hours in order whatever order they are listed in", () => {
+    expect(humanizeCronExpression("30,0 17,8 * * *")).toBe(
+      humanizeCronExpression("0,30 8,17 * * *"),
+    );
+  });
 });
 
 describe("safeHumanizeCronExpression", () => {

@@ -15,6 +15,17 @@ describe("getKeptScheduleNote", () => {
   });
 
   it.each([
+    ["0 9 * * 5,1", "0 9 * * 1,5"],
+    ["0 9 * * 5-1", "0 9 * * 0,1,5,6"],
+    ["0 9 * * 7,1", "0 9 * * 0,1"],
+  ])(
+    "says nothing when %s lists the days of %s in another order",
+    (kept, fields) => {
+      expect(getKeptScheduleNote(kept, fields)).toBeUndefined();
+    },
+  );
+
+  it.each([
     ["0-59 * * * *", "0 * * * *", "Every minute"],
     ["0 9,17 * * *", "0 9 * * *", "Every day at 09:00, 17:00"],
     ["*/45 * * * *", "", "At minutes 00 and 45 of every hour"],

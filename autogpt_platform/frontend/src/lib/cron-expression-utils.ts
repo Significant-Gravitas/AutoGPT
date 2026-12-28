@@ -382,7 +382,8 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
     const stop = last < first ? last + 7 : last;
     for (let day = first; day <= stop; day += step) days.add(day % 7);
   }
-  return [...days];
+  // Week order, not listed order, so `5,1` and `1,5` read the same.
+  return [...days].sort((a, b) => a - b);
 }
 
 export function isSupportedCronExpression(expression: string): boolean {
