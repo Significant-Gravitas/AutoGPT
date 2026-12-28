@@ -21,6 +21,8 @@ from claude_agent_sdk import (
     StreamEvent,
     SystemMessage,
     TextBlock,
+    ToolResultBlock,
+    UserMessage,
 )
 from claude_agent_sdk.types import RateLimitEvent, RateLimitInfo
 
@@ -2847,6 +2849,31 @@ class TestConsumeSdkUntilDone:
         state.transcript_builder.replace_entries.assert_called_once_with(
             replaced_entries, log_prefix=ctx.log_prefix
         )
+
+    @pytest.mark.asyncio
+    async def test_a_tool_result_queued_before_the_compaction_does_not_retire_it(self):
+        """The CLI compacts within milliseconds of a tool result, and its hook
+        can run before the loop has read that result off the queue."""
+        ctx, _, _, compaction_outputs, persisted_tools = (
+            await self._run_compaction_stream(
+                [
+                    UserMessage(
+                        content=[ToolResultBlock(tool_use_id="t1", content="done")]
+                    ),
+                    SystemMessage(subtype="status", data={"status": "compacting"}),
+                    SystemMessage(subtype="compact_boundary", data={}),
+                    AssistantMessage(
+                        content=[TextBlock(text="after compact")], model="test"
+                    ),
+                ]
+            )
+        )
+
+        assert [json.loads(str(row.output)) for row in compaction_outputs] == [
+            {"summary": COMPACTION_DONE_MSG}
+        ]
+        assert COMPACTION_TOOL_NAME in persisted_tools
+        assert ctx.compaction.completed_count == 1
 
     @pytest.mark.asyncio
     async def test_sdk_compaction_retires_before_idle_timeout_error(self):

@@ -47,6 +47,7 @@ from claude_agent_sdk import (
     ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
+    UserMessage,
 )
 from claude_agent_sdk.types import RateLimitEvent, SystemPromptPreset
 from pydantic import BaseModel
@@ -862,9 +863,11 @@ async def _consume_sdk_until_done(
         # Settle SDK-internal compaction once the CLI signals completion via
         # ``compact_boundary``.  Other ``SystemMessage`` events (such as
         # ``status`` when compaction begins), trailing partial ``StreamEvent``
-        # frames, and ``RateLimitEvent`` retries keep the cycle open; a turn
-        # message arriving without a boundary means compaction did not succeed
-        # and retires the row without persisting a summary.
+        # frames, and ``RateLimitEvent`` retries keep the cycle open.  So does a
+        # ``UserMessage``: the CLI compacts right after a tool result, which can
+        # still be queued when the hook fires.  The model answering without a
+        # boundary means compaction did not succeed, and retires the row
+        # without persisting a summary.
         measured = False
         compacted: list[dict] | None = None
         if isinstance(sdk_msg, SystemMessage):
@@ -877,7 +880,7 @@ async def _consume_sdk_until_done(
                 )
             else:
                 compact_result = CompactionResult()
-        elif isinstance(sdk_msg, (StreamEvent, RateLimitEvent)):
+        elif isinstance(sdk_msg, (StreamEvent, RateLimitEvent, UserMessage)):
             compact_result = CompactionResult()
         else:
             abort_events = ctx.compaction.abort_sdk_compaction()
