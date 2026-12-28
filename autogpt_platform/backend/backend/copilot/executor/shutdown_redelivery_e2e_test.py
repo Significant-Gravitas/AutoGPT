@@ -43,7 +43,7 @@ async def test_a_turn_that_ends_during_shutdown_is_not_delivered_again():
 
         shutdown = asyncio.create_task(asyncio.to_thread(pod.cleanup))
         channel = pod.run_client.get_channel()
-        await _until(lambda: not channel.consumer_tags)
+        await _until(lambda: not _consumes(pod))
         later = await fleet.send()
         # Heartbeats go out from the same loop that runs this callback.
         served = threading.Event()
@@ -63,7 +63,7 @@ async def test_a_turn_that_outlasts_the_shutdown_runs_on_the_next_pod():
         turn = await fleet.send()
         await _until(lambda: len(fleet.ran) == 1)
         new = fleet.pod()
-        await _until(lambda: bool(new.run_client.get_channel().consumer_tags))
+        await _until(lambda: _consumes(new))
 
         # The new pod has the entry while the old one is still cleaning up.
         with (
@@ -220,6 +220,12 @@ class _Fleet:
             await _until(lambda: not pod._task_locks)
         self._broker.get_channel().queue_delete(self.queue)
         self._broker.disconnect()
+
+
+def _consumes(pod: CoPilotExecutor) -> bool:
+    # Asked first: get_channel would open a connection beside the pod's own.
+    client = pod.run_client
+    return client.is_ready and bool(client.get_channel().consumer_tags)
 
 
 async def _until(done: Callable[[], bool]) -> None:
