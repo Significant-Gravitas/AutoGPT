@@ -1,8 +1,7 @@
 """Whether someone may use paid features, and at which tier: the one check.
 
-Every route, background job and Otto tool asks here. A caller that passes no
-organization gets the user's own plan; one that passes the organization the
-work runs in gets that organization's rule:
+Every route, background job and Otto tool asks here, passing the
+organization the work runs in:
 
 - **A personal organization, or no organization known**: the user's own plan
   (``subscriptionTier``, trials included), exactly as
@@ -30,20 +29,30 @@ import logging
 from typing import Literal
 
 import fastapi
-from autogpt_libs.auth.dependencies import get_user_id
+from autogpt_libs.auth.dependencies import (
+    NOT_AN_ACTIVE_MEMBER_DETAIL,
+    ORGANIZATION_DELETED_DETAIL,
+    get_request_context,
+)
+from autogpt_libs.auth.models import RequestContext
 from pydantic import BaseModel
 
 from backend.copilot import rate_limit
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db_accessors import org_plan_db
 from backend.data.org_plan import OrgPlanSnapshot, get_org_plan_snapshot
-from backend.util.exceptions import UserPaywalledError
+from backend.util.exceptions import OrgAccessRefusedError, UserPaywalledError
 from backend.util.platform_payment import is_platform_payment_enabled
 
 logger = logging.getLogger(__name__)
 
 PaywallReason = Literal[
-    "no_plan", "org_plan_required", "org_plan_ended", "not_member", "org_inactive"
+    "no_plan",
+    "org_plan_required",
+    "org_plan_ended",
+    "not_member",
+    "org_inactive",
+    "org_archived",
 ]
 
 _REFUSALS: dict[PaywallReason, str] = {
@@ -56,9 +65,41 @@ _REFUSALS: dict[PaywallReason, str] = {
         "This organization's plan has ended, so you can't {action} until it's "
         "renewed. Its workflows and chats stay open to read. {renewal}"
     ),
-    "not_member": "You aren't an active member of this organization.",
-    "org_inactive": "This organization is no longer active.",
+    # The request context's own words, so the web app opens the person's
+    # personal organization, as it does when the request context refuses.
+    "not_member": NOT_AN_ACTIVE_MEMBER_DETAIL,
+    "org_inactive": ORGANIZATION_DELETED_DETAIL,
+    # An archived organization stays open to read, and the web app shows these
+    # exact words (`lost-organization.ts`) rather than leaving it.
+    "org_archived": "This organization is archived, so nothing new can start in it.",
 }
+# The refusals for work in an organization other than the one on screen, as a
+# route acting on something found by id gives them: "this organization" would
+# point at the open one, so they name the one checked.
+_REFUSALS_ELSEWHERE: dict[PaywallReason, str] = {
+    "no_plan": (
+        "This is in your personal organization, where a subscription is required "
+        "to {action}. Upgrade to continue."
+    ),
+    "org_plan_required": (
+        "{org} needs an active plan to {action}. Ask its owner to contact AutoGPT "
+        "about a team plan."
+    ),
+    "org_plan_ended": (
+        "{org}'s plan has ended, so you can't {action} until it's renewed. Its "
+        "workflows and chats stay open to read. {renewal}"
+    ),
+    # In the request context's words, these two tell the web app it has lost
+    # the organization it has open, which it then leaves; about another one
+    # they have words of their own, so it stays where it is.
+    "not_member": (
+        "This is in {org}, where you're not an active member, so you can't {action}."
+    ),
+    "org_inactive": "This is in {org}, which has been deleted, so you can't {action}.",
+}
+# What those say for an organization whose name can't be read. Never the
+# usual words, whose "this organization" points at the one open.
+_ANOTHER_ORGANIZATION = "another organization"
 # Whom an ended plan's refusal sends its reader to. Those who can renew it
 # (its owners, admins and billing managers, whom the banner offers Renew)
 # contact AutoGPT. Everyone else asks its owner, who is named, by display
@@ -102,6 +143,7 @@ async def refusal_message(
     action: str = "use this feature",
     *,
     name_the_owner: bool = False,
+    on_screen: str | None = None,
 ) -> str:
     """What *user_id* reads when refused for work in *org_id*: an ended plan's
     refusal sends them to AutoGPT or to the organization's owner, by whether
@@ -110,11 +152,56 @@ async def refusal_message(
     *name_the_owner* marks a surface of the app's own, a chat or a route
     behind its paywall, where an active member who can't renew the plan is
     told the owner's display name. Everywhere else, the External API, MCP
-    tools and background work, the refusal names nobody."""
-    if reason != "org_plan_ended" or not org_id:
-        return paywall_message(reason, action)
-    renewal = await _whom_to_ask(user_id, org_id, name_the_owner=name_the_owner)
+    tools and background work, the refusal names nobody.
+
+    *on_screen* is the organization the request names, the workspace the
+    person has open. When the work is in another one, the refusal says which
+    (:data:`_REFUSALS_ELSEWHERE`); unknown, or the same, it reads as ever."""
+    renewal = _RENEWER_UNKNOWN
+    if reason == "org_plan_ended" and org_id:
+        renewal = await _whom_to_ask(user_id, org_id, name_the_owner=name_the_owner)
+    elsewhere = await _refusal_elsewhere(org_id, reason, on_screen)
+    if elsewhere is not None:
+        template, org_name = elsewhere
+        return template.format(org=org_name, action=action, renewal=renewal)
     return paywall_message(reason, action, renewal=renewal)
+
+
+async def _refusal_elsewhere(
+    org_id: str | None, reason: PaywallReason, on_screen: str | None
+) -> tuple[str, str] | None:
+    """The refusal's words, and the organization's name they carry, for work
+    in *org_id* while *on_screen* is open; None, keeping the usual words, when
+    that is the same place (either's personal organization counts as the
+    person's own), when what is open isn't known, or for an archived
+    organization's refusal, which the web app shows as it is. An organization
+    whose name can't be read is "another organization": the usual words would
+    point at the one open, and a not-a-member or deleted refusal in them would
+    make the web app leave it."""
+    if on_screen is None or org_id == on_screen or reason not in _REFUSALS_ELSEWHERE:
+        return None
+    template = _REFUSALS_ELSEWHERE[reason]
+    if reason == "no_plan":
+        # A personal organization's refusal, out of place only on a team
+        # organization's screen. Its words name no organization, so the name
+        # it carries is empty.
+        try:
+            on_a_team = await team_org_snapshot(on_screen) is not None
+        except Exception as exc:
+            logger.warning(f"Could not read whether org {on_screen} is a team's: {exc}")
+            return None
+        return (template, "") if on_a_team else None
+    name: str | None = None
+    if org_id is not None:
+        try:
+            name = await org_plan_db().query_org_name(org_id)
+        except Exception as exc:
+            logger.warning(f"Could not read the name of org {org_id}: {exc}")
+    if name:
+        return template, name
+    if template.startswith("{org}"):
+        return template, _ANOTHER_ORGANIZATION.capitalize()
+    return template, _ANOTHER_ORGANIZATION
 
 
 async def _whom_to_ask(user_id: str, org_id: str, *, name_the_owner: bool) -> str:
@@ -188,6 +275,33 @@ async def get_user_tier(user_id: str, org_id: str | None = None) -> Subscription
     return _plan_tier(team)
 
 
+async def covering_org_to_open(user_id: str, personal_org_id: str) -> str | None:
+    """Where a device with no workspace saved opens *user_id* instead of their
+    personal organization: the organization whose plan covers them
+    (:func:`covering_org_id`), when the personal one would refuse them, as it
+    does someone with no plan of their own while payments are on. Someone
+    their own plan lets in there opens there, as before."""
+    if await paywall_reason(user_id, personal_org_id) is None:
+        return None
+    return await covering_org_id(user_id)
+
+
+async def covering_org_id(user_id: str) -> str | None:
+    """The team organization whose plan covers *user_id*, or None. Cover is
+    an active membership of a live team organization whose plan counts, so
+    they may work there without a plan of their own. Payments being off
+    doesn't count as cover, and cover changes nothing elsewhere: their
+    personal organization still goes by their own plan. Of several, the one
+    they joined most recently: the company they work in now."""
+    for org_id in await org_plan_db().query_member_org_ids(user_id):
+        team = await team_org_snapshot(org_id)
+        if team is None or team.counting_plan() is None:
+            continue
+        if await _org_paywall_reason(user_id, team) is None:
+            return org_id
+    return None
+
+
 async def require_entitlement(
     user_id: str, org_id: str | None = None, *, action: str = "use this feature"
 ) -> None:
@@ -196,10 +310,8 @@ async def require_entitlement(
     any surface that starts work, so it names nobody."""
     reason = await paywall_reason(user_id, org_id)
     if reason is not None:
-        raise UserPaywalledError(
-            await refusal_message(user_id, org_id, reason, action),
-            reason=reason,
-            org_id=org_id,
+        raise _refusal(
+            await refusal_message(user_id, org_id, reason, action), reason, org_id
         )
 
 
@@ -209,9 +321,13 @@ async def enforce_entitlement(
     *,
     action: str = "use this feature",
     name_the_owner: bool = False,
+    on_screen: str | None = None,
 ) -> None:
     """HTTP gate: 402 when refused, 503 with ``Retry-After`` when the plan
-    can't be read. *name_the_owner* as in :func:`refusal_message`."""
+    can't be read. *name_the_owner* and *on_screen* as in
+    :func:`refusal_message`: a route acting on something it found by id
+    checks the organization that is in (the one the work is handed), and
+    passes the request's as *on_screen*."""
     try:
         reason = await paywall_reason(user_id, org_id)
     except Exception as exc:
@@ -224,13 +340,30 @@ async def enforce_entitlement(
             headers={"Retry-After": "30"},
         ) from exc
     if reason is not None:
-        raise UserPaywalledError(
+        raise _refusal(
             await refusal_message(
-                user_id, org_id, reason, action, name_the_owner=name_the_owner
+                user_id,
+                org_id,
+                reason,
+                action,
+                name_the_owner=name_the_owner,
+                on_screen=on_screen,
             ),
-            reason=reason,
-            org_id=org_id,
+            reason,
+            org_id,
         )
+
+
+def _refusal(
+    message: str, reason: PaywallReason, org_id: str | None
+) -> UserPaywalledError:
+    """The refusal for *reason*: one that says the person may not act in the
+    organization at all (not a member, or it is deleted or archived) is an
+    :class:`OrgAccessRefusedError`, which routes answer 403; a plan refusal is
+    answered 402."""
+    if reason in ("not_member", "org_inactive", "org_archived"):
+        return OrgAccessRefusedError(message, reason=reason, org_id=org_id)
+    return UserPaywalledError(message, reason=reason, org_id=org_id)
 
 
 async def org_plan_has_ended(org_id: str | None) -> bool:
@@ -255,13 +388,15 @@ async def refuse_if_org_plan_ended(
     *,
     action: str = "use this feature",
     name_the_owner: bool = False,
+    on_screen: str | None = None,
 ) -> None:
     """HTTP gate for work that needs no plan of its own: refused with the
     plan-ended message while the organization is read-only. Unlike
     :func:`enforce_entitlement`, which answers 503, a lookup that fails lets
     the work through: it needs no plan, and an outage must not lock an
-    organization out of it. *name_the_owner* as in :func:`refusal_message`,
-    which names the owner only to an active member of the organization."""
+    organization out of it. *name_the_owner* and *on_screen* as in
+    :func:`refusal_message`, which names the owner only to an active member of
+    the organization."""
     try:
         ended = await org_plan_has_ended(org_id)
     except Exception as exc:
@@ -275,6 +410,7 @@ async def refuse_if_org_plan_ended(
                 "org_plan_ended",
                 action,
                 name_the_owner=name_the_owner,
+                on_screen=on_screen,
             ),
             reason="org_plan_ended",
             org_id=org_id,
@@ -282,15 +418,21 @@ async def refuse_if_org_plan_ended(
 
 
 async def enforce_payment_paywall(
-    user_id: str = fastapi.Security(get_user_id),
+    ctx: RequestContext = fastapi.Security(get_request_context),
 ) -> None:
     """Route dependency: ``dependencies=[Depends(enforce_payment_paywall)]``.
 
-    Asks about the signed-in user's own plan: it passes no organization.
-    Routes authenticated another way (API keys) call
-    :func:`enforce_entitlement` themselves.
+    Reads the verified request context, so the organization the request acts
+    in decides: right for a route that makes something there. Routes
+    authenticated another way (API keys, the chat routes whose model route
+    decides) call :func:`enforce_entitlement` with the organization they act
+    in, and so does a route that acts on a chat, expert, schedule or webhook
+    it found by id, with that one's organization once it has found it
+    (``entitlement_architecture_test.py`` holds them to it). These are the
+    app's own routes, so an ended plan's refusal may name the owner
+    (:func:`refusal_message`).
     """
-    await enforce_entitlement(user_id, name_the_owner=True)
+    await enforce_entitlement(ctx.user_id, ctx.org_id, name_the_owner=True)
 
 
 async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:
@@ -304,11 +446,52 @@ async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:
     return snapshot
 
 
+async def org_whose_plan_decides(org_id: str | None) -> OrgPlanSnapshot | None:
+    """The team organization whose plan decides a feature for work in *org_id*,
+    else None: the person's own plan does. That is so in a personal
+    organization, and, with payments off, in a live team organization no plan
+    counts for: nobody sells it one there."""
+    team = await team_org_snapshot(org_id)
+    if team is None:
+        return None
+    if team.is_live and team.counting_plan() is None:
+        return team if is_platform_payment_enabled() else None
+    return team
+
+
+async def works_in_org(user_id: str, org_id: str) -> bool:
+    """Whether *user_id* may work in *org_id*: a live organization, their
+    personal one or a team one, they are an active member of."""
+    snapshot = await get_org_plan_snapshot(org_id)
+    if not snapshot.exists or not snapshot.is_live:
+        return False
+    return await org_plan_db().query_active_membership(org_id, user_id)
+
+
+async def team_org_snapshot_for(
+    user_id: str, org_id: str | None
+) -> OrgPlanSnapshot | None:
+    """*org_id*'s snapshot when *user_id* works there under its plan: a live
+    team organization they are an active member of. None otherwise: no
+    organization, a personal one, or one they can't work in (an unknown id,
+    one deleted or archived, or one they aren't an active member of)."""
+    team = await team_org_snapshot(org_id)
+    if team is None or not team.is_live:
+        return None
+    if not await org_plan_db().query_active_membership(team.org_id, user_id):
+        return None
+    return team
+
+
 async def _org_paywall_reason(
     user_id: str, team: OrgPlanSnapshot
 ) -> PaywallReason | None:
-    if not team.exists or not team.is_live:
+    # An organization with no row reads as deleted: its refusal, the same
+    # words, sends the web app to the person's own organization.
+    if not team.exists or team.is_deleted:
         return "org_inactive"
+    if not team.is_live:
+        return "org_archived"
     if not await org_plan_db().query_active_membership(team.org_id, user_id):
         return "not_member"
     if team.counting_plan() is not None:

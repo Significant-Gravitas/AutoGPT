@@ -137,7 +137,7 @@ export function useRecordingRequests({ onStarted, onStopped }: Args) {
     reset,
     isStarting: startMutation.isPending,
     isStopping: stopMutation.isPending,
-    hasStartError: startMutation.isError,
+    startError: startMutation.error,
     hasStopError: stopMutation.isError,
   };
 }

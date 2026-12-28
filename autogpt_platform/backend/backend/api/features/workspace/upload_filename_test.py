@@ -22,6 +22,13 @@ def client(mock_jwt_user):
     return fastapi.testclient.TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def live_workspace_scope(mocker):
+    """The caller's organization and team stay live for the whole upload."""
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    mocker.patch("backend.util.workspace.credit_db", return_value=scope_db)
+
+
 @pytest.fixture
 def workspace(mocker):
     now = datetime.now(timezone.utc)

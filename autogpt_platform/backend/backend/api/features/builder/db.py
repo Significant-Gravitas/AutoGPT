@@ -20,7 +20,11 @@ from backend.blocks._base import (
     BlockType,
 )
 from backend.data.llm_registry.llm_models import LLMModel
-from backend.data.tenancy import tenancy_for_new_row
+from backend.data.tenancy import (
+    get_user_team_ids,
+    tenancy_for_new_row,
+    visibility_filter,
+)
 from backend.integrations.providers import ProviderName
 from backend.util.cache import cached
 from backend.util.models import Pagination
@@ -203,15 +207,29 @@ def get_block_by_id(block_id: str) -> BlockInfo | None:
 
 
 async def update_search(
-    user_id: str, search: SearchEntry, organization_id: str | None = None
+    user_id: str,
+    search: SearchEntry,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> str:
     """
     Update the user's search entry with ``search.search_id``, or create one when
-    that id is missing or not the user's, and return the entry's ID.
+    that id is missing or not the user's, and return the entry's ID. A call
+    naming no workspace searches in the personal org's default team, where
+    its new entries go (`tenancy_for_new_row`).
     """
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id_restriction
+    )
     if search.search_id:
+        # Only the caller's entry in the workspace the search runs in.
         updated = await prisma.models.BuilderSearchHistory.prisma().update_many(
-            where={"id": search.search_id, "userId": user_id},
+            where={
+                "id": search.search_id,
+                "userId": user_id,
+                "organizationId": organization_id,
+                "teamId": team_id,
+            },
             data={
                 "searchQuery": search.search_query or "",
                 "filter": search.filter or [],  # type: ignore
@@ -220,7 +238,6 @@ async def update_search(
         )
         if updated:
             return search.search_id
-    organization_id, _ = await tenancy_for_new_row(user_id, organization_id)
     new_search = await prisma.models.BuilderSearchHistory.prisma().create(
         data={
             "userId": user_id,
@@ -228,19 +245,36 @@ async def update_search(
             "filter": search.filter or [],  # type: ignore
             "byCreator": search.by_creator or [],
             "organizationId": organization_id,
+            **({"teamId": team_id} if team_id else {}),
         }
     )
     return new_search.id
 
 
-async def get_recent_searches(user_id: str, limit: int = 5) -> list[SearchEntry]:
+async def get_recent_searches(
+    user_id: str,
+    limit: int = 5,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+) -> list[SearchEntry]:
     """
     Get the user's most recent search requests.
     """
+    where: prisma.types.BuilderSearchHistoryWhereInput = {
+        "userId": user_id,
+        "organizationId": organization_id,
+    }
+    if team_id_restriction is not None:
+        where["teamId"] = team_id_restriction
+    elif organization_id is not None:
+        team_ids = await get_user_team_ids(user_id, organization_id)
+        where["OR"] = [
+            {"teamId": None},
+            {"teamId": {"in": team_ids}},
+        ]
+
     searches = await prisma.models.BuilderSearchHistory.prisma().find_many(
-        where={
-            "userId": user_id,
-        },
+        where=where,
         order={
             "updatedAt": "desc",
         },
@@ -264,6 +298,7 @@ async def get_sorted_search_results(
     filters: Sequence[FilterType],
     by_creator: Sequence[str] | None = None,
     organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> _SearchCacheEntry:
     normalized_filters: tuple[FilterType, ...] = tuple(sorted(set(filters or [])))
     normalized_creators: tuple[str, ...] = tuple(sorted(set(by_creator or [])))
@@ -276,6 +311,7 @@ async def get_sorted_search_results(
         filters=normalized_filters,
         by_creator=normalized_creators,
         organization_id=organization_id,
+        team_id_restriction=team_id_restriction,
     )
 
 
@@ -286,6 +322,7 @@ async def _build_cached_search_results(
     filters: tuple[FilterType, ...],
     by_creator: tuple[str, ...],
     organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> _SearchCacheEntry:
     normalized_query = (search_query or "").strip().lower()
 
@@ -317,7 +354,13 @@ async def _build_cached_search_results(
         )
     if include_library_agents:
         branches.append(
-            _search_library(user_id, search_query, normalized_query, organization_id)
+            _search_library(
+                user_id,
+                search_query,
+                normalized_query,
+                organization_id,
+                team_id_restriction,
+            )
         )
     if include_marketplace_agents:
         branches.append(
@@ -372,6 +415,7 @@ async def _search_library(
     search_query: str,
     normalized_query: str,
     organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> _SearchBranchResult:
     library_response = await library_db.list_library_agents(
         user_id=user_id,
@@ -382,6 +426,7 @@ async def _search_library(
         # generally reusable as a sub-agent block.
         is_hidden=False,
         organization_id=organization_id,
+        team_id_restriction=team_id_restriction,
     )
     items = _build_library_items(
         agents=library_response.agents,
@@ -627,14 +672,30 @@ def get_providers(
     )
 
 
-async def get_counts(user_id: str, organization_id: str | None = None) -> CountResponse:
+async def get_counts(
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+) -> CountResponse:
     where: prisma.types.LibraryAgentWhereInput = {
         "userId": user_id,
         "isDeleted": False,
         "isArchived": False,
     }
     if organization_id is not None:
-        where["organizationId"] = organization_id
+        team_ids = await get_user_team_ids(user_id, organization_id)
+        where = {
+            "isDeleted": False,
+            "isArchived": False,
+            "AND": [
+                visibility_filter(
+                    user_id,
+                    organization_id,
+                    team_ids,
+                    team_id_restriction=team_id_restriction,
+                )
+            ],
+        }
     my_agents = await prisma.models.LibraryAgent.prisma().count(where=where)
     counts = await _get_static_counts()
     return CountResponse(

@@ -3,6 +3,7 @@ import decimal
 import enum
 import gc
 import itertools
+import json
 import pathlib
 import re
 import threading
@@ -18,6 +19,7 @@ import numpy as np
 import orjson
 import pytest
 import referencing.exceptions
+import stripe
 from prisma import Json
 from pydantic import BaseModel, Field
 from pydantic.dataclasses import dataclass
@@ -1678,3 +1680,24 @@ class TestSameJson:
     ):
         assert json_util.same_json({"v": numpy_value}, {"v": same})
         assert not json_util.same_json({"v": numpy_value}, {"v": different})
+
+
+@pytest.mark.parametrize(
+    "encode", [json_util.dumps, lambda value: json.dumps(SafeJson(value).data)]
+)
+def test_a_stripe_object_is_encoded_as_its_fields_and_never_its_api_key(encode):
+    """The ledger stores the payment, refund or dispute behind a row."""
+    payment = stripe.PaymentIntent.construct_from(
+        {"id": "pi_1", "amount": 500, "metadata": {"user_id": "u"}, "last": None},
+        "sk_test_must_not_be_stored",
+    )
+
+    encoded = encode({"payment_intent": payment})
+
+    assert json.loads(encoded)["payment_intent"] == {
+        "id": "pi_1",
+        "amount": 500,
+        "metadata": {"user_id": "u"},
+        "last": None,
+    }
+    assert "sk_test" not in encoded

@@ -1461,6 +1461,29 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="meta/muse-ember-1.1",
+                display_name="Muse Ember 1.1",
+                provider="open_router",
+                creator="meta",
+                context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Meta list price $0.07/$0.35 per Mtok, cache read
+                # $0.002/1M -- live OpenRouter listing 2026-12-22
+                # (meta/muse-ember-1.1).
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=10.5,
+                    output_credits_per_1m=52.5,
+                    cache_read_credits_per_1m=0.3,
+                ),
+            ),
+            CatalogModel(
                 slug="microsoft/phi-4",
                 display_name="Phi-4",
                 provider="open_router",
@@ -1878,6 +1901,29 @@ def _build_catalog() -> CatalogPayload:
                     provider_input_usd_per_1m=2.00,
                     provider_output_usd_per_1m=10.00,
                     provider_cache_read_usd_per_1m=0.20,
+                ),
+            ),
+            CatalogModel(
+                slug="moonshotai/kimi-k3.2-flash",
+                display_name="Kimi K3.2 Flash",
+                provider="open_router",
+                creator="moonshot-ai",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_reasoning=True,
+                # Moonshot AI's own OpenRouter route: $0.30/$1.20 per Mtok,
+                # cache read $0.006/1M -- live listing 2026-12-25.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=180.0,
+                    cache_read_credits_per_1m=0.9,
+                    provider_input_usd_per_1m=0.30,
+                    provider_output_usd_per_1m=1.20,
+                    provider_cache_read_usd_per_1m=0.006,
                 ),
             ),
             CatalogModel(
@@ -3354,6 +3400,30 @@ def _build_catalog() -> CatalogPayload:
                     cache_read_credits_per_1m=3.15,
                     provider_input_usd_per_1m=0.417,
                     provider_output_usd_per_1m=1.2505,
+                ),
+            ),
+            CatalogModel(
+                slug="tencent/hy4.1-flash",
+                display_name="Hy4.1 Flash",
+                provider="open_router",
+                creator="tencent",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=65536,
+                price_tier=1,
+                supports_tools=True,
+                supports_reasoning=True,
+                # OpenRouter list price: $0.07/$0.281 per Mtok, $0.003/Mtok
+                # cached input, credit rates at the standard 1.5x margin
+                # (verified live 2026-12-24). Tencent's own endpoint runs a
+                # 50% launch discount, which this leaves out.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=10.5,
+                    output_credits_per_1m=42.15,
+                    cache_read_credits_per_1m=0.45,
+                    provider_input_usd_per_1m=0.07,
+                    provider_output_usd_per_1m=0.281,
                 ),
             ),
             # ----- Unbiased -----

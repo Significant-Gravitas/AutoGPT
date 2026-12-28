@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -112,8 +113,29 @@ async def test_a_finished_turns_tail_ends_with_its_stored_finish(turn):
     assert all(frame_id is not None for frame_id, _ in served)
 
 
-async def test_completion_trims_to_the_last_checkpoint(turn):
+async def test_a_reader_that_arrives_after_a_quick_turn_ended_gets_its_answer(turn):
     session_id, turn_id, _ = turn
+    await _publish(
+        session_id,
+        turn_id,
+        [*_text_turn(), StreamCheckpoint(rows=1, sequence=1, digest="d")],
+    )
+    await _complete(session_id, turn_id)
+
+    by_session = await stream_registry.subscribe_to_session(session_id, None, "0-0")
+    assert by_session is not None
+    by_turn = await stream_registry.subscribe_to_turn(session_id, None, turn_id, "0-0")
+
+    for queue in (by_session, by_turn):
+        served = [chunk for _, chunk in await _drain(session_id, queue)]
+        text = [c.delta for c in served if isinstance(c, StreamTextDelta)]
+        assert "".join(text) == "Hello there."
+        assert isinstance(served[-1], StreamFinish)
+
+
+async def test_completion_trims_a_long_turn_to_its_last_checkpoint(turn):
+    session_id, turn_id, _ = turn
+    await _started_ago(session_id, stream_registry.WHOLE_STREAM_SECONDS + 1)
     ids = await _publish(
         session_id,
         turn_id,
@@ -225,6 +247,16 @@ async def _publish(
         await stream_registry.publish_chunk(turn_id, chunk, session_id=session_id)
         for chunk in chunks
     ]
+
+
+async def _started_ago(session_id: str, seconds: float) -> None:
+    started = datetime.now(timezone.utc) - timedelta(seconds=seconds)
+    redis = await redis_client.get_redis_async()
+    await redis.hset(
+        stream_registry.get_session_meta_key(session_id),
+        "created_at",
+        started.isoformat(),
+    )
 
 
 async def _complete(session_id: str, turn_id: str) -> None:

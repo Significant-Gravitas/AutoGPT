@@ -703,6 +703,7 @@ describe("useAuthStore unsaved drafts", () => {
   beforeEach(() => {
     window.sessionStorage.setItem(RAISE_DRAFT, JSON.stringify({ name: "A" }));
     window.sessionStorage.setItem(BUILDER_TEMP_ID, "temp_a");
+    window.sessionStorage.setItem(`${BUILDER_TEMP_ID}:org-1`, "temp_b");
   });
 
   afterEach(async () => {
@@ -720,6 +721,9 @@ describe("useAuthStore unsaved drafts", () => {
 
     expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
     expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
+    expect(
+      window.sessionStorage.getItem(`${BUILDER_TEMP_ID}:org-1`),
+    ).toBeNull();
     expect(mockClearBuilderDrafts).toHaveBeenCalledWith([
       { ownerId: "user-1" },
       {},

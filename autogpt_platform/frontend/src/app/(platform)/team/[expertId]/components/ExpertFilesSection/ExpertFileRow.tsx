@@ -6,11 +6,11 @@ import { FileThumbnail } from "@/app/(platform)/artifacts/components/ArtifactsLi
 import {
   formatFileSize,
   formatRelativeDate,
-  getFileDownloadUrl,
 } from "@/app/(platform)/artifacts/components/ArtifactsList/helpers";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { getWorkspaceDownloadHref } from "@/services/org-team/workspace";
 
 interface Props {
   file: WorkspaceFileItem;
@@ -21,7 +21,11 @@ interface Props {
 export function ExpertFileRow({ file }: Props) {
   return (
     <a
-      href={getFileDownloadUrl(file.id)}
+      href={getWorkspaceDownloadHref(
+        file.id,
+        file.organization_id ?? null,
+        file.team_id ?? null,
+      )}
       target="_blank"
       rel="noreferrer"
       title={file.name}

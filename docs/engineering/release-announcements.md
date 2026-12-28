@@ -1,4 +1,4 @@
-# Release announcements in Discord
+# Release announcements in Discord and on Reddit
 
 Each platform release's highlights are posted to #announcements in the public AutoGPT Discord, and that one message follows the release:
 
@@ -35,7 +35,7 @@ One plain Discord message, in Markdown:
 
 - The highlights are copied as written. Headings inside the section become bold lines. Images, HTML and code fences are dropped, and links are kept only when they point at the places listed in `ALLOWED_LINKS`.
 - When the notes have a level-2 or level-3 heading with "Breaking" in it, the line "**Self-hosting?** This release has a breaking change. See the notes." goes above the link.
-- The first automatic post ends with a line that pings the role in `DISCORD_PING_ROLE_ID`. Edits send the message again without that line.
+- The first automatic post ends with a line that pings the role in `DISCORD_PING_ROLE_ID`, at most about once a week (see [The weekly ping cap](#the-weekly-ping-cap)). Edits send the message again without that line.
 - Link previews are off, so links show as links and no preview cards appear under the post.
 
 The code:
@@ -67,13 +67,29 @@ The same line isn't sent twice in a row for one release, as long as the job can 
 
 #announcements is an Announcement channel. The job doesn't send its posts on to servers that follow the channel. Pressing Publish on a post does, and the job's later edits then change those copies too.
 
+## The weekly ping cap
+
+A release post pings the role in `DISCORD_PING_ROLE_ID` by itself at most once every 6 days, counted from the job's last ping. Releases can ship several times a day, and a ping for each would be too many.
+
+- **Between pings, a release's first post is held** for up to an hour, when holds are on (`DISCORD_OFFER_WEBHOOK_URL` is set). That is once the last ping is more than 24 hours old. A line in a team channel says the release is waiting to be announced, and when it will post. React to it with 🔔 to post it now with the ping, or with 🔕 to post it now without. Deleting the line also posts it now, without the ping. With no answer, it posts without the ping when the hour is up. The job checks the line every 30 seconds and acts on a reaction once it's there on two checks in a row. When the hold ends, the line is changed to say what happened.
+- **Within 24 hours of any ping** a release posts at once, without the ping, and nothing goes to the team. The run summary says why.
+- **A release is held once.** If its post fails after the hold, a later run posts it without the ping.
+- **A newer release ends an older one's hold:** the older one posts at once, without the ping, and then the newer one is held.
+- **Each ping is recorded** as a GitHub deployment with the task `discord-release-ping`, and each hold with the task `discord-release-hold`, in the same record environment. The cap reads the ping records, and one the job couldn't finish writing counts as a ping. A ping still counts after its release is deleted.
+- **When the ping records can't be read** before a first post, the release isn't posted and the run fails. The release's next run posts it; a `sync` by hand posts it without the ping. When they can't be read again just after the job reserves the ping, the release is posted at once without it; the run summary says which happened.
+- **While a release is held, its other runs wait their turn:** an edit's, a delete's, a `sync` or a `remove`. Each then acts on the release as it is by then, and an edit made during the hold is in the post.
+- **A held run that stops** (cancelled, timed out, or its runner lost) is picked up by the release's next run, which goes on reading the same line until the hour is up. "Re-run failed jobs" does the same. A `sync` by hand posts a stopped hold at once, without the ping, and changes its line to say so. If no run comes, the next release's run tells the team that the release may not be announced, and which sync to run.
+- **To stop the ping for a held release,** clear `DISCORD_PING_ROLE_ID`, then delete the line (the release posts at once, without the ping) or cancel the run. A run that is already holding keeps the role it started with; the run that picks up a cancelled hold reads the variable again.
+- **To stop a held announcement,** move the release back to draft, delete it, or take out its Highlights section. Then react 🔕 or delete the line. The job reads the release again when the hold ends and posts nothing. A `remove` doesn't stop a hold: the release posts first, and the `remove` takes it down when its turn comes. Cancelling the run doesn't stop it either: the release's next run picks the hold up.
+- Manual runs never ping and are never held.
+
 ## Setup
 
 Two environments, in the repository's settings:
 
 | Environment | Deployment branches and tags | Holds |
 |---|---|---|
-| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in a team channel. Optional variable `DISCORD_PING_ROLE_ID` |
+| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in a team channel. Optional secret `DISCORD_OFFER_WEBHOOK_URL`, which turns on holds. Optional variable `DISCORD_PING_ROLE_ID` |
 | `discord-announcements-test` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, a webhook in a private test server. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in another channel of that server |
 
 The job's first post creates `discord-announcements-record` (or `discord-announcements-test-record`), with no rules, for its records. Leave those empty.
@@ -81,7 +97,9 @@ The job's first post creates `discord-announcements-record` (or `discord-announc
 - **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`, and sends no team notices until it also has `DISCORD_NOTICE_WEBHOOK_URL`. The `check` job runs either way. Add the notice secret first.
 - **The notice webhook:** make it in a different channel from the post webhook. The job sends nothing through it otherwise.
 - **Existing environments:** if `discord-announcements` or `discord-announcements-test` already exists, check that its only deployment branch is `master` before pasting a secret.
-- **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. Each release's first post then pings it.
+- **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. A release's first post then pings it, at most about once a week.
+- **The hold webhook (optional):** the hold lines go through `DISCORD_OFFER_WEBHOOK_URL`, and there are no holds without it: a release between pings is then posted at once, without the ping. Use a webhook made for this; it can sit in the notice channel. Make it in a channel where only the people who may ask for a ping can add reactions. It must be in a different server from the post webhook, or the job holds nothing and the run fails. Replacing it while a release is held posts that release without the ping.
+- **Before the first hold:** check which channel the hold lines will go to, that it is in a different server from #announcements, and who can add reactions there.
 - **The webhook:** create it in the channel's settings, under Integrations, then Webhooks. Name it "AutoGPT" and give it the server's icon. Paste its URL straight into the secret field and nowhere else.
 - **Mention permission:** in #announcements, deny @everyone the "Mention @everyone, @here and All Roles" permission.
 - **Who can copy the webhook URL:** anyone with Manage Webhooks on the channel. Keep that list short.
@@ -104,12 +122,14 @@ A `sync` of a release with no Highlights section fails and says so. Releases old
 - **A post a moderator deleted** stays deleted until someone runs a `sync`.
 - **A release moved back to draft** starts no run, so its post stays. Run a `remove` for its tag.
 - **A release deleted together with its tag** may not start the workflow. Run a `remove` for that tag. Its record is still found after the release and the tag are both gone.
+- **A team line says a release "may not be announced":** its hold stopped and no run picked it up. Run a `sync` for its tag; it posts without the ping.
+- **A hold line says the announcement needs a person:** the post failed after the hold. The line links the run. A later run posts the release without the ping.
 
 ## The webhook secret
 
 - The secrets are available to `master` only.
 - After each release, open the `discord-announcements` environment's deployment history. Every entry should be on `master`. If any isn't, rotate both webhooks.
-- **To rotate a webhook:** delete it in its channel's Integrations settings, create a new one, and replace its secret. The job can no longer edit posts made with the old post webhook.
+- **To rotate a webhook:** delete it in its channel's Integrations settings, create a new one, and replace its secret. The job can no longer edit posts made with the old post webhook. Before a routine rotation of the hold webhook, end each hold: if its run is still going, delete its line (the release then posts without the ping) and wait for the run to finish; if its run already stopped, run a `sync` for its tag, which posts it without the ping and marks its line. If the webhook may be exposed, rotate it at once; then wait for any held run to finish, check that each release held at the time was announced, and delete its old line in the team channel by hand, since the new webhook can't change it.
 - **To stop the job at once:** delete the post webhook. Any server admin can do it. That also stops its team notices.
 
 ## What must stay stable
@@ -127,4 +147,164 @@ New inputs need defaults.
 
 - **`ALLOWED_LINKS`:** the link shapes a post may contain. A link survives only if the whole URL matches one of them. Add a shape with a test.
 - **`MIN_VERSION`:** the oldest release the job posts.
-- **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes each release's first post ping that role when it goes out by itself within 24 hours of publishing. Edits and manual runs never ping.
+- **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes a release's first post ping that role when it goes out by itself within 24 hours of publishing, within the weekly cap. Edits and manual runs never ping.
+- **`PING_GAP`, `PING_FLOOR`:** the cap's 6 days, and the 24 hours after a ping with no ping and no hold.
+- **`HOLD_WINDOW`, `HOLD_POLL`:** how long a held release waits, an hour, and how often the job checks its line, every 30 seconds.
+- **`HOLD_MIN_REACTIONS`, `HOLD_CONFIRM_READS`:** how many 🔔 a line needs, and on how many checks in a row.
+- **`HOLD_HANDOVER`, `HOLD_GONE_RECHECK`, `HOLD_STALE_AFTER`:** how long a newer release waits for the older holds it ended to close, how soon a line read as deleted is checked again, and how long past its hour a stopped hold is left before the next release's run tells the team.
+
+## Reddit
+
+The same highlights go to Reddit through a Devvit app, `autogpt-official-bot`, whose code is in `.github/community/reddit-app/`. It posts as its own account, u/autogpt-official-bot.
+
+- **r/AutoGPT is the home.** Its install reads GitHub's public API every 15 minutes and writes the release posts.
+- **Other subreddits get crossposts.** The app is listed publicly, so any subreddit can install it. Those installs crosspost r/AutoGPT's posts and never read GitHub.
+
+Nothing in this repository's workflows calls Reddit, and no Reddit login is kept in GitHub. The app's [README](../../.github/community/reddit-app/README.md) says what it posts, what moderators set and what modmail hears; this section is for the team.
+
+### The rules are written twice
+
+The Discord script is Python and Devvit runs Node, so the app has its own copy of the rules in `src/releases/render.ts`: which section is copied, headings, links and `ALLOWED_LINKS`, the breaking-change line and the cut at a bullet. Both are tested against the fixtures in `.github/workflows/scripts/fixtures/release_notes/`. **A change to the rules changes both.**
+
+Reddit differs in what Reddit needs:
+
+- `u/name` is broken with a zero-width space, so nobody is pinged.
+- A bare `www.` domain is dropped like any link outside `ALLOWED_LINKS`, because Reddit links it.
+- A heading's bold line gets a blank line on each side, because Reddit runs lines together otherwise.
+- Reference links' definitions are dropped, and a reference link keeps only its text, because Reddit links them. A reference left in the output drops the whole highlights text.
+- The post is cut at 10,000 characters, and the title is `AutoGPT Platform v0.12.5 is out`, which never quotes the notes.
+
+### What differs from Discord
+
+- The app follows GitHub's 30 newest releases. An edit to an older one needs a sync from the subreddit's moderator menu.
+- A release moved back to draft loses its post until it's published again. On Discord the post stays.
+- There is no ping.
+- Its notes go to the subreddit's modmail, not a team channel. Notes with no Highlights section are flagged by the Discord job, and adding the section fixes both.
+- When GitHub doesn't answer, nobody is told. The app waits until the time GitHub gives, and a release published while reads fail still posts by itself on the first read that works, up to 7 days after it came out. A pause, or posting turned off, isn't a failure: a release that comes out then waits for a sync once it's over 24 hours old.
+- **The app never approves its own posts.** Devvit's rules forbid an app to get round Reddit's or Devvit's enforcement, including any against the app itself. A post or crosspost that AutoModerator or Reddit's filters hold waits for a moderator, and modmail hears once. By itself, the app puts back only a post it took down; a sync also puts back another moderator's removal. Neither puts back one by Reddit.
+- Other subreddits find r/AutoGPT's post among the app account's 100 newest posts, and each crosspost is one of them. At around 100 crossposting subreddits, r/AutoGPT's post can fall out of that window before every install has crossposted it.
+- The footer's agpt.co link is tagged `utm_source=reddit&utm_medium=social&utm_campaign=shipped&utm_content=r-autogpt`.
+
+### Who owns it
+
+What Devvit allows:
+
+| Question | Answer |
+| --- | --- |
+| Can an app have several developers? | No. Only the app's one owner can upload or publish it |
+| Can its owner change? | Not in anything Reddit documents |
+| Who changes its developer settings and its secret? | The owner, from the CLI |
+| Who installs, updates and sets it up in a subreddit? | That subreddit's moderators |
+| Who sees review results? | The owner: by email, and on developers.reddit.com |
+
+So the app belongs to the Reddit account u/AutoGPT_Official. The team shares that account through the team's password manager, which holds its password, two-factor seed and recovery codes. Losing the account would orphan the app and its name.
+
+| Task | Who | With |
+| --- | --- | --- |
+| Change the code | Anyone with the repository | A pull request, CI and a merge to `dev` |
+| Upload, test, publish, withdraw | Anyone on the team | `npx devvit login` as u/AutoGPT_Official on their own machine, the steps below, then `npx devvit logout` |
+| Pause the app everywhere | Anyone on the team | The `paused` developer setting |
+| Read Reddit's review mail | Anyone on the team | The account's inbox |
+| On r/AutoGPT: install, update, settings, sync, remove | A moderator of r/AutoGPT | Reddit, signed in |
+| In another subreddit | Its own moderators | Nothing from us |
+
+Once u/AutoGPT_Official is a moderator of r/AutoGPT with full permissions, anyone on the team can do the r/AutoGPT row too.
+
+Reddit offers no credential for CI, so none of this runs in Actions. `npx devvit login` keeps the account's whole Reddit login, with every scope, in `~/.devvit/token`: it can post as u/AutoGPT_Official. Treat it like the account's password, never put it in GitHub, and run `npx devvit logout` when you're done.
+
+### The first time
+
+Run these in `.github/community/reddit-app/`, signed in to Reddit as u/AutoGPT_Official in your browser.
+
+1. `pnpm install`, then `npx devvit login`.
+2. Create the app on Reddit from a throwaway copy. `devvit init`, and `devvit upload` of an app Reddit doesn't know yet, run `git init` and `npm install` and rewrite `package.json` in the folder they run in. So copy two files to an empty folder outside the repository and run `init --force` there. Without `--force`, `init` finds the name in `devvit.json`, says the app is already initialized and stops.
+
+   ```sh
+   mkdir /tmp/devvit-init && cp devvit.json package.json /tmp/devvit-init && cd /tmp/devvit-init
+   npx --yes devvit@0.15.7 init --force   # the devvit version in package.json
+   ```
+
+   The browser page it opens names the app. Keep `autogpt-official-bot`: the name is permanent, and it is the account that posts. If Reddit says it's taken, stop and ask the team before picking another. If Reddit asks you to accept its developer terms, accept them; the CLI's own link for that is developers.reddit.com/create-account. Then delete the copy.
+3. Back in the app's folder, `npx devvit upload`. That makes a private build, installs it in a private test subreddit whose name it prints, and sends `api.github.com` to Reddit's domain review, which usually takes 1–2 business days. The first upload writes the subreddit into `devvit.json` as `dev.subreddit`; keep that out of commits.
+4. Test it (see Testing).
+5. In the [app's developer settings](https://developers.reddit.com/apps/autogpt-official-bot/developer-settings), paste the links to the Terms and Privacy pages. Reddit won't publish an app that uses fetch without them.
+   - `https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/TERMS.md`
+   - `https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/community/reddit-app/PRIVACY.md`
+6. Publish it (see Publishing a version). Reddit's first review takes about a week, longer for an app that uses fetch, and pauses over some holidays.
+7. A moderator of r/AutoGPT installs it from its page on developers.reddit.com, with posting off, and sets "Highlight each release post for this many days" to 14. They run **Sync a release post** for the newest release that has no Reddit post, or wait for the next release, and turn posting on once that post reads right. If the filters hold that post, modmail says so, and the moderator approves it in the mod queue.
+8. Watch the first crosspost. A private subreddit's posts can't be crossposted, so crossposts can't be tried before approval. Before any other subreddit hears of the app, sign in as u/AutoGPT_Official, make a small public subreddit, install the app there and turn posting on. The next release's crosspost shows up there within 15 minutes of r/AutoGPT's post.
+
+### Publishing a version
+
+A code change goes through a pull request, CI (`.github/workflows/community-reddit-app-ci.yml`, which type-checks, tests and builds it with no secret) and a merge to `dev`. Then, from a clean checkout of that commit:
+
+```sh
+pnpm install --frozen-lockfile
+npx devvit upload                    # check it in the test subreddit first
+npx devvit publish --public          # prints the new version, such as 0.0.2
+git tag reddit-app-v0.0.2            # the version it printed, on this commit
+git push origin reddit-app-v0.0.2
+```
+
+- Every published version gets a tag, so the code a subreddit runs can always be found.
+- Reddit reviews every version, usually in 1–2 business days for an update.
+- An approved version doesn't install itself. Each subreddit's moderators press Update, r/AutoGPT's included, and older versions keep running until they do.
+- Version numbers only go up. `publish` takes the next patch number unless it's given `--version`.
+
+A settings change needs no upload: a moderator edits the app's settings on Reddit.
+
+### Order of shipping
+
+Reddit reviews each version whole; there is no review per feature. So:
+
+- **Release posts ship first, alone.** Version 1 is release posts only, and goes live on r/AutoGPT before another feature is added.
+- **A later feature merges to `dev` only when its version is ready to send,** so `dev` can always be published.
+- **A subreddit keeps the version it installed** until a moderator presses Update. A version waiting in review, or refused, changes nothing there.
+- **A release-post fix can jump the queue.** When release posts need a fix while a newer version waits in review:
+  1. `npx devvit publish --withdraw` pulls the waiting request.
+  2. Make the fix on a branch from the tag of the version that's live. Publish it from there with a number above the withdrawn version's, `npx devvit publish --public --version <number>`, and tag it.
+  3. Merge the fix to `dev`, then publish the withdrawn work again on top of it, with a higher number still.
+
+### What must stay stable
+
+Every version Reddit approved may still be running somewhere, because each subreddit updates by hand. Keep these unchanged:
+
+- the release post's title, `AutoGPT Platform v<version> is out`: other subreddits' installs find r/AutoGPT's post by it;
+- the home subreddit, r/AutoGPT (`HOME_SUBREDDIT` in `src/config.ts`);
+- the developer settings' names and meanings: `paused`, `githubToken`, `testSubreddit` and `testRepository`;
+- what older versions wrote to Redis. A new version must still read it, and converts it when it's installed over an older one.
+
+### Testing
+
+`Significant-Gravitas/reddit-releases-test` is a public repository that holds test releases only, tagged like `autogpt-platform-v9.9.1`. Make them there when a test needs them. Two developer settings put the test subreddit in test mode:
+
+```sh
+npx devvit settings set testSubreddit    # asks for the test subreddit's name
+npx devvit settings set testRepository   # asks for Significant-Gravitas/reddit-releases-test
+```
+
+In that subreddit the app acts as r/AutoGPT: it reads that repository, and posts without the moderators' switch. Everywhere else the two settings change nothing. Setting `testRepository` to `off` ends test mode.
+
+`npx devvit logs <subreddit>` streams the app's log: one JSON line per decision, such as `posted`, `edited`, `gone`, `crossposted`, `noted` and `github_refused`. Each read of GitHub logs the running count of reads and refusals.
+
+Crossposts, a post removed by hand and a reinstall are covered by the unit tests only.
+
+### Pausing it
+
+Anyone on the team can stop the app in every subreddit, without being a moderator anywhere:
+
+```sh
+npx devvit settings set paused   # answer on to pause it; any other answer lets it run
+```
+
+While it's paused, the schedule, **Check releases now** and **Sync a release post** do nothing, and **Remove a release post** still works. A subreddit's moderators can also turn off "Post releases automatically" there. Uninstalling stops it too, but deletes its records.
+
+### If GitHub limits reads
+
+Only r/AutoGPT's install reads GitHub, 4 times an hour, with no token. If the log shows `github_refused` more than now and then, make a fine-grained token under a team GitHub account, with read-only access to public repositories and nothing else, and give it to the app as its one secret:
+
+```sh
+npx devvit settings set githubToken
+```
+
+A token GitHub rejects is dropped, and the read is made without it.

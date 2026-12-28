@@ -3,6 +3,8 @@ import {
   getListWorkspaceFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { getActiveTenantScope } from "@/services/org-team/active-scope";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import type { ChangeEvent } from "react";
@@ -16,9 +18,12 @@ export function useNewMenu(selectedFolderId: string | null) {
   const { createFolder, isCreating } = useArtifactsFolders();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isWorkspaceReady = useOrgTeamStore((state) => state.isLoaded);
 
   const upload = useMutation({
-    mutationFn: (files: File[]) => uploadFiles(files, selectedFolderId),
+    // Read once, so a batch lands whole in the workspace it was started in.
+    mutationFn: (files: File[]) =>
+      uploadFiles(files, selectedFolderId, getActiveTenantScope()),
     onSuccess: ({ uploaded, leftAtRoot, failed }) => {
       if (uploaded > 0) {
         toast({
@@ -72,6 +77,8 @@ export function useNewMenu(selectedFolderId: string | null) {
   return {
     fileInputRef,
     isUploading: upload.isPending,
+    // Before the workspace loads there is none to upload to yet.
+    canUpload: isWorkspaceReady && !upload.isPending,
     openFilePicker,
     handleFilesSelected,
     isCreateOpen,

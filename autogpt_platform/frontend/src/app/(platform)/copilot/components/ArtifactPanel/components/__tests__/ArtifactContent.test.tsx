@@ -12,6 +12,8 @@ import { classifyArtifact, type ArtifactClassification } from "../../helpers";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
 import { ArtifactReactPreview } from "../ArtifactReactPreview";
+import { PreviewsOnOwnPage } from "@/components/contextual/SandboxedHtmlFrame/PreviewsOnOwnPage";
+import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 import { captureFrameDocuments } from "@/tests/integrations/sandboxed-frame";
 
 // Mock the renderers so we don't pull in the full renderer dependency tree
@@ -911,8 +913,7 @@ describe("ArtifactContent", () => {
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
-  it("loads HTML artifacts from a blob URL that carries no share token", async () => {
-    const frames = captureFrameDocuments();
+  it("loads a shared chat's HTML artifacts from a page whose address carries no share token", async () => {
     const initialPath = window.location.pathname;
     window.history.pushState({}, "", "/share/chat/share-token-abc123");
     vi.stubGlobal(
@@ -937,18 +938,16 @@ describe("ArtifactContent", () => {
           isSourceView={false}
           classification={makeClassification({ type: "html" })}
         />,
+        { wrapper: PreviewsOnOwnPage },
       );
 
       const iframe = await screen.findByTitle("page.html");
       expect(iframe.hasAttribute("srcdoc")).toBe(false);
-      expect(iframe.getAttribute("src")).toMatch(/^blob:/);
+      await waitFor(() =>
+        expect(iframe.getAttribute("src")).toBe("/api/shared-preview"),
+      );
       expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
       expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
-      const document = await frames.readFrame(iframe);
-      expect(document).toContain(
-        '<meta name="referrer" content="no-referrer">',
-      );
-      expect(document).not.toContain("share-token-abc123");
     } finally {
       window.history.pushState({}, "", initialPath);
     }
@@ -1778,4 +1777,34 @@ describe("ArtifactContent", () => {
       vi.mocked(globalRegistry.getRenderer).mockImplementation(originalImpl);
     }
   });
+});
+
+describe("a file of a routine's run", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["html", "react"] as const)(
+    "shows as its source when it is a page: %s",
+    async (type) => {
+      const source = "<img src='https://pictures.example/a.png'>";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(source, { status: 200 })),
+      );
+      const { container } = render(
+        <RoutineRunMedia>
+          <ArtifactContent
+            artifact={makeArtifact({ id: `run-${type}`, title: "page.html" })}
+            isSourceView={false}
+            classification={makeClassification({ type })}
+          />
+        </RoutineRunMedia>,
+      );
+      expect((await screen.findByText(source)).tagName).toBe("PRE");
+      expect(container.querySelector("iframe, img")).toBeNull();
+      expect(screen.queryByTestId("react-preview")).toBeNull();
+    },
+  );
 });

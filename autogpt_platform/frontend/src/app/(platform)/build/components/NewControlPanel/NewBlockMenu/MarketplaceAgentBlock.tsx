@@ -3,7 +3,6 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { blockMenuButtonBase } from "./style";
 import { cn } from "@/lib/utils";
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import React, { ButtonHTMLAttributes } from "react";
 import Link from "next/link";
 import { highlightText } from "./helpers";
@@ -13,6 +12,7 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import { useImageFallback } from "@/hooks/useImageFallback";
 
 interface Props extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -57,10 +57,10 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
         {showImage && image_url && (
           <Image
             src={image_url}
-            unoptimized={isLocalStoreMediaUrl(image_url)}
             alt="integration-icon"
             fill
             sizes="5.625rem"
+            unoptimized={shouldBypassImageOptimization(image_url)}
             className="w-full object-contain group-disabled:opacity-50"
             onError={handleImageError}
           />

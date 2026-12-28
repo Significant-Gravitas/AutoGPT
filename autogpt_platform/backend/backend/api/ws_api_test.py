@@ -160,10 +160,13 @@ def test_every_websocket_request_string_is_length_bounded() -> None:
 
 
 def test_an_overlong_id_is_refused() -> None:
-    with pytest.raises(pydantic.ValidationError):
-        api_model.WSSubscribeGraphExecutionsRequest.model_validate(
-            {"graph_id": "g" * (api_model.WS_ID_MAX_LENGTH + 1)}
-        )
+    request = {"graph_id": "g", "organization_id": None, "team_id": None}
+    api_model.WSSubscribeGraphExecutionsRequest.model_validate(request)
+    for field in ("graph_id", "organization_id", "team_id"):
+        with pytest.raises(pydantic.ValidationError):
+            api_model.WSSubscribeGraphExecutionsRequest.model_validate(
+                {**request, field: "g" * (api_model.WS_ID_MAX_LENGTH + 1)}
+            )
 
 
 @pytest.mark.asyncio
@@ -378,6 +381,10 @@ async def test_a_socket_cancelled_at_shutdown_still_stops_counting(
     ]
 
 
+# A graph's runs outside any organization or team: the scope is always named.
+_PERSONAL_GRAPH_RUNS = {"graph_id": "g-1", "organization_id": None, "team_id": None}
+
+
 async def _reply_to(
     request: str, mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
 ) -> WSRequestFailed:
@@ -419,7 +426,7 @@ async def test_a_failed_subscribe_is_answered_with_itself_and_whether_to_send_it
     """#16922: the error names the subscription and says whether sending it
     again can succeed, so the client retries what may and drops what can't."""
     mock_manager.subscribe_graph_execs.side_effect = failure
-    request = {"method": "subscribe_graph_executions", "data": {"graph_id": "g-1"}}
+    request = {"method": "subscribe_graph_executions", "data": _PERSONAL_GRAPH_RUNS}
 
     reply = await _reply_to(json.dumps(request), mock_websocket, mock_manager, mocker)
 
@@ -444,7 +451,7 @@ async def test_a_socket_reports_each_kind_of_retryable_failure_once_as_an_error(
     )
     mocker.patch("backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False))
     request = json.dumps(
-        {"method": "subscribe_graph_executions", "data": {"graph_id": "g-1"}}
+        {"method": "subscribe_graph_executions", "data": _PERSONAL_GRAPH_RUNS}
     )
     mock_websocket.receive_text.side_effect = [request] * 3 + [WebSocketDisconnect()]
     mock_manager.subscribe_graph_execs.side_effect = [
@@ -469,7 +476,10 @@ async def test_a_socket_reports_each_kind_of_retryable_failure_once_as_an_error(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "data",
-    [{"graph_id": "g" * (api_model.WS_ID_MAX_LENGTH + 1)}, None],
+    [
+        {**_PERSONAL_GRAPH_RUNS, "graph_id": "g" * (api_model.WS_ID_MAX_LENGTH + 1)},
+        None,
+    ],
     ids=["invalid", "missing"],
 )
 async def test_a_subscribe_with_bad_data_is_not_worth_sending_again(
@@ -627,10 +637,14 @@ async def test_handle_subscribe_graph_execs_branch(
     not subscribe_graph_exec — regression guard for the aggregate channel."""
     message = WSMessage(
         method=WSMethod.SUBSCRIBE_GRAPH_EXECS,
-        data={"graph_id": "graph-abc"},
+        data={
+            "graph_id": "graph-abc",
+            "organization_id": "org-1",
+            "team_id": "team-1",
+        },
     )
     mock_manager.subscribe_graph_execs.return_value = (
-        "user-1|graph#graph-abc|executions"
+        "user-1|org#org-1|team#team-1|graph#graph-abc|executions"
     )
 
     await handle_subscribe(
@@ -643,6 +657,8 @@ async def test_handle_subscribe_graph_execs_branch(
     mock_manager.subscribe_graph_execs.assert_called_once_with(
         user_id="user-1",
         graph_id="graph-abc",
+        organization_id="org-1",
+        team_id="team-1",
         websocket=mock_websocket,
     )
     mock_manager.subscribe_graph_exec.assert_not_called()
@@ -650,6 +666,43 @@ async def test_handle_subscribe_graph_execs_branch(
     assert (
         '"method":"subscribe_graph_executions"'
         in mock_websocket.send_text.call_args[0][0]
+    )
+    assert '"success":true' in mock_websocket.send_text.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_a_tab_of_the_web_app_before_organizations_keeps_its_live_updates(
+    mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
+) -> None:
+    """The web app from before organizations, still open while this release
+    rolls out, subscribes with the workflow alone. Its subscription watches
+    the personal organization's default team, where all its work is."""
+    default_team = mocker.patch.object(
+        ws_api,
+        "orgs_db",
+        return_value=mocker.Mock(
+            get_user_default_team=AsyncMock(return_value=("org-own", "team-own"))
+        ),
+    )
+    mock_manager.subscribe_graph_execs.return_value = "channel"
+
+    await handle_subscribe(
+        connection_manager=cast(ConnectionManager, mock_manager),
+        websocket=cast(WebSocket, mock_websocket),
+        user_id="user-1",
+        message=WSMessage.model_validate_json(
+            '{"method": "subscribe_graph_executions",'
+            ' "data": {"graph_id": "graph-abc"}}'
+        ),
+    )
+
+    default_team.return_value.get_user_default_team.assert_awaited_once_with("user-1")
+    mock_manager.subscribe_graph_execs.assert_called_once_with(
+        user_id="user-1",
+        graph_id="graph-abc",
+        organization_id="org-own",
+        team_id="team-own",
+        websocket=mock_websocket,
     )
     assert '"success":true' in mock_websocket.send_text.call_args[0][0]
 

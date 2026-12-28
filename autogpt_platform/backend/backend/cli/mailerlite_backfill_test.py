@@ -220,8 +220,8 @@ async def test_checkout_sessions_fill_in_customers_without_an_address(monkeypatc
     """Checkouts before `customer_update` never copied the billing address
     onto the Customer, so the sessions are read too."""
     customers = [
-        SimpleNamespace(id="cus_a", get=lambda k: {"country": "US"}),
-        SimpleNamespace(id="cus_b", get=lambda k: None),
+        SimpleNamespace(id="cus_a", address={"country": "US"}),
+        SimpleNamespace(id="cus_b", address=None),
     ]
     sessions = [
         {"customer": "cus_b", "customer_details": {"address": {"country": "RU"}}},
@@ -242,7 +242,7 @@ async def test_checkout_sessions_fill_in_customers_without_an_address(monkeypatc
 
 @pytest.mark.asyncio
 async def test_sessions_already_listed_are_not_listed_again(monkeypatch):
-    customers = [SimpleNamespace(id="cus_a", get=lambda k: None)]
+    customers = [SimpleNamespace(id="cus_a", address=None)]
     sessions = [
         {"customer": "cus_a", "customer_details": {"address": {"country": "IR"}}}
     ]

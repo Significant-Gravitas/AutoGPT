@@ -1,15 +1,17 @@
 """Otto's usage limits and workspace storage under the entitled tier.
 
 The tier comes from ``backend.data.entitlement``: the user's own plan in a
-personal organization, the team organization's plan there. Limits are per
+personal organization, the team organization's plan in a team organization
+they work in (a live one they are an active member of). Limits are per
 person, so each seat gets the tier's whole allowance; nothing is pooled.
 
-Each seat's usage counts on its own, too. In a team organization a person has
-counters of their own there, apart from their personal ones and from every
-other team organization's, and their own tier and trial don't apply: the
-helpers in ``backend.copilot.rate_limit`` run with ``team_org_id``. In a
-personal organization, or with none, the counters are the person's own ones,
-as they always were. The checks, the usage display, the resets and the spend
+Each seat's usage counts on its own, too. In a team organization they work in
+a person has counters of their own there, apart from their personal ones and
+from every other team organization's, and their own tier and trial don't
+apply: the helpers in ``backend.copilot.rate_limit`` run with
+``team_org_id``. Anywhere else (a personal organization, none, or one they
+can't work in) the limits and counters are the person's own, as they always
+were. The checks, the usage display, the resets and the spend
 recording all name the counters the same way: the readers and resets with the
 organization they're given, the recording with the usage attribution the work
 was captured under (``backend.copilot.org_cost_context``).
@@ -32,7 +34,11 @@ from backend.copilot.rate_limit import (
     RateLimitUnavailable,
     SubscriptionTier,
 )
-from backend.data.entitlement import get_user_tier, team_org_snapshot
+from backend.data.entitlement import (
+    get_user_tier,
+    team_org_snapshot,
+    team_org_snapshot_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +53,7 @@ async def get_global_rate_limits(
 ) -> tuple[int, int, SubscriptionTier]:
     """``(daily, weekly, tier)`` for work by *user_id* in *org_id*, in
     microdollars, from the tier the entitlement check gives."""
-    if not await org_plan_decides(org_id):
+    if await team_org_id_for(user_id, org_id) is None:
         return await rate_limit.get_global_rate_limits(
             user_id, config_daily, config_weekly
         )
@@ -66,14 +72,18 @@ async def check_rate_limit(
     skip_daily: bool = False,
     expected_tier: SubscriptionTier | str | None = None,
 ) -> None:
-    """``rate_limit.check_rate_limit`` for work in *org_id*."""
+    """``rate_limit.check_rate_limit`` for work in *org_id*. In a team
+    organization a refusal reads the tier its plan gives."""
+    team_org_id = await team_org_id_for(user_id, org_id)
+    if team_org_id is not None and expected_tier is None:
+        expected_tier = await get_user_tier(user_id, org_id)
     await rate_limit.check_rate_limit(
         user_id=user_id,
         daily_cost_limit=daily_cost_limit,
         weekly_cost_limit=weekly_cost_limit,
         skip_daily=skip_daily,
         expected_tier=expected_tier,
-        team_org_id=await team_org_id_for(org_id),
+        team_org_id=team_org_id,
     )
 
 
@@ -89,10 +99,10 @@ async def get_usage_status(
 ) -> CoPilotUsageStatus:
     """``rate_limit.get_usage_status`` for work in *org_id*.
 
-    A team organization's counters aren't reset with credits, so the status
-    offers no reset in one.
+    A team organization's counters can't be reset with credits (the reset
+    route refuses there), so the status offers no reset in one.
     """
-    team_org_id = await team_org_id_for(org_id)
+    team_org_id = await team_org_id_for(user_id, org_id)
     return await rate_limit.get_usage_status(
         user_id=user_id,
         daily_cost_limit=daily_cost_limit,
@@ -120,7 +130,7 @@ async def get_remaining_usd_budget(
         weekly_cost_limit=weekly_cost_limit,
         floor_usd=floor_usd,
         expected_tier=expected_tier,
-        team_org_id=await team_org_id_for(org_id),
+        team_org_id=await team_org_id_for(user_id, org_id),
     )
 
 
@@ -130,7 +140,9 @@ async def reset_user_usage(
     """``rate_limit.reset_user_usage`` on the counters of *user_id*'s usage in
     *org_id* (none: their own)."""
     await rate_limit.reset_user_usage(
-        user_id, reset_weekly=reset_weekly, team_org_id=await team_org_id_for(org_id)
+        user_id,
+        reset_weekly=reset_weekly,
+        team_org_id=await team_org_id_for(user_id, org_id),
     )
 
 
@@ -140,7 +152,7 @@ async def reset_daily_usage(
     """``rate_limit.reset_daily_usage`` on the counters of *user_id*'s usage
     in *org_id* (none: their own)."""
     return await rate_limit.reset_daily_usage(
-        user_id, daily_cost_limit, team_org_id=await team_org_id_for(org_id)
+        user_id, daily_cost_limit, team_org_id=await team_org_id_for(user_id, org_id)
     )
 
 
@@ -148,7 +160,7 @@ async def get_workspace_storage_limit_bytes(
     user_id: str, org_id: str | None = None
 ) -> int:
     """The workspace storage cap in bytes for *user_id* working in *org_id*."""
-    if not await org_plan_decides(org_id):
+    if await team_org_id_for(user_id, org_id) is None:
         return await rate_limit.get_workspace_storage_limit_bytes(user_id)
     return await rate_limit.storage_limit_bytes_for_tier(
         await get_user_tier(user_id, org_id)
@@ -193,7 +205,7 @@ async def build_budget_ctx(
 async def no_allowance_reading(
     user_id: str, tier: SubscriptionTier, org_id: str | None = None
 ):
-    if await org_plan_decides(org_id):
+    if await team_org_id_for(user_id, org_id) is not None:
         return "weekly", LimitReading(tier=tier.value, cap=0.0)
     return await rate_limit.no_allowance_reading(user_id, tier)
 
@@ -250,8 +262,10 @@ async def org_plan_decides(org_id: str | None) -> bool:
     return await team_org_snapshot(org_id) is not None
 
 
-async def team_org_id_for(org_id: str | None) -> str | None:
-    """*org_id* when it is a team organization, whose plan sets the limits and
-    whose members each have counters of their own there; None for the
-    person's own plan and counters (a personal organization, or none)."""
-    return org_id if await org_plan_decides(org_id) else None
+async def team_org_id_for(user_id: str, org_id: str | None) -> str | None:
+    """*org_id* when it is a live team organization *user_id* is an active
+    member of: they have counters of their own there. None for their own
+    counters: a personal organization, none, or one they can't work in, so an
+    organization id gives no allowance of its own unless they may work there."""
+    team = await team_org_snapshot_for(user_id, org_id)
+    return team.org_id if team is not None else None

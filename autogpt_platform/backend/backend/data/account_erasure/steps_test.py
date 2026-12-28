@@ -8,10 +8,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from prisma.enums import AccountDeletionSource
 
+from backend.copilot.graphiti.scope import MemoryScope
 from backend.data.account_erasure import memory, subscriptions, work
 from backend.data.account_erasure.models import StepStatus, Subject
+from backend.data.account_erasure.sole_orgs import MemberActiveAgainError
 
 USER_ID = "3f0b8c1e-4c2a-4f7e-9a51-0c6f2d8e1a77"
+# Its memory in an organization: a scope of its own, named by the registry.
+ORG_SCOPE = MemoryScope.build(USER_ID, None, "org-1")
 SUBJECT = Subject(
     user_id=USER_ID,
     has_user_row=True,
@@ -96,6 +100,25 @@ async def test_the_apply_removes_the_memory_crons_of_the_account_and_its_experts
 
 
 @pytest.mark.asyncio
+async def test_the_apply_removes_the_memory_crons_of_its_scopes_in_orgs_too(
+    work_calls,
+):
+    in_an_org = SUBJECT.model_copy(update={"memory_scopes": [ORG_SCOPE]})
+
+    report = await work.stop_work(in_an_org, dry_run=False)
+
+    scopes = [
+        call.kwargs["scope"]
+        for call in work_calls.scheduler.remove_scope_memory_jobs.await_args_list
+    ]
+    assert [s.scope_key for s in scopes] == [
+        MemoryScope.for_user(USER_ID).scope_key,
+        ORG_SCOPE.scope_key,
+    ]
+    assert report.counts == {"memory_crons": 2}
+
+
+@pytest.mark.asyncio
 async def test_an_unreachable_scheduler_fails_the_work_step(work_calls):
     """The erasure stops while the expert IDs naming the crons are known."""
     work_calls.scheduler.remove_scope_memory_jobs.side_effect = ConnectionError()
@@ -141,6 +164,30 @@ async def test_subscriptions_are_cancelled_now_like_closing_does(
         assert call.kwargs["cancellation_comment"] == "autogpt:account_deleted"
         assert call.kwargs["statuses"] == subscriptions._ACCOUNT_DELETION_STATUSES
     assert report.counts == {"subscriptions": 2}
+
+
+@pytest.mark.asyncio
+async def test_no_subscription_is_cancelled_once_a_sole_org_has_another_member(
+    monkeypatch, stripe_configured
+):
+    """The orgs' subscriptions end only while those orgs still go with the
+    account: someone active in one again stops the step before any
+    Checkout is expired or subscription cancelled."""
+    expire, cancel = AsyncMock(), AsyncMock(return_value=1)
+    monkeypatch.setattr(subscriptions, "expire_all_open_checkouts", expire)
+    monkeypatch.setattr(subscriptions, "_cancel_customer_subscriptions", cancel)
+    check = AsyncMock(side_effect=MemberActiveAgainError())
+    monkeypatch.setattr(subscriptions, "check_sole_orgs", check)
+    subject = SUBJECT.model_copy(
+        update={"stripe_customer_ids": ["cus_a", "cus_org"], "sole_org_ids": ["o1"]}
+    )
+
+    with pytest.raises(MemberActiveAgainError):
+        await subscriptions.cancel_subscriptions(subject, dry_run=False)
+
+    check.assert_awaited_once_with(subject)
+    expire.assert_not_awaited()
+    cancel.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -191,9 +238,14 @@ class FakeFalkor:
 
 @pytest.mark.asyncio
 async def test_only_the_accounts_memory_graphs_are_deleted(monkeypatch):
-    subject = SUBJECT.model_copy(update={"expert_ids": ["expert-1"]})
+    """Its own, its experts', and its memory in organizations."""
+    subject = SUBJECT.model_copy(
+        update={"expert_ids": ["expert-1"], "memory_scopes": [ORG_SCOPE]}
+    )
     expert_graph = memory.derive_memory_group_id(USER_ID, "expert-1")
-    falkor = FakeFalkor([f"user_{USER_ID}", expert_graph, "user_someone-else"])
+    falkor = FakeFalkor(
+        [f"user_{USER_ID}", expert_graph, ORG_SCOPE.group_id, "user_someone-else"]
+    )
     monkeypatch.setattr(memory, "new_falkordb_client", lambda: falkor)
     monkeypatch.setattr(memory, "evict_client", AsyncMock())
 
@@ -201,8 +253,10 @@ async def test_only_the_accounts_memory_graphs_are_deleted(monkeypatch):
     assert falkor.deleted == []
     report = await memory.delete_memory(subject, dry_run=False)
 
-    assert dry.counts == {"memory_graphs": 2}
-    assert sorted(falkor.deleted) == sorted([f"user_{USER_ID}", expert_graph])
+    assert dry.counts == {"memory_graphs": 3}
+    assert sorted(falkor.deleted) == sorted(
+        [f"user_{USER_ID}", expert_graph, ORG_SCOPE.group_id]
+    )
     assert falkor.closed
     assert report.status == StepStatus.DONE
 

@@ -25,6 +25,7 @@ from backend.copilot.graphiti.recall import (
 )
 from backend.copilot.graphiti.recall_stamp import recall_stamp_columns
 from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.graphiti.scope_resolution import memory_organization_id
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.model import ChatMessage, ChatSessionInfo
@@ -259,13 +260,21 @@ async def _fetch_recent_sessions(
         return []
     user_id = scope.owner_user_id
     try:
+        organization_id = await memory_organization_id(scope)
         if scope.expert_id is None:
             sessions = await chat_db().get_user_chat_sessions(
-                user_id, limit=limit, autopilot_only=True
+                user_id,
+                limit=limit,
+                autopilot_only=True,
+                organization_id=organization_id,
+                without_team_experts=True,
             )
         else:
             sessions = await chat_db().get_user_chat_sessions(
-                user_id, limit=limit, expert_id=scope.expert_id
+                user_id,
+                limit=limit,
+                expert_id=scope.expert_id,
+                organization_id=organization_id,
             )
     except Exception:
         logger.warning(
@@ -277,7 +286,8 @@ async def _fetch_recent_sessions(
     return [
         await _session_row(session, user_id)
         for session in sessions
-        if session.session_id not in hidden
+        # Nor one with a team's expert, which a chat whose expert is gone still is.
+        if session.session_id not in hidden and not session.metadata.team_expert
     ]
 
 
@@ -362,6 +372,7 @@ async def gather_dream_input(
     return DreamInput(
         user_id=scope.owner_user_id,
         expert_id=scope.expert_id,
+        organization_id=scope.organization_id,
         group_id=group_id,
         window_start=window_start,
         window_end=window_end,
