@@ -295,6 +295,28 @@ _PR_NO_REVISION = (
 MAX_PR_DIFF_BYTES = 32 * 1024 * 1024
 
 
+def _file_patch(file: dict) -> str:
+    """One file's patch text, with --- and +++ headers naming its old and
+    new paths."""
+    status: str = file.get("status", "")
+    diff: str = file.get("patch", "")
+    if status != "removed":
+        is_filename: str = file.get("filename", "")
+        was_filename: str = (
+            file.get("previous_filename", is_filename) if status != "added" else ""
+        )
+    else:
+        is_filename = ""
+        was_filename = file.get("filename", "")
+
+    patch_header = ""
+    if was_filename:
+        patch_header += f"--- {was_filename}\n"
+    if is_filename:
+        patch_header += f"+++ {is_filename}\n"
+    return patch_header + diff
+
+
 class GithubReadPullRequestBlock(Block):
     class Input(BlockSchemaInput):
         credentials: GithubCredentialsInput = GithubCredentialsField("repo")
@@ -430,8 +452,28 @@ class GithubReadPullRequestBlock(Block):
     ) -> str:
         api = get_api(credentials)
         files_url = prepare_pr_api_url(pr_url=pr_url, path="files")
+        # Count the diff's size as pages arrive, so an oversized PR is refused
+        # before the rest of its pages are fetched and held.
+        size = 0
+        count = 0
+
+        def check_size(page: list[dict]) -> None:
+            nonlocal size, count
+            for file in page:
+                size += len(_file_patch(file).encode()) + (2 if count else 0)
+                count += 1
+            if size > MAX_PR_DIFF_BYTES:
+                raise ValueError(
+                    "Pull request changes are too large to return "
+                    f"({MAX_PR_DIFF_BYTES // (1024 * 1024)} MiB limit)."
+                )
+
         files = await get_paginated(
-            api, files_url, limit=MAX_PR_FILES, max_page_size=_PR_PAGE_SIZE
+            api,
+            files_url,
+            limit=MAX_PR_FILES,
+            max_page_size=_PR_PAGE_SIZE,
+            on_page=check_size,
         )
         if changed_files is not None and len(files) != min(changed_files, MAX_PR_FILES):
             raise ValueError(_PR_CHANGED)
@@ -465,37 +507,7 @@ class GithubReadPullRequestBlock(Block):
                 )
                 if verified != page:
                     raise ValueError(_PR_CHANGED)
-        changes = []
-        size = 0
-        for file in files:
-            status: str = file.get("status", "")
-            diff: str = file.get("patch", "")
-            if status != "removed":
-                is_filename: str = file.get("filename", "")
-                was_filename: str = (
-                    file.get("previous_filename", is_filename)
-                    if status != "added"
-                    else ""
-                )
-            else:
-                is_filename = ""
-                was_filename: str = file.get("filename", "")
-
-            patch_header = ""
-            if was_filename:
-                patch_header += f"--- {was_filename}\n"
-            if is_filename:
-                patch_header += f"+++ {is_filename}\n"
-            size += (
-                len(patch_header.encode()) + len(diff.encode()) + (2 if changes else 0)
-            )
-            if size > MAX_PR_DIFF_BYTES:
-                raise ValueError(
-                    "Pull request changes are too large to return "
-                    f"({MAX_PR_DIFF_BYTES // (1024 * 1024)} MiB limit)."
-                )
-            changes.append(patch_header + diff)
-        return "\n\n".join(changes)
+        return "\n\n".join(_file_patch(file) for file in files)
 
 
 class GithubAssignPRReviewerBlock(Block):

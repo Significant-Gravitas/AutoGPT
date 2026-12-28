@@ -8,6 +8,7 @@ from unittest import mock
 import pytest
 
 from backend.blocks.github import pull_requests, reviews
+from backend.blocks.github._api import get_paginated
 from backend.blocks.github._auth import TEST_CREDENTIALS
 from backend.blocks.github.pull_requests import GithubReadPullRequestBlock
 from backend.blocks.github.reviews import GithubGetPRReviewCommentsBlock
@@ -243,6 +244,36 @@ class TestReadPrChangesPagination:
         ):
             await _read_pr_changes(api)
 
+    async def test_size_limit_stops_reading_at_the_page_that_crosses_it(self):
+        files = [_file(n) for n in range(1, 301)]
+        # The first two pages of files fit exactly; one more byte is too many.
+        two_pages = len((await _read_pr_changes(_PagedApi(files[:200]))).encode())
+        api = _PagedApi(files)
+        with (
+            mock.patch.object(pull_requests, "MAX_PR_DIFF_BYTES", two_pages - 1),
+            pytest.raises(ValueError, match="too large"),
+        ):
+            await _read_pr_changes(api)
+        assert [r["page"] for r in api.requests] == ["1", "2"]
+
+    async def test_size_limit_crossed_on_the_first_page_fetches_no_more(self):
+        api = _PagedApi([_file(n) for n in range(1, 301)])
+        with (
+            mock.patch.object(pull_requests, "MAX_PR_DIFF_BYTES", 100),
+            pytest.raises(ValueError, match="too large"),
+        ):
+            await _read_pr_changes(api)
+        assert [r["page"] for r in api.requests] == ["1"]
+
+    async def test_multi_page_changes_exactly_at_the_size_limit_are_returned(self):
+        files = [_file(n) for n in range(1, 251)]
+        full = len((await _read_pr_changes(_PagedApi(files))).encode())
+        api = _PagedApi(files)
+        with mock.patch.object(pull_requests, "MAX_PR_DIFF_BYTES", full):
+            changes = await _read_pr_changes(api)
+        assert len(changes.encode()) == full
+        assert [r["page"] for r in api.requests] == ["1", "2", "3"]
+
     async def test_a_pr_with_no_files_returns_no_changes(self):
         api = _PagedApi([])
 
@@ -297,4 +328,48 @@ class TestGetReviewCommentsPagination:
             comments = await _get_comments(api)
 
         assert [c["id"] for c in comments] == [1, 2, 3]
+        assert len(api.requests) == 1
+
+
+class TestGetPaginatedOnPage:
+    async def test_each_page_is_passed_before_the_next_is_fetched(self):
+        api = _PagedApi([{"id": n} for n in range(1, 8)])
+        seen: list[tuple[list[int], int]] = []
+
+        def on_page(page: list[dict]) -> None:
+            seen.append(([item["id"] for item in page], len(api.requests)))
+
+        items = await get_paginated(
+            api, COMMENTS_URL, limit=6, max_page_size=3, on_page=on_page
+        )
+
+        assert [item["id"] for item in items] == [1, 2, 3, 4, 5, 6]
+        # Pages are trimmed to what still fits under the limit.
+        assert seen == [([1, 2, 3], 1), ([4, 5, 6], 2)]
+
+    async def test_a_page_is_trimmed_to_the_limit(self):
+        api = _PagedApi([{"id": n} for n in range(1, 8)])
+        seen: list[list[int]] = []
+
+        await get_paginated(
+            api,
+            COMMENTS_URL,
+            limit=5,
+            max_page_size=3,
+            keep=lambda item: True,
+            on_page=lambda page: seen.append([item["id"] for item in page]),
+        )
+
+        assert seen == [[1, 2, 3], [4, 5]]
+
+    async def test_raising_in_on_page_stops_fetching(self):
+        api = _PagedApi([{"id": n} for n in range(1, 10)])
+
+        def on_page(page: list[dict]) -> None:
+            raise RuntimeError("stop")
+
+        with pytest.raises(RuntimeError, match="stop"):
+            await get_paginated(
+                api, COMMENTS_URL, limit=9, max_page_size=3, on_page=on_page
+            )
         assert len(api.requests) == 1

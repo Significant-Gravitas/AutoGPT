@@ -147,11 +147,16 @@ async def get_paginated(
     keep: Optional[Callable[[dict], bool]] = None,
     max_page_size: int = 100,
     start_page: int = 1,
+    on_page: Optional[Callable[[list[dict]], None]] = None,
 ) -> list[dict]:
     """
     Fetches items from a paginated GitHub list endpoint until `limit` items
     are collected or no pages are left. Items are filtered by `keep` (if given)
     before counting towards `limit`. Fetching starts at `start_page`.
+
+    `on_page` (if given) is called with each page's kept items, trimmed to
+    what still fits under `limit`, before they are collected. It can raise to
+    stop fetching, so no further page is requested.
     """
     items: list[dict] = []
     page_size = max_page_size if keep else min(limit, max_page_size)
@@ -162,7 +167,10 @@ async def get_paginated(
             params={**(params or {}), "per_page": str(page_size), "page": str(page)},
         )
         batch = response.json()
-        items.extend(item for item in batch if keep is None or keep(item))
+        kept = [item for item in batch if keep is None or keep(item)]
+        if on_page is not None:
+            on_page(kept[: limit - len(items)])
+        items.extend(kept)
         if len(batch) < page_size:
             break
         page += 1
