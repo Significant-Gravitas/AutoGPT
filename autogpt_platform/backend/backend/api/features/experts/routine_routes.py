@@ -239,6 +239,10 @@ def _enable_errors() -> Iterator[None]:
     except RoutineUnreadableLimitsError as e:
         # Changing it in chat reads the same saved limits and fails again.
         raise HTTPException(status_code=400, detail=str(e))
+    except NotAuthorizedError:
+        # A ValueError too, but no change in chat brings access back; the app
+        # answers it with 403.
+        raise
     except ValueError:
         # A one-off whose time has passed, most often: only a new time,
         # agreed in chat, makes it runnable again.

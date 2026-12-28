@@ -425,20 +425,13 @@ async def _enable_as_read(
                 },
                 data=data,
             )
-            updated = (
-                await prisma.models.ExpertRoutine.prisma().find_unique(
-                    where={"id": row.id}
-                )
-                if written
-                else None
-            )
     except Exception:
         # The jobs exist and nothing records them, so they would fire forever
         # with no row able to name or remove them. Undo them and leave the
         # caller in the state they started in.
         await _drop_schedules(user_id, schedule_ids)
         raise
-    if updated is None:
+    if not written:
         await _drop_schedules(user_id, schedule_ids)
         return None
     # Switching on a routine that was already on is how a cadence gets changed,
@@ -446,7 +439,9 @@ async def _enable_as_read(
     # names the new ones: a failure here leaves an extra run to explain, while
     # clearing first would leave a routine that says it is running and is not.
     await delete_routine_schedules(user_id, row)
-    return updated
+    # Read outside the undo above: the row names the new jobs now, so a read
+    # that fails must not take them away.
+    return await prisma.models.ExpertRoutine.prisma().find_unique(where={"id": row.id})
 
 
 def _pins_json(pins: CredentialPins) -> prisma.Json:

@@ -882,12 +882,15 @@ async def _execute_copilot_turn(**kwargs):
         expert_scope_was_persisted = True
     if routine is not None and not _runs_on(routine, args):
         if _is_new_routine_job(args):
-            # Its row may still be on its way; the next fire settles it.
+            # Its row may still be on its way; the next fire settles it. A
+            # one-shot has no next fire, so it gets one.
             logger.warning(
                 "Copilot turn schedule %s skipped — routine %s does not name it yet",
                 args.schedule_id,
                 routine.id[:12],
             )
+            if args.run_at is not None:
+                await _reschedule_one_shot_before_its_routine_names_it(args)
             return
         # Deleting a routine's jobs is best effort — the scheduler can refuse,
         # and a spent one-shot's row outlives its job either way. So "off" has
@@ -1478,6 +1481,19 @@ async def _reschedule_one_shot_after_expert_unavailable(
         args,
         reason="transient expert lookup failure",
         name_suffix="expert-lookup-retry",
+        retry_kind="expert_lookup",
+    )
+
+
+async def _reschedule_one_shot_before_its_routine_names_it(
+    args: "CopilotTurnJobArgs",
+) -> None:
+    """Try again once the job is too old to be waited for (`_NEW_ROUTINE_JOB`):
+    it then runs if its routine names it, and is removed if not."""
+    await _reschedule_one_shot(
+        args,
+        reason="its routine not naming it yet",
+        name_suffix="routine-retry",
         retry_kind="expert_lookup",
     )
 

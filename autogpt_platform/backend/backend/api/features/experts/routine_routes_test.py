@@ -22,6 +22,7 @@ from backend.api.features.experts.models import ExpertRoutine
 from backend.copilot.scheduled_chats.run_log import RoutineRun
 from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import (
+    NotAuthorizedError,
     RoutineChangingError,
     RoutineNotFoundError,
     RoutineUnansweredAsksError,
@@ -149,6 +150,17 @@ def test_enable_says_why_it_could_not(
 
     assert response.status_code == status
     assert response.json()["detail"] == detail
+
+
+def test_enable_leaves_lost_access_to_the_app(mocker: pytest_mock.MockerFixture):
+    """The app answers it with 403. A 400 would send the owner to change the
+    routine in chat, which can't bring their access back."""
+    mocker.patch(
+        f"{_DB}.enable_routine", AsyncMock(side_effect=NotAuthorizedError("gone"))
+    )
+
+    with pytest.raises(NotAuthorizedError):
+        client.post("/routines/routine-1/enable")
 
 
 def test_disable_hides_someone_elses_routine(mocker: pytest_mock.MockerFixture):

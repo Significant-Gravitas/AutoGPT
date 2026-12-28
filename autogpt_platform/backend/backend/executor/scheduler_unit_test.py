@@ -3676,7 +3676,12 @@ async def test_a_job_its_routine_runs_on_fires(job):
 @pytest.mark.asyncio
 async def test_a_job_due_before_its_routine_names_it_waits_for_the_row():
     """Switching on makes the job, then writes the row."""
-    args = _args(routine_id="routine-1", created_at=datetime.now(tz=timezone.utc))
+    args = _args(
+        routine_id="routine-1",
+        run_at=None,
+        cron="0 9 * * 1",
+        created_at=datetime.now(tz=timezone.utc),
+    )
 
     turn, removed = await _fire_for(
         args, _routine_on("old"), _routine_on("old"), _routine_on("sched-1")
@@ -3688,6 +3693,37 @@ async def test_a_job_due_before_its_routine_names_it_waits_for_the_row():
     turn, removed = await _fire_for(args, _routine_on("old"))
     turn.assert_not_awaited()
     removed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_one_shot_its_routine_does_not_name_yet_is_tried_once_more():
+    """The scheduler drops a one-shot once it fires, so skipping it would lose
+    the run while the routine still says it is on."""
+    now = datetime.now(tz=timezone.utc)
+    scheduler = MagicMock(add_copilot_turn_schedule=AsyncMock())
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=scheduler):
+        turn, removed = await _fire_for(
+            _args(routine_id="routine-1", created_at=now), _routine_on("old")
+        )
+    turn.assert_not_awaited()
+    removed.assert_not_awaited()
+    retry = scheduler.add_copilot_turn_schedule.await_args.kwargs
+    assert retry["routine_schedule_id"] == "sched-1"
+    # Old enough by then to be judged for good.
+    assert retry["run_at"] - now > timedelta(minutes=2)
+
+    later = _args(
+        schedule_id="retry",
+        routine_id="routine-1",
+        routine_schedule_id="sched-1",
+        expert_lookup_retry_count=1,
+        created_at=now - timedelta(minutes=5),
+    )
+    turn, removed = await _fire_for(later, _routine_on("sched-1"))
+    turn.assert_awaited_once()
+    turn, removed = await _fire_for(later, _routine_on("old"))
+    turn.assert_not_awaited()
+    removed.assert_awaited_once()
 
 
 def _paywalled(gate: _OwnerGate) -> None:

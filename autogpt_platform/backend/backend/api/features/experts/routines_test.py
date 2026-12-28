@@ -818,10 +818,17 @@ async def _switch(
     scheduler: _FakeScheduler,
     *,
     fail_on: str | None = None,
+    fail_reading: bool = False,
     **kwargs,
 ) -> SimpleNamespace:
     """Run *action* against one routine row held in *stored*; a row update
-    that writes *fail_on* raises instead."""
+    that writes *fail_on* raises instead, and so does reading the row back
+    with *fail_reading*."""
+
+    async def find_unique(**_):
+        if fail_reading:
+            raise RuntimeError("database unavailable")
+        return SimpleNamespace(**stored)
 
     async def update(*, where, data):
         if fail_on in data:
@@ -851,7 +858,7 @@ async def _switch(
     table = MagicMock(
         update=AsyncMock(side_effect=update),
         update_many=AsyncMock(side_effect=update_many),
-        find_unique=AsyncMock(side_effect=lambda **_: SimpleNamespace(**stored)),
+        find_unique=AsyncMock(side_effect=find_unique),
     )
     with (
         patch(
@@ -1242,6 +1249,19 @@ async def test_a_switch_on_keeps_an_edit_that_lands_while_it_runs():
     (job,) = scheduler.jobs.values()
     assert job.message == stored["prompt"] == "Edited, 0 to go"
     assert stored["scheduleIds"] == [job.id]
+
+
+async def test_a_switch_on_keeps_its_jobs_when_reading_the_routine_back_fails():
+    """The row already names them, so removing them would leave a routine that
+    says it is on and never runs."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+
+    with pytest.raises(RuntimeError):
+        await _switch(enable_routine, stored, scheduler, fail_reading=True)
+
+    assert stored["enabledAt"] is not None
+    assert stored["scheduleIds"] == list(scheduler.jobs) != []
 
 
 async def test_a_switch_on_gives_up_on_a_routine_that_keeps_changing():
