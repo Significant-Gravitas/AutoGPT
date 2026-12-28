@@ -48,7 +48,7 @@ from claude_agent_sdk import (
     ToolResultBlock,
     ToolUseBlock,
 )
-from claude_agent_sdk.types import SystemPromptPreset
+from claude_agent_sdk.types import RateLimitEvent, SystemPromptPreset
 from pydantic import BaseModel
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
@@ -838,9 +838,10 @@ async def _consume_sdk_until_done(
 
         # Settle SDK-internal compaction once the CLI signals completion via
         # ``compact_boundary``.  Other ``SystemMessage`` events (such as
-        # ``status`` when compaction begins) keep the cycle open; any
-        # non-system message arriving without a boundary means compaction did
-        # not succeed and retires the row without persisting a summary.
+        # ``status`` when compaction begins), trailing partial ``StreamEvent``
+        # frames, and ``RateLimitEvent`` retries keep the cycle open; a turn
+        # message arriving without a boundary means compaction did not succeed
+        # and retires the row without persisting a summary.
         measured = False
         compacted: list[dict] | None = None
         if isinstance(sdk_msg, SystemMessage):
@@ -853,6 +854,8 @@ async def _consume_sdk_until_done(
                 )
             else:
                 compact_result = CompactionResult()
+        elif isinstance(sdk_msg, (StreamEvent, RateLimitEvent)):
+            compact_result = CompactionResult()
         else:
             abort_events = ctx.compaction.abort_sdk_compaction()
             compact_result = CompactionResult(events=abort_events)
