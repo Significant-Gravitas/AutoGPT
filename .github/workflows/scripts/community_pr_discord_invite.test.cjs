@@ -15,6 +15,18 @@ function setEnv(dryRunInput) {
   process.env.DRY_RUN_INPUT = dryRunInput ?? '';
 }
 
+// What each scenario changes, put back after it.
+const realFetch = globalThis.fetch;
+const envKeys = [...new Set([...Object.keys(spec.env), 'DRY_RUN_INPUT'])];
+const realEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+function restoreGlobals() {
+  globalThis.fetch = realFetch;
+  for (const key of envKeys) {
+    if (realEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = realEnv[key];
+  }
+}
+
 let nextNumber = 1000;
 function pr({ login, hoursAgo, association = 'FIRST_TIME_CONTRIBUTOR', type = 'User', state = 'open', merged = false, id }) {
   return {
@@ -28,7 +40,7 @@ function pr({ login, hoursAgo, association = 'FIRST_TIME_CONTRIBUTOR', type = 'U
   };
 }
 
-function world(prs, { labelled = [], failCommentOn = null, writers = [] } = {}) {
+function world(prs, { labelled = [], failCommentOn = null, writers = [], labelExists = false } = {}) {
   const labelledAuthors = new Set(labelled);
   const lookups = [];
   const writes = [];
@@ -45,7 +57,13 @@ function world(prs, { labelled = [], failCommentOn = null, writers = [] } = {}) 
       },
       issues: {
         listForRepo: async ({ creator }) => { lookups.push(creator); return { data: labelledAuthors.has(creator) ? [{ number: 1 }] : [] }; },
-        createLabel: async ({ name }) => { writes.push(['createLabel', name]); },
+        createLabel: async ({ name }) => {
+          if (labelExists) {
+            writes.push(['createLabel exists', name]);
+            throw Object.assign(new Error('label already exists'), { status: 422 });
+          }
+          writes.push(['createLabel', name]);
+        },
         addLabels: async ({ issue_number }) => {
           writes.push(['addLabels', issue_number]);
           const target = prs.find((p) => p.number === issue_number);
@@ -78,6 +96,7 @@ beforeEach(() => {
   };
 });
 afterEach(() => {
+  restoreGlobals();
   assert.equal(strayRequest, null, 'a request went out with no stand-in installed');
 });
 
@@ -222,4 +241,15 @@ test('17. one wording for every author, whatever GitHub calls them', async () =>
     'Thanks for your PR to AutoGPT, @firsttimer!',
     'Thanks for your PR to AutoGPT, @returning!',
   ]);
+});
+test('18. the label already exists: the PR is still labelled, then gets one comment', async () => {
+  const w = world([pr({ login: 'ivy', hoursAgo: 1 })], { labelExists: true });
+  await runOnce(w);
+  assert.deepEqual(w.writes.map(([k]) => k), ['createLabel exists', 'addLabels', 'createComment']);
+});
+test('19. an author invited on a PR from before the window gets nothing', async () => {
+  const w = world([pr({ login: 'jack', hoursAgo: 1 })], { labelled: ['jack'] });
+  await runOnce(w);
+  assert.equal(w.writes.length, 0);
+  assert.deepEqual(w.lookups, ['jack']);
 });

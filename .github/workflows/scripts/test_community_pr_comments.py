@@ -34,13 +34,13 @@ class Workflow(NamedTuple):
 
 
 INVITE = Workflow(
-    "community-pr-discord-invite.yml", "invite", "community_pr_discord_invite", 17
+    "community-pr-discord-invite.yml", "invite", "community_pr_discord_invite", 19
 )
 CONTRIBUTOR = Workflow(
     "community-pr-contributor-role.yml",
     "comment",
     "community_pr_contributor_role",
-    24,
+    25,
 )
 
 
@@ -60,6 +60,7 @@ CONTRIBUTOR_COMMENT = (
 )
 ON_MASTER = "const onMaster = context.ref === 'refs/heads/master';"
 WRITERS_SKIPPED = "if (await hasWriteAccess(login)) continue;"
+LABEL_EXISTS_OK = "        if (error.status !== 422) throw error;\n"
 
 MUTANTS = {
     INVITE: [
@@ -90,6 +91,22 @@ MUTANTS = {
             "if (pr.user.type === 'Bot' || team.includes(pr.author_association)) continue;",
             "if (team.includes(pr.author_association)) continue;",
             3,
+        ),
+        Mutant(
+            "an existing label fails the run",
+            LABEL_EXISTS_OK,
+            "        throw error;\n",
+            18,
+        ),
+        Mutant(
+            "an author invited before the window is invited again",
+            "    if (invitedBefore.length > 0) {\n"
+            "      core.info(`${login} was already invited on"
+            " #${invitedBefore[0].number}`);\n"
+            "      continue;\n"
+            "    }\n",
+            "",
+            19,
         ),
     ],
     CONTRIBUTOR: [
@@ -138,6 +155,18 @@ MUTANTS = {
             "          Authorization: `Bearer ${process.env.LINK_STATE_TOKEN}`,\n",
             "",
             1,
+        ),
+        Mutant(
+            "the request has no time limit",
+            "        signal: AbortSignal.timeout(5000),\n",
+            "",
+            1,
+        ),
+        Mutant(
+            "an existing label fails the run",
+            LABEL_EXISTS_OK,
+            "        throw error;\n",
+            25,
         ),
     ],
 }

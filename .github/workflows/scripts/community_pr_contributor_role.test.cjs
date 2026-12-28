@@ -18,6 +18,18 @@ function setEnv({ dryRunInput = '', token = 'state-token', switchValue = 'on' } 
   process.env.SWITCH = switchValue;
 }
 
+// What each scenario changes, put back after it.
+const realFetch = globalThis.fetch;
+const envKeys = [...new Set([...Object.keys(spec.env), 'DRY_RUN_INPUT', 'LINK_STATE_TOKEN', 'SWITCH'])];
+const realEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+function restoreGlobals() {
+  globalThis.fetch = realFetch;
+  for (const key of envKeys) {
+    if (realEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = realEnv[key];
+  }
+}
+
 let nextNumber = 5000;
 let nextId = 1;
 const ids = new Map();
@@ -25,7 +37,7 @@ const idFor = (login) => { if (!ids.has(login)) ids.set(login, nextId++); return
 
 // A world of authors. Each author has a number of older merged PRs and the PRs the
 // scenario merges inside the window.
-function world({ writers = [], failCommentOn = null, listLagsFor = [] } = {}) {
+function world({ writers = [], failCommentOn = null, listLagsFor = [], labelExists = false } = {}) {
   const prs = [];        // what pulls.list returns: closed PRs
   const history = new Map(); // login -> issues.listForRepo items (closed)
   const labelled = new Set();
@@ -72,7 +84,13 @@ function world({ writers = [], failCommentOn = null, listLagsFor = [] } = {}) {
           assert.equal(state, 'closed');
           return { data: (history.get(creator) ?? []).slice((page - 1) * per_page, page * per_page) };
         },
-        createLabel: async ({ name }) => { writes.push(['createLabel', name]); },
+        createLabel: async ({ name }) => {
+          if (labelExists) {
+            writes.push(['createLabel exists', name]);
+            throw Object.assign(new Error('label already exists'), { status: 422 });
+          }
+          writes.push(['createLabel', name]);
+        },
         addLabels: async ({ issue_number }) => {
           writes.push(['addLabels', issue_number]);
           const target = prs.find((p) => p.number === issue_number);
@@ -107,6 +125,7 @@ beforeEach(() => {
   };
 });
 afterEach(() => {
+  restoreGlobals();
   assert.equal(strayRequest, null, 'a request went out with no stand-in installed');
 });
 
@@ -140,11 +159,13 @@ async function runOnce(w, { ref = 'refs/heads/master', eventName = 'schedule', .
     await script({ github: w.github, context: { repo, ref, eventName }, core: { info: (m) => logs.push(m), warning: (m) => warnings.push(m) } });
   } finally {
     // Every scenario: the service is asked only at LINK_STATE_URL, by POST, with the token as
-    // its bearer and nothing but the GitHub id, and the token is in no log line, warning or comment.
+    // its bearer, a time limit and nothing but the GitHub id, and the token is in no log line,
+    // warning or comment.
     for (const { url, init } of serviceRequests) {
       assert.equal(url, spec.env.LINK_STATE_URL);
       assert.equal(init.method, 'POST');
       assert.equal(init.headers.Authorization, 'Bearer state-token');
+      assert.ok(init.signal instanceof AbortSignal, 'each request has a time limit');
       assert.deepEqual(Object.keys(JSON.parse(init.body)), ['github_id']);
     }
     for (const text of [...logs, ...warnings, ...comments(w).map(([, , body]) => body)]) {
@@ -372,4 +393,10 @@ test('24. a dry run lists every qualifying author, past the per-run limit', asyn
   assert.equal(logs.filter((m) => m.startsWith('Dry run: would tell')).length, 7);
   assert.equal(w.writes.length, 0);
   assert.equal(requests.length, 0);
+});
+test('25. the label already exists: the PR is still labelled, then gets one comment', async () => {
+  const w = world({ labelExists: true }); service(true);
+  w.merge(w.author('kim', { olderMerged: 4 }), 1);
+  await runOnce(w);
+  assert.deepEqual(w.writes.map(([k]) => k), ['createLabel exists', 'addLabels', 'createComment']);
 });
