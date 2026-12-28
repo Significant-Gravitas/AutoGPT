@@ -306,15 +306,19 @@ def test_update_title_empty_rejected(
 
 
 def test_update_title_nul_rejected(
+    mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
     """Titles containing NUL must be rejected with 422, not misreported
     as 404 when Postgres refuses the UPDATE."""
+    mock_update = _mock_update_session_title(mocker, success=False)
     response = client.patch(
         "/sessions/sess-1/title",
         json={"title": "Mic\u0000unavailable"},
     )
     assert response.status_code == 422
+    assert "Title contains an invisible character" in response.text
+    mock_update.assert_not_called()
 
 
 # ─── Update title: session not found or wrong user → 404 ──────────────
