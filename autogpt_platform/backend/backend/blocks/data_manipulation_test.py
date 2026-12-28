@@ -149,6 +149,20 @@ async def test_list_of_objects_skips_callable_attributes():
     assert await _find(objs, "__class__") == [("missing", objs)]
 
 
+async def test_object_lookup_reads_attribute_once():
+    class Changing:
+        def __init__(self, values):
+            self._values = iter(values)
+
+        @property
+        def value(self):
+            return next(self._values)
+
+    assert await _find(Changing([1, len]), "value") == [("output", 1)]
+    changing = Changing([len, 1])
+    assert await _find(changing, "value") == [("missing", changing)]
+
+
 async def test_object_lookup_unchanged():
     assert await _find(MockObject(value="!!", key="key"), "key") == [("output", "key")]
 

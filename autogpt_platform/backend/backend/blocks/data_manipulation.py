@@ -243,19 +243,25 @@ class FindInDictionaryBlock(Block):
                 found = [
                     value
                     for val in obj
-                    if hasattr(val, key)
-                    and not callable(value := getattr(val, key))
+                    if hasattr(val, key) and not callable(value := getattr(val, key))
                 ]
                 if found:
                     yield "output", found
                 else:
                     yield "missing", input_data.input
-        elif (
-            isinstance(key, str)
-            and hasattr(obj, key)
-            and not callable(getattr(obj, key))
-        ):
-            yield "output", getattr(obj, key)
+        elif isinstance(key, str):
+            # Read the attribute once: a property may return a different
+            # value on each access, so the checked value must be the
+            # emitted one.
+            try:
+                value = getattr(obj, key)
+            except AttributeError:
+                yield "missing", input_data.input
+            else:
+                if callable(value):
+                    yield "missing", input_data.input
+                else:
+                    yield "output", value
         else:
             yield "missing", input_data.input
 
