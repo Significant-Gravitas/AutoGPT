@@ -34,6 +34,7 @@ from uuid import uuid4
 import prisma.models
 import pytest
 import pytest_asyncio
+from autogpt_libs.auth.models import RequestContext
 
 from backend.api.features.experts import routes as expert_routes
 from backend.api.features.experts.models import Expert, ExpertBudgetReset
@@ -55,6 +56,7 @@ from backend.data import graph as graph_model
 from backend.data.credit import UserCredit
 from backend.data.execution import ExecutionContext, NodeExecutionEntry
 from backend.data.redis_client import get_redis_async
+from backend.data.tenancy import tenancy_for_new_row
 from backend.executor import utils as executor_utils
 from backend.integrations import credentials_store
 from backend.util.exceptions import ExpertRunPausedError
@@ -265,7 +267,10 @@ async def test_a_spent_daily_limit_stops_the_experts_runs_until_the_owner_resets
     assert (await _team_card(user_id, expert_id)).schedules_paused_at is None
 
     await expert_routes.reset_expert_budget_window(
-        expert_id, ExpertBudgetReset(window="day"), user_id=user_id
+        expert_id,
+        ExpertBudgetReset(window="day"),
+        user_id=user_id,
+        ctx=await _on_the_team_page(user_id),
     )
 
     card = await _team_card(user_id, expert_id)
@@ -434,10 +439,14 @@ async def _expert_of(
     five_hour_budget: int | None = None,
 ) -> str:
     """A hired expert of the user's own, with its weekly budget and optional
-    daily and 5-hour limits in credits."""
+    daily and 5-hour limits in credits, in the personal org and default team a
+    hire naming no org goes to."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     expert = await prisma.models.Expert.prisma().create(
         data={
             "ownerUserId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "name": "Nova",
             "role": "Researcher",
             "identity": "Nova looks things up for the user.",
@@ -451,10 +460,28 @@ async def _expert_of(
 
 
 async def _team_card(user_id: str, expert_id: str) -> Expert:
-    """The expert as the Team page lists it."""
-    experts = await expert_routes.list_experts(user_id=user_id)
+    """The expert as the Team page lists it, in the user's personal org."""
+    experts = await expert_routes.list_experts(
+        user_id=user_id, ctx=await _on_the_team_page(user_id)
+    )
     (card,) = [expert for expert in experts if expert.id == expert_id]
     return card
+
+
+async def _on_the_team_page(user_id: str) -> RequestContext:
+    """A request of the user's from the Team page, in their personal org."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
+    return RequestContext(
+        user_id=user_id,
+        org_id=organization_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
 
 
 async def _chat_with_the_expert(

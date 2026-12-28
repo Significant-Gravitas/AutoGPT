@@ -297,6 +297,10 @@ _KNOWN_GOOD_BUNDLED_CLI_VERSIONS: frozenset[str] = frozenset(
         #           (the strict xfail in cli_openrouter_compat_test.py still
         #           fails), and the env var still strips it.  Verified via
         #           cli_openrouter_compat_test.py.
+        "2.1.354",  # claude-agent-sdk 0.2.201 -- the first CLI that knows
+        #           claude-opus-5-6 and claude-sonnet-5-6. 2.1.337 runs them
+        #           but costs Sonnet 5.6 at twice its price and caps output
+        #           at 32K.  Verified via cli_openrouter_compat_test.py.
     }
 )
 

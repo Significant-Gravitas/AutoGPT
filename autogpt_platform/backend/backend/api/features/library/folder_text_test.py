@@ -109,16 +109,22 @@ async def _write(writer: str, **supplied: str):
 @contextmanager
 def _queries(write: Exception, ownership: Exception | None = None):
     """The folder write raises *write*; a folder read raises *ownership*, or
-    answers as if the folder were the user's, had no subfolders, and left the
-    user under the folder count limit."""
+    answers as if the folder were the user's, in the write's own organization
+    and team, had no subfolders, and left the user under the folder count
+    limit."""
+    # The user's folders are in the write's org and team, where the user still
+    # works: a folder made in one without naming an org goes there too.
     client = MagicMock(
         create=AsyncMock(side_effect=write),
         update=AsyncMock(side_effect=write),
+        update_many=AsyncMock(side_effect=write),
         find_many=AsyncMock(return_value=[]),
+        find_first=AsyncMock(
+            side_effect=ownership,
+            return_value=MagicMock(organizationId="org-1", teamId="team-1"),
+        ),
         count=AsyncMock(return_value=0),
     )
-    # The user's folder, in an org and team they still work in: these tests
-    # are about the request's bounds, not about where a folder may nest.
     folder = MagicMock(organization_id="org-1", team_id="team-1")
     with (
         patch.object(prisma.models.LibraryFolder, "prisma", return_value=client),
@@ -127,7 +133,7 @@ def _queries(write: Exception, ownership: Exception | None = None):
             "get_folder",
             AsyncMock(side_effect=ownership, return_value=folder),
         ),
-        patch.object(library_db, "_assert_can_act_in", AsyncMock()),
+        patch.object(library_db, "is_active_member", AsyncMock(return_value=True)),
         # The write tags the row with the user's org, which this user does not have.
         patch.object(
             library_db,

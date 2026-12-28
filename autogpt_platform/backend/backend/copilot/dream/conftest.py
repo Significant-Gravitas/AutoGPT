@@ -27,7 +27,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -669,9 +669,44 @@ def stub_dream_session_route(monkeypatch: pytest.MonkeyPatch) -> None:
     asserts on the route, so answer "platform, no credential" up front.
     """
 
-    async def _platform_route(user_id: str) -> tuple[str, None]:
+    async def _platform_route(user_id: str, **kwargs) -> tuple[str, None]:
         return ("platform", None)
 
     monkeypatch.setattr(
         "backend.copilot.dream.apply.resolve_default_chat_route", _platform_route
+    )
+
+
+@pytest.fixture(autouse=True)
+def memory_storage_boundary(request, monkeypatch):
+    if request.node.get_closest_marker("integration"):
+        return
+    from backend.copilot.graphiti import scope_resolution
+    from backend.data import db_accessors
+
+    memory_store = MagicMock()
+    memory_store.get_personal_memory_organization = AsyncMock(return_value="org-1")
+    memory_store.register_memory_scope = AsyncMock()
+    memory_store.list_memory_scopes = AsyncMock(return_value=[])
+    monkeypatch.setattr(scope_resolution, "memory_db", lambda: memory_store)
+    monkeypatch.setattr(db_accessors, "memory_db", lambda: memory_store)
+    monkeypatch.setattr(
+        "backend.copilot.dream.orchestrator.memory_db", lambda: memory_store
+    )
+
+
+@pytest.fixture(autouse=True)
+def memory_callback_access(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    class Guard:
+        async def run(self, action, **_):
+            return await action
+
+    @asynccontextmanager
+    async def access(scope, *, starting):
+        yield Guard()
+
+    monkeypatch.setattr(
+        "backend.copilot.dream.batch_callbacks.memory_scope_access", access
     )

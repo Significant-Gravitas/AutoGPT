@@ -1,5 +1,6 @@
 import { getResetWait } from "@/services/usageExperience/budget";
 import { useUsageActions } from "@/services/usageExperience/useUsageActions";
+import { useChatUsageOrganization } from "../../../ChatUsageOrganizationContext";
 import type { ProviderFailure } from "../../../providerFailure";
 import { useProviderLimitDialog } from "../../ProviderLimitDialog/useProviderLimitDialog";
 import type { useRateLimitRefresh } from "../../RateLimitResetDialog/useRateLimitRefresh";
@@ -20,7 +21,8 @@ export function useUsageLimitReachedCard({
   onDismiss = dismissNothing,
   refresh,
 }: UsageNoticeContext = {}) {
-  const state = useUsageActions();
+  const organizationId = useChatUsageOrganization();
+  const state = useUsageActions(organizationId);
   const platformCap: ProviderFailure | null =
     sessionID && state.experience.blocked && !state.isError
       ? {
@@ -41,6 +43,7 @@ export function useUsageLimitReachedCard({
   const isError = state.isError || !!refresh?.failed || !!refresh?.checking;
   return {
     ...state,
+    organizationId,
     isLoading: state.isLoading && !refresh?.checking && !refresh?.failed,
     isError,
     wait: isError ? null : getResetWait(state.budget),

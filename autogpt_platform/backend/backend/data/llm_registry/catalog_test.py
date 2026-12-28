@@ -466,6 +466,27 @@ def test_kimi_k3_1_pro_bills_at_authored_rates():
     assert entry.supports_reasoning is True
 
 
+def test_kimi_k3_2_flash_bills_at_authored_rates():
+    """Kimi K3.2 Flash (OpenRouter, $0.30/$1.20 per 1M, $0.006/1M cached
+    input): flat tier and per-1M projections must match the authored entry."""
+    flash = LLMModel("moonshotai/kimi-k3.2-flash")
+    assert flash is LLMModel.KIMI_K3_2_FLASH
+    assert MODEL_COST[flash] == 1
+    assert TOKEN_COST[flash].model_dump() == {
+        "input": 45.0,
+        "output": 180.0,
+        "cache_read": 0.9,
+        "cache_creation": 0.0,
+    }
+    entry = next(m for m in CATALOG.models if m.slug == "moonshotai/kimi-k3.2-flash")
+    assert entry.cost.provider_cache_read_usd_per_1m == 0.006
+    assert entry.price_tier == 1
+    assert entry.context_window == 1048576
+    assert entry.max_output_tokens == 943718
+    assert entry.supports_tools is True
+    assert entry.supports_reasoning is True
+
+
 def test_deepseek_chat_display_rate_tracks_openrouter():
     """SECRT-2701 regression pin: deepseek-chat's shown price had drifted to
     ~3x understated ($0.14/$0.28 displayed against a live $0.32/$0.89) and
@@ -687,6 +708,36 @@ def test_claude_opus_5_5_bills_at_authored_rates():
     opus55_entry = next(m for m in CATALOG.models if m.slug == "claude-opus-5-5")
     assert opus55_entry.price_tier == 3
     assert opus55_entry.context_window == 200000
+
+
+@pytest.mark.parametrize(
+    ("slug", "dotted", "run_credits", "rates"),
+    [
+        ("claude-opus-5-6", "claude-opus-5.6", 11, (600.0, 3000.0, 30.0, 750.0)),
+        ("claude-sonnet-5-6", "claude-sonnet-5.6", 9, (300.0, 1500.0, 15.0, 375.0)),
+    ],
+)
+def test_claude_5_6_bills_at_authored_rates(
+    slug: str, dotted: str, run_credits: int, rates: tuple[float, ...]
+):
+    """Opus 5.6 ($4/$20 per 1M, cache read $0.20) and Sonnet 5.6 ($2/$10,
+    cache read $0.10) at the 1.5x margin."""
+    model = LLMModel(slug)
+    assert MODEL_COST[model] == run_credits
+    assert (
+        tuple(
+            TOKEN_COST[model].model_dump()[key]
+            for key in ("input", "output", "cache_read", "cache_creation")
+        )
+        == rates
+    )
+    assert MODEL_METADATA[model].max_output_tokens == 128000
+    entry = next(m for m in CATALOG.models if m.slug == slug)
+    assert entry.is_enabled
+    assert entry.price_tier == 3
+    assert entry.context_window == 200000
+    # OpenRouter's dotted slug resolves to the enum member.
+    assert LLMModel(f"anthropic/{dotted}") is model
 
 
 def test_gpt6_astra_bills_at_authored_rates():
@@ -1204,6 +1255,28 @@ def test_muse_ember_bills_at_authored_rates():
     assert entry.supports_reasoning is True
 
 
+def test_muse_ember_1_1_bills_at_authored_rates():
+    """Muse Ember 1.1 (OpenRouter, Meta list price $0.07/$0.35 per 1M, cache
+    read $0.002/1M) — flat tier and per-1M projections must match the
+    authored catalog entry."""
+    ember = LLMModel("meta/muse-ember-1.1")
+    assert ember is LLMModel.META_MUSE_EMBER_1_1
+    assert MODEL_COST[ember] == 1
+    assert TOKEN_COST[ember].model_dump() == {
+        "input": 10.5,
+        "output": 52.5,
+        "cache_read": 0.3,
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[ember].max_output_tokens == 943718
+    entry = next(m for m in CATALOG.models if m.slug == "meta/muse-ember-1.1")
+    assert entry.price_tier == 1
+    assert entry.context_window == 1048576
+    assert entry.supports_tools is True
+    assert entry.supports_json_output is True
+    assert entry.supports_reasoning is True
+
+
 def test_qwen3_8_max_0902_bills_at_authored_rates():
     """Qwen 3.8 Max (0902) (OpenRouter, Alibaba list price $2.00/$6.00 per
     1M) — flat tier and per-1M projections must match the authored catalog
@@ -1434,6 +1507,26 @@ def test_hy4_bills_at_authored_rates():
     assert hy4_entry.context_window == 1048576
     assert hy4_entry.supports_tools is True
     assert hy4_entry.supports_reasoning is True
+
+
+def test_hy4_1_flash_bills_at_authored_rates():
+    """Tencent Hy4.1 Flash (OpenRouter, list price $0.07/$0.281 per 1M,
+    $0.003/1M cached input): flat tier and per-1M projections must match
+    the authored catalog entry."""
+    flash = LLMModel("tencent/hy4.1-flash")
+    assert MODEL_COST[flash] == 1
+    assert TOKEN_COST[flash].model_dump() == {
+        "input": 10.5,
+        "output": 42.15,
+        "cache_read": 0.45,
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[flash].max_output_tokens == 65536
+    flash_entry = next(m for m in CATALOG.models if m.slug == "tencent/hy4.1-flash")
+    assert flash_entry.price_tier == 1
+    assert flash_entry.context_window == 1048576
+    assert flash_entry.supports_tools is True
+    assert flash_entry.supports_reasoning is True
 
 
 def test_hy4_preview_bills_at_authored_rates():

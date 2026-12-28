@@ -54,6 +54,10 @@ PLAN_ROWS = [
     },
 ]
 
+# The organization the requests name. These users have hired nobody, there
+# or anywhere, so no owner is found whichever it is.
+ORG_ID = str(uuid.uuid4())
+
 PLAN_TEAM = ExpertRecommendations(
     experts=[
         RecommendedExpert(
@@ -96,14 +100,19 @@ async def test_ensure_dump_leaves_an_existing_row_alone(user_id: str):
 
 async def test_two_changes_in_a_row_both_land(user_id: str):
     await suggested_tasks.update_suggested_tasks(
-        user_id, SuggestedTasksUpdate(task_ids=["0"], state="dismissed")
+        user_id,
+        SuggestedTasksUpdate(task_ids=["0"], state="dismissed"),
+        organization_id=ORG_ID,
     )
     await suggested_tasks.update_suggested_tasks(
         user_id,
         SuggestedTasksUpdate(task_ids=["1"], state="sent", session_id="session-1"),
+        organization_id=ORG_ID,
     )
 
-    tasks = (await suggested_tasks.get_suggested_tasks(user_id)).tasks
+    tasks = (
+        await suggested_tasks.get_suggested_tasks(user_id, organization_id=ORG_ID)
+    ).tasks
     assert [task.state for task in tasks][:3] == ["dismissed", "sent", "open"]
     assert tasks[1].session_id == "session-1"
 
@@ -119,7 +128,9 @@ async def test_prompts_stored_before_owners_existed_still_rehydrate(user_id: str
         ],
     )
 
-    tasks = (await suggested_tasks.get_suggested_tasks(user_id)).tasks
+    tasks = (
+        await suggested_tasks.get_suggested_tasks(user_id, organization_id=ORG_ID)
+    ).tasks
 
     assert [task.title for task in tasks] == ["Chase invoices", "Draft posts"]
     assert all(task.expert_template_id is None for task in tasks)
@@ -179,7 +190,9 @@ async def test_a_ranked_plan_keeps_the_ids_its_tasks_were_handed_out_with(
 ):
     take = await db.start_dump(user_id, "rec-1", BrainDumpInputMode.voice)
     await db.replace_suggested_prompts(user_id, take.updatedAt, GREETING_PROMPTS)
-    handed_out = (await suggested_tasks.get_suggested_tasks(user_id)).tasks
+    handed_out = (
+        await suggested_tasks.get_suggested_tasks(user_id, organization_id=ORG_ID)
+    ).tasks
     id_of = {task.title: task.id for task in handed_out}
     greeted = await db.get_dump(user_id)
     assert greeted is not None
@@ -199,6 +212,7 @@ async def test_a_ranked_plan_keeps_the_ids_its_tasks_were_handed_out_with(
     after = await suggested_tasks.update_suggested_tasks(
         user_id,
         SuggestedTasksUpdate(task_ids=[id_of["Chase invoices"]], state="dismissed"),
+        organization_id=ORG_ID,
     )
     assert [(task.title, task.state) for task in after.tasks] == [
         ("Draft posts", "open"),

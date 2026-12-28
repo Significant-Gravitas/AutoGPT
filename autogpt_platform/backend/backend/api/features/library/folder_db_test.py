@@ -21,6 +21,7 @@ from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
     FolderValidationError,
 )
+from backend.api.features.orgs.db import create_org
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -37,6 +38,14 @@ async def _user() -> str:
         }
     )
     return user.id
+
+
+async def _mine(user_id: str) -> dict[str, str | None]:
+    """Where a call naming no org puts the user's folders, their personal
+    org and its default team, which the calls that read or change those
+    folders name, as the web app does."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
+    return {"organization_id": organization_id, "team_id_restriction": team_id}
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -75,7 +84,7 @@ async def test_a_deleted_folder_gives_its_name_back(server: SpinTestServer):
 
     for parent_id in (None, parent.id):
         gone = await db.create_folder(user_id, "Archive", parent_id=parent_id)
-        await db.delete_folder(gone.id, user_id)
+        await db.delete_folder(gone.id, user_id, **await _mine(user_id))
 
         again = await db.create_folder(user_id, "Archive", parent_id=parent_id)
         assert again.id != gone.id
@@ -86,16 +95,36 @@ async def test_renaming_onto_a_deleted_sibling_name_is_allowed(
     server: SpinTestServer,
 ):
     user_id = await _user()
+    mine = await _mine(user_id)
     gone = await db.create_folder(user_id, "Drafts")
-    await db.delete_folder(gone.id, user_id)
+    await db.delete_folder(gone.id, user_id, **mine)
     other = await db.create_folder(user_id, "Scratch")
 
-    renamed = await db.update_folder(other.id, user_id, name="Drafts")
+    renamed = await db.update_folder(other.id, user_id, name="Drafts", **mine)
     assert renamed.name == "Drafts"
 
     live = await db.create_folder(user_id, "Notes")
     with pytest.raises(FolderAlreadyExistsError):
-        await db.update_folder(live.id, user_id, name="Drafts")
+        await db.update_folder(live.id, user_id, name="Drafts", **mine)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_root_name_is_unique_per_workspace_not_per_user(
+    server: SpinTestServer,
+):
+    """Each organization lists only its own folders, so the same user's root
+    folder elsewhere must not block the name here."""
+    user_id = await _user()
+    org_a, org_b = [
+        (await create_org(f"Folders {s}", f"folders-{s}", user_id)).id
+        for s in (uuid.uuid4().hex[:8], uuid.uuid4().hex[:8])
+    ]
+    first = await db.create_folder(user_id, "Work", organization_id=org_a)
+    second = await db.create_folder(user_id, "Work", organization_id=org_b)
+    assert first.id != second.id
+
+    with pytest.raises(FolderAlreadyExistsError):
+        await db.create_folder(user_id, "Work", organization_id=org_a)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -173,7 +202,9 @@ async def test_folders_cannot_be_moved_deeper_than_the_cap(
     # The folder itself would fit under the deepest level, but its child would not.
     with caplog.at_level(logging.ERROR, logger=db.__name__):
         with pytest.raises(FolderValidationError):
-            await db.move_folder(other.id, user_id, target_parent_id=chain[-1])
+            await db.move_folder(
+                other.id, user_id, target_parent_id=chain[-1], **await _mine(user_id)
+            )
 
     hit = _limit_hit(caplog)
     assert (hit.user_id, hit.limit, hit.measured, hit.cap) == (
@@ -183,7 +214,9 @@ async def test_folders_cannot_be_moved_deeper_than_the_cap(
         db.MAX_FOLDER_DEPTH,
     )
 
-    moved = await db.move_folder(child.id, user_id, target_parent_id=chain[-1])
+    moved = await db.move_folder(
+        child.id, user_id, target_parent_id=chain[-1], **await _mine(user_id)
+    )
     assert moved.parent_id == chain[-1]
 
 
@@ -195,7 +228,7 @@ async def test_tree_lists_folders_stored_deeper_than_the_cap_at_the_top(
     depth = db.MAX_FOLDER_DEPTH + 3
     await _store_chain(user_id, depth)
 
-    tree = await db.get_folder_tree(user_id)
+    tree = await db.get_folder_tree(user_id, **await _mine(user_id))
 
     assert len(db.collect_tree_ids(tree)) == depth
     assert len(tree) == 4
@@ -234,7 +267,7 @@ async def test_a_stored_loop_does_not_nest_the_tree_past_the_cap(
         where={"id": first.id}, data={"parentId": deepest_id}
     )
 
-    tree = await db.get_folder_tree(user_id)
+    tree = await db.get_folder_tree(user_id, **await _mine(user_id))
 
     assert len(db.collect_tree_ids(tree)) == loop_size
     assert _levels(tree) <= db.MAX_FOLDER_DEPTH
@@ -266,7 +299,9 @@ async def test_a_loop_in_the_moved_subtree_does_not_pass_the_depth_check(
     highest_numbered = max(in_loop, key=lambda fid: in_loop[fid])
 
     with pytest.raises(FolderValidationError):
-        await db.move_folder(highest_numbered, user_id, target.id)
+        await db.move_folder(
+            highest_numbered, user_id, target.id, **await _mine(user_id)
+        )
 
 
 def test_folder_depths_survive_long_chains_and_cycles():
@@ -297,16 +332,18 @@ def _limit_hit(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
 
 
 async def _store_chain(user_id: str, depth: int) -> str:
-    """Nest ``depth`` folders straight in the table, as rows from before the cap."""
-    organization_id = await _personal_org(user_id)
+    """Nest ``depth`` folders straight in the table, as rows from before the
+    cap, where the user's folders are (`_mine`)."""
+    mine = await _mine(user_id)
     parent_id: str | None = None
     for level in range(depth):
         row = await prisma.models.LibraryFolder.prisma().create(
             data={
                 "name": f"Level {level}",
                 "userId": user_id,
-                "organizationId": organization_id,
                 "parentId": parent_id,
+                "organizationId": mine["organization_id"],
+                "teamId": mine["team_id_restriction"],
             }
         )
         parent_id = row.id

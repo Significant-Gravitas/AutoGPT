@@ -26,6 +26,7 @@
     "last_run_status": null,
     "learning_paused_at": null,
     "name": "Nova",
+    "organization_id": null,
     "pod_id": null,
     "protected_soul_rules": [
       "The expert discloses that it is AI when acting externally.",
@@ -38,6 +39,7 @@
     "skills": [],
     "source_template_id": null,
     "tagline": null,
+    "team_id": null,
     "voice_preferences": "",
     "voice_samples": [],
     "weekly_budget": null,

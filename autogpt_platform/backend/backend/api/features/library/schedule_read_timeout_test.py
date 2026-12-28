@@ -19,6 +19,7 @@ from backend.api.features.home import service as home_service
 from backend.api.features.library import _get_many, _schedule_info
 from backend.api.features.library import db as library_db
 from backend.api.features.library.model import ScheduleInfo
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.model import CreateGraph
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
@@ -46,13 +47,18 @@ class _SchedulerStub:
         self.schedules = schedules
 
     async def get_graph_execution_schedules(
-        self, graph_id: str | None = None, user_id: str | None = None
+        self,
+        graph_id: str | None = None,
+        user_id: str | None = None,
+        organization_id: str | None = None,
+        team_ids: list[str] | None = None,
+        include_paused: bool = False,
     ) -> list[GraphExecutionJobInfo]:
         await self._misbehave()
         return [
             s
-            for s in self.schedules
-            if s.user_id == user_id and graph_id in (None, s.graph_id)
+            for s in self._visible(user_id, organization_id, team_ids)
+            if graph_id in (None, s.graph_id)
         ]
 
     async def get_graph_schedule_next_runs(
@@ -62,10 +68,42 @@ class _SchedulerStub:
         return None  # As while the index can't answer: the reader lists instead.
 
     async def get_execution_schedules(
-        self, user_id: str | None = None
+        self,
+        graph_id: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        kind: str | None = None,
+        organization_id: str | None = None,
+        team_ids: list[str] | None = None,
+        include_paused: bool = False,
     ) -> list[GraphExecutionJobInfo]:
         await self._misbehave()
-        return [s for s in self.schedules if s.user_id == user_id]
+        return [
+            s
+            for s in self._visible(user_id, organization_id, team_ids)
+            if kind in (None, "graph") and graph_id in (None, s.graph_id)
+        ]
+
+    def _visible(
+        self,
+        user_id: str | None,
+        organization_id: str | None,
+        team_ids: list[str] | None,
+    ) -> list[GraphExecutionJobInfo]:
+        """The caller's own schedules; with an organization, the ones at its
+        home or in one of *team_ids*, as the scheduler reads them."""
+        return [
+            s
+            for s in self.schedules
+            if s.user_id == user_id
+            and (
+                organization_id is None
+                or (
+                    s.organization_id == organization_id
+                    and s.team_id in (None, *(team_ids or []))
+                )
+            )
+        ]
 
     async def _misbehave(self) -> None:
         if self.mode == "hangs":
@@ -108,6 +146,8 @@ async def test_library_and_home_reads_do_not_wait_on_the_scheduler(
     assert agent is not None
 
     next_run = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    # A schedule runs in the organization and team of the workflow it was
+    # made for, which is how the library matches it to its entry.
     schedule = GraphExecutionJobInfo(
         id=f"schedule-{uuid.uuid4().hex[:8]}",
         name="Hourly",
@@ -117,6 +157,8 @@ async def test_library_and_home_reads_do_not_wait_on_the_scheduler(
         graph_version=graph.version,
         cron="0 * * * *",
         input_data={},
+        organization_id=agent.organization_id or "",
+        team_id=agent.team_id,
     )
     scheduler = _SchedulerStub(mode, [schedule])
     for module in (_schedule_info, home_service):
@@ -280,7 +322,7 @@ async def test_batch_read_walks_a_failing_sub_agent_once(
     single_lookups = lookups.pop(AITextGeneratorBlock().id, 0)
     assert single_lookups > 0
 
-    healthy = await graph_db.create_graph(
+    healthy = await _create_graph(
         graph_db.Graph(
             name="Healthy",
             description="",
@@ -312,7 +354,7 @@ async def test_batch_read_clears_picked_files_in_a_sub_agent_the_reader_does_not
         "name": "test.xlsx",
         "mimeType": "application/vnd.google-apps.spreadsheet",
     }
-    sub_agent = await graph_db.create_graph(
+    sub_agent = await _create_graph(
         graph_db.Graph(
             name="Sub-agent",
             description="",
@@ -325,7 +367,7 @@ async def test_batch_read_clears_picked_files_in_a_sub_agent_the_reader_does_not
         ),
         owner.id,
     )
-    caller = await graph_db.create_graph(
+    caller = await _create_graph(
         graph_db.Graph(
             name="Caller",
             description="",
@@ -378,14 +420,14 @@ async def _agents_running_one_sub_agent(
     """A new user's id, and the ids of three of their library agents that are
     each one node running the same sub-agent, itself the one node given."""
     user = await _new_user()
-    sub_agent = await graph_db.create_graph(
+    sub_agent = await _create_graph(
         graph_db.Graph(name="Sub-agent", description="", nodes=[sub_agent_node]),
         user.id,
     )
     runs_sub_agent = _runs(sub_agent, user.id)
     agent_ids: list[str] = []
     for i in range(3):
-        graph = await graph_db.create_graph(
+        graph = await _create_graph(
             graph_db.Graph(
                 name=f"Caller {i}",
                 description="",
@@ -402,6 +444,15 @@ async def _agents_running_one_sub_agent(
         )
         agent_ids.append(agent.id)
     return user.id, agent_ids
+
+
+async def _create_graph(graph: graph_db.Graph, user_id: str) -> graph_db.GraphModel:
+    """*graph* saved in *user_id*'s personal team, where their library entries
+    go: an entry is made only for a version owned where it is made."""
+    organization_id, team_id = await get_user_default_team(user_id)
+    return await graph_db.create_graph(
+        graph, user_id, organization_id=organization_id, team_id=team_id
+    )
 
 
 def _runs(sub_agent: graph_db.GraphModel, user_id: str) -> dict:

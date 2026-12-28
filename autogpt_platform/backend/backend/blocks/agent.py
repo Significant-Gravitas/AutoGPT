@@ -12,6 +12,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockType,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks._sub_agent_wait import SubAgentWait
 from backend.data.execution import (
     ExecutionContext,
@@ -38,11 +39,11 @@ def _broker_error(error: BaseException) -> bool:
 
 # A sub-run's stop is tried again when its cancel couldn't reach the broker
 # once the broker's own client had tried five times
-# (`AsyncRabbitMQ.publish_message`): publishing a run's cancel again is safe,
-# and it is the stop's first step (`stop_graph_execution`), so nothing else is
-# made again. Nothing else it raises is tried again: the database manager's
-# client sends its own calls again as far as that is any use
-# (`backend.util.service`).
+# (`AsyncRabbitMQ.publish_message`). Only the stop's read of the run comes
+# before its cancel (`stop_graph_execution`), and both are safe to make again,
+# so nothing else is made again. Nothing else it raises is tried again: the
+# database manager's client sends its own calls again as far as that is any
+# use (`backend.util.service`).
 _tried_again_on_a_broker_error = create_retry_decorator(
     max_attempts=5,
     context="Stopping a sub-run",
@@ -56,6 +57,9 @@ NO_WORKFLOW_TO_RUN = (
 
 
 class AgentExecutorBlock(Block):
+    # Runs the workflow for whoever this run is for, the expert included.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     # Coordination block: waits on a child graph's full execution. The child
     # has its own per-node wall-clock caps, so applying the parent's leaf-
     # block cap here would false-positive on legitimately long sub-agent runs.

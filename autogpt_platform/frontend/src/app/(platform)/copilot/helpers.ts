@@ -1,6 +1,11 @@
 import { getSystemHeaders } from "@/lib/impersonation";
 import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
 import { getWebSocketToken } from "@/lib/auth/actions";
+import { getOrgContextHeaders } from "@/services/org-team/headers";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
 import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import type { ChatStatus, UIMessage } from "ai";
 
@@ -34,7 +39,14 @@ export const COPILOT_COMPLETION_NOTIFICATION = {
  * Use this for all direct-to-backend fetch/SSE calls so that admin user
  * impersonation works consistently across the entire copilot feature.
  */
-export async function getCopilotAuthHeaders(): Promise<Record<string, string>> {
+export interface CopilotTenantScope {
+  organizationId: string | null;
+  teamId: string | null;
+}
+
+export async function getCopilotAuthHeaders(
+  scope?: CopilotTenantScope,
+): Promise<Record<string, string>> {
   const { token, error, retryable } = await getWebSocketToken();
   if (error && retryable) throw new AuthTokenUnavailableError();
   if (error || !token) {
@@ -45,6 +57,14 @@ export async function getCopilotAuthHeaders(): Promise<Record<string, string>> {
     Authorization: `Bearer ${token}`,
     ...getSystemHeaders(),
     ...getPostHogSessionHeader(),
+    ...(scope
+      ? {
+          ...(scope.organizationId
+            ? { [ORG_HEADER_NAME]: scope.organizationId }
+            : {}),
+          [TEAM_HEADER_NAME]: scope.teamId ?? "",
+        }
+      : getOrgContextHeaders()),
   };
 }
 

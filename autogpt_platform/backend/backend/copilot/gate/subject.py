@@ -49,6 +49,9 @@ class Subject(BaseModel):
     # What a block will create or change in a connected account, in the
     # user's words, which the card shows in place of the raw inputs.
     preview: ChangePreview | None = None
+    # The card's main button approves the subject for the rest of the chat, not
+    # this one call: it says so, and its answer sets the chat's rule.
+    approve_covers_chat: bool = False
 
 
 # A schema lookup, ``validate_only``, a dry run, or a trigger workflow's details:
@@ -135,13 +138,21 @@ def workflow_subject(
     return subject
 
 
+MCP_PREFIX = "mcp:"
+
+
+def mcp_key(server_url: str) -> str:
+    """A server in a subject's key: host, port and path, since one host can serve many."""
+    url = urlsplit(server_url)
+    port = f":{url.port}" if url.port not in (None, 443) else ""
+    return f"{url.hostname or server_url}{port}{url.path.rstrip('/')}"
+
+
 def mcp_subject(server_url: str, tool: str) -> Subject:
     """Keyed on the server (host and path, since one host can serve many) and
     the tool, so a rule on one tool leaves every other asking. Only the
     server's effect map decides; a tool's name is no evidence of what it does."""
-    url = urlsplit(server_url)
-    host = url.hostname or server_url
-    port = f":{url.port}" if url.port not in (None, 443) else ""
+    host = urlsplit(server_url).hostname or server_url
     mapped = mcp_tool_effect(server_url, tool)
     name = f"{tool} on {host}"
     if mapped is None:
@@ -153,7 +164,7 @@ def mcp_subject(server_url: str, tool: str) -> Subject:
         effect = Effect.EXTERNAL
         reason = f"Runs {name}, which reaches outside the platform."
     return Subject(
-        key=f"mcp:{host}{port}{url.path.rstrip('/')}::{tool}",
+        key=f"{MCP_PREFIX}{mcp_key(server_url)}::{tool}",
         name=name,
         effect=effect,
         reason=reason,

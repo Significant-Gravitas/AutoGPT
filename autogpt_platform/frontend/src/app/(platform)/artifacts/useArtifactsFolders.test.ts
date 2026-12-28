@@ -1,6 +1,32 @@
 import { describe, expect, test } from "vitest";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { describeFolderMoveError } from "./useArtifactsFolders";
+import {
+  describeFolderMoveError,
+  describeRefusedValue,
+} from "./useArtifactsFolders";
+
+describe("describeRefusedValue", () => {
+  const refusal = (msg: unknown, status = 422) =>
+    new ApiError("body -> name: ...", status, { detail: [{ msg }] });
+
+  test("gives the server's words without Pydantic's prefix", () => {
+    expect(describeRefusedValue(refusal("Value error, Name is taken"))).toBe(
+      "Name is taken",
+    );
+    expect(describeRefusedValue(refusal("String is too long"))).toBe(
+      "String is too long",
+    );
+  });
+
+  test("says nothing of any other failure", () => {
+    expect(describeRefusedValue(refusal("conflict", 409))).toBeUndefined();
+    expect(describeRefusedValue(refusal(undefined))).toBeUndefined();
+    expect(
+      describeRefusedValue(new ApiError("bad", 422, null)),
+    ).toBeUndefined();
+    expect(describeRefusedValue(new Error("offline"))).toBeUndefined();
+  });
+});
 
 describe("describeFolderMoveError", () => {
   test("names the folder on a clash at the destination", () => {

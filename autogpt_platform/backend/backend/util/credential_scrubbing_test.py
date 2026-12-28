@@ -15,7 +15,7 @@ import string
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -29,7 +29,14 @@ from prisma.models import (
     AgentPreset,
     IntegrationWebhook,
 )
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    TypeAdapter,
+    field_validator,
+)
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
@@ -46,7 +53,8 @@ from backend.blocks.generic_webhook.triggers import GenericWebhookTriggerBlock
 from backend.blocks.github.triggers import GithubPullRequestTriggerBlock
 from backend.data import integrations as integrations_db
 from backend.data import redis_client
-from backend.data.model import APIKeyCredentials
+from backend.data.model import APIKeyCredentials, OAuth2Credentials
+from backend.data.user import read_integrations_record
 from backend.integrations.webhooks import _base as webhooks_base
 from backend.integrations.webhooks import utils as webhooks_utils
 from backend.integrations.webhooks.github import GithubWebhooksManager
@@ -55,6 +63,7 @@ from backend.integrations.webhooks.utils import (
     setup_webhook_for_block,
 )
 from backend.util import metrics
+from backend.util.encryption import JSONCryptor
 from backend.util.logging_test_helpers import CapturingTransport
 from backend.util.request_credentials import (
     MAX_CREDENTIAL_LENGTH,
@@ -64,7 +73,7 @@ from backend.util.request_credentials import (
     select_credentials,
 )
 from backend.util.serve_app_test import serve, serve_app
-from backend.util.service import AppService
+from backend.util.service import AppService, AppServiceClient, get_service_client
 from backend.util.url_redaction import REDACTED, request_credentials
 
 SHARE_TOKEN = "5ec2e7ab-31d4-4c7e-9a52-6f08b3d1c0de"
@@ -298,6 +307,60 @@ async def test_a_service_logs_no_input_that_failed_validation(
     # The traceback is kept: it says where validation failed.
     assert "in store_credentials" in logs
     assert "APIKeyCredentials.model_validate(" in logs
+
+
+class _LoginsClient(AppServiceClient):
+    @classmethod
+    def get_service_type(cls):
+        return AppService
+
+
+async def test_sentry_gets_nothing_of_an_answer_that_fails_validation(
+    service_output: io.StringIO, sentry: CapturingTransport
+) -> None:
+    """Under a name the scrubber doesn't know, too."""
+    login = {"provider": "mcp", "api_key": API_KEY, "metadata": {"app_key": BOT_TOKEN}}
+    client: Any = get_service_client(_LoginsClient)
+
+    assert client._get_return(TypeAdapter(list[OAuth2Credentials]), [login]) == [login]
+
+    [error] = [e for e in sentry.events if "exception" in e]
+    [failure] = error["exception"]["values"]
+    assert failure["type"] == "ValidationFailure"
+    assert "'loc': [0, 'access_token']" in failure["value"]
+    for credential in (API_KEY, BOT_TOKEN):
+        assert not _leaks(credential, sentry.payload)
+        assert not _leaks(credential, service_output.getvalue())
+
+
+async def test_sentry_gets_nothing_of_an_integrations_record_that_isnt_valid(
+    service_output: io.StringIO, sentry: CapturingTransport
+) -> None:
+    record = JSONCryptor().encrypt(
+        {
+            "managed_credentials": {"ayrshare_profile_key": BOT_TOKEN},
+            "credentials": [{"api_key": API_KEY}],
+        }
+    )
+    app = FastAPI()
+
+    @app.post("/read_record")
+    async def read_record() -> None:
+        read_integrations_record("user-1", record)
+
+    add_exception_handlers(app)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://rest",
+    ) as client:
+        response = await client.post("/read_record")
+    assert response.status_code == 500
+
+    # The frames are sent, and none of them holds what was in it.
+    assert "read_integrations_record" in _frame_variables(sentry.events)
+    for credential in (API_KEY, BOT_TOKEN):
+        assert not _leaks(credential, sentry.payload)
+        assert not _leaks(credential, service_output.getvalue())
 
 
 @pytest.mark.parametrize(

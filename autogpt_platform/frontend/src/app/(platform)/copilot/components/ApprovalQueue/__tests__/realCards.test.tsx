@@ -20,7 +20,11 @@ test.each(cards.map((card) => [card.story, card] as const))(
     );
     render(
       <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-        <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+        <CopilotPendingReviews
+          organizationId={null}
+          teamId={null}
+          chatSessionId={CHAT_SESSION}
+        />
       </CopilotChatActionsProvider>,
     );
 
@@ -29,11 +33,11 @@ test.each(cards.map((card) => [card.story, card] as const))(
       fields: { key: string; label: string }[];
       preview: { covers: string[] } | null;
     };
+    const { ask, object } = payload.headline;
+    const heading = [ask, object].join(" ").trim();
     expect(
       await screen.findByRole("heading", {
-        name: new RegExp(
-          [payload.headline.ask, payload.headline.object].join(" ").trim(),
-        ),
+        name: (name) => name.includes(heading),
       }),
     ).toBeDefined();
     const card_ = screen.getByRole("region", { name: "Waiting for you" });
@@ -68,7 +72,11 @@ test("a code block's step renders as code", async () => {
   );
   render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
   const code = await screen.findByText(/import pandas as pd/);
@@ -84,7 +92,11 @@ test("a held command reads as its text, not as a JSON string", async () => {
   );
   render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
   const command = (card.review.payload as { arguments: { command: string } })
@@ -111,7 +123,11 @@ test("a long body opens whole, in a box that scrolls", async () => {
   );
   render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
   const body = (card.review.payload as { arguments: { body: string } })
@@ -137,4 +153,30 @@ test("a long body opens whole, in a box that scrolls", async () => {
   expect(formatted.textContent).toContain("Three edits that turn a lecture");
   const box = formatted.closest("[data-slot=field-value-long-text-body]")!;
   expect(box.className).toContain("overflow-y-auto");
+});
+
+test("a card the check opens says why, quotes its note and names what runs", async () => {
+  const card = cards.find((c) => c.story === "Checked Command")!;
+  server.use(
+    http.get(`*/api/review/session/${CHAT_SESSION}`, () =>
+      HttpResponse.json([card.review]),
+    ),
+  );
+  render(
+    <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
+    </CopilotChatActionsProvider>,
+  );
+
+  const lines = [
+    "You didn't ask for this, so Otto is asking first.",
+    "The check's note: \u201cPublishes the site, though only a preview was asked for.\u201d",
+    "It runs code from /home/user/app/deploy.sh, which the check read.",
+  ];
+  for (const line of lines) expect(await screen.findByText(line)).toBeDefined();
+  expect(screen.queryByText(/Not sure this is safe/)).toBeNull();
 });

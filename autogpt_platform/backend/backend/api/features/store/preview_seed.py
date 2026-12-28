@@ -133,6 +133,11 @@ def all_users() -> tuple[SeedUser, ...]:
     return (*CREATORS, *REVIEWERS, ADMIN)
 
 
+def creator_username(listing: SeedListing) -> str:
+    """The marketplace username a listing is published under."""
+    return next(user.username for user in CREATORS if user.key == listing.creator)
+
+
 def reviewer_keys(listing: SeedListing) -> list[str]:
     """Who reviews a listing, in order: the reviewers, then the other creators."""
     return [user.key for user in REVIEWERS] + [
@@ -200,7 +205,7 @@ async def seed_marketplace() -> SeedSummary:
     for skill in SKILLS:
         try:
             summary.skills[skill.slug] = await _ensure_skill(
-                skill, users[skill.creator].id, admin_id
+                skill, users[skill.creator], admin_id
             )
         except Exception as e:
             logger.exception(f"Could not seed skill '{skill.slug}'")
@@ -525,6 +530,8 @@ async def _ensure_reviews(
         )
         await store_db.create_store_review(
             user_id=reviewer_id,
+            username=creator_username(listing),
+            agent_name=listing.slug,
             store_listing_version_id=review.store_listing_version_id,
             score=review.score,
             comments=review.comments,
@@ -548,13 +555,13 @@ def parse_seed_skill(skill: SeedSkill) -> ParsedSkill:
     return parsed
 
 
-async def _ensure_skill(skill: SeedSkill, owner_id: str, admin_id: str) -> str:
+async def _ensure_skill(skill: SeedSkill, owner: _SeededUser, admin_id: str) -> str:
     existing = await prisma.models.SkillListing.prisma().find_unique(
         where={"slug": skill.slug}, include={"Versions": True}
     )
     if existing is None:
         submission = await skill_submission_db.submit_skill_package(
-            owner_id,
+            owner.id,
             skill_model.SkillSubmissionRequest(
                 skill_name=skill.slug,
                 categories=list(skill.categories),
@@ -562,12 +569,13 @@ async def _ensure_skill(skill: SeedSkill, owner_id: str, admin_id: str) -> str:
             ),
             parse_seed_skill(skill),
             files=[],
+            organization_id=owner.org_id,
         )
         version_id, outcome = submission.skill_listing_version_id, "created"
     else:
         pending = _unreviewed_pending(existing.Versions or [])
         if (
-            existing.owningUserId != owner_id
+            existing.owningUserId != owner.id
             or existing.isDeleted
             or existing.hasApprovedVersion
             or pending is None

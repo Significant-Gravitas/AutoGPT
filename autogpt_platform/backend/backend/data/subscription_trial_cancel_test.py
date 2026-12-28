@@ -6,9 +6,11 @@ import pytest
 import stripe
 
 from backend.data import subscription_trial_cancel as cancel
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
+from backend.data.subscription_trial_payment import SubscriptionSnapshot
 
 ENDED = "This trial has ended. Manage the plan in billing."
 
@@ -66,6 +68,26 @@ def _live(trial: TrialState, **changes) -> stripe.Subscription:
     )
 
 
+def _card(
+    funding: str = "credit", exp_year: int = 2099, refuses_prepaid: bool = True
+) -> SubscriptionSnapshot:
+    """The cancel-pending trial as Stripe returns it with its card."""
+    return SubscriptionSnapshot.model_validate(
+        {
+            "id": "sub_1",
+            "customer": "cus_1",
+            "status": "trialing",
+            "cancel_at_period_end": True,
+            "metadata": {"trial_refuses_prepaid": "true"} if refuses_prepaid else {},
+            "default_payment_method": {
+                "id": "pm_1",
+                "type": "card",
+                "card": {"exp_month": 12, "exp_year": exp_year, "funding": funding},
+            },
+        }
+    )
+
+
 @pytest.fixture
 def api():
     """Stripe, the sync, the other-plan check and the checkout lock as this
@@ -96,8 +118,8 @@ def api():
         patch.object(cancel, "sync_subscription_from_stripe", AsyncMock()) as sync,
         patch.object(
             cancel,
-            "subscription_card_can_be_charged",
-            AsyncMock(return_value=True, name="card"),
+            "read_subscription_card",
+            AsyncMock(return_value=_card(), name="card"),
         ) as card,
     ):
         calls.card = card
@@ -127,7 +149,7 @@ async def test_cancel_schedules_the_end_instead_of_ending_the_trial(trial, api):
     await cancel.schedule_trial_cancellation(trial)
     api.modify.assert_awaited_once_with("sub_1", cancel_at_period_end=True)
     api.end_now.assert_not_awaited()
-    api.sync.assert_awaited_once_with(dict(pending))
+    api.sync.assert_awaited_once_with(stripe_dict(pending))
 
 
 @pytest.mark.asyncio
@@ -136,7 +158,7 @@ async def test_a_second_cancel_writes_nothing_to_stripe(trial, api):
     api.retrieve.return_value = pending
     await cancel.schedule_trial_cancellation(trial)
     _assert_no_writes(api)
-    api.sync.assert_awaited_once_with(dict(pending))
+    api.sync.assert_awaited_once_with(stripe_dict(pending))
 
 
 @pytest.mark.asyncio
@@ -151,7 +173,7 @@ async def test_cancel_holds_the_checkout_lock_from_read_to_sync(trial, api):
         call.lock("user-1"),
         call.retrieve("sub_1"),
         call.modify("sub_1", cancel_at_period_end=True),
-        call.sync(dict(pending)),
+        call.sync(stripe_dict(pending)),
         call.unlock(),
     ]
 
@@ -178,7 +200,7 @@ async def test_resume_takes_back_the_scheduled_end(trial, api):
     api.modify.return_value = resumed
     await cancel.resume_trial_subscription(trial)
     api.modify.assert_awaited_once_with("sub_1", cancel_at_period_end=False)
-    api.sync.assert_awaited_once_with(dict(resumed))
+    api.sync.assert_awaited_once_with(stripe_dict(resumed))
 
 
 @pytest.mark.asyncio
@@ -186,7 +208,7 @@ async def test_resume_without_a_card_stripe_can_charge_is_refused_untouched(tria
     """Only a cancel-pending trial keeps access on a card Stripe can't
     charge; resuming would end the access it still has."""
     api.retrieve.return_value = _live(trial, cancel_at_period_end=True)
-    api.card.return_value = False
+    api.card.return_value = _card(exp_year=2020)
     with pytest.raises(
         cancel.TrialChangeRefused,
         match="^Update your card under Payment method, then resume your trial.$",
@@ -195,6 +217,33 @@ async def test_resume_without_a_card_stripe_can_charge_is_refused_untouched(tria
     assert api.card.await_args.args[0] == "sub_1"
     _assert_no_writes(api)
     api.sync.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_resume_on_a_prepaid_card_is_refused_untouched(trial, api):
+    """A cancel-pending trial keeps access on a prepaid card swapped in after
+    the cancel; resuming would make the reconcile end it for good."""
+    api.retrieve.return_value = _live(trial, cancel_at_period_end=True)
+    api.card.return_value = _card(funding="prepaid")
+    with pytest.raises(
+        cancel.TrialChangeRefused,
+        match="^Trials don't accept prepaid cards. Add a credit or debit card under"
+        " Payment method, then resume your trial.$",
+    ):
+        await cancel.resume_trial_subscription(trial)
+    _assert_no_writes(api)
+    api.sync.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_trial_from_before_the_prepaid_rule_resumes_on_its_prepaid_card(
+    trial, api
+):
+    api.retrieve.return_value = _live(trial, cancel_at_period_end=True)
+    api.modify.return_value = _live(trial)
+    api.card.return_value = _card(funding="prepaid", refuses_prepaid=False)
+    await cancel.resume_trial_subscription(trial)
+    api.modify.assert_awaited_once_with("sub_1", cancel_at_period_end=False)
 
 
 @pytest.mark.asyncio
@@ -225,7 +274,7 @@ async def test_resume_holds_the_checkout_lock_from_read_to_sync(trial, api):
         call.expire("cus_1"),
         call.other_plan("cus_1", "sub_1"),
         call.modify("sub_1", cancel_at_period_end=False),
-        call.sync(dict(resumed)),
+        call.sync(stripe_dict(resumed)),
         call.unlock(),
     ]
 
@@ -278,7 +327,7 @@ async def test_resume_without_a_scheduled_end_reconciles_then_writes_nothing(
     with pytest.raises(cancel.TrialChangeRefused, match="^Nothing to resume.$"):
         await cancel.resume_trial_subscription(trial)
     _assert_no_writes(api)
-    api.sync.assert_awaited_once_with(dict(live))
+    api.sync.assert_awaited_once_with(stripe_dict(live))
 
 
 @pytest.mark.asyncio
@@ -290,7 +339,7 @@ async def test_resume_after_trial_end_is_reconciled_then_refused(trial, api):
         await cancel.resume_trial_subscription(trial)
     assert str(refused.value) == ENDED
     _assert_no_writes(api)
-    api.sync.assert_awaited_once_with(dict(live))
+    api.sync.assert_awaited_once_with(stripe_dict(live))
 
 
 @pytest.mark.asyncio
@@ -330,7 +379,7 @@ async def test_a_trial_stripe_no_longer_runs_is_reconciled_then_refused(
     with pytest.raises(cancel.TrialChangeRefused) as refused:
         await operation(trial)
     assert str(refused.value) == ENDED
-    api.sync.assert_awaited_once_with(dict(ended))
+    api.sync.assert_awaited_once_with(stripe_dict(ended))
     _assert_no_writes(api)
 
 
@@ -347,7 +396,7 @@ async def test_a_trial_ending_mid_update_is_reconciled_then_refused(
     with pytest.raises(cancel.TrialChangeRefused) as refused:
         await operation(trial)
     assert str(refused.value) == ENDED
-    api.sync.assert_awaited_once_with(dict(ended))
+    api.sync.assert_awaited_once_with(stripe_dict(ended))
 
 
 @pytest.mark.asyncio
