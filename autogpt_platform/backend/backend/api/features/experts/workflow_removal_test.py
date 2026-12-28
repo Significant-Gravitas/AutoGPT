@@ -407,7 +407,8 @@ async def test_delayed_removal_reads_under_lease_before_pausing_reinstalled_grap
         await removal.remove()
 
     assert removal.events == ["read", "lease released"]
-    removal.lease.assert_called_once_with("owner-1", "expert-1")
+    # Marked as a removal's lease, which a create gives up on at once.
+    removal.lease.assert_called_once_with("owner-1", "expert-1", removal=True)
 
 
 @pytest.mark.asyncio

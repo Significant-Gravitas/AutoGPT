@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from sqlalchemy import column, create_engine, select, table
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from backend.data.redis_client import get_redis, get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock, ClusterLock
@@ -23,6 +25,15 @@ _FIRST_BACKOFF_SECONDS = 0.05
 _MAX_BACKOFF_SECONDS = 1.0
 # How often a long holder renews its 300 s lease.
 HEARTBEAT_SECONDS = 60.0
+# A removal's lease value starts with this, so a create that finds one gives
+# up at once instead of holding a Scheduler thread for the whole wait.
+_REMOVAL_OWNER_PREFIX = "removal:"
+# How long an installation check waits for a connection from its small pool.
+# The check runs on a Scheduler thread, so it fails fast instead of waiting
+# out SQLAlchemy's 30 s default behind other writes.
+POOL_TIMEOUT_SECONDS = 2.0
+# PostgreSQL's lock_not_available, raised when lock_timeout runs out.
+_LOCK_NOT_AVAILABLE = "55P03"
 
 
 def _trigger_key(user_id: str, expert_id: str) -> str:
@@ -40,11 +51,16 @@ def _deadline(wait: float | None) -> float:
     return time.monotonic() + (LEASE_WAIT_SECONDS if wait is None else wait)
 
 
-def _acquire(lock: ClusterLock, wait: float | None) -> bool:
+def _acquire(
+    lock: ClusterLock, wait: float | None, *, yield_to_removal: bool = False
+) -> bool:
     deadline = _deadline(wait)
     for delay in _backoffs():
-        if lock.try_acquire() == lock.owner_id:
+        holder = lock.try_acquire()
+        if holder == lock.owner_id:
             return True
+        if yield_to_removal and _is_removal(holder):
+            return False
         left = deadline - time.monotonic()
         if left <= 0:
             return False
@@ -62,6 +78,10 @@ async def _acquire_async(lock: AsyncClusterLock, wait: float | None) -> bool:
             return False
         await asyncio.sleep(min(delay, left))
     return False  # pragma: no cover - the backoff never ends
+
+
+def _is_removal(holder: str | None) -> bool:
+    return holder is not None and holder.startswith(_REMOVAL_OWNER_PREFIX)
 
 
 def lease_held(lock: ClusterLock | AsyncClusterLock) -> bool:
@@ -83,14 +103,16 @@ def workflow_creation_lock(
 ) -> Iterator[ClusterLock]:
     """Keep a new job from appearing after removal has listed its triggers.
 
-    Waits, with backoff, for a create, resume or removal holding the lease."""
+    Waits, with backoff, for a create, resume or re-hire holding the lease.
+    A removal can hold it for minutes, so a create that finds one gives up
+    at once rather than block the Scheduler thread it runs on."""
     lock = ClusterLock(
         redis=get_redis(),
         key=_trigger_key(user_id, expert_id),
         owner_id=uuid4().hex,
         timeout=300,
     )
-    if not _acquire(lock, wait):
+    if not _acquire(lock, wait, yield_to_removal=True):
         raise ConflictError("Expert schedules are changing. Please retry.")
     try:
         yield lock
@@ -100,17 +122,20 @@ def workflow_creation_lock(
 
 @contextlib.asynccontextmanager
 async def workflow_trigger_lock(
-    user_id: str, expert_id: str, wait: float | None = None
+    user_id: str, expert_id: str, wait: float | None = None, *, removal: bool = False
 ) -> AsyncIterator[AsyncClusterLock]:
     # An expert can have two installations of one graph. Removal sweeps
     # both, so locking one installation ID would not cover every restart.
     # Removal holds this lease from its schedule sweep through the unlink
     # transaction, which can outlast the lease timeout, so a heartbeat renews
     # it until the holder is done. Re-hire holds it while restoring triggers.
+    # *removal* marks the lease as a removal's, which a create does not wait
+    # for.
+    owner_id = uuid4().hex
     lock = AsyncClusterLock(
         redis=await get_redis_async(),
         key=_trigger_key(user_id, expert_id),
-        owner_id=uuid4().hex,
+        owner_id=f"{_REMOVAL_OWNER_PREFIX}{owner_id}" if removal else owner_id,
         timeout=300,
     )
     if not await _acquire_async(lock, wait):
@@ -198,9 +223,17 @@ def active_installation(
         .order_by(workflow.c.id)
         .with_for_update(read=True)
     )
-    with _engine(url).begin() as connection:
-        result = connection.execute(statement)
-        if set(result.scalars()) != workflow_ids:
+    with contextlib.ExitStack() as stack:
+        try:
+            connection = stack.enter_context(_engine(url).begin())
+            active = set(connection.execute(statement).scalars())
+        except PoolTimeoutError as exc:
+            raise ConflictError("Expert schedules are changing. Please retry.") from exc
+        except OperationalError as exc:
+            if getattr(exc.orig, "pgcode", None) != _LOCK_NOT_AVAILABLE:
+                raise
+            raise ConflictError("Expert schedules are changing. Please retry.") from exc
+        if active != workflow_ids:
             raise ConflictError("This workflow is no longer active on the expert.")
         if not held():
             raise ConflictError("Expert schedules are changing. Please retry.")
@@ -211,11 +244,13 @@ def active_installation(
 def _engine(url: str) -> Engine:
     """One small pool per database for the scheduler's installation checks.
 
-    Each check holds a connection only for one job write."""
+    Each check holds a connection only for one job write. A check that finds
+    every connection taken gives up after ``POOL_TIMEOUT_SECONDS``."""
     return create_engine(
         url,
         pool_size=2,
         max_overflow=3,
+        pool_timeout=POOL_TIMEOUT_SECONDS,
         pool_pre_ping=True,
         connect_args={"connect_timeout": 5, "options": "-c lock_timeout=5000"},
     )

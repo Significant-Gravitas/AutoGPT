@@ -2,9 +2,14 @@
 the expert's schedules not to be paused."""
 
 import asyncio
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+from sqlalchemy.sql.util import find_tables
 
 from backend.data import expert_workflow_lock
 from backend.util.exceptions import ConflictError
@@ -14,15 +19,16 @@ from backend.util.testing import DroppedCancel, cancel_left_running
 class _Lease:
     """A lease someone else holds for the first *busy* tries."""
 
-    def __init__(self, busy: int):
+    def __init__(self, busy: int, holder: str = "someone-else"):
         self.owner_id = "me"
         self.busy = busy
+        self.holder = holder
         self.tries = 0
         self.released = False
 
     def try_acquire(self) -> str:
         self.tries += 1
-        return "someone-else" if self.tries <= self.busy else self.owner_id
+        return self.holder if self.tries <= self.busy else self.owner_id
 
     def release(self) -> None:
         self.released = True
@@ -30,8 +36,8 @@ class _Lease:
 
 @pytest.fixture
 def lease(monkeypatch: pytest.MonkeyPatch):
-    def install(busy: int) -> _Lease:
-        held = _Lease(busy)
+    def install(busy: int, holder: str = "someone-else") -> _Lease:
+        held = _Lease(busy, holder)
         monkeypatch.setattr(expert_workflow_lock, "get_redis", MagicMock())
         monkeypatch.setattr(
             expert_workflow_lock, "ClusterLock", MagicMock(return_value=held)
@@ -60,6 +66,42 @@ def test_a_create_gives_up_once_the_wait_is_over(lease):
 
     assert held.tries == 1
     assert not held.released
+
+
+def test_a_create_gives_up_at_once_while_a_removal_holds_the_lease(lease):
+    """A removal can hold the lease for minutes, and a create waits on a
+    Scheduler thread, so it does not wait for one."""
+    held = lease(busy=10**9, holder="removal:4f1c")
+
+    with pytest.raises(ConflictError):
+        with expert_workflow_lock.workflow_creation_lock("user", "expert"):
+            pytest.fail("the create must not go ahead")
+
+    assert held.tries == 1
+    assert not held.released
+
+
+@pytest.mark.parametrize("removal", [True, False])
+async def test_only_a_removal_marks_its_lease(
+    monkeypatch: pytest.MonkeyPatch, removal: bool
+):
+    held = MagicMock(
+        owner_id="me",
+        try_acquire=AsyncMock(return_value="me"),
+        release=AsyncMock(),
+        refresh=AsyncMock(return_value=True),
+    )
+    make_lock = MagicMock(return_value=held)
+    monkeypatch.setattr(expert_workflow_lock, "get_redis_async", AsyncMock())
+    monkeypatch.setattr(expert_workflow_lock, "AsyncClusterLock", make_lock)
+
+    async with expert_workflow_lock.workflow_trigger_lock(
+        "user", "expert", removal=removal
+    ):
+        pass
+
+    owner_id = make_lock.call_args.kwargs["owner_id"]
+    assert owner_id.startswith("removal:") is removal
 
 
 async def test_a_resume_waits_for_the_lease(monkeypatch: pytest.MonkeyPatch):
@@ -167,8 +209,94 @@ def test_checks_share_one_engine(monkeypatch: pytest.MonkeyPatch):
         first = expert_workflow_lock._engine("postgresql://db/one")
         assert expert_workflow_lock._engine("postgresql://db/one") is first
         create.assert_called_once()
+        # Never SQLAlchemy's 30 s default on a Scheduler thread.
+        assert (
+            create.call_args.kwargs["pool_timeout"]
+            == expert_workflow_lock.POOL_TIMEOUT_SECONDS
+        )
     finally:
         expert_workflow_lock._engine.cache_clear()
+
+
+def _lock_timeout() -> OperationalError:
+    orig = Exception("canceling statement due to lock timeout")
+    orig.pgcode = "55P03"  # type: ignore[attr-defined]
+    return OperationalError("SELECT ...", {}, orig)
+
+
+@pytest.mark.parametrize("where", ["connect", "lock"])
+def test_a_check_that_cannot_get_its_connection_or_lock_is_a_conflict(
+    monkeypatch: pytest.MonkeyPatch, where: str
+):
+    """Every connection of the small pool may be taken by checks waiting on
+    the jobstore lock, or a row lock held past lock_timeout. Either way the
+    create or resume is told to retry, not failed after a long wait."""
+    engine = MagicMock()
+    if where == "connect":
+        engine.begin.return_value.__enter__.side_effect = PoolTimeoutError(
+            "QueuePool limit of size 2 overflow 3 reached"
+        )
+    else:
+        connection = engine.begin.return_value.__enter__.return_value
+        connection.execute.side_effect = _lock_timeout()
+    monkeypatch.setattr(expert_workflow_lock, "_engine", MagicMock(return_value=engine))
+
+    with pytest.raises(ConflictError):
+        with _check():
+            pytest.fail("the job write must not run")
+
+
+def test_another_database_error_is_not_turned_into_a_conflict(platform: MagicMock):
+    platform.execute.side_effect = OperationalError(
+        "SELECT ...", {}, Exception("server closed the connection")
+    )
+
+    with pytest.raises(OperationalError):
+        with _check():
+            pytest.fail("the job write must not run")
+
+
+def test_a_pool_timeout_in_the_job_write_is_not_reported_as_a_conflict(
+    platform: MagicMock,
+):
+    """Only the check's own connection and lock are mapped; the job write's
+    errors are its own."""
+    with pytest.raises(PoolTimeoutError):
+        with _check():
+            raise PoolTimeoutError("jobstore pool")
+
+
+def _prisma_blocks(kind: str) -> dict[str, str]:
+    schema = (Path(__file__).parents[2] / "schema.prisma").read_text()
+    return dict(re.findall(rf"^{kind} (\w+) \{{(.*?)^\}}", schema, re.S | re.M))
+
+
+def test_the_installation_check_names_tables_and_columns_schema_prisma_has(
+    platform: MagicMock,
+):
+    """The check is written in SQLAlchemy Core against the platform tables by
+    name, not through Prisma, so a rename in ``schema.prisma`` fails here
+    instead of at run time in the Scheduler."""
+    with _check():
+        pass
+    [statement], _ = platform.execute.call_args
+
+    models = _prisma_blocks("model")
+    tables = find_tables(statement)
+    assert {t.name for t in tables} == {"Expert", "ExpertWorkflow"}
+    for used in tables:
+        body = models.get(used.name)
+        assert body is not None, f"{used.name} is not a model in schema.prisma"
+        assert "@@map" not in body, f"{used.name} is mapped to another table"
+        fields = {
+            m.group(1): m.group(0) for m in re.finditer(r"^\s{2}(\w+)\s.*$", body, re.M)
+        }
+        for name in used.c.keys():
+            assert name in fields, f"{used.name}.{name} is not in schema.prisma"
+            assert "@map(" not in fields[name], f"{used.name}.{name} is mapped"
+    enums = _prisma_blocks("enum")
+    assert re.search(r"^\s+USER\b", enums["OwnerType"], re.M)
+    assert re.search(r"^\s+PRIVATE\b", enums["ResourceVisibility"], re.M)
 
 
 @pytest.mark.parametrize(

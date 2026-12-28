@@ -2896,7 +2896,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     if expert is None:
         raise ExpertNotFoundError(expert_id)
 
-    async with workflow_trigger_lock(user_id, expert_id) as lock:
+    async with workflow_trigger_lock(user_id, expert_id, removal=True) as lock:
         # A delayed request must see the installation under the lease,
         # before it can pause jobs belonging to a later installation.
         row = await prisma.models.ExpertWorkflow.prisma().find_first(
