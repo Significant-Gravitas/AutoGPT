@@ -726,7 +726,7 @@ export function useChatSession({
   const mayBeRoutineRun =
     isRoutineRun || (isUnread && sessionId !== chatBegunHere);
   useEffect(() => {
-    if (sessionId && !mayBeRoutineRun) setChatThatIsNoRun(sessionId);
+    setChatThatIsNoRun(mayBeRoutineRun ? null : sessionId);
   }, [sessionId, mayBeRoutineRun, setChatThatIsNoRun]);
 
   // Several people talk in a multiplayer chat.

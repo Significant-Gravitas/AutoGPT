@@ -80,7 +80,7 @@ export function CopilotPage() {
       />
       <RoutineRunMedia isRun={mayBeRoutineRun}>
         {isMobile && sessionId && <ContextPanel sessionId={sessionId} mobile />}
-        {isMobile && <ArtifactPanel mobile />}
+        {isMobile && <ArtifactPanel key={sessionId} mobile />}
       </RoutineRunMedia>
 
       <CopilotModals />
@@ -147,7 +147,11 @@ function MainArea({
       </div>
       <RoutineRunMedia isRun={mayBeRoutineRun}>
         {!isMobile && sessionId && <ContextPanel sessionId={sessionId} />}
-        {!isMobile && sessionId && <ArtifactPanel sessionId={sessionId} />}
+        {/* Keyed, as it goes on showing its last file while it closes: that of
+            another chat would get this one's rules. */}
+        {!isMobile && sessionId && (
+          <ArtifactPanel key={sessionId} sessionId={sessionId} />
+        )}
       </RoutineRunMedia>
     </div>
   );

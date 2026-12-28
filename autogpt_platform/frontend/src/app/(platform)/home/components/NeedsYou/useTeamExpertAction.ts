@@ -32,7 +32,7 @@ export function useTeamExpertAction(item: HomeAttentionItem) {
       const said = await callFor(action, version);
       trackFunnel("home_attention_actioned", {
         kind: item.kind,
-        action: "approve",
+        action: action.action,
       });
       toast({
         title: TEAM_EXPERT_LABELS[action.action].done,
@@ -47,11 +47,11 @@ export function useTeamExpertAction(item: HomeAttentionItem) {
       });
       return false;
     } finally {
-      // Also after a failure: someone else may have seen to it.
-      await queryClient.invalidateQueries({
+      setIsPending(false);
+      // Also after a failure: someone else may have seen to it. Nothing here waits.
+      void queryClient.invalidateQueries({
         queryKey: getGetHomeDashboardQueryKey(),
       });
-      setIsPending(false);
     }
   }
 

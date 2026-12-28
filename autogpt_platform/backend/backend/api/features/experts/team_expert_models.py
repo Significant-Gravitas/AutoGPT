@@ -110,7 +110,8 @@ class TeamExpertBudgets(BaseModel):
     five_hour: int | None
     approval_threshold: int | None = Field(
         description="After how many credits its paid work waits until someone who "
-        "manages the team's experts approves more; null is never."
+        "manages the team's experts approves more; null is never. The web app has no "
+        "field for it yet."
     )
 
 

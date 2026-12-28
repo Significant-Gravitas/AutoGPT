@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import type { ReactElement } from "react";
+import { parseAsString, useQueryState } from "nuqs";
+import { type ReactElement, useState } from "react";
 import { getGetV2ListChatTransportsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { OutputMedia } from "@/components/contextual/OutputRenderers/components/OutputMedia";
 import { server } from "@/mocks/mock-server";
@@ -60,8 +61,8 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
 
 // The panel stands beside the chat's host. This shows what a file in it would get.
 vi.mock("../components/ArtifactPanel/ArtifactPanel", () => ({
-  ArtifactPanel: () => (
-    <div data-testid="beside">
+  ArtifactPanel: ({ sessionId }: { sessionId?: string | null }) => (
+    <div data-testid="beside" data-kept={useState(sessionId)[0]}>
       <OutputMedia src={PICTURE} kind="image">
         {/* eslint-disable-next-line @next/next/no-img-element -- stands for a picture in a file */}
         <img src={PICTURE} alt="" />
@@ -186,6 +187,39 @@ describe("what stands beside the chat", () => {
       }
     },
   );
+});
+
+describe("another chat opened after it", () => {
+  function PageWithALink() {
+    const [, setSessionId] = useQueryState("sessionId", parseAsString);
+    return (
+      <>
+        <button onClick={() => void setSessionId(TEST_SESSION_ID)}>One</button>
+        <button onClick={() => void setSessionId("another")}>Another</button>
+        <CopilotPage />
+      </>
+    );
+  }
+
+  it("gets a panel of its own, which keeps no file of the run", async () => {
+    renderHost({
+      newChat: true,
+      ui: <PageWithALink />,
+      sessionResponse: http.get("*/api/chat/sessions/:id", ({ params }) =>
+        HttpResponse.json({ ...sessionDetail(), id: String(params.id) }),
+      ),
+    });
+    for (const [name, id] of [
+      ["One", TEST_SESSION_ID],
+      ["Another", "another"],
+    ]) {
+      await userEvent.click(await screen.findByRole("button", { name }));
+      await waitFor(
+        () => expect(screen.getByTestId("beside").dataset.kept).toBe(id),
+        { timeout: 5000 },
+      );
+    }
+  });
 });
 
 describe("a chat begun here", () => {

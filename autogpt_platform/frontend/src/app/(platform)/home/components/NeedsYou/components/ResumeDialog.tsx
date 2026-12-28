@@ -28,8 +28,8 @@ export function ResumeDialog({
     >
       <Dialog.Content>
         <Text variant="body">
-          {whoPausedIt} Once resumed, its routines and workflows run again for
-          everyone in the team, and its limits count from zero.
+          {whoPausedIt} Once resumed, its routines, workflows and paid tools run
+          again for everyone in the team, and its limits count from zero.
         </Text>
         <Dialog.Footer>
           <Button

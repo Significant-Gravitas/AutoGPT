@@ -503,7 +503,8 @@ async def remove_team_expert_routine(
 async def pause_team_expert(
     org_id: str, ws_id: str, expert_id: str, user_id: Caller
 ) -> TeamExpertDetail:
-    """Also for the organization's owner and admins, in the team or not."""
+    """It runs no routine, workflow or paid tool until it is resumed. Also for the
+    organization's owner and admins, in the team or not."""
     await team_experts.pause(user_id, org_id, ws_id, expert_id)
     return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
 

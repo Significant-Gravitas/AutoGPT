@@ -273,7 +273,7 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
             if need.paused_by is None
             else f"{need.paused_by} paused it{outside}."
         )
-        why = "Its routines and workflows don't run for anyone in the team."
+        why = "Its routines, workflows and paid tools don't run for anyone in the team."
     return HomeAttentionItem(
         id=id,
         kind="approval" if need.action == "approve_more" else "paused",

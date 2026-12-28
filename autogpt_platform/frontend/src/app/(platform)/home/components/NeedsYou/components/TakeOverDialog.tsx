@@ -44,6 +44,11 @@ export function TakeOverDialog({
   const [refused, setRefused] = useState<string | null>(null);
   const hasChanged = !!refused && !!routine && routine.version !== refused;
 
+  function handleOpenChange(open: boolean) {
+    if (!open) setRefused(null);
+    onOpenChange(open);
+  }
+
   async function handleTakeOver(version: string) {
     if (await onTakeOver(version)) return;
     setRefused(version);
@@ -54,7 +59,7 @@ export function TakeOverDialog({
     <Dialog
       title={routine ? `Take over “${routine.title}”?` : "Take it over?"}
       className="max-w-[34rem] min-w-0"
-      controlled={{ isOpen, set: onOpenChange }}
+      controlled={{ isOpen, set: handleOpenChange }}
     >
       <Dialog.Content>
         <div className="flex flex-col gap-4">
@@ -104,7 +109,7 @@ export function TakeOverDialog({
           <Button
             variant="secondary"
             size="small"
-            onClick={() => onOpenChange(false)}
+            onClick={() => handleOpenChange(false)}
           >
             Not now
           </Button>

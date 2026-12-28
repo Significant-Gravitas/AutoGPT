@@ -747,17 +747,27 @@ async def _enforce_team_budget(
         )
     if not short_windows:
         return
+    if (past := await short_window_used_up(expert)) is not None:
+        window, spent, cap = past
+        raise ExpertRunPausedError(
+            f"{expert.name} has used its {_WINDOW_LABELS[window]} credits "
+            f"({spent}/{cap}). New runs can start again at "
+            f"{window_end(window):%H:%M} UTC, or once someone who manages "
+            "the team's experts resets the limit.",
+            expert.id,
+        )
+
+
+async def short_window_used_up(
+    expert: prisma.models.Expert,
+) -> tuple[SpendWindow, int, int] | None:
+    """The daily or 5-hour limit it has used up, with what it spent and the limit."""
     now = spend_now()
     for window, cap in _short_caps(expert):
         spent = await get_spend(expert.id, window, now)
         if spent >= cap:
-            raise ExpertRunPausedError(
-                f"{expert.name} has used its {_WINDOW_LABELS[window]} credits "
-                f"({spent}/{cap}). New runs can start again at "
-                f"{window_end(window, now):%H:%M} UTC, or once someone who manages "
-                "the team's experts resets the limit.",
-                expert.id,
-            )
+            return window, spent, cap
+    return None
 
 
 _MANAGERS = "Someone who manages the team's experts"

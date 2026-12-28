@@ -24,7 +24,10 @@ from prisma.enums import OwnerType
 from prisma.types import ExpertRoutineUpdateManyMutationInput
 from pydantic import BaseModel
 
-from backend.api.features.experts.scheduling import enforce_expert_run_budget
+from backend.api.features.experts.scheduling import (
+    enforce_expert_run_budget,
+    short_window_used_up,
+)
 from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.active_turns import get_inflight_turn_limit
@@ -44,6 +47,7 @@ from backend.copilot.unwatched_run import LastResult
 from backend.data.activity_event import ActivityEvent, create_activity_event
 from backend.data.db import query_raw_with_schema
 from backend.data.expert_access import team_expert_at_work_where, team_expert_standing
+from backend.data.expert_spend import window_start
 from backend.util.cron import next_run
 from backend.util.exceptions import ExpertRunPausedError
 from backend.util.json import SafeJson
@@ -320,7 +324,7 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
     try:
         await enforce_expert_run_budget(row.responsibleUserId, expert.id)
     except ExpertRunPausedError as why:
-        await _log_left_out(row, expert.id, str(why))
+        await _log_left_out(row, expert, str(why))
         return _not_now(routine_id, "past_its_limits")
     if await count_inflight_turns(row.responsibleUserId) >= get_inflight_turn_limit():
         await _wait_for_a_chat(row)
@@ -342,17 +346,23 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
 
 
 async def _log_left_out(
-    row: prisma.models.ExpertRoutine, expert_id: str, why: str
+    row: prisma.models.ExpertRoutine, expert: prisma.models.Expert, why: str
 ) -> None:
     """Keep that it didn't run, for the team to read. Once for one that runs a single
-    time, which is tried again."""
-    once = f"{row.id}:{row.runAt}" if row.runAt else str(uuid.uuid4())
+    time, which is tried again, and once until the limit that is used up resets."""
+    if row.runAt is not None:
+        once = f"{row.id}:{row.runAt}"
+    elif (past := await short_window_used_up(expert)) is not None:
+        once = f"{row.id}:{past[0]}:{window_start(past[0])}"
+    else:
+        # The weekly one has paused it, so there is no next time before it is resumed.
+        once = str(uuid.uuid4())
     turn_id = str(uuid.uuid5(_LEFT_OUT, once))
     await create_activity_event(
         str(row.responsibleUserId),
         finished_event(
             routine_id=row.id,
-            team_expert_id=expert_id,
+            team_expert_id=expert.id,
             turn_id=turn_id,
             session_id=None,
             title=row.title,

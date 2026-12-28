@@ -37,6 +37,7 @@ from backend.api.request_path.team_expert_routines_test import (
     _tool,
     chats_on,
 )
+from backend.api.request_path.team_expert_runs_test import clock_mid_window
 from backend.api.request_path.team_experts_test import (
     Scene,
     _hire,
@@ -101,7 +102,7 @@ from backend.util.json import SafeJson
 from backend.util.service import get_service_client
 from backend.util.service_auth import internal_auth_headers
 
-__all__ = ["chats_on", "organizations_on", "scene"]
+__all__ = ["chats_on", "clock_mid_window", "organizations_on", "scene"]
 
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
@@ -402,6 +403,9 @@ async def test_none_starts_past_the_experts_limits(
     await team_routines.start_due_team_routines()
 
     assert turns.queued() == []
+    if not pauses:
+        # Said once until the limit resets, however often it is left out.
+        assert (await team_routine_to_run(routine.id)).not_now == "past_its_limits"
     [(end, session_id)] = await _ends(routine.id)
     assert (end["status"], session_id) == ("failed", None)
     assert end["reason"].startswith("It didn't run: Ada has used its ")

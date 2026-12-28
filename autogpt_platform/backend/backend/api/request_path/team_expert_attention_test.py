@@ -16,6 +16,7 @@ from backend.api.features.experts.team_routine_runs import (
     team_routine_to_run,
 )
 from backend.api.request_path.conftest import Account
+from backend.api.request_path.team_expert_runs_test import clock_mid_window
 from backend.api.request_path.team_routine_turns_test import (
     Scene,
     _due,
@@ -27,7 +28,7 @@ from backend.api.request_path.team_routine_turns_test import (
 from backend.data.db import prisma as db
 from backend.data.expert_spend import add_weekly_spend
 
-__all__ = ["chats_on", "organizations_on", "scene"]
+__all__ = ["chats_on", "clock_mid_window", "organizations_on", "scene"]
 
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
@@ -175,6 +176,12 @@ async def test_so_is_one_whose_persons_account_is_gone(
     )
     [item] = await _needs(api, scene, scene.lead)
     assert "has no account any more" in item["description"]
+    # One whose only time has passed can't be switched on, so nobody is asked to.
+    now = datetime.now(UTC)
+    for at, listed in ((now + timedelta(hours=1), 1), (now - timedelta(hours=1), 0)):
+        await db.expertroutine.update(where={"id": routine.id}, data={"runAt": at})
+        assert len(await _needs(api, scene, scene.lead)) == listed
+    await db.expertroutine.update(where={"id": routine.id}, data={"runAt": None})
     # Off, or done with its only time, it needs nobody.
     for data in ({"enabledAt": None}, {"firedAt": routine.createdAt}):
         await db.expertroutine.update(
@@ -209,6 +216,26 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
         assert item["team_expert"]["paused_by_a_person"] is True
         await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
+
+    # Somebody without a name, and a pause that the log doesn't know, though it still
+    # knows of those before.
+    await db.user.update(where={"id": scene.owner.user_id}, data={"name": None})
+    paused = await api.post(
+        scene.experts(f"/{expert_id}/pause"), headers=scene.headers(scene.owner)
+    )
+    assert paused.status_code == 200, paused.text
+    [item] = await _needs(api, scene, second)
+    assert item["description"] == "Someone paused it, from outside the team."
+    await db.expertpauseevent.update_many(
+        where={"expertId": expert_id}, data={"clearedAt": datetime.now(UTC)}
+    )
+    for _ in range(2):
+        [item] = await _needs(api, scene, second)
+        assert item["description"] == "Someone paused it."
+        await db.expertpauseevent.create(
+            data={"expertId": expert_id, "reason": "Paused by hand"}
+        )
+    await _post(api, scene, expert_id, "/resume")
 
     await db.expert.update(
         where={"id": expert_id},

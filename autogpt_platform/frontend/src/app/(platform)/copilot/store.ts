@@ -363,7 +363,7 @@ interface CopilotUIState {
   /** The open chat, once it is known to be no run of a routine. What stands
    *  beside the chat's host asks (`useMayBeRoutineRun`). */
   chatThatIsNoRun: string | null;
-  setChatThatIsNoRun: (sessionId: string) => void;
+  setChatThatIsNoRun: (sessionId: string | null) => void;
 
   newChatExecutionTarget: NewChatExecutionTarget;
   setNewChatExecutionTarget: (target: NewChatExecutionTarget) => void;

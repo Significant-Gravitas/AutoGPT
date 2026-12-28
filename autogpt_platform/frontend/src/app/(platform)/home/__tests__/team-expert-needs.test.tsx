@@ -1,6 +1,8 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { expect, test } from "vitest";
+import type { ReactNode } from "react";
+import { expect, test, vi } from "vitest";
+import { useGetHomeDashboard } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import { Toaster } from "@/components/molecules/Toast/toaster";
@@ -11,6 +13,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import * as analytics from "@/services/experts/experts-analytics";
 import { AttentionRowActions } from "../components/NeedsYou/components/AttentionRowActions";
 
 const EXPERT = "*/api/orgs/org/workspaces/team/experts/maria";
@@ -42,9 +45,10 @@ function need(
   };
 }
 
-function show(item: HomeAttentionItem) {
+function show(item: HomeAttentionItem, beside?: ReactNode) {
   render(
     <>
+      {beside}
       <AttentionRowActions
         item={item}
         isProcessing={false}
@@ -82,6 +86,7 @@ test.each([
   "%s is one click, on the item itself",
   async (action, title, label, path, done) => {
     const calls = answers(path, {});
+    const tracked = vi.spyOn(analytics, "trackFunnel");
     show(need(action, title));
     expect(screen.queryByRole("link")).toBeNull();
     await userEvent.click(
@@ -89,8 +94,39 @@ test.each([
     );
     await screen.findByText(done);
     expect(calls).toHaveLength(1);
+    expect(tracked).toHaveBeenCalledWith(
+      "home_attention_actioned",
+      expect.objectContaining({ action }),
+    );
   },
 );
+
+test("nothing waits for Home to be read again", async () => {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("*/api/home", async () => {
+      await released;
+      return HttpResponse.json({});
+    }),
+  );
+  function Home() {
+    useGetHomeDashboard();
+    return null;
+  }
+  answers("/resume", {});
+  try {
+    show(need("resume", "Maria is paused"), <Home />);
+    const button = screen.getByRole("button", { name: /^Resume/ });
+    await userEvent.click(button);
+    await screen.findByText("Resumed");
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+  } finally {
+    release();
+  }
+});
 
 test("a refusal says why", async () => {
   answers("/resume", { detail: "Your role doesn't let you." }, 403);
@@ -164,7 +200,19 @@ test("a routine that changed meanwhile is shown again, and that is taken over", 
   await within(dialog).findByText("Something else.");
   within(dialog).getByText(/It has changed since you opened this/);
 
-  await userEvent.click(takeOver);
+  // Opened again, it is simply how it is.
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Not now" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: /^Take it over:/ }));
+  await screen.findByText("Something else.");
+  expect(screen.queryByText(/It has changed since/)).toBeNull();
+
+  await userEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Take it over",
+    }),
+  );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(asked).toEqual([{ version: "first" }, { version: "second" }]);
 });

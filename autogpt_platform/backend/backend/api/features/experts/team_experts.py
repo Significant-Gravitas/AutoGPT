@@ -187,7 +187,8 @@ async def update_mode(
 async def pause(
     user_id: str, organization_id: str, team_id: str, expert_id: str
 ) -> None:
-    """Pause the expert's unattended work. One already paused stays so."""
+    """Pause the expert: it runs no routine or workflow and spends nothing, in a chat
+    either. One already paused stays so."""
     async with changing_team_experts(
         user_id, organization_id, team_id, "stop"
     ) as change:

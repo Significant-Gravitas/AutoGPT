@@ -93,9 +93,9 @@ Where spending approval is enabled, an Expert that has spent $2.50 in a week ask
 
 An Expert that belongs to a team in a company organization has the same weekly budget, daily and 5-hour limits and spending approval, and they count the work of all the team's members together.
 
-- When its weekly budget is used up, it pauses for the whole team.
-- Its limits are also checked before each paid tool it uses in a chat, and before each run of its routines. A run that is left out for that says so in the list of runs.
-- When it needs approval to spend more, its new work is refused until someone approves; nothing waits for review. The people who manage the team's Experts can set the amount for each Expert, or turn the approval off for it.
+- When its weekly budget is used up, it pauses for the whole team. While it is paused, for that or by a person, it runs no routine, workflow or paid tool, also not in a chat.
+- Its limits are also checked before each paid tool it uses in a chat, and before each run of its routines. Runs that are left out for that are noted in the list of runs, once for each routine until the limit resets.
+- When it needs approval to spend more, its new work is refused until someone approves; nothing waits for review. The people who manage the team's Experts can set the amount for each Expert, or turn the approval off for it. For now that works only through the API (`approval_threshold` in `PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget`): the web app has no field for it yet.
 - Only the people who manage the team's Experts can set, reset and approve its limits, and resume it.
 - Its thinking in a chat counts toward the chat allowance of the member who chats, not toward these limits. They count what its workflows and tools cost.
 - The team can add up to 20 routines to one Expert, besides the ones it came with. Another one is refused with `400 Bad Request`.

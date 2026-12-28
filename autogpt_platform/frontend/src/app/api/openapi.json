@@ -19081,7 +19081,7 @@
       "post": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Pause a team's expert",
-        "description": "Also for the organization's owner and admins, in the team or not.",
+        "description": "It runs no routine, workflow or paid tool until it is resumed. Also for the\norganization's owner and admins, in the team or not.",
         "operationId": "pause_team_expert",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -47765,7 +47765,7 @@
           "approval_threshold": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Approval Threshold",
-            "description": "After how many credits its paid work waits until someone who manages the team's experts approves more; null is never."
+            "description": "After how many credits its paid work waits until someone who manages the team's experts approves more; null is never. The web app has no field for it yet."
           }
         },
         "type": "object",
