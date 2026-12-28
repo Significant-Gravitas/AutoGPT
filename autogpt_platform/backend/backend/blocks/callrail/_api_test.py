@@ -87,8 +87,10 @@ async def test_a_dead_key_asks_for_a_new_connection():
     assert error.value.__cause__.status_code == 401
 
 
-async def test_a_401_with_a_working_key_does_not_ask_for_a_new_connection():
+@pytest.mark.parametrize("probe", [accounts(("North", ACCOUNT_ID)), reply({}, 403)])
+async def test_a_401_with_a_working_key_does_not_ask_for_a_new_connection(probe):
     with fake_callrail() as callrail:
+        callrail.on("GET /a.json", probe)
         callrail.on(COMPANIES, reply({}, 401))
         with pytest.raises(BlockExecutionError, match="does not let this") as error:
             await run(CallRailFindCompaniesBlock(), account=ACCOUNT_ID)

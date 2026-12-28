@@ -120,7 +120,8 @@ class CallRailAPI:
         reported as dead."""
         response = await self._send("GET", "/a.json", params=[("per_page", "1")])
         if response is not None and response.status in (200, 401, 403):
-            return response.status == 200
+            # A 403 is about what the key may see, so CallRail did accept it.
+            return response.status != 401
         raise HTTPServerError(
             "CallRail refused the request, then did not answer when asked why. "
             f"Nothing was changed. {TRY_LATER}",

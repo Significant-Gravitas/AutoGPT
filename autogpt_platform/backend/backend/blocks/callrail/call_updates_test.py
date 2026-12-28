@@ -100,10 +100,10 @@ async def test_a_change_that_makes_no_sense_is_not_sent(inputs: dict[str, Any]):
         assert callrail.calls == []
 
 
-async def test_a_caller_already_marked_good_is_explained():
+async def test_a_refused_change_shows_callrails_own_reason():
     with fake_callrail() as callrail:
-        callrail.on(f"PUT {CALL}", reply({}, 400))
-        with pytest.raises(BlockExecutionError, match="earlier call"):
+        callrail.on(f"PUT {CALL}", reply({"error": "value is too high"}, 400))
+        with pytest.raises(BlockExecutionError, match="value is too high"):
             await run(
                 CallRailUpdateCallBlock(), call_id=CALL_ID, lead_status="good_lead"
             )

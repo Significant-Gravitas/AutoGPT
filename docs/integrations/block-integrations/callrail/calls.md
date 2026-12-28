@@ -38,7 +38,7 @@ CallRail can't filter by source itself, so for that the block looks through up t
 | company_id | Only this company's calls, by ID from Find CallRail Companies | str | No |
 | tracker_id | Only calls to this tracker, by ID from Find CallRail Trackers | str | No |
 | answer_status | missed is every call nobody picked up, with the ones that left a voicemail; voicemail is only those | "any" \| "answered" \| "missed" \| "voicemail" | No |
-| source | Only calls whose marketing source has these words in it, e.g. Google Ads | str | No |
+| source | Only calls whose marketing source has these words in it, e.g. Google Ads. A run can then return somewhat more than page_size. Keep this the same when using next_page | str | No |
 | search | Words CallRail looks for in the caller's name and number, the note, the source and the phone numbers | str | No |
 | lead_status | How the caller was scored; good_lead also finds later calls from a caller already marked as one | "any" \| "good_lead" \| "not_a_lead" \| "not_scored" | No |
 | tags | Only calls with any of these tags | List[str] | No |

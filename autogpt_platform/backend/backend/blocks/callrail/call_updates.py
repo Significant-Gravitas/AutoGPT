@@ -19,7 +19,7 @@ from backend.sdk import (
 )
 
 from ._accounts import AccountInput, account_path
-from ._api import CallRailAPI, CallRailError, record_id
+from ._api import CallRailAPI, record_id
 from ._calls import TEST_CALL
 from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, CallRailCredentials
 from ._records import Record
@@ -146,12 +146,7 @@ class CallRailUpdateCallBlock(Block):
             changes = {"note": note, **changes}
         if not changes:
             return []
-        try:
-            await api.update(path, changes, if_unknown=_CHECK_FIRST)
-        except CallRailError as error:
-            if error.status_code == 400 and data.lead_status == "good_lead":
-                raise CallRailError(_MAYBE_GOOD_ALREADY, 400) from None
-            raise
+        await api.update(path, changes, if_unknown=_CHECK_FIRST)
         return [name for name in changes if name != "append_tags"]
 
     async def run(
@@ -209,13 +204,6 @@ class CallRailMarkCallAsSpamBlock(Block):
         self, input_data: Input, *, credentials: CallRailCredentials, **kwargs
     ) -> BlockOutput:
         yield "call_id", await self.mark_as_spam(credentials, input_data)
-
-
-_MAYBE_GOOD_ALREADY = (
-    "CallRail did not accept this change. If the caller was already marked as a "
-    "good lead on an earlier call, CallRail won't mark this one too: leave "
-    "lead_status unchanged. Otherwise check the other inputs."
-)
 
 
 class _Note(Record):

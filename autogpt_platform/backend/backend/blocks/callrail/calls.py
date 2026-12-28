@@ -51,7 +51,8 @@ class CallRailFindCallsBlock(Block):
         source: str = SchemaField(
             default="",
             description="Only calls whose marketing source has these words in it, "
-            "e.g. Google Ads",
+            "e.g. Google Ads. A run can then return somewhat more than page_size. "
+            "Keep this the same when using next_page",
         )
         search: str = SchemaField(
             default="",
