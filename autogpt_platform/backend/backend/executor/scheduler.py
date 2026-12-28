@@ -253,6 +253,22 @@ def _extract_schema_from_url(database_url) -> tuple[str, str]:
     return schema, database_url_clean
 
 
+def _platform_database() -> tuple[str, str]:
+    """Schema and URL of the platform database, for the expert installation
+    checks a create or resume makes there.
+
+    Raises:
+        RuntimeError: ``DIRECT_URL`` is not set.
+    """
+    direct_url = os.getenv("DIRECT_URL")
+    if not direct_url:
+        raise RuntimeError(
+            "DIRECT_URL is not set; the Scheduler needs it to check an "
+            "expert's installed workflows"
+        )
+    return _extract_schema_from_url(direct_url)
+
+
 logger = logging.getLogger(__name__)
 logger.addFilter(PrefixFilter("[Scheduler]"))
 apscheduler_logger = logger.getChild("apscheduler")
@@ -3404,10 +3420,10 @@ class _ExpertSelection(NamedTuple):
 
 
 async def _installed_workflows(user_id: str, expert_id: str, graph_id: str) -> set[str]:
-    expert = await experts_db().get_expert(user_id, expert_id)
-    if expert is None:
+    installed = await experts_db().installed_workflow_ids(user_id, expert_id, graph_id)
+    if installed is None:
         raise ConflictError("The expert is no longer active.")
-    return {w.id for w in expert.workflows if w.graph_id == graph_id}
+    return installed
 
 
 def _fires_alike(stored: BaseTrigger, built: BaseTrigger) -> bool:
@@ -4444,7 +4460,7 @@ class Scheduler(AppService):
                     raise ConflictError("Installed workflows changed. Please retry.")
                 if expert_id and lease is not None and installations:
                     owned = lease
-                    schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
+                    schema, url = _platform_database()
                     guard = active_installation(
                         url,
                         schema,
@@ -5163,7 +5179,7 @@ class Scheduler(AppService):
             def resume_if_active() -> bool:
                 # Lock and write on the same worker. Waiting on PostgreSQL
                 # must not block the scheduler loop or Redis heartbeat.
-                schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
+                schema, url = _platform_database()
                 with active_installation(
                     url,
                     schema,

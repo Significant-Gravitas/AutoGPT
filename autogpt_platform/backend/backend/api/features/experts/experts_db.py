@@ -1158,6 +1158,42 @@ def _to_expert_run(
     )
 
 
+async def installed_workflow_ids(
+    user_id: str, expert_id: str, graph_id: str
+) -> set[str] | None:
+    """IDs of the expert's live installations of *graph_id*, or None when
+    *user_id* can no longer reach the expert.
+
+    The same access ``get_expert`` decides, for the scheduler's check of a
+    workflow's installations, without loading the expert's workflows, runs
+    and spend."""
+    row = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            **owner_access_where(user_id),
+            "isArchived": False,
+        },
+        include={
+            "Workflows": {
+                "where": {
+                    "LibraryAgent": {
+                        "is": {"isDeleted": False, "agentGraphId": graph_id}
+                    }
+                }
+            }
+        },
+    )
+    if (
+        row is None
+        or row.organizationId is None
+        or not await has_live_resource_access(
+            user_id, row.organizationId, row.teamId, "view"
+        )
+    ):
+        return None
+    return {workflow.id for workflow in row.Workflows or []}
+
+
 async def expert_row_exists(user_id: str, expert_id: str) -> bool:
     """Lenient existence check for a hired expert row owned by *user_id*.
 

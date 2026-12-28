@@ -12,6 +12,7 @@ import asyncio
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from apscheduler.triggers.base import BaseTrigger
@@ -23,6 +24,8 @@ from backend.data import expert_workflow_lock
 from backend.executor.scheduler import (
     GraphExecutionJobArgs,
     _ExpertSelection,
+    _installed_workflows,
+    _platform_database,
     execute_graph,
 )
 from backend.executor.scheduler_jobstore_test_helpers import (
@@ -879,3 +882,35 @@ def test_expert_cannot_add_a_job_while_removal_is_sweeping(
             )
         persist.assert_not_called()
         assert owner.set.call_args.args[0] == f"expert:workflow-triggers:{USER}:expert"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reachable", [True, False])
+async def test_a_create_reads_only_its_graphs_installation_ids(mocker, reachable):
+    """A create checks the installations twice; neither loads the expert."""
+    store = MagicMock(
+        installed_workflow_ids=AsyncMock(
+            return_value={"workflow"} if reachable else None
+        ),
+        get_expert=AsyncMock(),
+    )
+    mocker.patch("backend.executor.scheduler.experts_db", return_value=store)
+
+    if reachable:
+        assert await _installed_workflows(USER, "expert", "graph") == {"workflow"}
+    else:
+        with pytest.raises(ConflictError, match="no longer active"):
+            await _installed_workflows(USER, "expert", "graph")
+
+    store.installed_workflow_ids.assert_awaited_once_with(USER, "expert", "graph")
+    store.get_expert.assert_not_awaited()
+
+
+def test_the_installation_check_names_a_missing_direct_url(monkeypatch):
+    monkeypatch.delenv("DIRECT_URL", raising=False)
+
+    with pytest.raises(RuntimeError, match="DIRECT_URL is not set"):
+        _platform_database()
+
+    monkeypatch.setenv("DIRECT_URL", "postgresql://db/platform?schema=tenant")
+    assert _platform_database() == ("tenant", "postgresql://db/platform")
