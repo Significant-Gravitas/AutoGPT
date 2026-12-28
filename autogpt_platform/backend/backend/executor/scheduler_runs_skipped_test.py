@@ -17,14 +17,25 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from apscheduler.schedulers.background import BackgroundScheduler
 from pytest_mock import MockerFixture
+from sqlalchemy import create_engine
 
 from backend.data.model import CredentialsMetaInput
 from backend.executor import schedule_skips
 from backend.executor import scheduler as scheduler_module
-from backend.executor.jobstore import READ_TIMEOUT
+from backend.executor.jobstore import (
+    READ_TIMEOUT,
+    BoundedCheckoutPool,
+    ResilientSQLAlchemyJobStore,
+)
 from backend.executor.schedule_skip_notice import NoticeState, RunsSkipped
-from backend.executor.scheduler import GraphExecutionJobArgs, _build_trigger
+from backend.executor.scheduler import (
+    GraphExecutionJobArgs,
+    Scheduler,
+    _build_trigger,
+    config,
+)
 from backend.executor.scheduler_jobstore_test_helpers import (
     CRON,
     STORE,
@@ -506,6 +517,62 @@ def test_a_notice_writes_reads_take_the_writes_limit(
 
     assert seen == [5] * reads
     assert READ_TIMEOUT.get() is None
+
+
+@pytest.mark.parametrize("write", ["mark", "confirm", "release", "the send check"])
+def test_a_notice_read_waits_for_a_connection_as_the_pool_is_configured(
+    tmp_path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, runs, write
+):
+    """The scheduler's pool bounds the connection wait of Home's schedule
+    check alone. A notice's reads are limited too, but must still finish on a
+    busy pool, so the release a run owes isn't lost to it: each of their
+    checkouts waits the pool's configured timeout, while the existence read
+    on the same pool waits no longer than Home's read timeout."""
+    engine = create_engine(
+        f"sqlite:///{tmp_path}/jobs.sqlite",
+        poolclass=BoundedCheckoutPool,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=30,
+    )
+    aps = BackgroundScheduler()
+    aps.add_jobstore(ResilientSQLAlchemyJobStore(engine=engine), STORE)
+    aps.start(paused=True)
+    scheduler = Scheduler.__new__(Scheduler)
+    scheduler.scheduler = aps
+    monkeypatch.setattr(config, "schedule_read_timeout_seconds", 0.2)
+    pool = engine.pool
+    checkout = pool._do_get
+    waits: list[float] = []
+
+    def checkout_noting():
+        waits.append(pool._timeout)
+        return checkout()
+
+    try:
+        add_graph_job(scheduler)
+        if write != "mark":
+            _with_notice(scheduler, _notice("raising"))
+        mocker.patch.object(pool, "_do_get", side_effect=checkout_noting)
+        if write == "mark":
+            scheduler.mark_runs_skipped(USER, graph_args(), _notice())
+        elif write == "confirm":
+            scheduler.confirm_runs_skipped("job-1", USER, "g1")
+        elif write == "release":
+            scheduler.release_runs_skipped("job-1", USER, "g1")
+        else:
+            assert scheduler.skipped_runs_alerts_current(USER, [_ref()]) == [True]
+        notice_waits = list(waits)
+        waits.clear()
+        assert scheduler.execution_schedules_exist([("job-1", "graph-1")], USER) == [
+            True
+        ]
+
+        assert notice_waits and set(notice_waits) == {30}
+        assert waits == [0.2]
+    finally:
+        aps.shutdown(wait=False)
+        engine.dispose()
 
 
 @pytest.mark.parametrize("notice", ["none yet", "a notice"])

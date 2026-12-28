@@ -150,10 +150,11 @@ def test_a_batch_read_answers_for_each_job_and_writes_nothing():
         assert stored_jobs(store, []) == {}
 
 
-def test_a_limited_read_waits_for_a_pooled_connection_no_longer_than_its_limit():
+def test_a_bounded_read_waits_for_a_pooled_connection_no_longer_than_its_limit():
     """The database limits start once a connection is held; on a busy
-    ``BoundedCheckoutPool`` the checkout itself gives up after
-    ``READ_TIMEOUT`` with SQLAlchemy's pool timeout, not the pool's own."""
+    ``BoundedCheckoutPool`` the checkout of a read that bounds it gives up
+    after ``READ_TIMEOUT`` with SQLAlchemy's pool timeout, not the pool's
+    own."""
     fd, path = tempfile.mkstemp(suffix=".sqlite")
     os.close(fd)
     engine = create_engine(
@@ -171,13 +172,52 @@ def test_a_limited_read_waits_for_a_pooled_connection_no_longer_than_its_limit()
         scheduler.add_job(noop, "interval", seconds=3600, id="job")
         with engine.connect():
             started = time.monotonic()
-            with limited_reads(0.2), pytest.raises(PoolTimeoutError):
+            with (
+                limited_reads(0.2, bound_checkout=True),
+                pytest.raises(PoolTimeoutError),
+            ):
                 stored_jobs(store, ["job"])
             assert time.monotonic() - started < 5
             # Only the limited read's checkout is bounded.
             assert engine.pool.timeout() == 30
-        with limited_reads(0.2):
+        with limited_reads(0.2, bound_checkout=True):
             assert sorted(stored_jobs(store, ["job"])) == ["job"]
+    finally:
+        scheduler.shutdown(wait=False)
+        engine.dispose()
+        os.unlink(path)
+
+
+def test_a_limited_read_that_does_not_bound_its_checkout_waits_as_configured():
+    """A limited read that must finish, like the skipped-runs notice's, waits
+    for a connection as long as the pool is configured to, not its own
+    ``READ_TIMEOUT``, and a bounded read nested in it is unbounded again."""
+    fd, path = tempfile.mkstemp(suffix=".sqlite")
+    os.close(fd)
+    engine = create_engine(
+        f"sqlite:///{path}",
+        poolclass=BoundedCheckoutPool,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=1,
+    )
+    store = ResilientSQLAlchemyJobStore(engine=engine)
+    scheduler = BackgroundScheduler()
+    scheduler.add_jobstore(store, "default")
+    scheduler.start(paused=True)
+    try:
+        scheduler.add_job(noop, "interval", seconds=3600, id="job")
+        with engine.connect():
+            for outer in (False, True):
+                started = time.monotonic()
+                with (
+                    limited_reads(30, bound_checkout=outer),
+                    limited_reads(0.05),
+                    pytest.raises(PoolTimeoutError),
+                ):
+                    stored_job(store, "job")
+                # The pool's 1 s, not the read's 0.05 s.
+                assert time.monotonic() - started >= 0.9
     finally:
         scheduler.shutdown(wait=False)
         engine.dispose()

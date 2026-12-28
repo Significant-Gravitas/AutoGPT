@@ -3613,8 +3613,10 @@ class Scheduler(AppService):
 
         # Shared between the EXECUTION jobstore and the schedule index so
         # both live in the same pool/database.
-        # Bounded checkout: a limited read, like Home's schedule check, gives
-        # up on a busy pool instead of waiting out its 30 s default.
+        # Bounded checkout: Home's schedule check, the one read that asks for
+        # it, gives up on a busy pool instead of waiting out its 30 s default.
+        # Every other checkout, the notice's limited reads included, waits as
+        # before.
         execution_engine = create_engine(
             url=db_url,
             poolclass=BoundedCheckoutPool,
@@ -4687,7 +4689,9 @@ class Scheduler(AppService):
         # parks or resumes a job. Bound it at the database, and its wait for
         # a pooled connection, as Home's RPC deadline cannot interrupt either.
         try:
-            with limited_reads(config.schedule_read_timeout_seconds):
+            with limited_reads(
+                config.schedule_read_timeout_seconds, bound_checkout=True
+            ):
                 jobs = stored_jobs(
                     self._execution_store(),
                     list(dict.fromkeys(schedule_id for schedule_id, _ in schedules)),
