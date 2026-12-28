@@ -17,12 +17,16 @@ import pytest
 from aiohttp import web
 from dotenv import dotenv_values
 
-from backend.util.request import Requests, parse_trusted_endpoints, validate_url_host
+from backend.util.request import (
+    BlockedHostError,
+    Requests,
+    parse_trusted_endpoints,
+    validate_url_host,
+)
 from backend.util.request_test_helpers import serve, trust_endpoints
 from backend.util.settings import Config
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-REFUSED = r"Access to blocked or private IP address 127\.0\.0\.1"
 
 
 @pytest.fixture
@@ -70,9 +74,9 @@ async def test_with_nothing_trusted_a_private_host_is_refused_as_before(
 ):
     trust()
 
-    with pytest.raises(ValueError, match=REFUSED):
+    with pytest.raises(BlockedHostError):
         await validate_url_host(local_url)
-    with pytest.raises(ValueError, match=REFUSED):
+    with pytest.raises(BlockedHostError):
         await Requests().get(local_url)
     assert Requests().trusted_origins == []
 
@@ -96,7 +100,7 @@ async def test_a_private_host_the_operator_did_not_list_is_still_refused(
     # to the trusted address: none of them names this URL's host and port.
     for entries in (("mcp.internal",), (f"127.0.0.1:{port + 1}",), ("localhost",)):
         trust(*entries)
-        with pytest.raises(ValueError, match=REFUSED):
+        with pytest.raises(BlockedHostError):
             await Requests().get(local_url)
 
     trust(f"127.0.0.1:{port}")
@@ -111,11 +115,11 @@ async def test_a_caller_that_names_its_own_trusted_hosts_keeps_them(
     trust nothing: the operator's list doesn't widen theirs."""
     trust("127.0.0.1")
 
-    with pytest.raises(ValueError, match=REFUSED):
+    with pytest.raises(BlockedHostError):
         await validate_url_host(local_url, trusted_hostnames=[])
-    with pytest.raises(ValueError, match=REFUSED):
+    with pytest.raises(BlockedHostError):
         await Requests(trusted_origins=[]).get(local_url)
-    with pytest.raises(ValueError, match=REFUSED):
+    with pytest.raises(BlockedHostError):
         await Requests(trusted_origins=["api.example.com"]).get(local_url)
 
 
@@ -154,7 +158,7 @@ async def test_an_entry_does_not_trust_a_url_on_another_port(
 ):
     trust(entry)
 
-    with pytest.raises(ValueError, match=REFUSED):
+    with pytest.raises(BlockedHostError):
         await validate_url_host(url)
 
 
@@ -197,7 +201,7 @@ async def test_an_https_entry_does_not_trust_a_plain_http_port(trust):
 
     _, is_trusted, _ = await validate_url_host("https://127.0.0.1/mcp")
     assert is_trusted
-    with pytest.raises(ValueError, match=REFUSED):
+    with pytest.raises(BlockedHostError):
         await validate_url_host("http://127.0.0.1:8080/")
 
 

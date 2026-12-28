@@ -10,6 +10,7 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { CreateGraph } from "@/app/api/__generated__/models/createGraph";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   render,
   screen,
@@ -96,6 +97,8 @@ beforeEach(() => {
     getGetV2ListLibraryFoldersMockHandler({ folders: [], pagination }),
     getGetV1ListAllExecutionsMockHandler([]),
   );
+  // An import waits for a loaded organization to save the workflow in.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   stubLocation();
 });
 
@@ -112,7 +115,12 @@ function captureCreatedGraph() {
   server.use(
     getPostV1CreateNewGraphMockHandler(async ({ request }) => {
       sent((await request.json()) as CreateGraph);
-      return { ...getPostV1CreateNewGraphResponseMock(), id: "imported" };
+      return {
+        ...getPostV1CreateNewGraphResponseMock(),
+        id: "imported",
+        organization_id: "org-1",
+        team_id: null,
+      };
     }),
   );
   return sent;
@@ -173,8 +181,12 @@ test.each([
         ],
       },
     });
+    // The builder opens the imported workflow in the organization it was
+    // saved in.
     await waitFor(() =>
-      expect(navigations).toEqual(["/build?flowID=imported"]),
+      expect(navigations).toEqual([
+        "/build?flowID=imported&organizationId=org-1&teamId=__org_home__",
+      ]),
     );
   },
 );

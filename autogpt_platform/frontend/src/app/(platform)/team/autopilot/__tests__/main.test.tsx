@@ -1,4 +1,5 @@
 import { getListExpertsMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
 import {
   getGetV2GetLibraryAgentsByIdsMockHandler200,
   getGetV2ListLibraryAgentsMockHandler200,
@@ -10,6 +11,7 @@ import { LibraryAgentResponse } from "@/app/api/__generated__/models/libraryAgen
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -370,6 +372,29 @@ describe("AutopilotPage", () => {
     expect(screen.getByText(/No schedules yet/)).toBeDefined();
   });
 
+  test.each([
+    ["off", false, "your team"],
+    ["on", true, "an expert"],
+  ])(
+    "says who runs a schedule, with organizations %s, before there is one",
+    async (_state, organizations, runBy) => {
+      server.use(
+        getGetV1ListExecutionSchedulesForAUserMockHandler([]),
+        serveOrganizations(organizations),
+      );
+      render(<AutopilotPage />);
+      await screen.findByRole("heading", { name: "Otto" });
+
+      await openTab("Schedules");
+
+      expect(
+        await screen.findByText(
+          `Put a workflow on a schedule and ${runBy} runs it for you, on time, every time.`,
+        ),
+      ).toBeDefined();
+    },
+  );
+
   test("offers a retry when the team fails to load", async () => {
     const user = userEvent.setup();
     let failures = 0;
@@ -398,4 +423,35 @@ describe("AutopilotPage", () => {
     expect(await screen.findByRole("heading", { name: "Otto" })).toBeDefined();
     expect(notFoundMock).not.toHaveBeenCalled();
   });
+
+  test("says Team on the way back and over the schedules while organizations are off", async () => {
+    server.use(serveOrganizations(false));
+    render(<AutopilotPage />);
+    await screen.findByRole("heading", { name: "Otto" });
+
+    expect(
+      screen.getByRole("link", { name: "Back to Team" }).getAttribute("href"),
+    ).toBe("/team");
+    await openTab("Schedules");
+    expect(screen.getByText("Team schedules")).toBeDefined();
+  });
+
+  test("says Experts on the way back and over the schedules where organizations are on", async () => {
+    server.use(serveOrganizations(true));
+    render(<AutopilotPage />);
+
+    const back = await screen.findByRole("link", { name: "Back to Experts" });
+    expect(back.getAttribute("href")).toBe("/team");
+    expect(screen.queryByRole("link", { name: "Back to Team" })).toBeNull();
+    await openTab("Schedules");
+    expect(screen.getByText("Expert schedules")).toBeDefined();
+    expect(screen.queryByText("Team schedules")).toBeNull();
+  });
 });
+
+function serveOrganizations(enabled: boolean) {
+  return getGetFeatureFlagsMockHandler({
+    flags: { [Flag.SHOW_ORG_SETTINGS]: enabled },
+    configured: true,
+  });
+}

@@ -349,8 +349,33 @@ from ._test_data import make_session
 # Re-measured with both on one tree: end_interview beside desktop_browser.
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
+# Raised for describe_capability's query and tool arguments (SECRT-4271):
+# Otto searches an MCP server's tools and reads one tool's schema. Measured on
+# this branch, dev d45d9be08e plus the arguments:
+#     dev d45d9be08e                              85,820
+#     + query and tool                 +392       86,212
+#     + headroom                       +300       86,512
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_074
+# Dev 8671b3d10d plus Orgs: measured 86,881, plus 300 headroom.
+# Re-measured with both on one tree, SECRT-4271 merged with dev 504d4c3f5c:
+#     merged tree                                 87,319
+#     + headroom                       +300       87,619
+# Raised for share_run and unshare_run (SECRT-4279), a run's public link on and
+# off, for Otto and MCP clients. Both are deferred, but this line counts the
+# registry. Measured on this branch, dev e3d0a658c9 plus the two tools:
+#     dev e3d0a658c9                              85,820 (94 tools)
+#     + share_run, unshare_run         +761       86,581 (96 tools)
+#     + headroom                       +300       86,881
+# Dev 8671b3d10d plus Orgs: measured 86,881, plus 300 headroom.
+# Re-measured with both on one tree, dev 504d4c3f5c plus the two tools:
+#     dev 504d4c3f5c                              86,927 (94 tools)
+#     + share_run, unshare_run         +761       87,688 (96 tools)
+#     + headroom                       +300       87,988
+# Re-measured with both on one tree, dev 12b45fcae8 plus the two tools:
+#     merged tree                                 88,206
+#     + headroom                       +300       88,506
+# On conflict keep the higher value: this line must cover every in-flight PR.
+_CHAR_BUDGET = 88_506
 
 
 @pytest.fixture(scope="module")
@@ -602,8 +627,22 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
+# describe_capability's query and tool arguments, the same as ``_CHAR_BUDGET``
+# above, are in the largest session. Measured on this branch, dev d45d9be08e:
+#     dev d45d9be08e                              77,141
+#     + query and tool                   +382     77,523
+#     + headroom                         +300     77,823
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+# share_run and unshare_run, the same two tools as ``_CHAR_BUDGET`` above, are
+# in the largest session. Measured on this branch, dev e3d0a658c9:
+#     dev e3d0a658c9                              77,141
+#     + share_run, unshare_run           +649     77,790
+#     + headroom                         +300     78,090
+# Re-measured with both on one tree, dev 12b45fcae8 plus the two tools:
+#     merged tree                                 78,320
+#     + headroom                         +300     78,620
+# On conflict keep the higher value: this line must cover every in-flight PR.
+_SESSION_WIRE_BUDGET = 78_620
 
 
 def test_largest_declared_session_wire_budget() -> None:
@@ -700,6 +739,32 @@ def test_get_available_tools_hides_graphiti_when_disabled() -> None:
     # Non-graphiti tools stay visible.
     assert "find_capability" in filtered
     assert "TodoWrite" in filtered
+
+
+@pytest.mark.parametrize("shared_memory", [False, True])
+def test_get_available_tools_sends_no_card_hints(shared_memory: bool) -> None:
+    """The card's display hints (``title``, ``format``, ``entity``) stay out
+    of the schemas the model is sent, with the memory tools' shared-tier
+    arguments shown or hidden."""
+    from backend.copilot.tools import ensure_tools_loaded, get_available_tools
+    from backend.copilot.tools.base import CARD_HINTS
+
+    def hinted(parameters: dict[str, Any]) -> set[str]:
+        return {
+            key
+            for key, spec in parameters.get("properties", {}).items()
+            if CARD_HINTS & spec.keys()
+        }
+
+    assert any(
+        hinted(tool.parameters) for tool in ensure_tools_loaded().values()
+    ), "sanity: some tool's arguments carry card hints"
+
+    for schema in get_available_tools(
+        shared_memory=shared_memory, include_deferred=True
+    ):
+        function = schema["function"]
+        assert not hinted(function.get("parameters", {})), function["name"]
 
 
 def test_get_copilot_tool_names_hides_graphiti_when_disabled() -> None:

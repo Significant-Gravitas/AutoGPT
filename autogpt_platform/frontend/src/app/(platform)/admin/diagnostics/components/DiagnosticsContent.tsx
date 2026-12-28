@@ -16,6 +16,7 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useDiagnosticsContent } from "./useDiagnosticsContent";
 import { ExecutionsTable } from "./ExecutionsTable";
 import { SchedulesTable } from "./SchedulesTable";
+import { MemoryHealthCard } from "./MemoryHealthCard";
 import { Refresh01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -24,6 +25,10 @@ export function DiagnosticsContent() {
     executionData,
     agentData,
     scheduleData,
+    memoryHealth,
+    isLoadingMemory,
+    isCheckingMemory,
+    isMemoryError,
     isLoading,
     isError,
     error,
@@ -82,6 +87,13 @@ export function DiagnosticsContent() {
           Refresh
         </Button>
       </div>
+
+      <MemoryHealthCard
+        health={memoryHealth}
+        isLoading={isLoadingMemory}
+        isChecking={isCheckingMemory}
+        isError={isMemoryError}
+      />
 
       {/* Alert Cards for Critical Issues */}
       <div className="grid gap-4 md:grid-cols-3">

@@ -29,7 +29,7 @@ from backend.data.execution import (
 )
 from backend.data.graph import Node
 from backend.data.model import GraphExecutionStats, NodeExecutionStats
-from backend.executor import billing
+from backend.executor import billing, manager
 from backend.executor.manager import ExecutionProcessor
 from backend.executor.utils import NodeExecutionProgress
 from backend.util.decorator import TimingInfo
@@ -45,6 +45,14 @@ REAL_HANDLE_LOW_BALANCE = billing.handle_low_balance
 
 PER_RUN = [BlockCost(cost_amount=PER_RUN_PRICE, cost_type=BlockCostType.RUN)]
 USAGE_PRICED = [BlockCost(cost_amount=1, cost_type=BlockCostType.COST_USD)]
+
+
+@pytest.fixture(autouse=True)
+def _credits_enabled(monkeypatch):
+    """With credits off a run is neither gated nor charged
+    (``billing_disabled_test``); the wallet here only sees spends with them on."""
+    for module in (billing, manager):
+        monkeypatch.setattr(module.settings.config, "enable_credit", True)
 
 
 class Wallet:
@@ -156,6 +164,7 @@ def harness(processor: ExecutionProcessor):
     async_db = MagicMock()
     async_db.spend_credits = AsyncMock(side_effect=wallet.spend_async)
     async_db.get_node = AsyncMock(return_value=SimpleNamespace(block=block))
+    async_db.has_live_resource_access = AsyncMock(return_value=True)
 
     original_costs = BLOCK_COSTS.get(StoreValueBlock)
     with (

@@ -143,13 +143,11 @@ def world(mocker, monkeypatch, set_platform_payment):
 
 
 async def spend(usd: float, org_id: str | None) -> None:
-    """An Otto call that cost *usd*, made in a chat in *org_id*, which the
-    caller hands in: spend recording reads no session's organization."""
+    """An Otto call that cost *usd*, made in a chat in *org_id*."""
     session = ChatSession.new(USER, dry_run=False, organization_id=org_id)
     await token_tracking.persist_and_record_usage(
         session=session,
         user_id=USER,
-        org_id=org_id,
         prompt_tokens=10,
         completion_tokens=10,
         cost_usd=usd,
@@ -310,9 +308,6 @@ async def test_work_started_in_a_team_org_counts_there_wherever_it_runs(world):
 
 @pytest.mark.asyncio
 async def test_background_work_counts_in_the_org_it_is_given(world):
-    """In the organization the parameter the decorator names gives, whatever
-    that parameter is called; the person's own without one."""
-
     @org_cost_context.attributed_usage(org_param="org_id")
     async def simulate(*, user_id: str, org_id: str | None) -> None:
         await spend(0.25, None)
@@ -321,22 +316,12 @@ async def test_background_work_counts_in_the_org_it_is_given(world):
     async def dream(user_id: str, *, organization_id: str | None = None) -> None:
         await spend(0.5, None)
 
-    @org_cost_context.attributed_usage(org_param="workspace")
-    async def export(user_id: str, *, workspace: str | None) -> None:
-        await spend(0.125, None)
-
-    @org_cost_context.attributed_usage
-    async def review(user_id: str) -> None:
-        await spend(0.0625, None)
-
     await simulate(user_id=USER, org_id=TEAM_A)
     await dream(USER, organization_id=TEAM_B)
     await dream(USER)
-    await export(USER, workspace=TEAM_A)
-    await review(USER)
-    assert await used(TEAM_A) == (375_000, 375_000)
+    assert await used(TEAM_A) == (250_000, 250_000)
     assert await used(TEAM_B) == (500_000, 500_000)
-    assert await used(None) == (562_500, 562_500)
+    assert await used(None) == (500_000, 500_000)
     assert get_trial_cost_context(USER) is None
 
 

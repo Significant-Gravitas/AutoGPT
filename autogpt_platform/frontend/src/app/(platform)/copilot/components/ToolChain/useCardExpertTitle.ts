@@ -9,7 +9,9 @@ import { str } from "./resultHelpers";
  *  roster, so there the card's own fields are all it has. */
 export function useCardExpertTitle(expert: Record<string, unknown> | null) {
   const chatSurface = useContext(CopilotChatActionsContext)?.chatSurface;
-  const { expertsById } = useExpertMap({ enabled: chatSurface !== "share" });
+  const { expertsById } = useExpertMap(undefined, {
+    enabled: chatSurface !== "share",
+  });
   const id = expert ? str(expert, "id") : null;
   const rosterExpert = id ? expertsById.get(id) : undefined;
   return getExpertTitle(

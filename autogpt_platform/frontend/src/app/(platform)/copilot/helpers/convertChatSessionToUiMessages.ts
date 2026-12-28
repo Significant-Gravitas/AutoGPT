@@ -27,6 +27,9 @@ export interface TurnStats {
    *  saved. A live turn's bubble is keyed by the turn instead, and a rating
    *  has to name the saved row. */
   savedMessageId?: string | null;
+  /** Who sent a saved user message; null on older rows, which the chat's
+   *  creator wrote. Absent on a message not read back from the server yet. */
+  authorUserId?: string | null;
 }
 
 export type TurnStatsMap = Map<string, TurnStats>;
@@ -41,6 +44,7 @@ interface SessionChatMessage {
   duration_ms: number | null;
   created_at: string | null;
   metadata: Record<string, unknown> | null;
+  author_user_id: string | null;
 }
 
 function coerceSessionChatMessages(
@@ -85,6 +89,8 @@ function coerceSessionChatMessages(
           msg.metadata && typeof msg.metadata === "object"
             ? (msg.metadata as Record<string, unknown>)
             : null,
+        author_user_id:
+          typeof msg.author_user_id === "string" ? msg.author_user_id : null,
       };
     })
     .filter((m): m is SessionChatMessage => m !== null);
@@ -567,6 +573,7 @@ export function convertChatSessionMessagesToUiMessages(
       // (ChatMessagesContainer's) concern.
       patch.rawMessageId = msg.id;
       patch.isLatestUserMessage = idx === latestUserMessageIndex;
+      patch.authorUserId = msg.author_user_id;
     }
     if (Object.keys(patch).length > 0) patchStats(msgId, patch);
   });
@@ -647,6 +654,18 @@ function pausePart(msg: SessionChatMessage, pause: TurnPause): UiPart {
   } as UiPart;
 }
 
+// What the backend saves for a call the turn cut short, whatever its message to
+// the model says (`INTERRUPTED_TOOL_OUTPUT` in `copilot/sdk/response_adapter.py`).
+// A tool's own result can say it was interrupted, and its output must still show.
+function isInterruptedToolOutput(output: unknown) {
+  return (
+    output !== null &&
+    typeof output === "object" &&
+    "type" in output &&
+    output.type === "tool_call_interrupted"
+  );
+}
+
 function toolCallPart(rawToolCall: unknown, ctx: RowPartsContext) {
   if (!rawToolCall || typeof rawToolCall !== "object") return null;
   const toolCall = rawToolCall as {
@@ -666,10 +685,18 @@ function toolCallPart(rawToolCall: unknown, ctx: RowPartsContext) {
   };
   const output = ctx.toolOutputsByCallId.get(toolCallId);
   if (output !== undefined) {
+    const parsed = typeof output === "string" ? safeJsonParse(output) : output;
+    if (isInterruptedToolOutput(parsed)) {
+      return {
+        ...base,
+        state: "output-error",
+        errorText: "Interrupted",
+      } as UiPart;
+    }
     return {
       ...base,
       state: "output-available",
-      output: typeof output === "string" ? safeJsonParse(output) : output,
+      output: parsed,
     } as UiPart;
   }
   // Session is complete (no active stream) but this tool call has no output
@@ -909,6 +936,7 @@ function sessionRowOf(row: LogRow): SessionChatMessage {
     duration_ms: null,
     created_at: null,
     metadata: row.metadata,
+    author_user_id: null,
   };
 }
 

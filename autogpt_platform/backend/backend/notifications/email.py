@@ -20,6 +20,7 @@ import asyncio
 import logging
 from typing import Any
 
+import httpx
 from postmarker.core import PostmarkClient
 from postmarker.exceptions import ClientError
 from postmarker.models.emails import EmailManager
@@ -53,6 +54,8 @@ SUPPRESSION_LOOKUP_TIMEOUT_SECONDS = 2
 AUTH_EMAIL_TAG = "auth"
 # Postmark tag for SendEmailToMeBlock's emails to the account owner.
 OWNER_EMAIL_TAG = "owner_email"
+# Postmark tag for the email that invites someone into an organization.
+ORG_INVITATION_EMAIL_TAG = "org_invitation"
 
 
 class TypedPostmarkClient(PostmarkClient):
@@ -64,10 +67,15 @@ class TypedPostmarkClient(PostmarkClient):
 
 class EmailSender:
     def __init__(self):
-        if settings.secrets.postmark_server_api_token:
+        self._http_client: httpx.AsyncClient | None = None
+        self.server_token = settings.secrets.postmark_server_api_token
+        # Where `_send` posts a notification: the API both clients below use.
+        self._email_url = ""
+        if self.server_token:
             api_url = _postmark_api_url()
+            self._email_url = f"{api_url}email"
             self.postmark = TypedPostmarkClient(
-                server_token=settings.secrets.postmark_server_api_token,
+                server_token=self.server_token,
                 # postmarker defaults to no timeout, which hands `requests` an
                 # unbounded wait. Every send occupies a thread-pool worker, so a
                 # hung Postmark call would otherwise exhaust the pool.
@@ -144,12 +152,14 @@ class EmailSender:
         body: str,
         text_body: str | None = None,
         reply_to: str | None = None,
+        tag: str = AUTH_EMAIL_TAG,
     ) -> None:
         """Send a one-off transactional email (e.g. Better Auth password-reset
-        and verification links) with no notification templating or preference
-        gating. Raises if the Postmark client is not configured so callers can
-        surface the failure instead of silently dropping an auth email.
-        Fake preview recipients are intentionally skipped."""
+        and verification links, or an organization invitation) with no
+        notification templating or preference gating. Raises if the Postmark
+        client is not configured so callers can surface the failure instead of
+        silently dropping the email. Fake preview recipients are intentionally
+        skipped. ``tag`` says what the email is, for Postmark's webhooks."""
         if _suppress_preview_email(user_email):
             return
         if not self.postmark:
@@ -162,9 +172,10 @@ class EmailSender:
             HtmlBody=body,
             TextBody=text_body,
             MessageStream=settings.config.postmark_transactional_stream,
-            Tag=AUTH_EMAIL_TAG,
-            # A reset or verification link holds a token; link tracking would
-            # route it through Postmark's redirect and into the click webhook.
+            Tag=tag,
+            # A reset, verification or invitation link holds a token; link
+            # tracking would route it through Postmark's redirect and into the
+            # click webhook.
             **_tracking(False),
         )
 
@@ -197,21 +208,28 @@ class EmailSender:
         attachments: list[dict[str, str]],
     ) -> None:
         """Raises when Postmark is not configured: the run that asked for this
-        reports a failure instead of a send that never happened."""
+        reports a failure instead of a send that never happened.
+
+        Sent through postmarker, whose ``ClientError`` (refused) and
+        ``RequestException`` (outcome unknown) the caller tells apart."""
+        if _suppress_preview_email(user_email):
+            return
         if not self.postmark:
             raise RuntimeError("Email sending isn't set up on this server.")
-        await self._send(
-            user_email=user_email,
-            tag=OWNER_EMAIL_TAG,
-            sender=_sender_for(DeliveryStream.PRODUCT),
-            reply_to=_reply_to_for(DeliveryStream.PRODUCT),
-            subject=email.subject,
-            html_body=email.html,
-            text_body=email.text,
-            headers=None,
-            attachments=attachments,
+        # postmarker's send is a blocking HTTP call; keep it off the event loop.
+        await asyncio.to_thread(
+            self.postmark.emails.send,
+            From=_sender_for(DeliveryStream.PRODUCT),
+            ReplyTo=_reply_to_for(DeliveryStream.PRODUCT),
+            To=user_email,
+            Subject=email.subject,
+            HtmlBody=email.html,
+            TextBody=email.text,
+            MessageStream=settings.config.postmark_transactional_stream,
+            Attachments=attachments,
+            Tag=OWNER_EMAIL_TAG,
             # Its links are the user's own, and can carry their tokens.
-            tracked=False,
+            **_tracking(False),
         )
 
     async def _send(
@@ -224,31 +242,59 @@ class EmailSender:
         text_body: str,
         headers: dict[str, str] | None,
         reply_to: str | None = None,
-        attachments: list[dict[str, str]] | None = None,
-        tracked: bool = True,
     ) -> None:
+        """Post one notification to Postmark. Raises when it can't be sent, so no
+        caller reports a message that never went. Over httpx rather than
+        postmarker's blocking client: a delivery cancelled mid-send (its
+        access revoked) stops the request too.
+
+        An install without Postmark skips it: production refuses to start
+        without one (``__init__``), and every other install runs without email."""
         if _suppress_preview_email(user_email):
             return
-        if not self.postmark:
+        if not self.server_token:
             logger.warning("Email tried to send without Postmark configured")
             return
         logger.debug("Sending email to %s with subject %s", user_email, subject)
-        # postmarker's send is a blocking HTTP call; keep it off the event loop
-        # so a slow Postmark response can't stall the notification service.
-        await asyncio.to_thread(
-            self.postmark.emails.send,
-            From=sender,
-            ReplyTo=reply_to,
-            To=user_email,
-            Subject=subject,
-            HtmlBody=html_body,
-            TextBody=text_body,
-            MessageStream=settings.config.postmark_transactional_stream,
-            Headers=headers,
-            Attachments=attachments,
-            Tag=tag,
-            **_tracking(tracked and settings.config.postmark_track_opens_and_clicks),
+        payload: dict[str, object] = {
+            "From": sender,
+            "To": user_email,
+            "Subject": subject,
+            "HtmlBody": html_body,
+            "TextBody": text_body,
+            "MessageStream": settings.config.postmark_transactional_stream,
+            "Tag": tag,
+            **_tracking(settings.config.postmark_track_opens_and_clicks),
+        }
+        if reply_to:
+            payload["ReplyTo"] = reply_to
+        if headers:
+            payload["Headers"] = [
+                {"Name": name, "Value": value} for name, value in headers.items()
+            ]
+
+        client = self._http_client
+        if client is None:
+            client = httpx.AsyncClient(timeout=POSTMARK_TIMEOUT_SECONDS)
+            self._http_client = client
+        response = await client.post(
+            self._email_url,
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "X-Postmark-Server-Token": self.server_token,
+            },
+            json=payload,
         )
+        response.raise_for_status()
+        result = response.json()
+        if result.get("ErrorCode") != 0:
+            raise RuntimeError("Postmark rejected the notification email")
+
+    async def close(self) -> None:
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
 
 
 def _is_hosted_production() -> bool:
@@ -262,10 +308,11 @@ def _is_hosted_production() -> bool:
 
 
 def _postmark_api_url() -> str:
-    """Where both Postmark clients send. Hosted production sends only to
-    Postmark itself: any other root, https or not, would be handed the server
-    token and every reset and verification link, so the notification service
-    refuses to start. Other installs may name a relay or a fake."""
+    """Where every Postmark request goes: both clients, and the notifications
+    `_send` posts itself. Hosted production sends only to Postmark itself: any
+    other root, https or not, would be handed the server token and every reset
+    and verification link, so the notification service refuses to start. Other
+    installs may name a relay or a fake."""
     api_url = settings.config.postmark_api_url
     if api_url == POSTMARK_DEFAULT_API_URL:
         return api_url

@@ -118,10 +118,17 @@ def copilot_runtime():
         yield
 
 
+# The chat the block runs in. A chat reads by id only the files saved in it,
+# so the fixture's workspace images belong to this chat.
+RUN_SESSION_ID = "email-me-run-session"
+
+
 async def run(input_data: dict, user_id: str = OWNER):
+    session = make_session(user_id=user_id)
+    session.session_id = RUN_SESSION_ID
     return await RunBlockTool()._execute(
         user_id=user_id,
-        session=make_session(user_id=user_id),
+        session=session,
         block_id=BLOCK_ID,
         input_data=input_data,
         dry_run=False,
@@ -509,9 +516,17 @@ def workspace(monkeypatch, tmp_path) -> dict[str, tuple[str, bytes]]:
             storage_path=file_id,
             mime_type="image/png",
             size_bytes=len(files[file_id][1]),
+            session_id=RUN_SESSION_ID,
         )
 
-    async def scoped(file_id: str, workspace_id: str):
+    async def scoped(
+        file_id: str,
+        workspace_id: str,
+        organization_id: str | None = None,
+        team_id: str | None = None,
+        **_kwargs,
+    ):
+        # The run's workspace scope is passed along; files here have none.
         owner = files.get(file_id, (None, b""))[0]
         return record(file_id) if owner == workspace_id else None
 

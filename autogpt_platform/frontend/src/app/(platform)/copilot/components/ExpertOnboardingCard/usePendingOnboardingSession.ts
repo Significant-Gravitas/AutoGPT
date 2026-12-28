@@ -1,4 +1,4 @@
-import { useGetExpertOnboarding } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useGetExpertOnboarding } from "@/services/experts/scoped-queries";
 
 /** The chat whose onboarding card still waits on the user, so an empty chat
  *  with that expert can open it instead of starting a second one. */

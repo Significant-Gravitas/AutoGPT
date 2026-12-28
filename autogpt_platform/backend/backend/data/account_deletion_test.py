@@ -19,6 +19,7 @@ import pytest_asyncio
 from prisma.enums import AccountDeletionSource, PlatformType
 from prisma.models import (
     AccountDeletionRequest,
+    AgentGraph,
     AuthSession,
     AuthUser,
     ChatSession,
@@ -76,6 +77,9 @@ async def _remove_account(user_id: str) -> None:
     # Before the User: StoreListing's owner foreign key restricts its delete.
     await StoreListing.prisma().delete_many(where={"owningUserId": user_id})
     await SkillListing.prisma().delete_many(where={"owningUserId": user_id})
+    # Its workflows hold their team, which the org's delete takes (ON DELETE
+    # RESTRICT).
+    await AgentGraph.prisma().delete_many(where={"userId": user_id})
     # The personal org _list_agent's tenancy_for_new_row makes.
     await Organization.prisma().delete_many(
         where={"Members": {"some": {"userId": user_id}}}
@@ -444,12 +448,22 @@ async def _list_agent(user_id: str, *, approved: bool) -> str:
             "update": {},
         },
     )
+    org_id, team_id = await tenancy_for_new_row(user_id, None)
+    # A listing lives in its workflow's organization.
+    graph = await AgentGraph.prisma().create(
+        data={
+            "userId": user_id,
+            "name": "Listed",
+            "organizationId": org_id,
+            "teamId": team_id,
+        }
+    )
     listing = await StoreListing.prisma().create(
         data={
             "slug": f"agent-{uuid4()}",
-            "agentGraphId": str(uuid4()),
+            "agentGraphId": graph.id,
             "owningUserId": user_id,
-            "owningOrgId": (await tenancy_for_new_row(user_id, None))[0],
+            "owningOrgId": org_id,
             "hasApprovedVersion": approved,
         }
     )

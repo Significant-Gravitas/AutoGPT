@@ -26,6 +26,10 @@ ADVISORY_CHECK_RUNS = {
     "Ask master to post",
     "Release notes have a Highlights section",
     "Post, edit or remove the release's message",
+    # The rollout sheet and digest run on master's head on a schedule; a
+    # failed post must not hold a pull request opened from that commit.
+    "Collect the release range and the declared flags",
+    "Build and send the rollout sheet or digest",
 }
 # The journeys e2e legs, one per Playwright shard ("end-to-end tests
 # (journeys 1/2)"), are advisory while they bed in: their failures show on the

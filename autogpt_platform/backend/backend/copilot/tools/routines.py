@@ -13,7 +13,7 @@ including that nothing a routine's own turn does can create another one.
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
+import uuid
 from typing import Any
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
@@ -25,24 +25,23 @@ from backend.data.db_accessors import experts_db
 from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
 
 from .base import BaseTool
+from .capability_gates import SWITCHES_ROUTINES_OFF
 from .expert_scope import RoutineOwner, resolve_routine_owner
-from .models import (
-    ErrorResponse,
-    ResponseType,
-    SetupRequirementsResponse,
-    ToolResponseBase,
+from .models import ErrorResponse, SetupRequirementsResponse, ToolResponseBase
+from .routine_responses import (
+    MIN_DELAY_SECONDS,
+    RoutineResponse,
+    RoutinesResponse,
+    run_at_after,
 )
 from .schedule_credentials import (
     INTEGRATIONS_PARAM,
     has_account_choices,
     pin_schedule_credentials,
 )
+from .team_routines import list_for_team, schedule_for_team
 
 logger = logging.getLogger(__name__)
-
-# The shortest deferral ``schedule_followup`` accepts, kept identical so the
-# two tools cannot disagree about what "soon" means.
-_MIN_DELAY_SECONDS = 60
 
 _EXPERT_ID_PARAM = {
     "type": "string",
@@ -52,18 +51,6 @@ _EXPERT_ID_PARAM = {
     ),
     "entity": "expert",
 }
-
-
-class RoutinesResponse(ToolResponseBase):
-    type: ResponseType = ResponseType.ROUTINES
-    expert_id: str | None = None
-    routines: list[ExpertRoutine]
-
-
-class RoutineResponse(ToolResponseBase):
-    type: ResponseType = ResponseType.ROUTINE
-    expert_id: str | None = None
-    routine: ExpertRoutine
 
 
 class ListRoutinesTool(BaseTool):
@@ -108,7 +95,11 @@ class ListRoutinesTool(BaseTool):
         owner = await resolve_routine_owner(user_id, session, expert_id)
         if isinstance(owner, ErrorResponse):
             return owner
-        routines = await experts_db().list_routines(user_id, owner.expert_id)
+        if owner.team is not None:
+            return await list_for_team(owner.team, session_id)
+        routines = await experts_db().list_routines(
+            user_id, owner.expert_id, organization_id=session.organization_id
+        )
         return RoutinesResponse(
             message=(
                 f"{len(routines)} routine(s); "
@@ -189,7 +180,7 @@ class ScheduleRoutineTool(BaseTool):
                 },
                 "delay_seconds": {
                     "type": "integer",
-                    "minimum": _MIN_DELAY_SECONDS,
+                    "minimum": MIN_DELAY_SECONDS,
                     "description": (
                         "One-off work: seconds from now. Convert an absolute "
                         "time ('at six') to a delay. Not with 'crons'."
@@ -234,6 +225,14 @@ class ScheduleRoutineTool(BaseTool):
             },
             "required": ["enabled"],
         }
+
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[frozenset[str], ...]:
+        """A routine's own run may start none (``ROUTINE_SELF_ESCALATION_TOOLS``).
+        Switching one off is how a run whose work is done ends itself."""
+        own = super().answers_to(args)
+        if args is None or _only_switches_off(args):
+            return (*own, SWITCHES_ROUTINES_OFF)
+        return own
 
     def activity_event(
         self,
@@ -283,6 +282,10 @@ class ScheduleRoutineTool(BaseTool):
         owner = await resolve_routine_owner(user_id, session, expert_id)
         if isinstance(owner, ErrorResponse):
             return owner
+        if owner.team is not None:
+            return await schedule_for_team(
+                owner.team, session_id, routine_id, enabled, kwargs
+            )
         pinned = await self._pinned_session(user_id, session, owner, kwargs)
         if isinstance(pinned, ErrorResponse):
             return pinned
@@ -293,7 +296,14 @@ class ScheduleRoutineTool(BaseTool):
             return credential_pins
         try:
             routine = await self._apply(
-                user_id, owner, routine_id, enabled, pinned, credential_pins, kwargs
+                user_id,
+                owner,
+                routine_id,
+                enabled,
+                pinned,
+                credential_pins,
+                kwargs,
+                session.organization_id,
             )
         except RoutineUnansweredAsksError as e:
             return ErrorResponse(
@@ -360,7 +370,11 @@ class ScheduleRoutineTool(BaseTool):
             if requested == current and in_owner_scope:
                 return requested
             target = await get_chat_session(requested, user_id)
-            if target is None or target.expert_id != owner.expert_id:
+            if (
+                target is None
+                or target.expert_id != owner.expert_id
+                or target.organization_id != session.organization_id
+            ):
                 return ErrorResponse(
                     message=(
                         f"Session {requested} not found, not owned by the "
@@ -412,7 +426,12 @@ class ScheduleRoutineTool(BaseTool):
         existing = None
         grant = kwargs.get("grants_credentials")
         if routine_id:
-            current = await experts_db().get_routine(routine_id)
+            current = await experts_db().get_routine(
+                routine_id,
+                user_id=user_id,
+                expert_id=owner.expert_id,
+                organization_id=session.organization_id,
+            )
             if current is not None and current.expert_id == owner.expert_id:
                 existing = current.credential_pins
                 if grant is None:
@@ -436,14 +455,16 @@ class ScheduleRoutineTool(BaseTool):
         pinned_session_id: str | None,
         credential_pins: CredentialPins | None,
         kwargs: dict[str, Any],
+        organization_id: str | None,
     ) -> ExpertRoutine:
-        run_at = _run_at(kwargs.get("delay_seconds"))
+        run_at = run_at_after(kwargs.get("delay_seconds"))
         crons = kwargs.get("crons")
         grant = kwargs.get("grants_credentials")
         if not routine_id:
             created = await experts_db().create_routine(
                 user_id,
                 owner.expert_id,
+                organization_id=organization_id,
                 title=kwargs.get("title") or "",
                 prompt=kwargs.get("prompt") or "",
                 crons=crons,
@@ -456,6 +477,9 @@ class ScheduleRoutineTool(BaseTool):
                 # default rather than a change to leave alone.
                 grants_credentials=True if grant is None else bool(grant),
                 credential_pins=credential_pins,
+                # Minted once, so a resend after a lost answer finds the
+                # routine this call made.
+                routine_id=str(uuid.uuid4()),
             )
             if not enabled:
                 return created
@@ -466,12 +490,13 @@ class ScheduleRoutineTool(BaseTool):
             crons, run_at = None, None
         if not enabled:
             return await experts_db().disable_routine(
-                user_id, owner.expert_id, routine_id
+                user_id, owner.expert_id, routine_id, organization_id=organization_id
             )
         return await experts_db().enable_routine(
             user_id,
             owner.expert_id,
             routine_id,
+            organization_id=organization_id,
             prompt=kwargs.get("prompt"),
             crons=crons,
             run_at=run_at,
@@ -488,12 +513,9 @@ class ScheduleRoutineTool(BaseTool):
         )
 
 
-def _run_at(delay_seconds: int | None) -> datetime | None:
-    if delay_seconds is None:
-        return None
-    if delay_seconds < _MIN_DELAY_SECONDS:
-        raise ValueError(f"`delay_seconds` must be at least {_MIN_DELAY_SECONDS}.")
-    return datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
+def _only_switches_off(args: dict[str, Any]) -> bool:
+    """Without a ``routine_id`` the call makes a new routine, switched off or not."""
+    return bool(args.get("routine_id")) and args.get("enabled") is False
 
 
 def _confirmation(routine: ExpertRoutine) -> str:

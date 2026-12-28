@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from backend.data.redis_client import get_redis_async
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 from .local_pc_relay_backlog import (
     acknowledge_stream_entry,
@@ -163,6 +164,7 @@ class RedisShimRelay:
             key = stream_key(session_id, presence.connection_id, "requests")
             cursor = "0-0"
             while True:
+                raise_a_dropped_cancel()
                 if not await self.is_current(presence):
                     raise RelayConnectionReplaced
                 result = await redis.xread(
@@ -274,6 +276,7 @@ class RedisShimRelay:
             key = stream_key(session_id, presence.connection_id, "control")
             cursor = "0-0"
             while True:
+                raise_a_dropped_cancel()
                 result = await redis.xread(
                     streams={key: cursor}, block=POLL_BLOCK_MS, count=10
                 )
@@ -299,6 +302,7 @@ class RedisShimRelay:
 
         async def heartbeat() -> None:
             while True:
+                raise_a_dropped_cancel()
                 await asyncio.sleep(_HEARTBEAT_SECONDS)
                 if not await self._refresh_presence(presence):
                     raise RelayConnectionReplaced

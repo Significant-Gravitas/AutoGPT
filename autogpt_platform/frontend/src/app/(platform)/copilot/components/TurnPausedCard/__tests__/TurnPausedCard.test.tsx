@@ -18,6 +18,8 @@ import {
 
 import { useCopilotUIStore } from "../../../store";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { deploymentOffer } from "../../ChatInput/components/__tests__/maxUpgradeFixtures";
+import { useChatConnections } from "../../ChatInput/components/ConnectionPicker/useChatConnections";
 import { CurrentPauseContext } from "../CurrentPauseContext";
 import { TurnPausedCard } from "../TurnPausedCard";
 
@@ -205,6 +207,11 @@ function cardTree(
       </CurrentPauseContext.Provider>
     </CopilotChatActionsProvider>
   );
+}
+
+/** The tier the card's Keep going would send, once the offers are in. */
+function TierInUse() {
+  return <p>Runs at {useChatConnections().tier}</p>;
 }
 
 function renderCard(data: Record<string, unknown>, options: CardOptions = {}) {
@@ -395,6 +402,28 @@ describe("TurnPausedCard — Keep going", () => {
       }),
     ).toBeDefined();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("picks the task up on Balanced where the chat's plan locks Advanced", async () => {
+    const calls = backend({ offers: [deploymentOffer()] });
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    render(
+      <>
+        <TierInUse />
+        {cardTree(
+          pause({ reason: "steps", resets_at: null, steps: 450 }),
+          {},
+          vi.fn(),
+        )}
+      </>,
+    );
+    await screen.findByText("Runs at standard");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
+
+    await waitFor(() =>
+      expect(calls.continued).toEqual([{ model: "standard" }]),
+    );
   });
 
   it("follows the turn that is already running instead of failing", async () => {
@@ -654,6 +683,23 @@ describe("TurnPausedCard — Resume at the reset", () => {
       detail: "Rate limit service degraded, retry shortly",
       title: "Couldn't check your budget",
       description: "Try again in a moment.",
+    },
+    // The server's own words for a plan or an organization refusal.
+    {
+      status: 402,
+      detail:
+        "Acme Robotics needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan.",
+      title: "Couldn't set the resume",
+      description:
+        "Acme Robotics needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan.",
+    },
+    {
+      status: 403,
+      detail:
+        "This is in Acme Robotics, where you're not an active member, so you can't use this feature.",
+      title: "Couldn't set the resume",
+      description:
+        "This is in Acme Robotics, where you're not an active member, so you can't use this feature.",
     },
   ])(
     "says why it couldn't set the resume ($status $detail)",

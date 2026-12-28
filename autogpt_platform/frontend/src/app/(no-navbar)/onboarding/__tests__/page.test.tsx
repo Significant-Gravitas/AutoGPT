@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -394,6 +402,24 @@ describe("onboarding before payment", () => {
     expect(await screen.findByTestId("step-braindump")).toBeDefined();
   });
 
+  it("opens every step at its top, however far down the one before it was left", async () => {
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const scrollY = vi.spyOn(window, "scrollY", "get").mockReturnValue(0);
+    onTestFinished(() => {
+      scrollTo.mockRestore();
+      scrollY.mockRestore();
+    });
+    render(<OnboardingPage />);
+    const team = await screen.findByTestId("step-team");
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    scrollY.mockReturnValue(120);
+    fireEvent.click(team);
+
+    expect(await screen.findByTestId("step-autopilot")).toBeDefined();
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+  });
+
   it("calls the step's own Back, when it has one, in place of going to the previous step", async () => {
     render(<OnboardingPage />);
     await completePersonalization();
@@ -540,7 +566,9 @@ describe("onboarding before payment", () => {
     });
     params = new URLSearchParams("step=preparing&subscription=success");
     render(<OnboardingPage />);
-    expect(screen.getByText("Confirming your subscription…")).toBeDefined();
+    expect(
+      await screen.findByText("Confirming your subscription…"),
+    ).toBeDefined();
     expect(completeStep).not.toHaveBeenCalled();
     expect(screen.queryByTestId("step-preparing")).toBeNull();
   });
@@ -823,7 +851,9 @@ it("holds a paid-checkout return until its webhook updates entitlement", async (
   atPaywall();
   params = new URLSearchParams("subscription=success&step=preparing");
   const view = render(<OnboardingPage />);
-  expect(screen.getByText("Confirming your subscription…")).toBeDefined();
+  expect(
+    await screen.findByText("Confirming your subscription…"),
+  ).toBeDefined();
   expect(screen.queryByTestId("step-subscription")).toBeNull();
   tier = "PRO";
   view.rerender(<OnboardingPage />);

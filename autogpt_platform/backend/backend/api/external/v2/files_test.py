@@ -114,7 +114,10 @@ async def test_deleting_a_file_removes_its_stored_content(
 
     await delete_file(file_id="file-1", auth=_auth())
 
-    manager_cls.assert_called_once_with(USER_ID, WORKSPACE_ID)
+    # The file is removed in the tenant's org and team, never another scope's.
+    manager_cls.assert_called_once_with(
+        USER_ID, WORKSPACE_ID, organization_id=ORG_ID, team_id=None, access="create"
+    )
     manager_cls.return_value.delete_file.assert_awaited_once_with("file-1")
 
 
@@ -159,6 +162,33 @@ async def test_the_listing_leaves_out_otto_s_working_files(
 
     assert count.await_args.kwargs["include_internal"] is False
     assert listed.await_args.kwargs["include_internal"] is False
+
+
+async def test_the_listing_is_of_the_tenant_s_scope(
+    mocker: pytest_mock.MockFixture,
+):
+    """Workspace files belong to an organization and team; a key lists only
+    the ones in the scope it acts in."""
+    mocker.patch(
+        "backend.api.external.v2.files.get_workspace",
+        new=mock.AsyncMock(return_value=mock.Mock(id=WORKSPACE_ID)),
+    )
+    count = mocker.patch(
+        "backend.api.external.v2.files.count_workspace_files",
+        new=mock.AsyncMock(return_value=0),
+    )
+    listed = mocker.patch(
+        "backend.api.external.v2.files.list_workspace_files",
+        new=mock.AsyncMock(return_value=[]),
+    )
+
+    await list_files(page=PageRequest(limit=25), auth=_auth())
+
+    for call in (count.await_args, listed.await_args):
+        assert (call.kwargs["organization_id"], call.kwargs["team_id"]) == (
+            ORG_ID,
+            None,
+        )
 
 
 def test_a_successful_upload_reports_the_upload_cap_not_the_global_one(
@@ -261,7 +291,7 @@ def workspace(mocker: pytest_mock.MockFixture) -> dict[str, WorkspaceFile]:
     )
     mocker.patch(
         "backend.api.external.v2.files.get_workspace_file",
-        new=mock.AsyncMock(side_effect=lambda file_id, _: files.get(file_id)),
+        new=mock.AsyncMock(side_effect=lambda file_id, *_: files.get(file_id)),
     )
     return files
 
