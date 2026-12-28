@@ -10,6 +10,7 @@ while it was gone. The scheduler's side of the mark is checked case by case in
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 
 import prisma.models
 import pytest
@@ -23,7 +24,7 @@ from backend.copilot.tools.manage_schedules import (
     PauseScheduleTool,
     ScheduleToggledResponse,
 )
-from backend.data import expert_workflow_lock
+from backend.data import expert_spend, expert_workflow_lock
 from backend.data.expert_spend import ALL_WINDOWS, add_weekly_spend, get_spend
 from backend.data.expert_workflow_lock import workflow_trigger_lock
 from backend.data.user import get_or_create_user
@@ -36,6 +37,9 @@ from backend.util.test import SpinTestServer
 
 # New Year's midnight: no schedule fires while a test runs.
 _CRON = "0 0 1 1 *"
+# Hours from every edge of its day, five-hour and week windows, so counters
+# written and read in one test are in the same buckets.
+_MID_WINDOW = datetime(2026, 12, 23, 12, 30, tzinfo=timezone.utc)
 
 
 class _Hire(BaseModel):
@@ -282,6 +286,8 @@ async def test_a_rehire_a_removal_holds_off_leaves_the_spend_counters_alone(
     can't put back, so it takes the expert's lease before that. A removal
     holding the lease past the wait refuses the re-hire with every counter
     as it was and the expert still let go; the retry after it resets them."""
+    for module in (expert_spend, experts_db, scheduling):
+        monkeypatch.setattr(module, "spend_now", lambda: _MID_WINDOW)
     schedule = await _schedule(hire, "Morning report")
     await experts_db.archive_expert(hire.owner_id, hire.expert_id)
     await add_weekly_spend(hire.expert_id, 40)
