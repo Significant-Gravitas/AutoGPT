@@ -21,6 +21,7 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from backend.data import expert_workflow_lock
+from backend.executor import scheduler as scheduler_module
 from backend.executor.scheduler import (
     GraphExecutionJobArgs,
     _ExpertSelection,
@@ -40,6 +41,7 @@ from backend.executor.scheduler_jobstore_test_helpers import (
     stored,
 )
 from backend.util.exceptions import ConflictError, NotFoundError
+from backend.util.json import dumps as json_dumps
 from backend.util.testing import cancel_left_running
 
 
@@ -747,6 +749,60 @@ def test_an_edit_keeps_the_mark_and_rehire_resumes_the_edited_schedule(tmp_path)
         assert resumed.cron == "0 7 * * *" and resumed.next_run_time
         job = scheduler.scheduler.get_job("job-1", jobstore=STORE)
         assert (job.next_run_time.hour, job.next_run_time.minute) == (7, 0)
+
+
+def test_removal_bookkeeping_does_not_count_against_an_edits_size_limit(
+    tmp_path, monkeypatch
+):
+    """A paused schedule carries a removal's receipt and the removals whose
+    undo came first. That is the scheduler's state, not the owner's, so a
+    rename of a schedule near the limit still lands, and keeps it; an edit
+    whose own payload is over the limit is still refused."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="removal-1", removal_workflow="wf-a"
+        )
+        job = scheduler.scheduler.get_job("job-1", jobstore=STORE)
+        cancelled = [str(uuid.uuid4()) for _ in range(8)]
+        scheduler.scheduler.modify_job(
+            "job-1",
+            jobstore=STORE,
+            kwargs={**job.kwargs, "_cancelled_removals": cancelled},
+        )
+        receipt = job.kwargs["_workflow_removal"]
+        renamed = {
+            key: value
+            for key, value in job.kwargs.items()
+            if key not in ("_workflow_removal", "_cancelled_removals")
+        } | {"agent_name": "Evening report"}
+        # Measured as the limit measures it, without the skipped-runs notice.
+        public = len(
+            json_dumps(
+                {k: v for k, v in renamed.items() if k != "runs_skipped"}
+            ).encode()
+        )
+        monkeypatch.setattr(
+            scheduler_module.config, "max_schedule_payload_bytes", public
+        )
+
+        scheduler.update_graph_execution_schedule("job-1", USER, name="Evening report")
+
+        kwargs = scheduler.scheduler.get_job("job-1", jobstore=STORE).kwargs
+        assert len(json_dumps(kwargs).encode()) > public
+        assert {
+            key: value for key, value in kwargs.items() if not key.startswith("_")
+        } == renamed
+        assert kwargs["agent_name"] == "Evening report"
+        assert kwargs["_workflow_removal"] == receipt
+        assert kwargs["_cancelled_removals"] == cancelled
+        assert not stored(scheduler).next_run_time
+
+        with pytest.raises(ValueError, match="too large to save"):
+            scheduler.update_graph_execution_schedule(
+                "job-1", USER, name="Evening report, longer"
+            )
+        assert stored(scheduler).name == "Evening report"
 
 
 def test_a_create_sent_again_after_the_archive_paused_it_gets_that_schedule(

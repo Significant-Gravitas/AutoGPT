@@ -4854,6 +4854,10 @@ class Scheduler(AppService):
                     input_credentials=input_credentials,
                 )
                 kwargs = job_args.model_dump(mode="json")
+                # Measured on the owner's payload alone: the removal
+                # bookkeeping below is the scheduler's state, so a schedule
+                # near the limit still takes an edit that doesn't grow it.
+                _check_schedule_size(kwargs)
                 # Editing a schedule leaves its pause in place. The receipt
                 # and the cancelled removals are private job state, so the
                 # public model omits them.
@@ -4861,7 +4865,6 @@ class Scheduler(AppService):
                     if private in job.kwargs:
                         kwargs[private] = job.kwargs[private]
                 changes: dict[str, Any] = {"kwargs": kwargs}
-                _check_schedule_size(kwargs)
                 if name:
                     changes["name"] = job_args.agent_name
                 if cron is not None or user_timezone:
