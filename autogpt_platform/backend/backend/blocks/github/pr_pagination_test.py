@@ -68,7 +68,9 @@ async def _read_pr_changes(api: _PagedApi) -> str:
         )
 
 
-async def _get_comments(api: _PagedApi, review_id: int | None = None) -> list:
+async def _get_comments(
+    api: _PagedApi, review_id: int | None = None
+) -> tuple[list, bool]:
     with mock.patch.object(reviews, "get_api", lambda *a, **kw: api):
         return await GithubGetPRReviewCommentsBlock.get_comments(
             TEST_CREDENTIALS, "owner/repo", 1, review_id
@@ -295,9 +297,10 @@ class TestGetReviewCommentsPagination:
     async def test_comments_past_the_first_page_are_included(self):
         api = _PagedApi([_comment(n) for n in range(1, 151)])
 
-        comments = await _get_comments(api)
+        comments, truncated = await _get_comments(api)
 
         assert [c["id"] for c in comments] == list(range(1, 151))
+        assert truncated is False
         assert [r["page"] for r in api.requests] == ["1", "2"]
         assert all(r["url"] == COMMENTS_URL for r in api.requests)
 
@@ -305,18 +308,20 @@ class TestGetReviewCommentsPagination:
         api = _PagedApi([_comment(n) for n in range(1, 151)])
 
         with mock.patch.object(reviews, "MAX_REVIEW_COMMENTS", 120):
-            comments = await _get_comments(api)
+            comments, truncated = await _get_comments(api)
 
         assert [c["id"] for c in comments] == list(range(1, 121))
+        assert truncated is True
         assert [r["page"] for r in api.requests] == ["1", "2"]
         assert "120" in caplog.text
 
     async def test_comments_of_one_review_are_paginated_too(self):
         api = _PagedApi([_comment(n) for n in range(1, 101)])
 
-        comments = await _get_comments(api, review_id=42)
+        comments, truncated = await _get_comments(api, review_id=42)
 
         assert len(comments) == 100
+        assert truncated is False
         # A full last page means GitHub may have more, so one more is asked for.
         assert [r["page"] for r in api.requests] == ["1", "2"]
         assert all(r["url"] == REVIEW_COMMENTS_URL for r in api.requests)
@@ -325,10 +330,58 @@ class TestGetReviewCommentsPagination:
         api = _PagedApi([_comment(n) for n in range(1, 11)])
 
         with mock.patch.object(reviews, "MAX_REVIEW_COMMENTS", 3):
-            comments = await _get_comments(api)
+            comments, truncated = await _get_comments(api)
 
         assert [c["id"] for c in comments] == [1, 2, 3]
+        assert truncated is True
         assert len(api.requests) == 1
+
+    async def test_exactly_the_cap_is_not_reported_as_truncated(self, caplog):
+        api = _PagedApi([_comment(n) for n in range(1, 4)])
+
+        with mock.patch.object(reviews, "MAX_REVIEW_COMMENTS", 3):
+            comments, truncated = await _get_comments(api)
+
+        assert [c["id"] for c in comments] == [1, 2, 3]
+        assert truncated is False
+        assert "review comments" not in caplog.text
+
+    async def test_exactly_the_default_cap_is_not_reported_as_truncated(self):
+        api = _PagedApi([_comment(n) for n in range(1, 1001)])
+
+        comments, truncated = await _get_comments(api)
+
+        assert len(comments) == 1000
+        assert truncated is False
+        # Ten full pages, then an empty eleventh shows nothing is left.
+        assert len(api.requests) == 11
+
+    async def test_one_past_the_default_cap_is_reported_as_truncated(self):
+        api = _PagedApi([_comment(n) for n in range(1, 1002)])
+
+        comments, truncated = await _get_comments(api)
+
+        assert [c["id"] for c in comments] == list(range(1, 1001))
+        assert truncated is True
+
+    @pytest.mark.parametrize("truncated", [False, True])
+    async def test_the_block_reports_whether_comments_were_truncated(self, truncated):
+        block = GithubGetPRReviewCommentsBlock()
+        comment = {"id": 1}
+        outputs: list[tuple[str, object]] = []
+        with mock.patch.object(
+            block, "get_comments", return_value=([comment], truncated)
+        ):
+            async for name, value in block.run(
+                mock.Mock(repo="owner/repo", pr_number=1, review_id=None),
+                credentials=TEST_CREDENTIALS,
+            ):
+                outputs.append((name, value))
+        assert outputs == [
+            ("comments", [comment]),
+            ("comment", comment),
+            ("comments_truncated", truncated),
+        ]
 
 
 class TestGetPaginatedOnPage:

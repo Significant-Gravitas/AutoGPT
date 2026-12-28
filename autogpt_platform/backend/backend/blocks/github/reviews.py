@@ -681,6 +681,10 @@ class GithubGetPRReviewCommentsBlock(Block):
             description="List of the review comments on the pull request, "
             f"up to the first {MAX_REVIEW_COMMENTS:,}"
         )
+        comments_truncated: bool = SchemaField(
+            description="True when the pull request or review has more than "
+            f"{MAX_REVIEW_COMMENTS:,} review comments, so the list stops short"
+        )
 
     def __init__(self):
         super().__init__(
@@ -731,22 +735,26 @@ class GithubGetPRReviewCommentsBlock(Block):
                         "html_url": "https://github.com/owner/repo/pull/1#discussion_r123456",
                     },
                 ),
+                ("comments_truncated", False),
             ],
             test_mock={
-                "get_comments": lambda *args, **kwargs: [
-                    {
-                        "id": 123456,
-                        "user": "reviewer1",
-                        "body": "This needs improvement",
-                        "path": "src/main.py",
-                        "line": 42,
-                        "side": "RIGHT",
-                        "created_at": "2024-01-01T00:00:00Z",
-                        "updated_at": "2024-01-01T00:00:00Z",
-                        "in_reply_to_id": None,
-                        "html_url": "https://github.com/owner/repo/pull/1#discussion_r123456",
-                    }
-                ]
+                "get_comments": lambda *args, **kwargs: (
+                    [
+                        {
+                            "id": 123456,
+                            "user": "reviewer1",
+                            "body": "This needs improvement",
+                            "path": "src/main.py",
+                            "line": 42,
+                            "side": "RIGHT",
+                            "created_at": "2024-01-01T00:00:00Z",
+                            "updated_at": "2024-01-01T00:00:00Z",
+                            "in_reply_to_id": None,
+                            "html_url": "https://github.com/owner/repo/pull/1#discussion_r123456",
+                        }
+                    ],
+                    False,
+                )
             },
             effect=BlockEffect.READ,
         )
@@ -757,7 +765,9 @@ class GithubGetPRReviewCommentsBlock(Block):
         repo: str,
         pr_number: int,
         review_id: Optional[int] = None,
-    ) -> list[Output.CommentItem]:
+    ) -> tuple[list[Output.CommentItem], bool]:
+        """The first MAX_REVIEW_COMMENTS review comments, and whether more
+        exist beyond them."""
         api = get_api(credentials, convert_urls=False)
 
         # Determine the endpoint based on whether we want comments from a specific review
@@ -770,10 +780,14 @@ class GithubGetPRReviewCommentsBlock(Block):
                 f"https://api.github.com/repos/{repo}/pulls/{pr_number}/comments"
             )
 
-        data = await get_paginated(api, comments_url, limit=MAX_REVIEW_COMMENTS)
-        if len(data) == MAX_REVIEW_COMMENTS:
+        # Ask for one comment past the cap, so a list of exactly
+        # MAX_REVIEW_COMMENTS is not mistaken for a truncated one.
+        data = await get_paginated(api, comments_url, limit=MAX_REVIEW_COMMENTS + 1)
+        truncated = len(data) > MAX_REVIEW_COMMENTS
+        if truncated:
+            data = data[:MAX_REVIEW_COMMENTS]
             logger.warning(
-                "Reached the limit of %d pull request review comments; more may exist.",
+                "More than %d pull request review comments; the rest were not read.",
                 MAX_REVIEW_COMMENTS,
             )
 
@@ -792,7 +806,7 @@ class GithubGetPRReviewCommentsBlock(Block):
             }
             for comment in data
         ]
-        return comments
+        return comments, truncated
 
     async def run(
         self,
@@ -802,7 +816,7 @@ class GithubGetPRReviewCommentsBlock(Block):
         **kwargs,
     ) -> BlockOutput:
         try:
-            comments = await self.get_comments(
+            comments, truncated = await self.get_comments(
                 credentials,
                 input_data.repo,
                 input_data.pr_number,
@@ -811,6 +825,7 @@ class GithubGetPRReviewCommentsBlock(Block):
             yield "comments", comments
             for comment in comments:
                 yield "comment", comment
+            yield "comments_truncated", truncated
         except Exception as e:
             yield "error", str(e)
 
