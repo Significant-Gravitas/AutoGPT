@@ -45,7 +45,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, type JsonBodyType, ws } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import OnboardingPage from "../page";
 import { reportCallStart } from "../steps/InterviewStep/components/VoiceCall/callTimings";
 import { FINISH_WAIT_MS } from "../steps/InterviewStep/helpers";
@@ -70,6 +78,10 @@ const TICKET = "resume-ticket";
 const INTRO_PATH_KEY = "autogpt:onboarding-intro-path";
 const TICKET_KEY = `autogpt:onboarding-voice-call:${USER_ID}`;
 const GREETING = "Hi, I'm Otto, an AI. What do you do?";
+const OPENING_QUESTION =
+  "Hi, I'm Otto, an AI assistant here to help set up your team. What do you do, and what does your business or project look like?";
+const ANDROID_PHONE =
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
 // Any stage of the wait after a call.
 const FINISHING_LINE =
   /^(Saving what you said|Reading it back|Building your plan)$/;
@@ -550,6 +562,39 @@ const VOICE_BUDGET_SPENT = {
 const VOICE_TIME_USED =
   "You've used your voice time with Otto. Typing works right now.";
 
+// The typed start, or the end of a call, answers only when the test calls the
+// function this returns.
+function held() {
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { release, released };
+}
+
+function holdTypedStart() {
+  const { release, released } = held();
+  server.use(
+    http.post("/api/proxy/api/onboarding/brain-dump/interview", async () => {
+      typedStartCount += 1;
+      await released;
+      return HttpResponse.json({ session_id: SESSION_ID, stage: null });
+    }),
+  );
+  return release;
+}
+
+function holdCallEnd() {
+  const { release, released } = held();
+  server.use(
+    http.post(`${VOICE}/:callId/end`, async () => {
+      await released;
+      return undefined;
+    }),
+  );
+  return release;
+}
+
 // The call's start answers this once, ahead of the usual start.
 function refuseCallStartOnce(answer: Answer) {
   server.use(
@@ -851,6 +896,77 @@ describe("onboarding interview by voice: opening", () => {
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Type instead" }));
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(mints).toBe(0);
+  });
+
+  it("shows Otto's question the moment typing is chosen, and sends what was typed once the interview is open", async () => {
+    const user = userEvent.setup();
+    const openInterview = holdTypedStart();
+    render(<OnboardingPage />);
+    await user.click(
+      await screen.findByRole("button", { name: "Type instead" }),
+    );
+
+    expect(await screen.findByText(OPENING_QUESTION)).toBeDefined();
+    const box = screen.getByPlaceholderText("Type your answer…");
+    await user.type(box, "I run a bakery.");
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Submit",
+    });
+    expect(send.disabled).toBe(true);
+
+    openInterview();
+
+    // The question as the server stored it takes the place of the one shown
+    // meanwhile, and what was typed stays.
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(screen.queryByText(OPENING_QUESTION)).toBeNull();
+    expect(screen.getByPlaceholderText("Type your answer…")).toBe(box);
+    expect((box as HTMLTextAreaElement).value).toBe("I run a bakery.");
+    await waitFor(() => expect(send.disabled).toBe(false));
+    await user.click(send);
+    expect(await screen.findByText("Tell me more.")).toBeDefined();
+  });
+
+  it("waits for a typed interview opened before, whose words it does not know", async () => {
+    server.use(
+      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+        HttpResponse.json({ ...NO_INTERVIEW, session_id: SESSION_ID }),
+      ),
+    );
+    const openInterview = holdTypedStart();
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Type instead" }));
+
+    expect(await screen.findByText("Starting your interview…")).toBeDefined();
+    expect(screen.queryByText(OPENING_QUESTION)).toBeNull();
+
+    openInterview();
+    expect(await screen.findByText(GREETING)).toBeDefined();
+  });
+
+  it("leads with typing on an Android phone, with the call second", async () => {
+    const userAgent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(ANDROID_PHONE);
+    onTestFinished(() => userAgent.mockRestore());
+    render(<OnboardingPage />);
+
+    const type = await screen.findByRole("button", { name: "Type my answers" });
+    const talk = screen.getByRole("button", { name: "Talk to Otto" });
+    expect(type.className).toContain("bg-action");
+    expect(talk.className).not.toContain("bg-action");
+    expect(
+      type.compareDocumentPosition(talk) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Type instead" })).toBeNull();
+    expect(screen.getByText(/^Type your answers, or talk it/)).toBeDefined();
+
+    await userEvent.setup().click(type);
 
     expect(await screen.findByText(GREETING)).toBeDefined();
     expect(mints).toBe(0);
@@ -1480,7 +1596,9 @@ describe("onboarding interview by voice: the call", () => {
     expect(await screen.findByText(GREETING)).toBeDefined();
     expect(ends).toEqual([CALL_ID]);
     // Only the typed interview that opened started.
-    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
+    await waitFor(() =>
+      expect(tracked("interview_started")).toEqual([{ mode: "text" }]),
+    );
     expect(tracked("interview_ended")).toEqual([]);
   });
 
@@ -1505,7 +1623,9 @@ describe("onboarding interview by voice: the call", () => {
     expect(socket.messages()).toEqual([{ type: "start", token: TOKEN }]);
     expect(fakes.joinedRooms()).toEqual([]);
     // Only the typed interview that opened started.
-    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
+    await waitFor(() =>
+      expect(tracked("interview_started")).toEqual([{ mode: "text" }]),
+    );
     expect(tracked("voice_interview_mic_denied")).toEqual([{}]);
   });
 
@@ -1790,6 +1910,30 @@ describe("onboarding interview by voice: the call", () => {
     ]);
   });
 
+  it("shows Otto's question while the call the person left is still ending", async () => {
+    const endTheCall = holdCallEnd();
+    render(<OnboardingPage />);
+    await liveCall();
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Type instead" }));
+
+    expect(await screen.findByText(OPENING_QUESTION)).toBeDefined();
+    expect(screen.queryByText("Ending the call…")).toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Submit" })
+        .disabled,
+    ).toBe(true);
+    // The typed start would be refused while the call is live.
+    expect(typedStartCount).toBe(0);
+
+    endTheCall();
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(typedStartCount).toBe(1);
+  });
+
   it("loses a dropped call once the relay's window passes, then reads its words", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     callStates[CALL_ID] = [callRecord({ end_reason: "client_gone" })];
@@ -2015,6 +2159,23 @@ describe("onboarding interview by voice: how a call ends", () => {
     expect(tracked("team_screen_reached")).toEqual([
       { mode: "voice", path: "A" },
     ]);
+  });
+
+  it("stops on Meet your experts instead where organizations are on", async () => {
+    flags[FrontendFlag.SHOW_ORG_SETTINGS] = true;
+    callStates[CALL_ID] = [
+      callRecord({ status: "transcribing", hand_off: null }),
+      callRecord({ status: "handed_off", interview: "taken" }),
+    ];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+
+    endCall(socket, "finished");
+
+    expect(
+      await screen.findByRole("button", { name: "Meet your experts" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
   });
 
   it("offers Try again through the finish route when the pipeline never ruled on the words", async () => {
@@ -2870,7 +3031,6 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
     const endThatCall = await screen.findByRole("button", {
       name: "End that call",
     });
-    expect(useCopilotUIStore.getState().initialPrompt).toBe("One more thing.");
 
     turnAnswer = null;
     await user.click(endThatCall);
@@ -4288,6 +4448,11 @@ describe("onboarding interview by voice: starting over", () => {
 
   it("opens a fresh typed interview that asks the server to start over", async () => {
     returnsToTakenCall();
+    // Typed into the interview being set aside, and never sent.
+    sessionStorage.setItem(
+      `autogpt:chat-draft:${USER_ID}:onboarding-interview`,
+      "Half an answer",
+    );
     const typedBodies: string[] = [];
     server.use(
       http.post(
@@ -4309,9 +4474,8 @@ describe("onboarding interview by voice: starting over", () => {
       .setup()
       .click(screen.getByRole("button", { name: "Type instead" }));
 
-    expect(
-      await screen.findByPlaceholderText("Type your answer…"),
-    ).toBeDefined();
+    const box = await screen.findByPlaceholderText("Type your answer…");
+    expect((box as HTMLTextAreaElement).value).toBe("");
     expect(typedBodies.map((body) => JSON.parse(body))).toEqual([
       {
         screen_ending: "02-profile-card",
@@ -6372,6 +6536,37 @@ describe("onboarding interview by voice: a spent voice budget from an ending's C
     await clickButton("Start over");
     return screen.getByRole("group", { name: "Start over" });
   }
+  it("opens a fresh typed interview from a call that started one over, never the one set aside", async () => {
+    typedInterviewOver();
+    render(<OnboardingPage />);
+    await screen.findByText("I run a bakery with five staff.");
+    // Typed into the interview being set aside, and never sent.
+    sessionStorage.setItem(
+      `autogpt:chat-draft:${USER_ID}:onboarding-interview`,
+      "Half an answer",
+    );
+    await openStartOver();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Call again" }));
+    const socket = await relaySocketAfter();
+    act(() => socket.accept());
+    ready(socket);
+    await screen.findByText("You're on the call with Otto");
+
+    const endTheCall = holdCallEnd();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Type instead" }));
+
+    expect(await screen.findByText(OPENING_QUESTION)).toBeDefined();
+    expect(screen.queryByText("I run a bakery with five staff.")).toBeNull();
+    const box =
+      screen.getByPlaceholderText<HTMLTextAreaElement>("Type your answer…");
+    expect(box.value).toBe("");
+    endTheCall();
+  });
+
   it("keeps the typed ending, says so, and offers no call from then on", async () => {
     typedInterviewOver();
     refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });

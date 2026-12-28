@@ -15,7 +15,7 @@ available_skills = skill_matching_test.available_skills
 @pytest.mark.parametrize("boundary", ["upload", "restore", "retry"])
 @pytest.mark.parametrize("content_blocks", [False, True])
 @pytest.mark.parametrize("literal_opener", [False, True])
-async def test_matched_skills_do_not_replay_from_cli_history(
+async def test_matched_skills_stay_as_sent_except_in_a_retried_send(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     available_skills: AsyncMock,
@@ -42,7 +42,11 @@ async def test_matched_skills_do_not_replay_from_cli_history(
 
     cleaned = _cross_boundary(boundary, raw, cwd, session_id, path)
 
-    expected = _session_rows(query, "", content_blocks)
+    # Earlier queries stay as sent, so the next request shares the previous
+    # one's prefix (SECRT-4108); a retry drops only the failed send's hint.
+    expected = _session_rows(query, notice, content_blocks)
+    if boundary == "retry":
+        expected[2] = _session_rows(query, "", content_blocks)[2]
     assert [json.loads(line) for line in cleaned.splitlines()] == expected
     assert path.read_bytes() == cleaned
 

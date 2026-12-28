@@ -16,6 +16,7 @@ from backend.data.llm_registry.llm_models import (
     strip_anthropic_vendor_prefix,
 )
 from backend.util import json
+from backend.util.tokenizer import load_encoding
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
@@ -349,6 +350,12 @@ def _truncate_middle_tokens(text: str, enc, max_tok: int) -> str:
 # ---------------------------------------------------------------------------#
 #  PUBLIC API                                                                 #
 # ---------------------------------------------------------------------------#
+
+
+async def load_tokenizer(model: str) -> None:
+    """Get *model*'s tokenizer ready off the event loop, so that the first
+    estimate in a process never waits for a download on it."""
+    await load_encoding(encoding_name_for_model(_normalize_model_for_tokenizer(model)))
 
 
 def estimate_token_count(
@@ -987,6 +994,7 @@ async def compress_context(
             original_token_count=0,
         )
 
+    await load_tokenizer(model)
     token_model = _normalize_model_for_tokenizer(model)
     enc = encoding_for_model(token_model)
     msgs = deepcopy(messages)

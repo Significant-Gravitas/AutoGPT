@@ -12,8 +12,6 @@ from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import BaseTool
 
 # Permissions that let a credential look things up and change nothing.
-# USE_TOOLS is here because it lets a key spend on a lookup such as a web
-# search, not change anything.
 READ_PERMISSIONS = frozenset(
     {
         APIKeyPermission.IDENTITY,
@@ -27,11 +25,10 @@ READ_PERMISSIONS = frozenset(
         APIKeyPermission.READ_RUN_REVIEW,
         APIKeyPermission.READ_CREDITS,
         APIKeyPermission.READ_FILES,
-        APIKeyPermission.USE_TOOLS,
     }
 )
 
-HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+HINTS = ("read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint")
 
 
 def _exposed() -> dict[str, BaseTool]:
@@ -65,9 +62,9 @@ def test_no_title_says_agent_or_graph():
 
 def test_a_read_only_tool_is_neither_destructive_nor_repeated_with_effect():
     for name, hints in MCP_TOOL_HINTS.items():
-        if hints.readOnlyHint:
-            assert hints.destructiveHint is False, name
-            assert hints.idempotentHint is True, name
+        if hints.read_only_hint:
+            assert hints.destructive_hint is False, name
+            assert hints.idempotent_hint is True, name
 
 
 def test_a_tool_is_read_only_exactly_when_it_needs_only_read_permissions():
@@ -81,9 +78,9 @@ def test_a_tool_is_read_only_exactly_when_it_needs_only_read_permissions():
     for name, tool in _exposed().items():
         needed = _permissions_needed(tool)
         reads_only = needed <= READ_PERMISSIONS
-        assert MCP_TOOL_HINTS[name].readOnlyHint is reads_only, (
+        assert MCP_TOOL_HINTS[name].read_only_hint is reads_only, (
             f"{name} needs {sorted(p.value for p in needed)} but is listed "
-            f"readOnlyHint={MCP_TOOL_HINTS[name].readOnlyHint}"
+            f"readOnlyHint={MCP_TOOL_HINTS[name].read_only_hint}"
         )
 
 
@@ -92,13 +89,13 @@ def test_a_tool_an_argument_makes_write_a_file_is_not_idempotent():
     what is stored again."""
     for name, tool in _exposed().items():
         if APIKeyPermission.WRITE_FILES in _what_arguments_add(tool):
-            assert MCP_TOOL_HINTS[name].idempotentHint is False, name
+            assert MCP_TOOL_HINTS[name].idempotent_hint is False, name
 
 
 def test_a_tool_that_deletes_or_changes_by_name_is_destructive():
     for name, hints in MCP_TOOL_HINTS.items():
-        if re.match(r"(delete|update|edit|move)_", name):
-            assert hints.destructiveHint is True, name
+        if re.match(r"(delete|update|edit|move|pause|resume)_", name):
+            assert hints.destructive_hint is True, name
 
 
 def test_a_tool_that_can_start_runs_is_destructive():
@@ -107,9 +104,9 @@ def test_a_tool_that_can_start_runs_is_destructive():
     for name, tool in _exposed().items():
         needed = _permissions_needed(tool)
         if APIKeyPermission.RUN_AGENT in needed:
-            assert MCP_TOOL_HINTS[name].destructiveHint is True, (
+            assert MCP_TOOL_HINTS[name].destructive_hint is True, (
                 f"{name} needs {sorted(p.value for p in needed)} but is listed "
-                f"destructiveHint={MCP_TOOL_HINTS[name].destructiveHint}"
+                f"destructiveHint={MCP_TOOL_HINTS[name].destructive_hint}"
             )
 
 
@@ -118,10 +115,10 @@ def test_a_tool_missing_from_the_table_gets_the_most_cautious_hints():
 
     # Not the tool's name, which can say agent or graph.
     assert hints.title == "AutoGPT tool"
-    assert hints.readOnlyHint is False
-    assert hints.destructiveHint is True
-    assert hints.idempotentHint is False
-    assert hints.openWorldHint is True
+    assert hints.read_only_hint is False
+    assert hints.destructive_hint is True
+    assert hints.idempotent_hint is False
+    assert hints.open_world_hint is True
 
 
 def _permissions_needed(tool: BaseTool) -> set[APIKeyPermission]:

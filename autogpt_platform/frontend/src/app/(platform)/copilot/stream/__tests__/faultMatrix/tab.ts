@@ -52,6 +52,7 @@ export class Tab {
       headers: getCopilotAuthHeaders,
       fetch: server.fetch,
       fetchSession: () => this.refetch(),
+      viewerId: () => null,
       toast: this.toast,
       report: vi.fn(),
     });

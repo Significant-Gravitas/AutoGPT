@@ -9,7 +9,6 @@ from typing import Any
 from urllib.parse import urljoin
 
 import aiohttp
-from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
 from backend.util.html_to_text import BoundedHTML2Text
@@ -301,11 +300,6 @@ class WebFetchTool(BaseTool):
     @property
     def name(self) -> str:
         return "web_fetch"
-
-    @property
-    def allow_external_use(self):
-        # Fetches a caller-chosen URL from platform infrastructure.
-        return True, [APIKeyPermission.USE_TOOLS]
 
     @property
     def description(self) -> str:

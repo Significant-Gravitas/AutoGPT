@@ -8,6 +8,7 @@ from backend.api.features.library.search import (
     _extract_lexical_keywords,
     hybrid_search_library_agents,
 )
+from backend.api.features.search.hybrid_search import MAX_SEARCH_QUERY_LENGTH
 
 
 def _patch_search(return_value):
@@ -145,3 +146,23 @@ def test_extract_lexical_keywords_empty_when_only_stopwords():
 # Note: caller-supplied ``min_score`` is now enforced inside the wrapper
 # (so sub-threshold scores can be logged); see
 # ``test_respects_explicit_min_score_override`` above.
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    ["youtube summarize video", "x" * (MAX_SEARCH_QUERY_LENGTH + 1)],
+    ids=["keywords past the cut", "one keyword past the bound"],
+)
+@pytest.mark.asyncio
+async def test_this_path_hands_the_engine_its_goal_within_the_bound(keywords: str):
+    """A goal is long by design, so this path cuts what it hands the engine and
+    the engine's own bound finds nothing to report. The keywords are taken before
+    the cut, where a goal's own words can sit, and cut too, since one keyword can
+    exceed the bound by itself."""
+    patcher, mock_shim = _patch_search(([], 0))
+    with patcher:
+        await hybrid_search_library_agents(query="and " * 128 + keywords, user_id="u1")
+
+    kwargs = mock_shim.unified_hybrid_search.await_args.kwargs
+    assert len(kwargs["query"]) <= MAX_SEARCH_QUERY_LENGTH
+    assert kwargs["lexical_query"] == keywords[:MAX_SEARCH_QUERY_LENGTH]

@@ -33,6 +33,7 @@ export function Markdown({ text }: Props) {
 // memo-boundary: a finished block keeps its parsed nodes while the next one streams.
 const MarkdownBlock = memo(function MarkdownBlock({ text }: Props) {
   const scheme = useScheme();
+  safeRenderers[scheme].startParse();
   const nodes = useMarkdown(text, {
     colorScheme: scheme,
     styles: markedStyles[scheme],

@@ -120,7 +120,10 @@ interface Props {
   sessionId?: string | null;
   /** When true, the submit button is hidden until there is something to send. */
   hideSubmitWhenEmpty?: boolean;
-  /** Recipient picker chip rendered before the mode chips (new-task state). */
+  /** Id of text about the message, read out when the field takes focus. */
+  describedBy?: string;
+  /** The chips rendered beside the + (new-task state): who the chat goes to,
+   *  and where it starts. */
   recipientPicker?: ReactNode;
   /** Card composer: the text always keeps its own row above the controls,
    *  instead of sharing a single pill row until it wraps. Empty state only. */
@@ -155,6 +158,9 @@ interface Props {
   /** For a host whose `onSend` takes text alone: no + menu, and neither a
    *  paste nor `@` adds a file. */
   textOnly?: boolean;
+  /** For a host whose messages are short answers: the on-screen keyboard's
+   *  Return sends, where it otherwise adds a line. */
+  submitOnTouchEnter?: boolean;
 }
 
 // memo-boundary: the chat page re-renders on every streamed flush, and the
@@ -180,6 +186,7 @@ export const ChatInput = memo(function ChatInput({
   hasSession = false,
   sessionId = null,
   hideSubmitWhenEmpty = false,
+  describedBy,
   recipientPicker,
   stacked = false,
   voiceMode,
@@ -192,6 +199,7 @@ export const ChatInput = memo(function ChatInput({
   canAttachWhileStreaming = false,
   atReset,
   textOnly = false,
+  submitOnTouchEnter = false,
 }: Props) {
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setIsDryRun = useCopilotUIStore((s) => s.setIsDryRun);
@@ -558,6 +566,9 @@ export const ChatInput = memo(function ChatInput({
           className={cn(
             "flex w-full flex-wrap",
             stacked || isCompact ? "items-center" : "items-end",
+            // Space between rows when chips push the buttons onto a second
+            // one; the text above takes its share back (-mb-2).
+            stacked && "gap-y-2",
             // tailwind-merge drops `flex` for `hidden`: the draft and the
             // attachments survive the round trip through voice mode.
             voiceBar && "hidden",
@@ -601,10 +612,12 @@ export const ChatInput = memo(function ChatInput({
               stacked || isMultiline
                 ? "order-first w-full"
                 : "min-w-0 flex-1 max-md:order-first max-md:w-full max-md:basis-full",
+              stacked && "-mb-2",
             )}
           >
             <CredentialMentionEditor
               id={inputId}
+              describedBy={describedBy}
               value={value}
               onInputReady={mentions.bindInput}
               onChange={handleChange}
@@ -614,6 +627,7 @@ export const ChatInput = memo(function ChatInput({
               disabled={isInputDisabled}
               placeholder={resolvedPlaceholder}
               onMultilineChange={setIsMultiline}
+              submitOnTouchEnter={submitOnTouchEnter}
               className={cn(
                 "max-md:max-h-32",
                 stacked && "px-0.5 py-1",

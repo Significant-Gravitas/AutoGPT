@@ -205,7 +205,10 @@ def test_a_create_sent_again_after_the_archive_paused_it_gets_that_schedule(
     create asked for: a retry whose first answer was lost is answered with the
     schedule, not refused as a different one under its key."""
     schedule_id = str(uuid.uuid4())
-    args = graph_args(schedule_id).model_copy(update={"expert_id": None})
+    # Made in an organization's team, as every create is.
+    args = graph_args(schedule_id).model_copy(
+        update={"expert_id": None, "organization_id": "org-1", "team_id": "team-1"}
+    )
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(
             scheduler, kwargs=args.model_dump(mode="json"), job_id=schedule_id
@@ -221,6 +224,8 @@ def test_a_create_sent_again_after_the_archive_paused_it_gets_that_schedule(
             input_credentials={},
             name=args.agent_name,
             user_timezone="UTC",
+            organization_id=args.organization_id,
+            team_id=args.team_id,
             schedule_id=schedule_id,
         )
 

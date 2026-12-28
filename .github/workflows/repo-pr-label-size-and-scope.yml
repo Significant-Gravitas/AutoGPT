@@ -1,0 +1,201 @@
+name: Repo - Pull Request size and scope labels
+
+# Labels open pull requests by size (size/xs to size/xl, from the lines they
+# add and delete) and by scope (from the files they change, as set in
+# .github/labeler.yml). Conflict labels are in repo-pr-label.yml.
+#
+# Runs on a timer, not on a pull request event. GitHub blocks
+# pull_request_target in public repositories by default, and a pull_request
+# run for a fork gets a read-only token, which can't label. On a timer,
+# nothing a PR author does starts a run, and the code that runs is always the
+# default branch's.
+on:
+  schedule:
+    - cron: '4,19,34,49 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Label only this pull request
+        type: string
+        required: false
+      hours:
+        description: Label the open pull requests updated in the last this many hours (leave empty for those updated since the last scheduled run)
+        type: string
+        required: false
+
+permissions: {}
+
+# Timed runs queue behind each other. GitHub keeps only the newest one waiting,
+# which covers whatever the one it replaced would have. A run by hand gets a
+# group of its own, so a timed run can't cancel it while it waits for a runner.
+concurrency:
+  group: ${{ github.event_name == 'schedule' && 'pr-label-size-and-scope' || format('pr-label-size-and-scope-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    if: github.repository == 'Significant-Gravitas/AutoGPT'
+    runs-on: ubuntu-latest
+    # A scheduled run takes a minute or two; a run by hand over weeks of pull
+    # requests takes longer.
+    timeout-minutes: 30
+    permissions:
+      actions: read # find when the last scheduled run started
+      contents: read # the labeler reads .github/labeler.yml through the API
+      pull-requests: write # read the open PRs and set their labels
+    steps:
+      - name: Pick the pull requests to label, and set their size labels
+        id: pick
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          PR_NUMBER_INPUT: ${{ inputs.pr_number }}
+          HOURS_INPUT: ${{ inputs.hours }}
+        with:
+          # Retries a call that failed on GitHub's side, the network or a rate limit. github-script
+          # never retries 400, 401, 403, 404 or 422, so a refused label still reaches the 422 check.
+          retries: 3
+          script: |
+            const { owner, repo } = context.repo;
+            const onlyNumber = (process.env.PR_NUMBER_INPUT || '').trim();
+            const hours = (process.env.HOURS_INPUT || '').trim();
+            if (onlyNumber && !/^[1-9][0-9]*$/.test(onlyNumber)) {
+              core.setFailed(`pr_number takes a pull request number, not ${JSON.stringify(onlyNumber)}.`);
+              return;
+            }
+            // Five digits at most (over 11 years), so the cutoff is still a valid date.
+            if (hours && !/^[1-9][0-9]{0,4}$/.test(hours)) {
+              core.setFailed(`hours takes a whole number from 1 to 99999, not ${JSON.stringify(hours)}.`);
+              return;
+            }
+
+            // Runs share the repository's hourly REST allowance with every other workflow, and the
+            // labeler's calls come out of it too. Logged so a large run by hand can be sized to it.
+            const { data: rate } = await github.rest.rateLimit.get();
+            core.info(`REST API calls left this hour: ${rate.resources.core.remaining} of ${rate.resources.core.limit}.`);
+
+            // Everything the size labels need comes with the listing, so only a label that
+            // changes costs another call.
+            const fields = `
+              number
+              state
+              updatedAt
+              additions
+              deletions
+              labels(first: 100) { nodes { name } }
+            `;
+            const prs = [];
+            let since = null;
+            if (onlyNumber) {
+              const { repository } = await github.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { ${fields} } }
+                }`,
+                { owner, repo, number: Number(onlyNumber) },
+              );
+              const pr = repository.pullRequest;
+              if (pr.state !== 'OPEN') {
+                core.info(`#${pr.number} is ${pr.state.toLowerCase()}, and only open pull requests get labels.`);
+                return;
+              }
+              prs.push(pr);
+            } else {
+              if (hours) {
+                since = Date.now() - Number(hours) * 3_600_000;
+              } else {
+                // Pick up from when the last scheduled run that succeeded started, so PRs updated
+                // while it ran, or during a slot GitHub skipped, are not missed. Five minutes of
+                // overlap covers clock differences. Never more than a day back: after a longer
+                // outage, catch up with a run by hand (hours), not one scheduled run over every PR.
+                const { data } = await github.rest.actions.listWorkflowRuns({
+                  owner,
+                  repo,
+                  workflow_id: 'repo-pr-label-size-and-scope.yml',
+                  event: 'schedule',
+                  status: 'success',
+                  per_page: 1,
+                });
+                const last = data.workflow_runs[0];
+                const dayAgo = Date.now() - 86_400_000;
+                since = last ? Math.max(Date.parse(last.run_started_at) - 300_000, dayAgo) : dayAgo;
+              }
+              // Newest first, so the listing stops at the first PR last updated before `since`.
+              // A PR opened, pushed to or relabelled counts as updated.
+              let cursor = null;
+              listing: do {
+                const { repository } = await github.graphql(
+                  `query($owner: String!, $repo: String!, $cursor: String) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequests(states: OPEN, first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                        pageInfo { hasNextPage endCursor }
+                        nodes { ${fields} }
+                      }
+                    }
+                  }`,
+                  { owner, repo, cursor },
+                );
+                const page = repository.pullRequests;
+                for (const pr of page.nodes) {
+                  if (Date.parse(pr.updatedAt) < since) break listing;
+                  prs.push(pr);
+                }
+                cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+              } while (cursor);
+            }
+
+            // A PR gets the last label whose line count it reaches, counting additions plus
+            // deletions. These are codelytv/pr-size-labeler's thresholds, which set the size
+            // labels on older PRs, so old and new labels mean the same.
+            const sizes = [['size/xs', 0], ['size/s', 2], ['size/m', 10], ['size/l', 100], ['size/xl', 500]];
+            const sizeNames = new Set(sizes.map(([name]) => name));
+            let resized = 0;
+            let refused = 0;
+            for (const pr of prs) {
+              const lines = pr.additions + pr.deletions;
+              let want;
+              for (const [name, from] of sizes) if (lines >= from) want = name;
+              const have = pr.labels.nodes.map((label) => label.name).filter((name) => sizeNames.has(name));
+              if (have.length === 1 && have[0] === want) continue;
+              try {
+                if (!have.includes(want)) {
+                  await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [want] });
+                }
+                for (const stale of have.filter((name) => name !== want)) {
+                  try {
+                    await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name: stale });
+                  } catch (error) {
+                    // Someone took it off since the listing.
+                    if (error.status !== 404) throw error;
+                  }
+                }
+              } catch (error) {
+                // A 422 is about this one PR, so the others still get labels. Anything else, such
+                // as the token's permissions, ends the run.
+                if (error.status !== 422) throw error;
+                refused++;
+                core.warning(`GitHub would not set ${want} on #${pr.number}: ${error.message}`);
+                continue;
+              }
+              resized++;
+              core.info(
+                `#${pr.number}: ${lines} line${lines === 1 ? '' : 's'} changed, so ${want}` +
+                  (have.length ? ` instead of ${have.join(', ')}.` : '.'),
+              );
+            }
+
+            core.setOutput('numbers', prs.map((pr) => pr.number).join('\n'));
+            core.info(
+              `Checked ${prs.length} pull request${prs.length === 1 ? '' : 's'}` +
+                (since === null ? '' : ` updated since ${new Date(since).toISOString()}`) +
+                `: changed the size label on ${resized}` +
+                (refused ? `, and GitHub refused ${refused}` : '') + '.',
+            );
+
+      # Applies .github/labeler.yml to the PRs picked above; sync-labels takes a scope label off
+      # once a PR no longer touches its files. Only changed-files rules work here: the labeler
+      # reads head-branch and base-branch from a pull request event, which a timer doesn't have.
+      - name: Set scope labels
+        if: steps.pick.outputs.numbers != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          sync-labels: true
+          pr-number: ${{ steps.pick.outputs.numbers }}

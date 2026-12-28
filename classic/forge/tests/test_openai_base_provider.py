@@ -27,6 +27,7 @@ from forge.llm.providers.schema import (
 )
 from forge.llm.providers.utils import InvalidFunctionCallError
 from forge.models.json_schema import JSONSchema
+from forge.utils.exceptions import InvalidAgentResponseError
 
 
 # ---------------------------------------------------------------------------
@@ -633,6 +634,35 @@ class TestCreateChatCompletion:
         assert result.parsed_result == "good"
 
     @pytest.mark.asyncio
+    async def test_a_reply_that_was_cut_off_is_not_used(self, provider):
+        call = MagicMock()
+        call.id, call.type = "call_1", "function"
+        call.function.name = "write_file"
+        # This parser adds what is missing, so half a file would be written
+        call.function.arguments = '{"contents": "def half_a_f"'
+        usage = self._make_usage()
+        cut_off = self._make_completion_response("Here it is", [call], usage)
+        cut_off.choices[0].finish_reason = "length"
+        complete = self._make_completion_response("I'll write less", usage=usage)
+        create = AsyncMock(side_effect=[cut_off, complete])
+        provider._client.chat.completions.create = create
+        write_file = CompletionModelFunction(
+            name="write_file",
+            description="Write a file",
+            parameters={"contents": JSONSchema(type=JSONSchema.Type.STRING)},
+        )
+
+        result = await provider.create_chat_completion(
+            model_prompt=[ChatMessage.user("test")],
+            model_name=TEST_MODEL,
+            functions=[write_file],
+        )
+
+        assert result.response.content == "I'll write less"
+        correction = create.call_args.kwargs["messages"][-1]["content"]
+        assert "Your reply was too long and got cut off" in correction
+
+    @pytest.mark.asyncio
     async def test_parse_error_exhausts_retries_raises(self, provider):
         """When parser always fails, it raises after max retries."""
         usage = self._make_usage()
@@ -644,7 +674,7 @@ class TestCreateChatCompletion:
         def always_fail(msg: AssistantChatMessage):
             raise ValueError("Always fails")
 
-        with pytest.raises(ValueError, match="Always fails"):
+        with pytest.raises(InvalidAgentResponseError, match="2 attempts: Always fails"):
             await provider.create_chat_completion(
                 model_prompt=[ChatMessage.user("test")],
                 model_name=TEST_MODEL,
@@ -760,6 +790,23 @@ class TestCreateChatCompletion:
         )
         assert result.parsed_result == "done"
         assert call_count >= 2  # May take multiple retries
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content", [None, ""])
+    async def test_reply_without_text_becomes_empty_text(self, provider, content):
+        """Reasoning can use up the token limit and leave no text in the reply."""
+        completion = self._make_completion_response(
+            content=content, usage=self._make_usage()
+        )
+        provider._client.chat.completions.create = AsyncMock(return_value=completion)
+
+        result = await provider.create_chat_completion(
+            model_prompt=[ChatMessage.user("test")],
+            model_name=TEST_MODEL_GPT5,
+            completion_parser=lambda msg: msg.content,
+        )
+        assert result.parsed_result == ""
+        assert result.response.content == ""
 
     @pytest.mark.asyncio
     async def test_no_usage_defaults_to_zero(self, provider):

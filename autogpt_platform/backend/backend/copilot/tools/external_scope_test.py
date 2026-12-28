@@ -26,6 +26,7 @@ from backend.copilot.tools.create_agent import CreateAgentTool
 from backend.copilot.tools.external_scope import (
     external_tenancy,
     external_tenant,
+    graph_in_reach,
     in_tenant,
 )
 from backend.copilot.tools.helpers import require_guide_read, require_library_check
@@ -77,6 +78,49 @@ def test_in_tenant(organization_id: str | None, tenant: str | None, visible: boo
     assert in_tenant(organization_id, tenant) is visible
 
 
+@pytest.mark.parametrize(
+    "session, tenant",
+    [(_external(), "org-1"), (_chat(), None)],
+    ids=["mcp call", "chat"],
+)
+@pytest.mark.parametrize("entry_id, in_reach", [("lib-1", True), (None, False)])
+async def test_a_graph_filter_reads_only_the_callers_entry_id(
+    session: ChatSession,
+    tenant: str | None,
+    entry_id: str | None,
+    in_reach: bool,
+):
+    """An MCP call looks only in its organization; a chat anywhere. The lookup
+    reads the id alone, archived entries included (see the library's
+    `graph_lookup_db_test.py`), not the entry with its schedules."""
+    lookup = AsyncMock(return_value=entry_id)
+    with patch(
+        "backend.copilot.tools.external_scope.library_db",
+        return_value=MagicMock(get_library_agent_id_in_tenant=lookup),
+    ):
+        assert await graph_in_reach(USER, "graph-1", session) is in_reach
+
+    lookup.assert_awaited_once_with(
+        USER, "graph-1", organization_id=tenant, team_id_restriction=None
+    )
+
+
+async def test_a_graph_filter_of_a_credential_restricted_to_a_team_looks_there_alone():
+    """Its call reaches that team's entries alone (`tenancy.reaches`)."""
+    session = _external()
+    session.external_team_id_restriction = "team-1"
+    lookup = AsyncMock(return_value="lib-1")
+    with patch(
+        "backend.copilot.tools.external_scope.library_db",
+        return_value=MagicMock(get_library_agent_id_in_tenant=lookup),
+    ):
+        assert await graph_in_reach(USER, "graph-1", session)
+
+    lookup.assert_awaited_once_with(
+        USER, "graph-1", organization_id="org-1", team_id_restriction="team-1"
+    )
+
+
 def test_an_external_call_needs_no_earlier_call_in_its_session():
     """Each MCP call gets a fresh session, so a history check could never pass."""
     assert require_guide_read(_external(), "create_agent") is None
@@ -118,11 +162,6 @@ def test_an_external_call_needs_no_earlier_call_in_its_session():
             [APIKeyPermission.READ_FILES],
         ),
         (
-            "fix_agent_graph",
-            {"agent_json": {"nodes": [{"id": "n1"}]}, "write_to": "fixed.json"},
-            [APIKeyPermission.WRITE_FILES],
-        ),
-        (
             "find_library_agent",
             {"agent_id": "a", "write_graph_to": "graph.json"},
             [APIKeyPermission.WRITE_FILES],
@@ -151,15 +190,23 @@ async def test_a_library_search_lists_only_the_organizations_agents():
     lib.list_library_agents = AsyncMock(return_value=SimpleNamespace(agents=[]))
 
     with patch("backend.copilot.tools.agent_search.library_db", return_value=lib):
+        # As find_library_agent passes them for an External API call: the
+        # key's organization and team, and the tenant on top.
         await search_agents(
             query="emails",
             source="library",
             session_id="s",
             user_id=USER,
+            organization_id="org-1",
+            team_id="team-1",
             tenant="org-1",
         )
 
-    assert lib.list_library_agents.await_args.kwargs["organization_id"] == "org-1"
+    kwargs = lib.list_library_agents.await_args.kwargs
+    assert (kwargs["organization_id"], kwargs["team_id_restriction"]) == (
+        "org-1",
+        "team-1",
+    )
 
 
 @pytest.mark.parametrize(
@@ -208,7 +255,7 @@ async def test_run_outputs_of_an_agent_in_another_organization_are_not_found():
     )
 
     with patch("backend.copilot.tools.agent_output.library_db", return_value=lib):
-        agent, error = await AgentOutputTool()._resolve_agent(
+        agent, miss = await AgentOutputTool()._resolve_agent(
             user_id=USER,
             agent_name=None,
             library_agent_id="agent-1",
@@ -217,7 +264,9 @@ async def test_run_outputs_of_an_agent_in_another_organization_are_not_found():
         )
 
     assert agent is None
-    assert error == "Library workflow 'agent-1' not found"
+    assert miss is not None
+    assert miss.message == "Library workflow 'agent-1' not found"
+    assert miss.error == "agent_not_found"
 
 
 @pytest.mark.parametrize("external_caller", [True, False])
@@ -230,7 +279,7 @@ async def test_a_failed_agent_name_search_tells_an_external_caller_no_internals(
     )
 
     with patch("backend.copilot.tools.agent_output.library_db", return_value=lib):
-        agent, error = await AgentOutputTool()._resolve_agent(
+        agent, miss = await AgentOutputTool()._resolve_agent(
             user_id=USER,
             agent_name="Mailer",
             library_agent_id=None,
@@ -240,8 +289,8 @@ async def test_a_failed_agent_name_search_tells_an_external_caller_no_internals(
         )
 
     assert agent is None
-    assert error is not None
-    assert ("LibraryAgent" in error) is not external_caller
+    assert miss is not None
+    assert ("LibraryAgent" in miss.message) is not external_caller
 
 
 @pytest.mark.parametrize(
@@ -249,15 +298,19 @@ async def test_a_failed_agent_name_search_tells_an_external_caller_no_internals(
     [
         (_external(), "org-1", True),
         (_external(), "org-2", False),
-        # Graph schedules persisted before tagging carry "".
-        (_external(), "", True),
-        (_chat(), "org-2", True),
+        # Graph schedules persisted before tagging carry "": they stay
+        # personal, so an organization's caller does not see them.
+        (_external(), "", False),
+        # A chat is held to its own organization too.
+        (_chat(), "org-2", False),
     ],
 )
 def test_schedule_tools_see_only_the_organizations_schedules(
     session: ChatSession, organization_id: str, in_scope: bool
 ):
-    job = MagicMock(expert_id=None, organization_id=organization_id)
+    job = MagicMock(
+        expert_id=None, organization_id=organization_id, team_id=session.team_id
+    )
     assert _is_in_session_scope(job, session) is in_scope
 
 
@@ -270,9 +323,11 @@ async def test_listing_folders_lists_only_the_organizations():
     with patch("backend.copilot.tools.manage_folders.library_db", return_value=lib):
         await ListFoldersTool()._execute(USER, _external(), include_agents=True)
 
-    lib.get_folder_tree.assert_awaited_once_with(user_id=USER, organization_id="org-1")
-    lib.get_folder_agents_map.assert_awaited_once_with(USER, [], "org-1")
-    lib.get_root_agent_summaries.assert_awaited_once_with(USER, "org-1")
+    lib.get_folder_tree.assert_awaited_once_with(
+        user_id=USER, organization_id="org-1", team_id_restriction="team-1"
+    )
+    lib.get_folder_agents_map.assert_awaited_once_with(USER, [], "org-1", "team-1")
+    lib.get_root_agent_summaries.assert_awaited_once_with(USER, "org-1", "team-1")
 
 
 async def test_an_agent_created_over_the_external_api_lands_in_its_organization():
@@ -377,7 +432,10 @@ async def test_an_external_caller_gets_no_internal_error_detail():
     assert "query engine" in str(chat.output)
 
 
-@pytest.mark.parametrize("session, tenant", [(_external(), "org-1"), (_chat(), None)])
+# A chat lists its own organization's presets as well (its saved scope).
+@pytest.mark.parametrize(
+    "session, tenant", [(_external(), "org-1"), (_chat(), "org-1")]
+)
 async def test_presets_are_listed_in_the_external_call_s_organization(
     session: ChatSession, tenant: str | None
 ):
@@ -396,7 +454,11 @@ async def test_presets_are_listed_in_the_external_call_s_organization(
 
 async def test_an_external_call_lists_only_its_organization_s_triggers():
     library = MagicMock()
-    library.get_library_agent = AsyncMock(return_value=SimpleNamespace(graph_id="g"))
+    library.get_library_agent = AsyncMock(
+        return_value=SimpleNamespace(
+            graph_id="g", organization_id="org-1", team_id="team-1"
+        )
+    )
     library.list_trigger_agents = AsyncMock(
         return_value=[_trigger_agent("mine", "org-1"), _trigger_agent("other", "org-2")]
     )

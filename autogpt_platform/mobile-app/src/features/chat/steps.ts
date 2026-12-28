@@ -19,6 +19,11 @@ import {
   parseSetupRequirements,
   type SetupRequest,
 } from "./components/SetupCard/helpers";
+import {
+  parseUIBlocks,
+  RENDER_UI_TOOL,
+  type UIBlock,
+} from "./components/VisualAnswer/helpers";
 
 export type StepPart = ToolUIPart | DynamicToolUIPart;
 
@@ -52,7 +57,8 @@ export type Block =
   | { kind: "steps"; key: string; steps: Step[] }
   | { kind: "onboarding"; key: string; part: StepPart }
   | { kind: "setup"; key: string; setup: SetupRequest }
-  | { kind: "desktop"; key: string; link: string };
+  | { kind: "desktop"; key: string; link: string }
+  | { kind: "visual"; key: string; blocks: UIBlock[] };
 
 export const stepIcons: Record<VisibleStepKind, IconSvgElement> = {
   file: File01Icon,
@@ -130,7 +136,8 @@ export function stepState(part: StepPart): StepState {
  * Splits a message's parts into render blocks. Tool parts separated only by
  * parts that render nothing (step-start, finished reasoning, empty text)
  * share one steps block. The expert onboarding card stands on its own, and
- * so do a result asking the user to connect a service and a live screen.
+ * so do a result asking the user to connect a service, a live screen and the
+ * cards of a visual answer. A visual answer that showed nothing leaves no trace.
  */
 export function groupParts(parts: UIMessage["parts"]): Block[] {
   const blocks: Block[] = [];
@@ -148,6 +155,16 @@ export function groupParts(parts: UIMessage["parts"]): Block[] {
       closeRun();
       blocks.push({ kind: "onboarding", key: part.toolCallId, part });
       return;
+    }
+    if (isToolUIPart(part) && stepToolName(part) === RENDER_UI_TOOL) {
+      const visual =
+        part.state === "output-available" ? parseUIBlocks(part.output) : null;
+      if (visual) {
+        closeRun();
+        blocks.push({ kind: "visual", key: part.toolCallId, blocks: visual });
+        return;
+      }
+      if (stepState(part) !== "running") return;
     }
     const desktopLink =
       isToolUIPart(part) && part.state === "output-available"

@@ -183,7 +183,6 @@ function graphAt(version: number, field: WorkflowField) {
     credentials_input_schema: credentialsSchema(field),
     has_external_trigger: false,
     has_human_in_the_loop: false,
-    has_sensitive_action: false,
     trigger_setup_info: null,
   };
 }
@@ -212,6 +211,8 @@ type ScheduleBody = {
 };
 
 interface Setup {
+  organizationId?: string | null;
+  teamId?: string | null;
   // The key the past run used
   runKey?: Key;
   // The keys /integrations/credentials lists, read again on every request
@@ -247,6 +248,8 @@ function startedRun() {
 }
 
 function setup({
+  organizationId = null,
+  teamId = null,
   runKey = USED_KEY,
   savedCredentials = () => [PLATFORM_KEY, OTHER_KEY],
   answerRun = startedRun,
@@ -256,6 +259,8 @@ function setup({
   withLaterRun = false,
 }: Setup = {}) {
   const pastRun: GraphExecutionMeta = {
+    organization_id: organizationId,
+    team_id: teamId,
     id: RUN_ID,
     user_id: "user-1",
     graph_id: "graph-1",
@@ -300,7 +305,6 @@ function setup({
         credentials_input_schema: credentialsSchema(field),
         has_external_trigger: false,
         trigger_setup_info: null,
-        has_sensitive_action: false,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),
@@ -1232,34 +1236,52 @@ describe("the run form reruns the workflow version the task ran", () => {
     expect(runRequests[0]).toMatch(/\/execute\/1$/);
   });
 
-  test("scheduling from the rerun form schedules the version the task ran, and shows the new schedule", async () => {
-    const { scheduleBodies, runRequests } = setup({ libraryVersion: 2 });
-    await waitForRunView();
+  test.each([null, "saved-org"])(
+    "scheduling from the rerun form keeps version and saved scope %s",
+    async (organizationId) => {
+      const teamId = organizationId ? "saved-team" : null;
+      const { scheduleBodies, runRequests } = setup({
+        libraryVersion: 2,
+        organizationId,
+        teamId,
+      });
+      const scopeHeaders: (string | null)[][] = [];
+      server.events.on("request:start", ({ request }) => {
+        if (request.method === "POST" && request.url.includes("/schedules")) {
+          scopeHeaders.push([
+            request.headers.get("X-Org-Id"),
+            request.headers.get("X-Team-Id"),
+          ]);
+        }
+      });
+      await waitForRunView();
 
-    await rerun();
-    const form = await screen.findByRole("dialog", { name: "Rerun task" });
-    expect(await within(form).findByDisplayValue("news")).toBeDefined();
-    await userEvent.selectOptions(
-      await within(form).findByRole("combobox", { name: PICKER }),
-      OTHER_KEY.id,
-    );
-    await clickWhenEnabled("Schedule Task", form);
-    await clickWhenEnabled("Schedule", document.body);
+      await rerun();
+      const form = await screen.findByRole("dialog", { name: "Rerun task" });
+      expect(await within(form).findByDisplayValue("news")).toBeDefined();
+      await userEvent.selectOptions(
+        await within(form).findByRole("combobox", { name: PICKER }),
+        OTHER_KEY.id,
+      );
+      await clickWhenEnabled("Schedule Task", form);
+      await clickWhenEnabled("Schedule", document.body);
 
-    await waitFor(() => expect(scheduleBodies).toHaveLength(1));
-    expect(scheduleBodies[0].graph_version).toBe(RUN_VERSION);
-    expect(scheduleBodies[0].inputs).toEqual({ topic: "news" });
-    expect(keyIn({ credentials_inputs: scheduleBodies[0].credentials })).toBe(
-      OTHER_KEY.id,
-    );
-    expect(runRequests).toHaveLength(0);
-    // The page moves to the new schedule, as Start Task moves to the new run
-    expect(await screen.findByText("Recurrence")).toBeDefined();
-    expect(
-      screen.getAllByText(scheduleBodies[0].name || "Rerun schedule").length,
-    ).toBeGreaterThan(0);
-    expect(screen.queryByText(`Output of ${RUN_ID}`)).toBeNull();
-  });
+      await waitFor(() => expect(scheduleBodies).toHaveLength(1));
+      expect(scopeHeaders).toEqual([[organizationId, teamId]]);
+      expect(scheduleBodies[0].graph_version).toBe(RUN_VERSION);
+      expect(scheduleBodies[0].inputs).toEqual({ topic: "news" });
+      expect(keyIn({ credentials_inputs: scheduleBodies[0].credentials })).toBe(
+        OTHER_KEY.id,
+      );
+      expect(runRequests).toHaveLength(0);
+      // The page moves to the new schedule, as Start Task moves to the new run
+      expect(await screen.findByText("Recurrence")).toBeDefined();
+      expect(
+        screen.getAllByText(scheduleBodies[0].name || "Rerun schedule").length,
+      ).toBeGreaterThan(0);
+      expect(screen.queryByText(`Output of ${RUN_ID}`)).toBeNull();
+    },
+  );
 
   test("a task of the workflow's current version opens its form without reading the workflow", async () => {
     // No key of the user's own is left, so nothing else on the page reads

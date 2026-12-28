@@ -15,9 +15,20 @@ function setup(status: string, results: { data?: unknown }[] = [running]) {
   const hasResumedRef = { current: true };
   const refetchSession = vi.fn(async () => results.shift() ?? idle);
   const hook = renderHook(
-    ({ status }) =>
-      useFollowBackendTurn({ status, refetchSession, hasResumedRef }),
-    { initialProps: { status } },
+    ({
+      status,
+      sessionId = "chat-1",
+    }: {
+      status: string;
+      sessionId?: string;
+    }) =>
+      useFollowBackendTurn({
+        sessionId,
+        status,
+        refetchSession,
+        hasResumedRef,
+      }),
+    { initialProps: { status } as { status: string; sessionId?: string } },
   );
   return { hook, hasResumedRef, refetchSession };
 }
@@ -76,7 +87,12 @@ test("a second answer mid-probe does not start a second probe", async () => {
     return idle;
   }
   const hook = renderHook(() =>
-    useFollowBackendTurn({ status: "ready", refetchSession, hasResumedRef }),
+    useFollowBackendTurn({
+      sessionId: "chat-1",
+      status: "ready",
+      refetchSession,
+      hasResumedRef,
+    }),
   );
 
   await act(async () => hook.result.current.followBackendTurn());
@@ -84,4 +100,19 @@ test("a second answer mid-probe does not start a second probe", async () => {
   await act(async () => vi.advanceTimersByTimeAsync(10_000));
 
   expect(maxInFlight).toBe(1);
+});
+
+test("a search for one chat's turn ends when another chat opens", async () => {
+  vi.useFakeTimers();
+  const { hook, refetchSession } = setup("ready", [idle]);
+
+  await act(async () => hook.result.current.followBackendTurn());
+  expect(refetchSession).toHaveBeenCalledTimes(1);
+
+  await act(async () =>
+    hook.rerender({ status: "ready", sessionId: "chat-2" }),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+
+  expect(refetchSession).toHaveBeenCalledTimes(1);
 });

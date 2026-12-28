@@ -54,9 +54,14 @@ PLATFORM_ANTHROPIC_KEY = "billing-e2e-platform-key"  # pragma: allowlist secret
 # service has started, and the RPC client backs off up to 30 s between tries:
 # a service ready just after one try sat idle until the next, about 16 s
 # later. At most 1 s between tries stops waiting soon after the service is
-# up; 600 tries keep the pod waiting as long as the test does (its 600 s
-# limit) for a service that is slow to start.
-POD_RPC_RETRY_ENV = {"PYRO_CLIENT_MAX_WAIT": "1", "PYRO_CLIENT_COMM_RETRY": "600"}
+# up; a 600 s deadline, and 600 tries at making a client, keep the pod waiting
+# as long as the test does (its 600 s limit) for a service that is slow to
+# start.
+POD_RPC_RETRY_ENV = {
+    "PYRO_CLIENT_MAX_WAIT": "1",
+    "PYRO_CLIENT_COMM_RETRY": "600",
+    "RPC_CALL_DEADLINE_SECONDS": "600",
+}
 
 # An executor pod, as a deployment runs one: the executor's worker takes the
 # queued run under its cluster lock, beside the database service it bills
