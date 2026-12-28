@@ -22,6 +22,7 @@ from pydantic import BaseModel, ValidationError
 import backend.data.llm_registry
 from backend.blocks import get_blocks
 from backend.copilot import after_turn, engine_switch, stream_registry
+from backend.copilot.constants import STREAM_LOCK_PREFIX
 from backend.copilot.executor.utils import schedule_turn
 from backend.copilot.graphiti.health import log_startup_problem
 from backend.copilot.turn_metrics import turns_counter
@@ -275,6 +276,9 @@ class CoPilotExecutor(AppProcess):
         for session_id, lock in list(self._task_locks.items()):
             try:
                 halt_turn(self._active_turn_ids.get(session_id, ""))
+                # The SDK engine's own lock, which a halted turn can't free; the
+                # next pod's run would end on it as already active.
+                redis.get_redis().delete(f"{STREAM_LOCK_PREFIX}{session_id}")
                 lock.release()
                 logger.info(f"{prefix} Released lock for {session_id}")
             except Exception as e:

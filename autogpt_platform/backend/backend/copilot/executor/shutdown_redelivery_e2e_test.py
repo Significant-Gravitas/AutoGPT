@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from backend.copilot import stream_registry
+from backend.copilot.constants import STREAM_LOCK_PREFIX
 from backend.copilot.executor import lock_wait
 from backend.copilot.executor import processor as executor_processor
 from backend.copilot.executor.cancel_fanout_e2e_test import rabbit_only
@@ -72,6 +73,10 @@ async def test_a_turn_that_outlasts_the_shutdown_runs_on_the_next_pod():
         await _until(lambda: len(fleet.ran) == 1)
         new = fleet.pod()
         await _until(lambda: _consumes(new))
+        # As the SDK engine holds it while its turn runs.
+        redis = await get_redis_async()
+        stream_lock = f"{STREAM_LOCK_PREFIX}{turn.session_id}"
+        await redis.set(stream_lock, "the-old-stream", ex=300)
 
         # The new pod has the entry while the old one is still cleaning up.
         with (
@@ -84,6 +89,7 @@ async def test_a_turn_that_outlasts_the_shutdown_runs_on_the_next_pod():
         ):
             await asyncio.wait_for(asyncio.to_thread(old.cleanup), 60)
         await _until(lambda: len(fleet.ran) == 2)
+        assert not await redis.exists(stream_lock)
         # The old pod's copy has stopped, and hasn't ended the turn.
         old_steps = fleet.steps[old.executor_id]
         new_steps = fleet.steps[new.executor_id]

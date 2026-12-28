@@ -18,6 +18,7 @@ from pika.spec import BasicProperties
 
 from backend.copilot import after_turn
 from backend.copilot.active_turns import SessionNotIdle
+from backend.copilot.config import ChatConfig
 from backend.copilot.engine_switch import CONTINUATION_MESSAGE, SwitchRequest
 from backend.copilot.executor.utils import (
     COPILOT_CANCEL_EXCHANGE,
@@ -453,6 +454,15 @@ def test_cancel_consumer_consumes_the_queue_it_just_declared():
     channel.connection.channel.return_value.queue_declare.assert_called_once_with(
         queue=LEGACY_COPILOT_CANCEL_QUEUE_NAME, passive=True
     )
+
+
+def test_a_killed_pods_stream_lock_expires_before_its_chat_lock():
+    """A turn runs again once the chat lock is gone. With the SDK engine's
+    stream lock still there, it would end at once as already active."""
+    chat_lock = manager.settings.config.cluster_lock_timeout
+    refreshed_every = chat_lock / 10
+
+    assert ChatConfig().stream_lock_ttl < chat_lock - refreshed_every
 
 
 def test_run_consumer_asks_the_broker_to_confirm_what_it_publishes():
