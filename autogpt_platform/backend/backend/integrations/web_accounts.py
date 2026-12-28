@@ -204,6 +204,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_databox",
         "mcp_datadog",
         "mcp_deel",
+        "mcp_depot",
         "mcp_drata",
         "mcp_evernote",
         "mcp_fieldcamp",
