@@ -19,8 +19,23 @@ describe("GraphScheduleListItem", () => {
   it("shows a paused schedule with its name and actions", () => {
     render(<GraphScheduleListItem schedule={schedule} />);
     expect(screen.getByText("Expert schedule")).toBeDefined();
-    expect(screen.getByText("Paused")).toBeDefined();
+    expect(screen.getByText("Paused").title).toBe(
+      "Ask Otto to resume this schedule in chat.",
+    );
     expect(screen.queryByText("Pending")).toBeNull();
+  });
+
+  it("does not suggest resuming a finished one-time schedule", async () => {
+    render(
+      <GraphScheduleListItem
+        schedule={{ ...schedule, cron: "", next_run_time: "" }}
+      />,
+    );
+    await userEvent.setup().click(screen.getByLabelText("View schedule"));
+    expect(await screen.findByText("Next run")).toBeDefined();
+    expect(
+      screen.queryAllByTitle("Ask Otto to resume this schedule in chat."),
+    ).toHaveLength(0);
   });
 
   it("shows the relative next run in both the row and the dialog", async () => {
@@ -33,7 +48,9 @@ describe("GraphScheduleListItem", () => {
         schedule={{ ...schedule, next_run_time: future }}
       />,
     );
-    expect(screen.getByText(/^Next in about 1 hour$/)).toBeDefined();
+    expect(screen.getByText(/^Next in about 1 hour$/).title).toBe(
+      new Date(future).toString(),
+    );
     expect(screen.queryByText("Paused")).toBeNull();
 
     await userEvent.setup().click(screen.getByLabelText("View schedule"));
@@ -50,5 +67,8 @@ describe("GraphScheduleListItem", () => {
     expect(await screen.findByText("Next run")).toBeDefined();
     expect(screen.queryByText("Pending")).toBeNull();
     expect(screen.getAllByText("Paused").length).toBeGreaterThan(1);
+    expect(
+      screen.getAllByTitle("Ask Otto to resume this schedule in chat."),
+    ).toHaveLength(2);
   });
 });

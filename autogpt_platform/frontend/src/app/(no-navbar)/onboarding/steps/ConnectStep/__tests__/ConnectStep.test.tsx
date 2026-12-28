@@ -190,6 +190,17 @@ function QueryClientProbe() {
   return null;
 }
 
+/** Each organization's list of connections has been read and settled. */
+function connectionListsSettled() {
+  const lists =
+    queryClient?.getQueryCache().findAll({
+      queryKey: getGetV2ListChatConnectionsQueryKey(),
+    }) ?? [];
+  return (
+    lists.length > 0 && lists.every((list) => list.state.fetchStatus === "idle")
+  );
+}
+
 describe("ConnectStep", () => {
   beforeEach(() => {
     connect.mockClear();
@@ -250,12 +261,7 @@ describe("ConnectStep", () => {
     await screen.findByRole("button", { name: /ChatGPT/ });
     // The click can only come after the page has settled: a refetch asked
     // for while the first request is still in flight is folded into it.
-    await waitFor(() =>
-      expect(
-        queryClient?.getQueryState(getGetV2ListChatConnectionsQueryKey())
-          ?.fetchStatus,
-      ).toBe("idle"),
-    );
+    await waitFor(() => expect(connectionListsSettled()).toBe(true));
 
     // The sign-in lands; the server now lists the ChatGPT connection.
     mockOffers([offer(), chatgpt()]);
@@ -317,12 +323,7 @@ describe("ConnectStep", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Microsoft 365 Copilot" }),
     );
-    await waitFor(() =>
-      expect(
-        queryClient?.getQueryState(getGetV2ListChatConnectionsQueryKey())
-          ?.fetchStatus,
-      ).toBe("idle"),
-    );
+    await waitFor(() => expect(connectionListsSettled()).toBe(true));
     mockOffers([offer(), microsoftCopilot()]);
     mockMicrosoftConnection([workConnection]);
 

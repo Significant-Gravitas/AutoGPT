@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock
 import pytest
 from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock
 from claude_agent_sdk import UserMessage as SDKUserMessage
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
 from prisma.enums import AlertConditionStatus, ExpertTaskStatus, ReviewStatus
 from prisma.models import AlertCondition, PendingHumanReview
 
@@ -240,7 +240,7 @@ async def _call_through_the_engine(user_id: str, session: ChatSession) -> str:
         )
         sent = decision.get("hookSpecificOutput", {}).get("updatedInput", _SENT_ARGS)
         server = create_copilot_mcp_server(tool_display_bridge=bridge)
-        async with create_connected_server_and_client_session(
+        async with Client(
             server["instance"]
         ) as client:
             result = await client.call_tool(

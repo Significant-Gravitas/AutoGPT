@@ -18,6 +18,7 @@ from backend.data.db_accessors import review_db
 from backend.util.clients import get_scheduler_client
 
 from . import chat_rules, held
+from .decision_events import record_answer
 from .review import FieldLabel, payload_headline
 from .schedule_words import SCHEDULE_FORMATS, schedule_words
 from .supervisor_words import supervisor_line
@@ -106,6 +107,8 @@ async def answer(
     except Exception:
         logger.warning(f"Channel answer to {review_id} failed", exc_info=True)
         return "failed"
+    for card in answered.values():
+        record_answer(user_id, card, rule)
     if keys:
         try:
             await chat_rules.set_answer_rules(
@@ -202,7 +205,7 @@ def _reason_line(payload: dict[str, Any]) -> str | None:
             decided_by if isinstance(decided_by, str) else None,
         )
     if kind in ("subject", "rule"):
-        return reason
+        return "\n".join([reason, *(payload.get("details") or [])])
     if kind == "spend":
         # The web card draws these numbers as a block; here they are the sentence.
         return f"{reason[:1].upper()}{reason[1:]}."

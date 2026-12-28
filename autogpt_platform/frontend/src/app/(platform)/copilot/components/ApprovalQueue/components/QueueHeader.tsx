@@ -24,7 +24,7 @@ export function QueueHeader({
         Waiting for you
         <span className="text-foreground-tertiary tabular-nums">{count}</span>
       </span>
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {modeLabel(mode) && (
           <Text variant="small" leading="4" as="span" tone="muted">
             {modeLabel(mode)}

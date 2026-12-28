@@ -31,6 +31,7 @@ from redis.exceptions import (
 )
 
 from backend.data import redis_client as redis
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +125,7 @@ class ShardedSubscription:
             pubsub.connection.retry = AsyncRetry(NoBackoff(), 0, supported_errors=())
             await pubsub.ssubscribe(channel)
             while True:
-                _raise_a_dropped_cancel()
+                raise_a_dropped_cancel()
                 message = await pubsub.get_message(timeout=OPEN_TIMEOUT_S)
                 if message and message["type"] == "ssubscribe":
                     return cls(client, pubsub, channel)
@@ -162,7 +163,7 @@ class ShardedSubscription:
         )
         try:
             while True:
-                _raise_a_dropped_cancel()
+                raise_a_dropped_cancel()
                 if live.ping_due(loop.time()):
                     await self._pubsub.ping(_LIVENESS_PING)
                     live.pinged(loop.time())
@@ -267,23 +268,6 @@ async def _refresh_slot_map() -> None:
             await asyncio.to_thread(redis.refresh_slot_map)
     except Exception:
         logger.debug("Could not refresh the Redis slot map", exc_info=True)
-
-
-def _raise_a_dropped_cancel() -> None:
-    """Python 3.11's ``asyncio.wait_for`` drops a cancel that lands as its
-    inner call finishes, and returns that call's result (CPython gh-86296;
-    3.12 rebuilt it). redis-py sends each command through it on a client with
-    a socket timeout. The stream's own client has none, but a reader's task
-    can await one elsewhere, and a cancel lost there leaves the task marked
-    cancelling. A loop that never ends on its own raises that cancel at its
-    next turn here, rather than reading on with nothing left to stop it.
-
-    A task that caught a cancel and went on without ``uncancel()`` looks the
-    same, so it can't keep reading either: code that reads after handling a
-    cancel of its own, as cleanup can, should read from a fresh task."""
-    task = asyncio.current_task()
-    if task is not None and task.cancelling():
-        raise asyncio.CancelledError()
 
 
 def _close_in_a_task(pubsub: AsyncPubSub, client: AsyncRedis) -> asyncio.Task[None]:

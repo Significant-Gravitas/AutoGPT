@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal
 
 from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.tracking import track_tool_called
 
 if TYPE_CHECKING:
@@ -40,6 +41,7 @@ __all__ = [
     "ensure_tools_loaded",
     "execute_tool",
     "expert_tool_disabled_groups",
+    "session_expert_groups_disabled",
     "find_agent_tool",
     "get_available_tools",
     "get_tool",
@@ -126,6 +128,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         from .graphiti_store import MemoryStoreTool
         from .handoff_to_expert import HandoffToExpertTool
         from .hire_expert import HireExpertTool
+        from .last_result import ReadLastResultTool
         from .list_agent_triggers import ListAgentTriggersTool
         from .list_team import ListTeamTool
         from .list_team_tasks import ListTeamTasksTool
@@ -161,6 +164,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         from .schedule_followup import ScheduleFollowupTool
         from .search_docs import SearchDocsTool
         from .setup_agent_webhook_trigger import SetupAgentWebhookTriggerTool
+        from .share_run import ShareRunTool, UnshareRunTool
         from .skills import (
             DeleteSkillTool,
             ListSkillsTool,
@@ -213,6 +217,9 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             "delete_folder": DeleteFolderTool(),
             "move_agents_to_folder": MoveAgentsToFolderTool(),
             "run_agent": RunAgentTool(),
+            # A run's public share link, on and off
+            "share_run": ShareRunTool(),
+            "unshare_run": UnshareRunTool(),
             # Schedule management
             "list_schedules": ListSchedulesTool(),
             "delete_schedule": DeleteScheduleTool(),
@@ -305,6 +312,8 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             # trip that turns one of those offers into a real cadence.
             "list_routines": ListRoutinesTool(),
             "schedule_routine": ScheduleRoutineTool(),
+            # In a run of a team expert's routine only.
+            "read_last_result": ReadLastResultTool(),
             "list_expert_credentials": ListExpertCredentialsTool(),
             "grant_expert_credential": GrantExpertCredentialTool(),
             "revoke_expert_credential": RevokeExpertCredentialTool(),
@@ -369,6 +378,8 @@ ToolGroup = Literal[
     "expert_admin",
     "delegation",
     "expert_resources",
+    "routines",
+    "routine_run",
     "handoff",
     "tasks",
     "team_tasks",
@@ -415,11 +426,13 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
     "install_expert_workflow": "expert_resources",
     "remove_expert_workflow": "expert_resources",
     "list_expert_workflows": "expert_resources",
-    # Routines ride the same gate as workflow installs: an expert manages its
-    # own standing work, and personal AutoPilot manages any expert's — and,
-    # with no expert named, the account's own.
-    "list_routines": "expert_resources",
-    "schedule_routine": "expert_resources",
+    # An expert manages its own standing work, and personal AutoPilot manages
+    # any expert's — and, with no expert named, the account's own. A group of
+    # their own, as a team's expert has these and none of the others.
+    "list_routines": "routines",
+    "schedule_routine": "routines",
+    # Only a run of a team expert's routine has a last one.
+    "read_last_result": "routine_run",
     "list_expert_credentials": "expert_resources",
     "grant_expert_credential": "expert_admin",
     "revoke_expert_credential": "expert_admin",
@@ -443,6 +456,30 @@ TASK_TOOL_GROUPS: tuple[ToolGroup, ...] = ("tasks", "team_tasks")
 _CATALOG_GROUPS: dict[str, str] = {**TOOL_GROUPS, "handoff_to_expert": "experts"}
 
 
+def session_expert_groups_disabled(
+    user_id: str | None, session: ChatSession, *, tasks_enabled: bool = False
+) -> list[ToolGroup]:
+    """`expert_tool_disabled_groups` for a turn of *session*, as both engines ask.
+    *tasks_enabled*: tasks are on for this turn (never in a team expert's chat)."""
+    if user_id and session.metadata.team_expert:
+        # It works alone, without a team of its own, and has routines. It
+        # hands nothing over and keeps no tasks, whatever the switch says.
+        alone: list[ToolGroup] = [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+            "handoff",
+            *TASK_TOOL_GROUPS,
+        ]
+        return alone if is_unwatched_run(session) else [*alone, "routine_run"]
+    return expert_tool_disabled_groups(
+        experts_enabled=bool(user_id),
+        expert_id=session.expert_id,
+        tasks_enabled=tasks_enabled,
+    )
+
+
 def expert_tool_disabled_groups(
     *, experts_enabled: bool, expert_id: str | None, tasks_enabled: bool = False
 ) -> list[ToolGroup]:
@@ -453,7 +490,8 @@ def expert_tool_disabled_groups(
     tools (``expert_admin``), a plain Otto session loses the
     expert-session tools (``experts``) and, unless tasks are on for the
     user, ``handoff``. The task tools are hidden while tasks are off, and
-    the team's task records (``team_tasks``) from an expert session.
+    the team's task records (``team_tasks``) from an expert session. Only a
+    run of a team expert's routine reads its last result (``routine_run``).
     """
     if not experts_enabled:
         return [
@@ -461,16 +499,20 @@ def expert_tool_disabled_groups(
             "expert_admin",
             "delegation",
             "expert_resources",
+            "routines",
+            "routine_run",
             "handoff",
             *TASK_TOOL_GROUPS,
         ]
+    role: list[ToolGroup] = ["expert_admin"] if expert_id else ["experts"]
     if not tasks_enabled:
-        task_groups: list[ToolGroup] = list(TASK_TOOL_GROUPS)
         return [
-            *(["expert_admin"] if expert_id else ["experts", "handoff"]),
-            *task_groups,
+            *role,
+            *([] if expert_id else ["handoff"]),
+            "routine_run",
+            *TASK_TOOL_GROUPS,
         ]
-    return ["expert_admin", "team_tasks"] if expert_id else ["experts"]
+    return [*role, "routine_run", *(["team_tasks"] if expert_id else [])]
 
 
 # The tools ``autopilot_session_guard`` refuses off an interactive origin:
@@ -553,6 +595,7 @@ def kickoff_turn_disabled_tools() -> frozenset[str]:
 def get_available_tools(
     *,
     disabled_groups: Iterable[ToolGroup] = (),
+    shared_memory: bool = False,
     disabled_tools: Iterable[str] = (),
     include_deferred: bool = False,
 ) -> list[ChatCompletionToolParam]:
@@ -568,12 +611,25 @@ def get_available_tools(
     ``DEFERRED_TOOL_NAMES`` are left out unless *include_deferred*: the model
     reaches them through ``run_capability``.
     """
+    # Imported here, like the registry, so a leaf import of this package
+    # doesn't load the organization rollout.
+    from backend.copilot.graphiti.rollout import memory_tool_parameters
+
     registry = ensure_tools_loaded()
     hidden = tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
     if not include_deferred:
         hidden |= globals()["DEFERRED_TOOL_NAMES"]
     return [
-        tool.as_openai_tool()
+        {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": memory_tool_parameters(
+                    name, tool.model_parameters, shared_memory=shared_memory
+                ),
+            },
+        }
         for name, tool in registry.items()
         if tool.is_available and name not in hidden
     ]

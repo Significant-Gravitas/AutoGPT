@@ -3,8 +3,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credential_lease import (
+    CredentialLease,
+    run_with_credential_lease_guard,
+)
 from backend.integrations.creds_manager_test import _provider_runtime_credentials
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 
 @pytest.mark.asyncio
@@ -61,6 +65,33 @@ async def test_release_stops_heartbeat_before_unlocking():
 
 
 @pytest.mark.asyncio
+async def test_release_unlocks_when_an_extension_drops_the_cancel():
+    """release stops the heartbeat, and waits for it, before unlocking. An
+    extension that drops that cancel, as redis-py's can on Python 3.11,
+    mustn't keep the heartbeat, and so the lock, going."""
+    credentials = _provider_runtime_credentials()
+    extension = DroppedCancel()
+    lock = AsyncMock()
+    lock.locked.return_value = True
+    lock.owned.return_value = True
+    lock.timeout = 0.03
+    lock.extend = extension.call
+    lease = CredentialLease(credentials, lock, AsyncMock())
+
+    lease.start_heartbeat()
+    await asyncio.wait_for(extension.in_flight.wait(), 10)
+    releasing = asyncio.create_task(lease.release())
+    try:
+        done, _ = await asyncio.wait([releasing], timeout=10)
+    finally:
+        await cancel_left_running(releasing)
+
+    assert releasing in done
+    assert extension.dropped
+    lock.release.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_oauth_handler_lease_heartbeats_during_long_runtime_use():
     credentials = _provider_runtime_credentials().model_copy(
         update={"refresh_strategy": "oauth_handler"}
@@ -96,11 +127,38 @@ async def test_wait_for_failure_reports_heartbeat_loss_immediately():
     lease.start_heartbeat()
 
     with pytest.raises(RuntimeError, match="heartbeat"):
-        await asyncio.wait_for(lease.wait_for_failure(), timeout=1)
+        await asyncio.wait_for(lease.wait_for_failure(), timeout=10)
     with pytest.raises(RuntimeError, match="heartbeat"):
         await lease.validate()
 
     await lease.release()
+
+
+@pytest.mark.asyncio
+async def test_lease_guard_cancels_action_when_heartbeat_is_lost():
+    credentials = _provider_runtime_credentials()
+    lock = AsyncMock()
+    lock.locked.return_value = True
+    lock.owned.return_value = True
+    lease = CredentialLease(credentials, lock, AsyncMock())
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def action() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    guarded = asyncio.create_task(run_with_credential_lease_guard(action(), [lease]))
+    await started.wait()
+    lease._heartbeat_error = RuntimeError("redis lease lost")
+    lease._heartbeat_failed.set()
+
+    with pytest.raises(RuntimeError, match="heartbeat"):
+        await asyncio.wait_for(guarded, timeout=10)
+    assert cancelled.is_set()
 
 
 @pytest.mark.asyncio

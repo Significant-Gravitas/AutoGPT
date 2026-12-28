@@ -3,6 +3,7 @@
 // a home render. The breadcrumb puts the same step on the timeline of any
 // error Sentry records afterwards.
 
+import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import {
   ExpertsFunnelEvent,
   HireFlowEvent,
@@ -54,7 +55,7 @@ interface FunnelEventProperties {
   [ExpertsFunnelEvent.BRIEFING_OUTCOME_CLICKED]: { status: string };
   [ExpertsFunnelEvent.HOME_ATTENTION_ACTIONED]: {
     kind: string;
-    action: "approve" | "decline";
+    action: "approve" | "decline" | HomeTeamExpertAction["action"];
   };
   [ExpertsFunnelEvent.HOME_TEAM_MEMBER_CLICKED]: { expert_id: string };
   [ExpertsFunnelEvent.HOME_SUGGESTION_CLICKED]: {

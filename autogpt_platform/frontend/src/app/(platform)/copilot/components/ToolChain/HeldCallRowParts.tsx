@@ -37,6 +37,10 @@ const TAGS: Record<HeldState, { text: string; className: string }> = {
     text: "Not run",
     className: "bg-error-surface text-error-foreground",
   },
+  stopped: {
+    text: "Stopped",
+    className: "bg-surface-hover text-foreground-tertiary",
+  },
 };
 
 // A held read is released or kept out, not approved or rejected.
@@ -65,7 +69,7 @@ export function HeldTag({ state, read }: { state: HeldState; read?: boolean }) {
 // What became of a held call, naming who its answer went to (the chat's own
 // Expert with tasks on, else Otto); with no name, the line names no one.
 const DETAIL: Record<
-  Exclude<HeldState, "approved">,
+  Exclude<HeldState, "approved" | "stopped">,
   (who: string | null) => string
 > = {
   waiting: (who) =>
@@ -94,6 +98,40 @@ const DETAIL: Record<
       : "No approval could be opened for this, so nothing ran.",
 };
 
+function wantIt(who: string | null) {
+  return who
+    ? `Nothing ran. If you do want it, tell ${who}.`
+    : "Nothing ran. If you do want it, ask again.";
+}
+
+function stoppedLine(who: string | null) {
+  return `The automatic check stopped this, so nothing ran. ${
+    who ? `If you do want it, tell ${who}.` : "If you do want it, ask again."
+  }`;
+}
+
+// By the server's code (backend/copilot/stopped_call.py).
+const STOPPED_DETAIL = new Map<string, (who: string | null) => string>([
+  [
+    "against_word",
+    (who) =>
+      `The automatic check stopped this because it goes against what you asked for. ${wantIt(who)}`,
+  ],
+  [
+    "own_idea",
+    (who) =>
+      `The automatic check stopped this because you didn't ask for it and it would be hard to undo. ${wantIt(who)}`,
+  ],
+  [
+    "check_refused",
+    (who) => `The automatic check wouldn't pass this. ${wantIt(who)}`,
+  ],
+  [
+    "refused_again",
+    (who) => `The automatic check had already stopped this. ${wantIt(who)}`,
+  ],
+]);
+
 const READ_DETAIL: Partial<Record<HeldState, (who: string | null) => string>> =
   {
     waiting: (who) =>
@@ -109,6 +147,17 @@ const READ_DETAIL: Partial<Record<HeldState, (who: string | null) => string>> =
         who ? `reached ${who}` : "was passed on"
       }. Check before relying on it.`,
   };
+
+// Who the answer went to: the chat's own Expert with tasks on, else Otto.
+function detailOf(
+  held: HeldRowInfo,
+  state: Exclude<HeldState, "approved">,
+  who: string | null,
+) {
+  if (state === "stopped")
+    return (STOPPED_DETAIL.get(held.stopped ?? "") ?? stoppedLine)(who);
+  return ((held.read && READ_DETAIL[state]) || DETAIL[state])(who);
+}
 
 interface HeldCallDetailProps {
   held: HeldRowInfo;
@@ -129,11 +178,7 @@ export function HeldCallDetail({ held, showArgs = true }: HeldCallDetailProps) {
   return (
     <div className="flex flex-col items-start gap-1 rounded-lg border border-border-base px-3 py-2 text-body text-foreground-secondary">
       {held.state !== "approved" && (
-        <p>
-          {((held.read && READ_DETAIL[held.state]) || DETAIL[held.state])(
-            answerer,
-          )}
-        </p>
+        <p>{detailOf(held, held.state, answerer)}</p>
       )}
       {card && (
         <div className="w-full py-1">

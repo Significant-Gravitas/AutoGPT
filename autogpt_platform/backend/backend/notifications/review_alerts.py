@@ -24,27 +24,28 @@ the newest approval in it, at once. The hold keeps back the alert's email
 only, so with tasks on a card rings when it is parked, before the keeper
 can give it to a task.
 
-The queue is counted, not loaded: the sync runs on every queue change and the
-rows carry payloads. Only a chat's alert with tasks on loads its waiting rows,
-since the call a card holds, which links it to its task, is in its payload.
+The queue is read without payloads, in one query: the sync runs on every queue
+change and the rows carry payloads. Only a chat's alert with tasks on loads its
+waiting rows whole, since the call a card holds, which links it to its task, is
+in its payload.
 """
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import NamedTuple
-from urllib.parse import quote
 
 from prisma.bases import BasePendingHumanReview
 from prisma.enums import AlertCause, ExpertTaskStatus, ReviewStatus
 from prisma.models import PendingHumanReview
 from prisma.types import PendingHumanReviewWhereInput
 
+from backend.api.features.library.db import get_library_agent_id_by_graph_id
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.data import alerts as alerts_db
 from backend.data.alerts import LIVE_STATUSES
-from backend.data.db import transaction
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import ExpertTask
 from backend.data.graph import get_graph_metadata
@@ -52,6 +53,7 @@ from backend.notifications.alert_causes import AwaitingReviewCause
 from backend.notifications.push.triggers import push_review_waiting
 from backend.notifications.review_alert_hold import keeper_may_link, tool_call_id
 from backend.util.logging import TruncatedLogger
+from backend.util.tenancy_urls import builder_path, copilot_path, library_agent_path
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
 
@@ -68,21 +70,42 @@ class _Queue(NamedTuple):
     """When the oldest waiting review arrived."""
     newest: str
     """The newest waiting review's ``nodeExecId``: the one a push claims."""
+    newest_graph_exec_id: str | None
+    """The newest waiting review's run, which a workflow's push opens."""
+    graph_version: int | None
+    """The oldest waiting review's workflow version, for a builder link."""
+    organization_id: str | None
+    team_id: str | None
+    """The organization and team every review in the queue lives in."""
 
     @classmethod
-    def of(cls, waiting: list[PendingHumanReview]) -> "_Queue | None":
+    def of(
+        cls, waiting: "Sequence[_WaitingReview | PendingHumanReview]"
+    ) -> "_Queue | None":
         """*waiting*, oldest first, as a queue; None when it is empty."""
         if not waiting:
             return None
+        # One alert's reviews all live in one organization and team.
+        if len({(review.organizationId, review.teamId) for review in waiting}) > 1:
+            raise ValueError("Pending reviews for one alert have mixed scopes")
+        first, newest = waiting[0], waiting[-1]
         return cls(
             size=len(waiting),
-            oldest=waiting[0].createdAt,
-            newest=waiting[-1].nodeExecId,
+            oldest=first.createdAt,
+            newest=newest.nodeExecId,
+            newest_graph_exec_id=newest.graphExecId,
+            graph_version=first.graphVersion,
+            organization_id=first.organizationId,
+            team_id=first.teamId,
         )
 
 
 async def sync_awaiting_review(
-    user_id: str, graph_id: str | None = None, *, chat_session_id: str | None = None
+    user_id: str,
+    graph_id: str | None = None,
+    graph_exec_id: str | None = None,
+    *,
+    chat_session_id: str | None = None,
 ) -> None:
     """Raise, update or clear the review-queue alert for one agent or one chat.
 
@@ -96,7 +119,9 @@ async def sync_awaiting_review(
             cause_key = _chat_cause_key(chat_session_id)
         elif graph_id:
             where = {"graphId": graph_id}
-            cause_key = f"awaiting_review:{graph_id}"
+            if graph_exec_id:
+                where["graphExecId"] = graph_exec_id
+            cause_key = f"awaiting_review:{graph_exec_id or graph_id}"
         else:
             return
         # Read before the queue: a chat's alert is also re-derived from the
@@ -116,14 +141,48 @@ async def sync_awaiting_review(
             await alerts_db.resolve_alert_condition(user_id, cause_key)
             return
 
+        organization_id, team_id = queue.organization_id, queue.team_id
+        # The scope the alert is held to: a workflow's, through its run
+        # (`raise_alert_condition`). A chat names no run to hold an
+        # organization's alert to, so its alert is the person's own, as a
+        # scheduled chat's is; its link opens the chat where it lives.
+        alert_scope = (None, None) if chat_session_id else (organization_id, team_id)
         if chat_session_id:
             cause = _chat_cause(chat_session_id, queue)
         else:
             assert graph_id
             metadata = await get_graph_metadata(graph_id=graph_id)
+            agent_name = f"Workflow {graph_id[:8]}"
+            if metadata is not None and (
+                metadata.organization_id,
+                metadata.team_id,
+            ) == (organization_id, team_id):
+                agent_name = metadata.name or agent_name
+            library_agent_id = await get_library_agent_id_by_graph_id(
+                user_id,
+                graph_id,
+                organization_id,
+                team_id,
+            )
+            if library_agent_id:
+                cta_path = library_agent_path(
+                    library_agent_id,
+                    organization_id,
+                    team_id,
+                    active_tab="runs",
+                    active_item=graph_exec_id,
+                )
+            else:
+                cta_path = builder_path(
+                    graph_id,
+                    queue.graph_version,
+                    organization_id,
+                    team_id,
+                    execution_id=graph_exec_id,
+                )
             cause = AwaitingReviewCause(
-                cta_path=f"/library/agents/{graph_id}/reviews",
-                agent=metadata.name if metadata else f"Workflow {graph_id[:8]}",
+                cta_path=cta_path,
+                agent=agent_name,
                 count=queue.size,
                 since_label=_since_label(queue.oldest),
             )
@@ -132,9 +191,20 @@ async def sync_awaiting_review(
             cause=AlertCause.AWAITING_REVIEW,
             cause_key=cause_key,
             data=cause.model_dump(mode="json"),
+            organization_id=alert_scope[0],
+            team_id=alert_scope[1],
+            source_graph_execution_id=graph_exec_id,
         )
         task = asyncio.create_task(
-            push_review_waiting(user_id, cause_key, cause, previous_count, queue.newest)
+            push_review_waiting(
+                user_id,
+                cause_key,
+                cause,
+                previous_count,
+                queue.newest,
+                chat_session_id=chat_session_id,
+                graph_exec_id=None if chat_session_id else queue.newest_graph_exec_id,
+            )
         )
         _push_tasks.add(task)
         task.add_done_callback(_push_tasks.discard)
@@ -199,26 +269,20 @@ def _chat_cause_key(session_id: str) -> str:
 
 
 async def _queue(user_id: str, where: PendingHumanReviewWhereInput) -> _Queue | None:
-    """The waiting reviews *where* picks, counted rather than loaded; None
+    """The waiting reviews *where* picks, read without their payloads; None
     when none waits."""
     where["userId"] = user_id
     where["status"] = ReviewStatus.WAITING
-    # One snapshot, so the count always includes the review a push claims.
-    async with transaction() as tx:
-        await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        # Counted, not loaded: runs on every queue change, and rows carry payloads.
-        count = await PendingHumanReview.prisma(tx).count(where=where)
-        newest = await _QueueEnd.prisma(tx).find_first(
-            where=where,
-            # nodeExecId breaks ties, so parallel syncs agree on the newest.
-            order=[{"createdAt": "desc"}, {"nodeExecId": "desc"}],
-        )
-        first = await _QueueEnd.prisma(tx).find_first(
-            where=where, order={"createdAt": "asc"}
-        )
-    if not count or newest is None or first is None:
-        return None
-    return _Queue(size=count, oldest=first.createdAt, newest=newest.nodeExecId)
+    # One query, so one snapshot: the count always includes the review a push
+    # claims. A REPEATABLE READ transaction can't give that here: behind the
+    # connection pooler Prisma runs a statement first, and Postgres then
+    # refuses to change the level.
+    waiting = await _WaitingReview.prisma().find_many(
+        where=where,
+        # nodeExecId breaks ties, so parallel syncs agree on the newest.
+        order=[{"createdAt": "asc"}, {"nodeExecId": "asc"}],
+    )
+    return _Queue.of(waiting)
 
 
 async def _waiting(
@@ -237,7 +301,7 @@ async def _waiting(
 
 def _chat_cause(session_id: str, queue: _Queue) -> AwaitingReviewCause:
     return AwaitingReviewCause(
-        cta_path=f"/copilot?sessionId={quote(session_id)}",
+        cta_path=copilot_path(session_id, queue.organization_id, queue.team_id),
         agent=AUTOPILOT_NAME,
         count=queue.size,
         since_label=_since_label(queue.oldest),
@@ -322,8 +386,12 @@ async def _previous_count(user_id: str, cause_key: str) -> int:
     return 0
 
 
-class _QueueEnd(BasePendingHumanReview):
+class _WaitingReview(BasePendingHumanReview):
     """Prisma selects only the declared fields, so `payload` is never read."""
 
     createdAt: datetime
     nodeExecId: str
+    organizationId: str | None = None
+    teamId: str | None = None
+    graphVersion: int | None = None
+    graphExecId: str | None = None

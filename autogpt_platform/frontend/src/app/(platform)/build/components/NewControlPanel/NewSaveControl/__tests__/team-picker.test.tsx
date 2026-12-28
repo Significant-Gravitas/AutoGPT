@@ -1,0 +1,70 @@
+import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { render, screen } from "@/tests/integrations/test-utils";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useControlPanelStore } from "../../../../stores/controlPanelStore";
+import { NewSaveControl } from "../NewSaveControl";
+
+function team(id: string, name: string, isDefault = false) {
+  return {
+    id,
+    name,
+    slug: name.toLowerCase(),
+    isDefault,
+    joinPolicy: "OPEN" as const,
+    orgId: "org-1",
+  };
+}
+
+function renderSaveControl(searchParams: string) {
+  return render(
+    <NuqsTestingAdapter searchParams={searchParams}>
+      <TooltipProvider>
+        <NewSaveControl />
+      </TooltipProvider>
+    </NuqsTestingAdapter>,
+  );
+}
+
+describe("NewSaveControl's team choice, through its real hook", () => {
+  beforeEach(() => {
+    // A team organization with teams, so a new workflow gets the choice.
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      activeTeamID: null,
+      orgs: [
+        {
+          id: "org-1",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
+      teams: [team("team-home", "Acme", true), team("team-a", "Growth")],
+      isLoaded: true,
+    });
+    useControlPanelStore.setState({ saveControlOpen: true });
+  });
+
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+    window.localStorage.clear();
+  });
+
+  it("offers no team when saving a workflow that is already saved", async () => {
+    renderSaveControl("?flowID=graph-1&flowVersion=1");
+
+    expect(await screen.findByTestId("save-control-name-input")).toBeDefined();
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+  });
+
+  it("offers the team choice when saving a new workflow", async () => {
+    renderSaveControl("");
+
+    expect(await screen.findByRole("combobox", { name: "Team" })).toBeDefined();
+  });
+});

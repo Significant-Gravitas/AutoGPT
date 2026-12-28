@@ -5,6 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/executions/executions";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { ReviewStatus } from "@/app/api/__generated__/models/reviewStatus";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
@@ -18,6 +19,7 @@ import {
   type ChatRule,
   type RuleScope,
   isHeldRead,
+  reviewAnswer,
   toApprovalItem,
 } from "./helpers";
 import { duration } from "@/components/styles/motion";
@@ -54,15 +56,25 @@ export function useApprovalQueue({
   const outcomes = useContext(HeldOutcomesContext);
   const { processReviews } = useProcessReviews();
   const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
+  // Every card in the box is the same chat's, so its scope is the chat's.
+  const chatScope = items[0]?.scope;
   const { mutateAsync: continueChat, isPending: isContinuing } =
-    usePostV2ContinueChatWithAnsweredReviews();
+    usePostV2ContinueChatWithAnsweredReviews({
+      request: chatScope
+        ? getTenantRequestInit(
+            chatScope.organization_id ?? null,
+            chatScope.team_id ?? null,
+          )
+        : undefined,
+    });
   const recordAnswers = useHeldAnswersStore((state) => state.record);
   const [statuses, setStatuses] = useState<Record<string, CardStatus>>({});
   const [failed, setFailed] = useState<string[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [confirmRejectAll, setConfirmRejectAll] = useState(false);
-  const [continued, setContinued] = useState<Set<string>>(new Set());
+  // The receipts themselves, since an id can come back with a new answer.
+  const [continued, setContinued] = useState<Set<Receipt>>(new Set());
   // The cards waiting when the box collapsed; a new one opens it again.
   const [collapsedOver, setCollapsedOver] = useState<Set<string> | null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -105,9 +117,14 @@ export function useApprovalQueue({
         !answeredHere.current.has(item.reviewId) &&
         !movedAway?.has(item.reviewId),
     );
-    if (gone.length > 0) {
+    // A card new to the poll waits, whatever became of one before it: the gate
+    // deletes a decided card, so the same call asked again gets its old id back.
+    const asked = new Set(
+      [...current].filter((reviewId) => !seen.current.has(reviewId)),
+    );
+    if (gone.length > 0 || asked.size > 0) {
       setReceipts((prev) => [
-        ...prev,
+        ...prev.filter((r) => !asked.has(r.item.reviewId)),
         ...gone.map((item) => ({
           item,
           outcome: "elsewhere" as const,
@@ -115,6 +132,7 @@ export function useApprovalQueue({
         })),
       ]);
     }
+    asked.forEach((reviewId) => answeredHere.current.delete(reviewId));
     seen.current = new Map(items.map((item) => [item.reviewId, item]));
   }, [items, movedAway, waiting]);
 
@@ -141,12 +159,7 @@ export function useApprovalQueue({
       : undefined;
     try {
       const res = await processReviews(
-        batch.map((item) => ({
-          node_exec_id: item.reviewId,
-          approved,
-          chat_rule: approved ? (rule ?? null) : null,
-          ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
-        })),
+        batch.map((item) => reviewAnswer(item, approved, rule, scope)),
         batch.map((item) => item.scope),
         // This box can continue, so an answer here waits for the chat's others.
         { waitForOtherCards: true, surface },
@@ -194,7 +207,7 @@ export function useApprovalQueue({
       });
       return;
     }
-    setContinued(new Set(shown.map((r) => r.item.reviewId)));
+    setContinued(new Set(shown));
     setCollapsedOver(new Set(pending.map((item) => item.reviewId)));
     onContinued?.();
   }
@@ -238,8 +251,7 @@ export function useApprovalQueue({
     // Every answer given here, for the review dialog's sidebar.
     answered: receipts,
     setReviewing,
-    canContinue:
-      pending.length > 0 && shown.some((r) => !continued.has(r.item.reviewId)),
+    canContinue: pending.length > 0 && shown.some((r) => !continued.has(r)),
     isContinuing,
     continueNow,
     collapsed:

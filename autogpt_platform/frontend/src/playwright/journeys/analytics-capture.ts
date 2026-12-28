@@ -17,6 +17,8 @@ export interface SentToAnalytics {
 export interface CapturedEvent {
   event: string;
   properties: Record<string, unknown>;
+  /** When the browser captured it, which can be before it was sent. */
+  timestamp?: string;
   $set?: Record<string, unknown>;
   $set_once?: Record<string, unknown>;
 }
@@ -25,9 +27,14 @@ export interface CapturedEvent {
  * Turns PostHog on in every page `context` opens, as for a visitor who
  * allowed analytics, sending to a host this context answers
  * (services/analytics/pw-analytics.ts; a `NEXT_PUBLIC_PW_TEST=true` build
- * only). Everything the browser sends there is kept, as it was sent.
+ * only). With `consent: "cookiebot"` it follows the visitor's Cookiebot
+ * answer instead, as for any visitor (cookiebot-stub.ts answers uc.js).
+ * Everything the browser sends there is kept, as it was sent.
  */
-export async function captureAnalytics(context: BrowserContext) {
+export async function captureAnalytics(
+  context: BrowserContext,
+  { consent }: { consent?: "cookiebot" } = {},
+) {
   const sent: SentToAnalytics[] = [];
   await context.addInitScript(
     ({ key, value }) => {
@@ -68,7 +75,7 @@ export async function captureAnalytics(context: BrowserContext) {
     },
     {
       key: PW_ANALYTICS_STORAGE_KEY,
-      value: JSON.stringify({ key: PROJECT_KEY, host: CAPTURE_HOST }),
+      value: JSON.stringify({ key: PROJECT_KEY, host: CAPTURE_HOST, consent }),
     },
   );
   await context.route(`${CAPTURE_HOST}/**`, (route) => answer(route, sent));

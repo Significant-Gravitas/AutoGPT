@@ -22,16 +22,41 @@ export function getCatalogLabel(
   state: "running" | "done" | "error",
   context: ToolDisplayContext = {},
   tasksOn = false,
-): { category: ChainCategory; text: string; emptyResult?: true } | null {
+): {
+  category: ChainCategory;
+  text: string;
+  emptyResult?: true;
+  fullText?: string;
+} | null {
   const meta =
     (tasksOn ? TASKS_ON_CATALOG[toolName] : undefined) ??
     COPILOT_TOOL_CATALOG[toolName];
   if (!meta) return null;
-  const subject =
-    meta.subject?.(
-      input && typeof input === "object" ? (input as ToolInput) : {},
-      context,
-    ) ?? null;
+  const inputObj =
+    input && typeof input === "object" ? (input as ToolInput) : {};
+  const shown = catalogText(meta, inputObj, state, context);
+  const full =
+    context.subjectLimit === undefined
+      ? catalogText(meta, inputObj, state, {
+          ...context,
+          subjectLimit: Infinity,
+        })
+      : shown;
+  return {
+    category: meta.category,
+    text: shown.text,
+    ...(shown.emptyResult && { emptyResult: true }),
+    ...(full.text !== shown.text && { fullText: full.text }),
+  };
+}
+
+function catalogText(
+  meta: ToolMeta,
+  input: ToolInput,
+  state: "running" | "done" | "error",
+  context: ToolDisplayContext,
+) {
+  const subject = meta.subject?.(input, context) ?? null;
   const suffix = subject ? ` ${subject}` : "";
   const words = !subject && meta.alone ? meta.alone : meta;
   const emptyResult =
@@ -44,5 +69,5 @@ export function getCatalogLabel(
         : emptyResult
           ? `${words.done}${suffix} – ${meta.empty}`
           : `${words.done}${suffix}`;
-  return { category: meta.category, text, ...(emptyResult && { emptyResult }) };
+  return { text, emptyResult };
 }

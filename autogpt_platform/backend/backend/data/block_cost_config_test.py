@@ -179,8 +179,8 @@ def test_e2b_sandbox_blocks_bill_per_walltime_second():
         assert cost == 3, f"{block_cls.__name__} @ 25s must be 3 credits, got {cost}"
 
 
-def test_fal_video_generator_bills_per_walltime_second():
-    """FAL AIVideoGeneratorBlock uses SECOND with cost_amount=15 (15 credits/s)."""
+def test_fal_video_generator_bills_fals_clip_price_at_150_credits_per_dollar():
+    """FAL AIVideoGeneratorBlock uses COST_USD at 150 credits per dollar."""
     from backend.data.model import NodeExecutionStats
 
     creds = {
@@ -190,14 +190,20 @@ def test_fal_video_generator_bills_per_walltime_second():
             "type": fal_credentials.type,
         }
     }
-    # Pre-flight: unknown walltime ⇒ 0 credits.
+    # Pre-flight: no clip price yet ⇒ 0 credits.
     cost, _ = block_usage_cost(AIVideoGeneratorBlock(), creds)
     assert cost == 0
-    # Post-flight: 5s clip ⇒ 15 * 5 = 75 credits.
+    # Run time alone bills nothing; a $0.78 clip bills 0.78 * 150 = 117 credits.
     cost, _ = block_usage_cost(
         AIVideoGeneratorBlock(), creds, stats=NodeExecutionStats(walltime=5.0)
     )
-    assert cost == 75
+    assert cost == 0
+    cost, _ = block_usage_cost(
+        AIVideoGeneratorBlock(),
+        creds,
+        stats=NodeExecutionStats(provider_cost=0.78, provider_cost_type="cost_usd"),
+    )
+    assert cost == 117
 
 
 def test_transcribe_youtube_has_one_credit_tooling_floor():

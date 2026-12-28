@@ -4,6 +4,8 @@ import type { SetupRequirementsResponse } from "@/app/api/__generated__/models/s
 import { HeldCallDetail } from "./HeldCallRowParts";
 import { heldShowsOwnCall } from "./heldRow";
 import { useContext } from "react";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { PendingQuestionsContext } from "../QuestionDock/PendingQuestionsContext";
 import { QuestionsForm } from "../QuestionDock/QuestionDock";
 import { SetupRequirementsCard } from "../SetupRequirementsCard/SetupRequirementsCard";
@@ -340,6 +342,8 @@ function toolCard(
   output: Record<string, unknown> | null,
   readOnly: boolean,
   tasksOn: boolean,
+  organizationId: string | null,
+  teamId: string | null,
 ) {
   const input = asObject(row.input);
 
@@ -383,7 +387,13 @@ function toolCard(
             href={
               appLink(str(output, "library_agent_link")) ??
               (graphID && executionID
-                ? `/library/agents/${graphID}?activeTab=runs&activeItem=${executionID}`
+                ? getLibraryAgentHref(
+                    graphID,
+                    organizationId,
+                    teamId,
+                    executionID,
+                    "runs",
+                  )
                 : undefined)
             }
           />
@@ -651,6 +661,7 @@ export function ToolResult({ row, readOnly = false }: Props) {
 
 function ToolOutput({ row, readOnly }: Required<Props>) {
   const { tasksOn } = useContext(ChatCopyContext);
+  const scope = useCopilotTenantScope();
   if (hasNoStepsBody(row, tasksOn)) return null;
   const helperRun =
     tasksOn && row.tool && SDK_HELPER_TOOLS.has(row.tool)
@@ -661,8 +672,24 @@ function ToolOutput({ row, readOnly }: Required<Props>) {
   const output = asObject(row.output);
   const target = capabilityTargetRow(row);
   const card =
-    toolCard(target, output, readOnly, tasksOn) ??
-    (target === row ? null : toolCard(row, output, readOnly, tasksOn));
+    toolCard(
+      target,
+      output,
+      readOnly,
+      tasksOn,
+      scope.organizationId,
+      scope.teamId,
+    ) ??
+    (target === row
+      ? null
+      : toolCard(
+          row,
+          output,
+          readOnly,
+          tasksOn,
+          scope.organizationId,
+          scope.teamId,
+        ));
   if (card) return card;
 
   if (isBlankOutput(row.output)) return <KeyValueList value={NOTHING_FOUND} />;

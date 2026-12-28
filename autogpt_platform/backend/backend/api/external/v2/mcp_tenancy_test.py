@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_mock
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.api.external.v2.mcp_tenancy import (
     TENANTED_ARGS,
@@ -17,7 +17,6 @@ from backend.api.external.v2.mcp_tenancy import (
 )
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.agent_generator.core import MAX_LIBRARY_AGENT_IDS
-from backend.util.exceptions import NotFoundError
 from backend.util.text_limits import MAX_LIST_ENTRIES
 
 USER = "user-1"
@@ -83,8 +82,8 @@ def test_an_argument_named_for_a_list_is_the_tools_only_list():
 @pytest.fixture
 def library(mocker: pytest_mock.MockerFixture) -> MagicMock:
     lib = MagicMock()
-    lib.get_library_agent_organizations_by_any_id = AsyncMock(return_value={})
-    lib.get_folder = AsyncMock(side_effect=NotFoundError("no"))
+    lib.get_library_agent_scopes_by_any_id = AsyncMock(return_value={})
+    lib.get_folder_scope = AsyncMock(return_value=None)
     mocker.patch("backend.api.external.v2.mcp_tenancy.library_db", return_value=lib)
     return lib
 
@@ -92,7 +91,7 @@ def library(mocker: pytest_mock.MockerFixture) -> MagicMock:
 @pytest.fixture
 def graphs(mocker: pytest_mock.MockerFixture) -> MagicMock:
     db = MagicMock()
-    db.get_owned_graph_organizations = AsyncMock(return_value={})
+    db.get_owned_graph_scopes = AsyncMock(return_value={})
     mocker.patch("backend.api.external.v2.mcp_tenancy.graph_db", return_value=db)
     return db
 
@@ -105,12 +104,14 @@ def runs(mocker: pytest_mock.MockerFixture) -> MagicMock:
     return db
 
 
-def _row(organization_id: str | None, **fields) -> SimpleNamespace:
-    return SimpleNamespace(organization_id=organization_id, **fields)
+def _row(
+    organization_id: str | None, team_id: str | None = None, **fields
+) -> SimpleNamespace:
+    return SimpleNamespace(organization_id=organization_id, team_id=team_id, **fields)
 
 
 async def test_a_folder_in_another_organization_is_not_found(library: MagicMock):
-    library.get_folder = AsyncMock(return_value=_row("org-2"))
+    library.get_folder_scope = AsyncMock(return_value=("org-2", None))
 
     with pytest.raises(NotInTenant, match="^Folder #folder-1 not found$"):
         await check_ids_in_tenant("delete_folder", {"folder_id": "folder-1"}, USER, ORG)
@@ -120,7 +121,7 @@ async def test_a_folder_in_another_organization_is_not_found(library: MagicMock)
 async def test_a_folder_in_the_organization_or_untagged_passes(
     library: MagicMock, organization_id: str | None
 ):
-    library.get_folder = AsyncMock(return_value=_row(organization_id))
+    library.get_folder_scope = AsyncMock(return_value=(organization_id, None))
 
     await check_ids_in_tenant("delete_folder", {"folder_id": "folder-1"}, USER, ORG)
 
@@ -150,23 +151,23 @@ async def test_an_id_naming_nothing_is_left_to_the_tool(
 async def test_a_library_agent_in_another_organization_is_not_found(
     library: MagicMock, graphs: MagicMock
 ):
-    library.get_library_agent_organizations_by_any_id.return_value = {
-        "agent-1": ["org-2"]
+    library.get_library_agent_scopes_by_any_id.return_value = {
+        "agent-1": [("org-2", None)]
     }
 
     with pytest.raises(NotInTenant, match="^Library workflow 'agent-1' not found$"):
         await check_ids_in_tenant(
             "run_agent", {"library_agent_id": "agent-1"}, USER, ORG
         )
-    graphs.get_owned_graph_organizations.assert_not_called()
+    graphs.get_owned_graph_scopes.assert_not_called()
 
 
 async def test_an_id_naming_two_entries_needs_both_in_the_organization(
     library: MagicMock, graphs: MagicMock
 ):
     """One entry by its own id, another by its graph's."""
-    library.get_library_agent_organizations_by_any_id.return_value = {
-        "graph-1": [ORG, "org-2"]
+    library.get_library_agent_scopes_by_any_id.return_value = {
+        "graph-1": [(ORG, None), ("org-2", None)]
     }
 
     with pytest.raises(NotInTenant, match="^Library workflow 'graph-1' not found$"):
@@ -176,11 +177,11 @@ async def test_an_id_naming_two_entries_needs_both_in_the_organization(
 async def test_an_own_graph_without_a_library_entry_is_checked_by_its_own_tag(
     library: MagicMock, graphs: MagicMock
 ):
-    graphs.get_owned_graph_organizations.return_value = {"graph-1": "org-2"}
+    graphs.get_owned_graph_scopes.return_value = {"graph-1": ("org-2", None)}
 
     with pytest.raises(NotInTenant, match="^Library workflow 'graph-1' not found$"):
         await check_ids_in_tenant("edit_agent", {"agent_id": "graph-1"}, USER, ORG)
-    graphs.get_owned_graph_organizations.assert_awaited_once_with(USER, ["graph-1"])
+    graphs.get_owned_graph_scopes.assert_awaited_once_with(USER, ["graph-1"])
 
 
 async def test_a_list_is_resolved_in_one_read_and_each_id_once(
@@ -188,14 +189,12 @@ async def test_a_list_is_resolved_in_one_read_and_each_id_once(
 ):
     ids = [f"agent-{i}" for i in range(MAX_LIST_ENTRIES - 1)] + [" agent-0 "]
     unique = ids[:-1]
-    library.get_library_agent_organizations_by_any_id.return_value = {"agent-0": [ORG]}
+    library.get_library_agent_scopes_by_any_id.return_value = {"agent-0": [(ORG, None)]}
 
     await check_ids_in_tenant("move_agents_to_folder", {"agent_ids": ids}, USER, ORG)
 
-    library.get_library_agent_organizations_by_any_id.assert_awaited_once_with(
-        USER, unique
-    )
-    graphs.get_owned_graph_organizations.assert_awaited_once_with(USER, unique[1:])
+    library.get_library_agent_scopes_by_any_id.assert_awaited_once_with(USER, unique)
+    graphs.get_owned_graph_scopes.assert_awaited_once_with(USER, unique[1:])
 
 
 @pytest.mark.parametrize(
@@ -219,15 +218,15 @@ async def test_an_argument_the_tool_cant_take_is_refused_unread(
     with pytest.raises(ToolError, match="must be|at most"):
         await check_ids_in_tenant(tool, args, USER, ORG)
 
-    library.get_library_agent_organizations_by_any_id.assert_not_called()
-    library.get_folder.assert_not_called()
-    graphs.get_owned_graph_organizations.assert_not_called()
+    library.get_library_agent_scopes_by_any_id.assert_not_called()
+    library.get_folder_scope.assert_not_called()
+    graphs.get_owned_graph_scopes.assert_not_called()
 
 
 async def test_every_id_in_a_list_is_checked(library: MagicMock, graphs: MagicMock):
-    library.get_library_agent_organizations_by_any_id.return_value = {
-        "agent-1": [ORG],
-        "agent-2": ["org-2"],
+    library.get_library_agent_scopes_by_any_id.return_value = {
+        "agent-1": [(ORG, None)],
+        "agent-2": [("org-2", None)],
     }
 
     with pytest.raises(NotInTenant, match="^Library workflow 'agent-2' not found$"):
@@ -241,13 +240,13 @@ async def test_every_id_in_a_list_is_checked(library: MagicMock, graphs: MagicMo
 
 async def test_an_id_is_checked_the_way_the_tool_reads_it(library: MagicMock):
     """A padded id is checked as the tool reads it, stripped."""
-    library.get_folder = AsyncMock(return_value=_row("org-2"))
+    library.get_folder_scope = AsyncMock(return_value=("org-2", None))
 
     with pytest.raises(NotInTenant):
         await check_ids_in_tenant(
             "delete_folder", {"folder_id": "  folder-1 "}, USER, ORG
         )
-    library.get_folder.assert_awaited_once_with("folder-1", USER)
+    library.get_folder_scope.assert_awaited_once_with("folder-1", USER)
 
 
 @pytest.mark.parametrize(
@@ -317,7 +316,7 @@ async def test_a_run_in_another_organization_is_not_found(runs: MagicMock):
 
 
 async def test_a_failed_lookup_refuses_without_leaking_the_error(library: MagicMock):
-    library.get_folder = AsyncMock(side_effect=RuntimeError("query engine down"))
+    library.get_folder_scope = AsyncMock(side_effect=RuntimeError("query engine down"))
 
     with pytest.raises(ToolError) as refusal:
         await check_ids_in_tenant("delete_folder", {"folder_id": "folder-1"}, USER, ORG)
@@ -327,4 +326,53 @@ async def test_a_failed_lookup_refuses_without_leaking_the_error(library: MagicM
 async def test_a_tool_without_ids_needs_no_lookup(library: MagicMock):
     await check_ids_in_tenant("search_docs", {"query": "folder_id"}, USER, ORG)
 
-    library.get_folder.assert_not_called()
+    library.get_folder_scope.assert_not_called()
+
+
+TEAM, OTHER_TEAM = "team-1", "team-2"
+# Each kind of id, the call naming one, and how a row of it in a given place
+# is found.
+_NAMED = {
+    "library workflow": ("run_agent", {"library_agent_id": "agent-1"}),
+    "folder": ("delete_folder", {"folder_id": "folder-1"}),
+    "run": ("view_agent_output", {"execution_id": "run-1"}),
+    "preset": ("delete_preset", {"preset_id": "preset-1"}),
+}
+
+
+@pytest.mark.parametrize(
+    ("place", "restricted_passes", "unrestricted_passes"),
+    [
+        ((ORG, TEAM), True, True),
+        ((ORG, OTHER_TEAM), False, True),
+        ((ORG, None), False, True),
+        ((None, None), False, True),
+        (("org-2", TEAM), False, False),
+    ],
+    ids=["its team", "another team", "the home", "untagged", "another org"],
+)
+@pytest.mark.parametrize("kind", list(_NAMED))
+async def test_a_credential_restricted_to_a_team_reaches_that_teams_rows_alone(
+    library: MagicMock,
+    graphs: MagicMock,
+    runs: MagicMock,
+    kind: str,
+    place: tuple[str | None, str | None],
+    restricted_passes: bool,
+    unrestricted_passes: bool,
+):
+    """As `tenancy.reaches`: a credential restricted to a team reaches its
+    team's rows in its organization alone; any other credential its
+    organization's and untagged ones."""
+    library.get_library_agent_scopes_by_any_id.return_value = {"agent-1": [place]}
+    library.get_folder_scope = AsyncMock(return_value=place)
+    library.get_preset = AsyncMock(return_value=_row(*place))
+    runs.get_graph_execution_meta = AsyncMock(return_value=_row(*place))
+    tool, args = _NAMED[kind]
+
+    for restriction, passes in ((TEAM, restricted_passes), (None, unrestricted_passes)):
+        if passes:
+            await check_ids_in_tenant(tool, args, USER, ORG, restriction)
+        else:
+            with pytest.raises(NotInTenant):
+                await check_ids_in_tenant(tool, args, USER, ORG, restriction)

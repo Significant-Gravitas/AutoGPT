@@ -283,6 +283,30 @@ describe("toChainRow", () => {
     });
   });
 
+  it("keeps the whole bash_exec command for the hover, running and done", () => {
+    const command =
+      "docker compose -f docker-compose.platform.yml up -d --build --force-recreate backend rest_server";
+    const running = toChainRow(
+      {
+        type: "tool-bash_exec",
+        state: "input-available",
+        toolCallId: "call-bash-running",
+        input: { command },
+      } as MessagePart,
+      0,
+    );
+    const done = toChainRow(
+      toolPart("bash_exec", { command }, { stdout: "ok" }),
+      1,
+    );
+
+    expect(running?.text).toContain("…");
+    expect(running?.text).not.toContain("rest_server");
+    expect(running?.fullText).toContain(command);
+    expect(done?.text).toContain("…");
+    expect(done?.fullText).toContain(command);
+  });
+
   it("marks a gated tool call as requiring action, not as a result", () => {
     const row = toChainRow(
       toolPart(

@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, PropertyMock
 
 import pytest
 import pytest_asyncio
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
 from prisma.models import PendingHumanReview
 
 from backend.copilot.capabilities.registry import reset_registry
@@ -135,7 +135,7 @@ async def _one_call(user_id: str, session: ChatSession, call_id: str) -> str:
     )
     try:
         server = create_copilot_mcp_server()["instance"]
-        async with create_connected_server_and_client_session(server) as client:
+        async with Client(server) as client:
             result = await client.call_tool(
                 "run_capability", _SENT_ARGS, meta={"claudecode/toolUseId": call_id}
             )
@@ -154,7 +154,7 @@ async def _both_at_once(user_id: str, session: ChatSession) -> list[str]:
     )
     try:
         server = create_copilot_mcp_server()["instance"]
-        async with create_connected_server_and_client_session(server) as client:
+        async with Client(server) as client:
             results = await asyncio.gather(
                 *(
                     client.call_tool(

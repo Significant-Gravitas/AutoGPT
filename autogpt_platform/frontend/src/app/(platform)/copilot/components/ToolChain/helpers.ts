@@ -24,6 +24,8 @@ export interface ChainRow {
   key: string;
   category: ChainCategory;
   text: string;
+  /** The whole line when `text` was cut in code to fit the row. */
+  fullText?: string;
   state: ChainRowState;
   detail?: string;
   providerIconSrc?: string;
@@ -309,10 +311,12 @@ export function toChainRow(
       tasksOn,
     );
     if (catalogLabel) {
+      const { fullText, ...label } = catalogLabel;
       return {
         key: tool.toolCallId,
-        ...catalogLabel,
+        ...label,
         text: requiredActionLabel ?? catalogLabel.text,
+        ...(requiredActionLabel === null && fullText && { fullText }),
         state,
         detail,
         providerIconSrc,
@@ -322,10 +326,16 @@ export function toChainRow(
     }
 
     const category = getToolCategory(toolName);
+    const text = getAnimationText(stableTool, category, { tasksOn });
+    const fullText = getAnimationText(stableTool, category, {
+      tasksOn,
+      summaryLimit: Infinity,
+    });
     return {
       key: tool.toolCallId,
       category,
-      text: getAnimationText(stableTool, category, tasksOn),
+      text,
+      ...(requiredActionLabel === null && fullText !== text && { fullText }),
       state,
       detail,
       providerIconSrc,

@@ -1,5 +1,6 @@
 "use client";
 
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import {
   useGetBrainDumpRecommendedProviders,
   useGetOnboardingDetectedTools,
@@ -88,8 +89,12 @@ export function useConnectToolsPanel({
 
   // Connected state per provider; the OAuth and API-key flows invalidate
   // this query on success, so freshly connected rows flip immediately.
+  const credentialsScope = useOrgConnectionScope("credentials");
   const credentialsQuery = useGetV1ListCredentials({
+    request: credentialsScope.request,
     query: {
+      queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready,
       select: (response) => (response.status === 200 ? response.data : []),
     },
   });
@@ -437,6 +442,7 @@ export function useConnectToolsPanel({
       !selectedMethod ||
       (selectedMethod === AuthType.api_key && !apiKey.form.formState.isValid),
     isConnecting: oauth.isPending || apiKey.isPending,
+    oauthServer: oauth.server,
     handleSelect,
     handleBackToList,
     handleInlineConnectSuccess,

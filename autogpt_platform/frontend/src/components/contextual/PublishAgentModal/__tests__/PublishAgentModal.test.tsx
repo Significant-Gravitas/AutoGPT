@@ -1,3 +1,5 @@
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useState } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
@@ -327,8 +329,13 @@ function renderDialog(dialog: React.ReactElement) {
 async function waitForLookupToLand(queryClient: QueryClient, graphId: string) {
   await waitFor(() =>
     expect(
-      queryClient.getQueryState(getGetV2GetMyLiveSubmissionQueryKey(graphId))
-        ?.status,
+      queryClient.getQueryState(
+        getTeamScopedQueryKey(
+          getGetV2GetMyLiveSubmissionQueryKey(graphId),
+          useOrgTeamStore.getState().activeOrgID,
+          useOrgTeamStore.getState().activeTeamID,
+        ),
+      )?.status,
     ).toBe("success"),
   );
 }

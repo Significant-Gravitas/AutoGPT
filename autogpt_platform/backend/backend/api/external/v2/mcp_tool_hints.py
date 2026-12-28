@@ -49,10 +49,10 @@ def _hints(
 ) -> ToolAnnotations:
     return ToolAnnotations(
         title=title,
-        readOnlyHint=read_only,
-        destructiveHint=destructive,
-        idempotentHint=idempotent,
-        openWorldHint=open_world,
+        read_only_hint=read_only,
+        destructive_hint=destructive,
+        idempotent_hint=idempotent,
+        open_world_hint=open_world,
     )
 
 
@@ -159,6 +159,23 @@ MCP_TOOL_HINTS: dict[str, ToolAnnotations] = {
     ),
     "delete_schedule": _hints(
         "Delete a schedule",
+        read_only=False,
+        destructive=True,
+        idempotent=True,
+        open_world=False,
+    ),
+    # Puts the run's outputs on a public page anyone with the link can open,
+    # and each call issues a new link, so the last one stops working
+    "share_run": _hints(
+        "Share a run publicly",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+        open_world=True,
+    ),
+    # Takes the public page down; a run that isn't shared stays as it is
+    "unshare_run": _hints(
+        "Stop sharing a run",
         read_only=False,
         destructive=True,
         idempotent=True,

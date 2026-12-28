@@ -16,6 +16,7 @@ import fastapi.testclient
 import pytest
 from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from autogpt_libs.auth.models import RequestContext
 from prisma import Json
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.models import OnboardingBrainDump
@@ -59,7 +60,7 @@ from backend.copilot.model import (
     ChatSession,
 )
 from backend.copilot.onboarding_interview import INTERVIEW_TURN_CAP
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.understanding import BusinessUnderstandingInput
 from backend.util.exceptions import (
     ConflictError,
@@ -87,6 +88,8 @@ PLAN_URL = "/onboarding/brain-dump/plan"
 PLAN_HIRE_URL = "/onboarding/brain-dump/plan/hire"
 PLAN_SETTLE_URL = "/onboarding/brain-dump/plan/settle"
 SUGGESTED_TASKS_URL = "/onboarding/brain-dump/suggested-tasks"
+# The organization `mock_jwt_user`'s requests work in.
+TEST_ORG = "test-org"
 
 RECORDING_ID = "rec-1"
 # One part per 3-second timeslice (`TIMESLICE_MS`), stopping at 30 minutes
@@ -1131,7 +1134,9 @@ def plan_world(
     """A Founder with a three-template roster and nobody hired yet."""
     hired: dict[str, Expert] = {}
 
-    async def hire(user_id, template_id, name, surface=None, via=None):
+    async def hire(
+        user_id, template_id, name, surface=None, via=None, *, organization_id=None
+    ):
         # Like the real hire, a template already hired comes back as is.
         joined = template_id not in hired
         if joined:
@@ -1309,12 +1314,50 @@ def test_hiring_the_plan_hires_its_team_once(
         "failed": [],
     }
     for call in plan_world["hire_expert"].await_args_list:
-        assert call.kwargs == {"surface": "onboarding", "via": "plan"}
+        assert call.kwargs == {
+            "surface": "onboarding",
+            "via": "plan",
+            "organization_id": TEST_ORG,
+        }
 
     second = client.post(PLAN_HIRE_URL)
 
     assert second.json() == first.json()
     assert plan_world["hire_expert"].await_count == 3
+
+
+def test_the_plan_hire_joins_the_organization_the_request_works_in(
+    dumps: DumpStore, plan_world: dict[str, AsyncMock], test_user_id: str
+):
+    """A company's invitee onboarding in the company's organization gets
+    their team there, where the company's plan pays and Home lists them, not
+    in their personal organization. Who is already on the team is read there
+    too, as are the owners the plan names."""
+    finalize(input_mode="skipped")
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=test_user_id,
+        org_id="company-org",
+        team_id=None,
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+    response = client.post(PLAN_HIRE_URL)
+
+    assert response.status_code == 200
+    assert [e["name"] for e in response.json()["hired"]] == ["Max", "Maria", "Mina"]
+    assert [
+        call.kwargs.get("organization_id")
+        for call in plan_world["hire_expert"].await_args_list
+    ] == ["company-org"] * 3
+    assert {
+        call.kwargs.get("organization_id")
+        for call in plan_world["list_experts"].await_args_list
+    } == {"company-org"}
 
 
 def test_a_plan_that_could_not_be_settled_hires_nobody(
@@ -1814,9 +1857,9 @@ def test_a_plan_the_step_gave_up_on_is_what_the_trial_hires_and_home_lists(
 
     async def slow_greeting(transcript: str, **kwargs: Any):
         # The step's wait runs out while the greeting is being written.
-        seen["shown"] = (await plan_service.settle_plan(dumps.row.userId)).model_dump(
-            mode="json"
-        )
+        seen["shown"] = (
+            await plan_service.settle_plan(dumps.row.userId, organization_id=TEST_ORG)
+        ).model_dump(mode="json")
         return (
             HEARD_GREETING,
             [SuggestedPrompt(title=f"Task {i}", prompt="Do it.") for i in range(5)],
@@ -1873,9 +1916,9 @@ def test_a_plan_settled_after_the_greeting_wrote_its_tasks_keeps_them(
 
     async def team_after_the_greeting(*args: Any, **kwargs: Any):
         await _greeting_stored(dumps)
-        seen["shown"] = (await plan_service.settle_plan(test_user_id)).model_dump(
-            mode="json"
-        )
+        seen["shown"] = (
+            await plan_service.settle_plan(test_user_id, organization_id=TEST_ORG)
+        ).model_dump(mode="json")
         return _llm_team(ROSTER[2])
 
     plan_world["generate_expert_recommendations"].side_effect = team_after_the_greeting
@@ -2346,20 +2389,17 @@ def find_interview(mocker: MockerFixture, test_user_id: str) -> AsyncMock:
     )
 
 
-def test_starting_the_interview_answers_it_with_otto_s_first_turn(
+def test_starting_the_interview_answers_with_its_session(
     start_interview: AsyncMock, test_user_id: str
 ):
     session = _interview(test_user_id)
-    start_interview.return_value = interview.StartedInterview(
-        session=session, turn_id="turn-1"
-    )
+    start_interview.return_value = session
 
     response = client.post(INTERVIEW_URL)
 
     assert response.status_code == 200
     assert response.json() == {
         "session_id": session.session_id,
-        "turn_id": "turn-1",
         "stage": None,
     }
     # Opened from who the person is, outside the org and team the request
@@ -2367,29 +2407,25 @@ def test_starting_the_interview_answers_it_with_otto_s_first_turn(
     start_interview.assert_awaited_once_with(test_user_id, start_over=None)
 
 
-def test_reopening_an_interview_under_way_starts_no_turn(
+def test_reopening_an_interview_under_way_answers_with_its_stage(
     start_interview: AsyncMock, test_user_id: str
 ):
     session = _interview(test_user_id, stage=INTERVIEW_STAGE_WRAP_UP_ISSUED)
-    start_interview.return_value = interview.StartedInterview(
-        session=session, turn_id=None
-    )
+    start_interview.return_value = session
 
     response = client.post(INTERVIEW_URL)
 
     assert response.status_code == 200
     assert response.json() == {
         "session_id": session.session_id,
-        "turn_id": None,
         "stage": INTERVIEW_STAGE_WRAP_UP_ISSUED,
     }
 
 
-def test_a_greeting_already_being_written_is_followed_not_refused(
+def test_an_interview_with_a_turn_running_is_followed_not_refused(
     start_interview: AsyncMock, find_interview: AsyncMock, test_user_id: str
 ):
-    """A reload or a second tab while Otto greets: the client reads the
-    session, which resumes the turn still running."""
+    """The client reads the session, which resumes the turn still running."""
     start_interview.side_effect = fastapi.HTTPException(
         status_code=409, detail=interview.TURN_IN_PROGRESS
     )
@@ -2399,7 +2435,6 @@ def test_a_greeting_already_being_written_is_followed_not_refused(
     assert response.status_code == 200
     assert response.json() == {
         "session_id": INTERVIEW_SESSION_ID,
-        "turn_id": None,
         "stage": None,
     }
     find_interview.assert_awaited_once_with(test_user_id)
@@ -2423,16 +2458,13 @@ def test_an_interview_that_is_over_is_a_200_with_its_stage(
 ):
     """Back or a reload after the interview ended shows how it ended."""
     session = _interview(test_user_id, stage=INTERVIEW_STAGE_CLOSED)
-    start_interview.return_value = interview.StartedInterview(
-        session=session, turn_id=None
-    )
+    start_interview.return_value = session
 
     response = client.post(INTERVIEW_URL)
 
     assert response.status_code == 200
     assert response.json() == {
         "session_id": INTERVIEW_SESSION_ID,
-        "turn_id": None,
         "stage": INTERVIEW_STAGE_CLOSED,
     }
 
@@ -2493,14 +2525,14 @@ def test_an_unreadable_budget_or_stream_is_a_503(start_interview: AsyncMock):
 
 @pytest.fixture
 def interview_starts(mocker: MockerFixture) -> dict[str, AsyncMock]:
-    """What only the typed start may do: create an interview, charge its
-    budget and write Otto's kickoff."""
+    """What only the typed start may do: create an interview, read its budget
+    and write Otto's opening."""
     return {
         name: mocker.patch.object(interview, name, new=AsyncMock())
         for name in (
             "get_or_create_onboarding_interview_session",
-            "enforce_onboarding_interview_allowance",
-            "kick_off_onboarding_interview",
+            "check_interview_turn_budget",
+            "open_onboarding_interview",
         )
     }
 
@@ -2780,9 +2812,7 @@ def test_finishing_passes_on_the_rows_the_person_confirmed(
 def test_starting_over_asks_for_a_fresh_interview(
     start_interview: AsyncMock, test_user_id: str
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(
         INTERVIEW_URL, json={"start_over": True, "start_over_from": "earlier"}
@@ -2795,9 +2825,7 @@ def test_starting_over_asks_for_a_fresh_interview(
 def test_a_start_over_naming_no_interview_starts_as_usual(
     start_interview: AsyncMock, test_user_id: str
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(INTERVIEW_URL, json={"start_over": True})
 
@@ -2828,9 +2856,7 @@ def keep_screen(mocker: MockerFixture) -> AsyncMock:
 def test_a_start_that_still_carries_an_ending_pick_keeps_only_the_screens_ending(
     start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(
         INTERVIEW_URL,
@@ -2845,9 +2871,7 @@ def test_a_start_that_still_carries_an_ending_pick_keeps_only_the_screens_ending
 def test_a_start_keeps_the_screens_ending_for_the_interviews_close(
     start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str, ending
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(INTERVIEW_URL, json={"screen_ending": ending})
 
@@ -2871,9 +2895,7 @@ def test_a_start_that_follows_a_running_greeting_keeps_the_screens_ending_too(
 def test_a_start_without_a_screens_ending_keeps_none(
     start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id=None
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(INTERVIEW_URL)
 

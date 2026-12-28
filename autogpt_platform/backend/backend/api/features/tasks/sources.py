@@ -109,7 +109,13 @@ async def _read_tasks(
         expert_task_reads.list_finished_tasks(user_id, limit=FINISHED_LIMIT),
         expert_task_reads.count_finished_tasks(user_id, now - _WEEK),
         _people(user_id),
-        build_attention_items(user_id=user_id, ctx=ctx, now=now),
+        build_attention_items(
+            user_id=user_id,
+            ctx=ctx,
+            now=now,
+            organization_id=ctx.org_id if ctx else None,
+            team_id=ctx.team_id if ctx else None,
+        ),
     )
     return _FeedReads(
         open_tasks=[*waiting, *unasking],

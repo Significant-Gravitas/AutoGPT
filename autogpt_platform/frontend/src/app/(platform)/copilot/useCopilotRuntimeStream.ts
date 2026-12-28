@@ -1,3 +1,6 @@
+import { getCopilotAuthHeaders, type CopilotTenantScope } from "./helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { getV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useReadEveryRender } from "@/hooks/useReadEveryRender";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { getGetV2GetCopilotUsageQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
@@ -71,6 +74,7 @@ const EMPTY_SNAPSHOT: RuntimeSnapshot = {
 interface Args {
   userId?: string | null;
   sessionId: string | null;
+  sessionTenantScope?: CopilotTenantScope;
   /** The fresh session GET: its rows are the history above the runtime's tail. */
   sessionView: SessionView | null;
   hydratedMessages: UIMessage[] | undefined;
@@ -90,6 +94,7 @@ interface Args {
 export function useCopilotRuntimeStream({
   userId = null,
   sessionId,
+  sessionTenantScope,
   sessionView,
   hydratedMessages,
   rawSessionMessages,
@@ -115,8 +120,26 @@ export function useCopilotRuntimeStream({
   // Kept as a memo: getting a runtime bumps it in the registry and can
   // dispose an idle one, so it runs once per session.
   const runtime = useMemo(
-    () => (sessionId ? getTurnRuntime(sessionId) : null),
-    [sessionId],
+    () =>
+      sessionId && sessionTenantScope
+        ? getTurnRuntime(sessionId, {
+            headers: () => getCopilotAuthHeaders(sessionTenantScope),
+            fetchSession: async () => {
+              const response = await getV2GetSession(
+                sessionId,
+                undefined,
+                getTenantRequestInit(
+                  sessionTenantScope.organizationId,
+                  sessionTenantScope.teamId,
+                ),
+              );
+              return response.status === 200
+                ? (response.data as SessionView)
+                : null;
+            },
+          })
+        : null,
+    [sessionId, sessionTenantScope],
   );
   const snapshot = useSyncExternalStore(
     runtime?.subscribe ?? subscribeNothing,
@@ -142,9 +165,9 @@ export function useCopilotRuntimeStream({
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });
-    // The backend refuses a turn over our cap (429) or without a plan (402)
-    // before persisting its prompt: put the text back in an empty composer
-    // and drop the bubble.
+    // The backend refuses a turn over our cap (429), without a plan (402) or
+    // while another reply holds the chat (409) before persisting its prompt:
+    // put the text back in an empty composer and drop the bubble.
     function restoreUnsentSend() {
       if (!coord.lastSubmittedMessageText) return;
       if (kickoffExpertId) clearRecovery();
@@ -169,6 +192,8 @@ export function useCopilotRuntimeStream({
       },
       onReconnect: () => runtime?.ensureConnected(),
       onPaywall: restoreUnsentSend,
+      // A kickoff is no one's message to hand back; it keeps its old path.
+      onConflict: kickoffExpertId ? undefined : restoreUnsentSend,
       isUserStoppingRef,
       tasksOn,
     });
@@ -295,6 +320,7 @@ export function useCopilotRuntimeStream({
 
   const stop = useCopilotStop({
     sessionId,
+    sessionTenantScope,
     stopStream: () => runtime?.stop(),
     isUserStoppingRef,
     setIsUserStopping: () => {},

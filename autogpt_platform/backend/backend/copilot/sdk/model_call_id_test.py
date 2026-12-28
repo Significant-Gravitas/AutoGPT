@@ -23,7 +23,7 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
     tool,
 )
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
 
 from backend.copilot.billing_e2e.invoice import SONNET
 from backend.copilot.billing_e2e.provider import FakeProvider
@@ -75,7 +75,7 @@ async def test_a_copilot_tool_runs_under_the_call_its_request_names(
     runs: list[str], meta: dict[str, Any] | None, ran_under: str | None
 ):
     server = create_copilot_mcp_server()["instance"]
-    async with create_connected_server_and_client_session(server) as client:
+    async with Client(server) as client:
         await client.call_tool(_TOOL, {"query": "post"}, meta=meta)
 
     [ran] = runs
@@ -95,7 +95,7 @@ async def test_another_servers_request_names_no_call_of_ours(runs: list[str]):
         return await _execute_tool_sync(TOOL_REGISTRY[_TOOL], "user", _chat(), args)
 
     server = create_sdk_mcp_server("external", tools=[external])["instance"]
-    async with create_connected_server_and_client_session(server) as client:
+    async with Client(server) as client:
         await client.call_tool(_TOOL, {}, meta={"claudecode/toolUseId": _CALL})
 
     [ran] = runs

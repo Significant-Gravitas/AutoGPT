@@ -53,6 +53,8 @@ def _catalog_entry(preset: MCPCatalogEntry, keyed_by_host: bool) -> CapabilityEn
         tags.append(host)
     if " " not in preset.display_name.strip():
         tags.append(preset.display_name.strip().lower())
+    tags += server.aliases
+    covers = server.gateway.covers if server.gateway else ""
     return CapabilityEntry(
         id=f"mcp:{host}" if keyed_by_host and host else f"mcp:{slug}",
         kind="mcp_server",
@@ -60,7 +62,9 @@ def _catalog_entry(preset: MCPCatalogEntry, keyed_by_host: bool) -> CapabilityEn
         service=service_for_catalog_entry(preset).service,
         name=preset.display_name,
         purpose=clip_purpose(preset.description),
-        description=normalize_text(preset.description),
+        # The index splits "TikTok" into two words, so a query's "tiktok" needs
+        # the lowercase form there too.
+        description=normalize_text(f"{preset.description} {covers} {covers.lower()}"),
         tags=tags,
         context="direct",
         implementations=[
@@ -78,6 +82,7 @@ def _catalog_entry(preset: MCPCatalogEntry, keyed_by_host: bool) -> CapabilityEn
             required=True, key_type="server_url", key=server.server_url
         ),
         schema_ref=f"mcp:{preset.name}",
+        gateway=server.gateway is not None,
     )
 
 

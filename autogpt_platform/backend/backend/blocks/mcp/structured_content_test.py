@@ -3,8 +3,8 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolRequest, CallToolRequestParams
+from mcp.client import Client
+from mcp.server.mcpserver import MCPServer
 
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.mcp.client import MCPClient
@@ -35,8 +35,8 @@ async def test_structured_content_reaches_block_output(content, payload):
         ("greet", {}, "hello"),
     ],
 )
-async def test_fastmcp_typed_result_stays_a_plain_value(tool_name, arguments, value):
-    sent = await _fastmcp_result(tool_name, arguments)
+async def test_mcpserver_typed_result_stays_a_plain_value(tool_name, arguments, value):
+    sent = await _mcpserver_result(tool_name, arguments)
     assert sent["structuredContent"] == {"result": value}
     assert await _call_block(sent, tool_name, arguments) == value
 
@@ -108,9 +108,9 @@ async def _call_block(
         )
 
 
-async def _fastmcp_result(tool_name: str, arguments: dict[str, Any]) -> dict:
-    """The ``tools/call`` result a FastMCP server sends, as JSON."""
-    server = FastMCP("typed-returns")
+async def _mcpserver_result(tool_name: str, arguments: dict[str, Any]) -> dict:
+    """The ``tools/call`` result an SDK ``MCPServer`` sends, as JSON."""
+    server = MCPServer("typed-returns")
 
     @server.tool()
     def add(a: int, b: int) -> int:
@@ -124,11 +124,6 @@ async def _fastmcp_result(tool_name: str, arguments: dict[str, Any]) -> dict:
     def greet() -> str:
         return "hello"
 
-    handler = server._mcp_server.request_handlers[CallToolRequest]
-    result = await handler(
-        CallToolRequest(
-            method="tools/call",
-            params=CallToolRequestParams(name=tool_name, arguments=arguments),
-        )
-    )
-    return result.root.model_dump(mode="json", by_alias=True, exclude_none=True)
+    async with Client(server) as client:
+        result = await client.call_tool(tool_name, arguments)
+    return result.model_dump(mode="json", by_alias=True, exclude_none=True)

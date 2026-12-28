@@ -9,6 +9,8 @@ import fastapi
 import fastapi.testclient
 import httpx
 import pytest
+from autogpt_libs.auth import get_request_context, get_user_id
+from autogpt_libs.auth.models import RequestContext
 from pydantic import SecretStr
 
 from backend.api.features.integrations.router import _get_provider_oauth_handler, router
@@ -52,6 +54,10 @@ TEST_USER_ID = "test-user-id"
 # The id the mock_jwt_user fixture authenticates as, i.e. what the endpoints
 # must scope every store operation to.
 JWT_USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+
+
+async def _run_with_credential_lease(action, _leases):
+    return await action
 
 
 def _make_webhook(
@@ -125,10 +131,27 @@ def _make_sdk_default_cred(provider: str = "openai"):
 
 
 @pytest.fixture(autouse=True)
-def setup_auth(mock_jwt_user):
-    from autogpt_libs.auth.jwt_utils import get_jwt_payload
+def setup_auth():
+    from backend.api.credential_scope import credential_user_id
 
-    app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[credential_user_id] = (
+        lambda: "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+    )
+    app.dependency_overrides[get_user_id] = (
+        lambda: "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+    )
+    # The routes' paywall dependency reads the request's verified context.
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id="3e53486c-cf57-477e-ba2a-cb02dc828e1a",
+        org_id="test-org",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     yield
     app.dependency_overrides.clear()
 
@@ -1085,7 +1108,7 @@ class TestWebhookPingOwnership:
         assert resp.status_code == 404
         # Ownership check must short-circuit before any side effects.
         mock_get_mgr.assert_not_called()
-        mock_creds.get.assert_not_called()
+        mock_creds.acquire_lease.assert_not_called()
 
     def test_nonexistent_webhook_returns_404(self):
         with patch(
@@ -1096,10 +1119,41 @@ class TestWebhookPingOwnership:
 
         assert resp.status_code == 404
 
-    def test_owned_webhook_pings(self, test_user_id):
-        webhook = _make_webhook(user_id=test_user_id)
+    def test_revoked_webhook_scope_returns_403_without_pinging(self):
+        webhook = _make_webhook(user_id=JWT_USER_ID)
+
+        @asynccontextmanager
+        async def deny_scope(*_args, **_kwargs):
+            yield False
+
+        with (
+            patch(
+                "backend.api.features.integrations.router.get_webhook",
+                AsyncMock(return_value=webhook),
+            ),
+            patch(
+                "backend.api.features.integrations.router.live_resource_permission_barrier",
+                deny_scope,
+            ),
+            patch(
+                "backend.api.features.integrations.router.get_webhook_manager"
+            ) as mock_get_mgr,
+            patch(
+                "backend.api.features.integrations.router.creds_manager"
+            ) as mock_creds,
+        ):
+            resp = client.post("/webhooks/wh-123/ping")
+
+        assert resp.status_code == 403
+        mock_get_mgr.assert_not_called()
+        mock_creds.acquire_lease.assert_not_called()
+
+    def test_owned_webhook_pings(self):
+        webhook = _make_webhook(user_id=JWT_USER_ID)
         webhook_manager = MagicMock()
         webhook_manager.trigger_ping = AsyncMock()
+        lease = MagicMock(credentials=_make_oauth2_cred())
+        lease.release = AsyncMock()
         with (
             patch(
                 "backend.api.features.integrations.router.get_webhook",
@@ -1116,13 +1170,23 @@ class TestWebhookPingOwnership:
                 "backend.api.features.integrations.router.wait_for_webhook_event",
                 AsyncMock(return_value=True),
             ),
+            patch(
+                "backend.api.features.integrations.router.run_with_credential_lease_guard",
+                new=_run_with_credential_lease,
+            ),
         ):
-            mock_creds.get = AsyncMock(return_value=None)
+            mock_creds.scoped.return_value = mock_creds
+            mock_creds.acquire_lease = AsyncMock(return_value=lease)
             resp = client.post("/webhooks/wh-123/ping")
 
         assert resp.status_code == 200
         assert resp.json() is True
+        # A webhook registered on a platform key still pings (allow_sdk_default).
+        mock_creds.acquire_lease.assert_awaited_once_with(
+            JWT_USER_ID, "cred-456", allow_sdk_default=True
+        )
         webhook_manager.trigger_ping.assert_awaited_once()
+        lease.release.assert_awaited_once()
 
 
 class TestOAuthHandlerResolutionForDeviceProviders:

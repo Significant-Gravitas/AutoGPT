@@ -12,7 +12,7 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from functools import partial
+from functools import partial, wraps
 from typing import TYPE_CHECKING, Any
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
@@ -43,6 +43,7 @@ from backend.copilot.gate.mcp_seam import (
 from backend.copilot.gate.reads import model_view
 from backend.copilot.gate.subject import Subject
 from backend.copilot.google_data_redaction import remember_cut_google_output
+from backend.copilot.graphiti.rollout import memory_tool_parameters
 from backend.copilot.host_fs import open_no_follow
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.file_ref import (
@@ -79,7 +80,11 @@ from .e2b_file_tools import (
     get_read_tool_handler,
     get_write_tool_handler,
 )
-from .model_call_id import model_call_from_request, model_call_id
+from .model_call_id import (
+    model_call_from_request,
+    model_call_id,
+    name_calls_from_requests,
+)
 from .tool_display import SDKToolDisplayBridge
 
 if TYPE_CHECKING:
@@ -124,9 +129,9 @@ _STRIP_FROM_LLM: frozenset[str] = frozenset(["is_dry_run"])
 # Keyed by a (tool_name + canonical input) composite — see ``_output_key`` —
 # → FIFO of full output strings. Consumed (popped) by the response adapter
 # when it builds StreamToolOutputAvailable.
-_pending_tool_outputs: ContextVar[dict[str, list[str]]] = ContextVar(
+_pending_tool_outputs: ContextVar[dict[str, list[str]] | None] = ContextVar(
     "pending_tool_outputs",
-    default=None,  # type: ignore[arg-type]
+    default=None,
 )
 # Event signaled whenever stash_pending_tool_output() adds a new entry.
 # Used by the streaming loop to wait for PostToolUse hooks to complete
@@ -142,9 +147,9 @@ _stash_event: ContextVar[asyncio.Event | None] = ContextVar(
 # this counter is incremented.  After _MAX_CONSECUTIVE_TOOL_FAILURES identical
 # failures the tool handler returns a hard-stop message instead of the raw error.
 _MAX_CONSECUTIVE_TOOL_FAILURES = 3
-_consecutive_tool_failures: ContextVar[dict[str, int]] = ContextVar(
+_consecutive_tool_failures: ContextVar[dict[str, int] | None] = ContextVar(
     "_consecutive_tool_failures",
-    default=None,  # type: ignore[arg-type]
+    default=None,
 )
 
 
@@ -184,6 +189,52 @@ def set_execution_context(
     _pending_tool_outputs.set({})
     _stash_event.set(asyncio.Event())
     _consecutive_tool_failures.set({})
+
+
+def _bind_current_execution_context(fn):
+    """Bind the current turn context to an SDK MCP handler.
+
+    The Claude SDK dispatches in-process MCP requests from its own control
+    tasks. Context variables are task-local, so those tasks cannot be relied
+    on to retain the context set by the chat streaming task. Capture the
+    turn's values while the server is built, then install them in the task
+    that actually executes each tool call.
+    """
+    user_id = _current_user_id.get(None)
+    session = _current_session.get(None)
+    sandbox = _current_sandbox.get(None)
+    sdk_cwd = _current_sdk_cwd.get("")
+    project_dir = _current_project_dir.get("")
+    permissions = _current_permissions.get(None)
+    pending_tool_outputs = _pending_tool_outputs.get(None)
+    stash_event = _stash_event.get(None)
+    consecutive_tool_failures = _consecutive_tool_failures.get(None)
+
+    @wraps(fn)
+    async def bound_handler(args: dict[str, Any]) -> dict[str, Any]:
+        user_id_token = _current_user_id.set(user_id)
+        session_token = _current_session.set(session)
+        sandbox_token = _current_sandbox.set(sandbox)
+        sdk_cwd_token = _current_sdk_cwd.set(sdk_cwd)
+        project_dir_token = _current_project_dir.set(project_dir)
+        permissions_token = _current_permissions.set(permissions)
+        pending_outputs_token = _pending_tool_outputs.set(pending_tool_outputs)
+        stash_event_token = _stash_event.set(stash_event)
+        failure_token = _consecutive_tool_failures.set(consecutive_tool_failures)
+        try:
+            return await fn(args)
+        finally:
+            _consecutive_tool_failures.reset(failure_token)
+            _stash_event.reset(stash_event_token)
+            _pending_tool_outputs.reset(pending_outputs_token)
+            _current_permissions.reset(permissions_token)
+            _current_project_dir.reset(project_dir_token)
+            _current_sdk_cwd.reset(sdk_cwd_token)
+            _current_sandbox.reset(sandbox_token)
+            _current_session.reset(session_token)
+            _current_user_id.reset(user_id_token)
+
+    return bound_handler
 
 
 def reset_stash_event() -> None:
@@ -476,7 +527,9 @@ def create_tool_handler(base_tool: BaseTool):
     return tool_handler
 
 
-def _build_input_schema(base_tool: BaseTool) -> dict[str, Any]:
+def _build_input_schema(
+    base_tool: BaseTool, *, shared_memory: bool = False
+) -> dict[str, Any]:
     """Build a JSON Schema input schema for a tool.
 
     ``required`` is intentionally omitted from the schema sent to the MCP SDK.
@@ -488,7 +541,9 @@ def _build_input_schema(base_tool: BaseTool) -> dict[str, Any]:
     """
     return {
         "type": "object",
-        "properties": base_tool.model_parameters.get("properties", {}),
+        "properties": memory_tool_parameters(
+            base_tool.name, base_tool.model_parameters, shared_memory=shared_memory
+        ).get("properties", {}),
     }
 
 
@@ -726,8 +781,8 @@ def _text_from_mcp_result(result: dict[str, Any]) -> str:
     )
 
 
-_PARALLEL_ANNOTATION = ToolAnnotations(readOnlyHint=True)
-_MUTATING_ANNOTATION = ToolAnnotations(readOnlyHint=False)
+_PARALLEL_ANNOTATION = ToolAnnotations(read_only_hint=True)
+_MUTATING_ANNOTATION = ToolAnnotations(read_only_hint=False)
 
 
 def _strip_llm_fields(result: dict[str, Any]) -> dict[str, Any]:
@@ -999,7 +1054,7 @@ def _offered_local_pc_tools(
     each with its gate subject: the one list the turn registers and replays
     held calls from, so the two can't disagree."""
     from .computer_use_tools import LOCAL_PC_COMPUTER_SUBJECTS, LOCAL_PC_COMPUTER_TOOLS
-    from .recording_tools import RECORDING_TOOLS
+    from .recording_tools import RECORDING_SUBJECTS, RECORDING_TOOLS
 
     consented = (
         frozenset(local_pc_computer_tool_names)
@@ -1015,7 +1070,7 @@ def _offered_local_pc_tools(
         ]
     if use_recording:
         offered += [
-            (name, desc, schema, handler, None)
+            (name, desc, schema, handler, RECORDING_SUBJECTS.get(name))
             for name, desc, schema, handler in RECORDING_TOOLS
             if name not in hidden
         ]
@@ -1047,6 +1102,7 @@ def create_copilot_mcp_server(
     *,
     use_e2b: bool = False,
     hidden_tool_names: Iterable[str] = (),
+    shared_memory: bool = False,
     use_local_pc_computer: bool = False,
     local_pc_computer_tool_names: Iterable[str] | None = None,
     use_recording: bool = False,
@@ -1108,7 +1164,7 @@ def create_copilot_mcp_server(
         ):
             continue
         handler = create_tool_handler(base_tool)
-        schema = _build_input_schema(base_tool)
+        schema = _build_input_schema(base_tool, shared_memory=shared_memory)
         required = list(base_tool.parameters.get("required", []))
         decorated = tool(
             tool_name,
@@ -1118,12 +1174,14 @@ def create_copilot_mcp_server(
                 _MUTATING_ANNOTATION if base_tool.writes_files else _PARALLEL_ANNOTATION
             ),
         )(
-            _make_truncating_wrapper(
-                handler,
-                tool_name,
-                input_schema=schema,
-                required_args=required,
-                tool_display_bridge=tool_display_bridge,
+            _bind_current_execution_context(
+                _make_truncating_wrapper(
+                    handler,
+                    tool_name,
+                    input_schema=schema,
+                    required_args=required,
+                    tool_display_bridge=tool_display_bridge,
+                )
             )
         )
         sdk_tools.append(decorated)
@@ -1147,7 +1205,11 @@ def create_copilot_mcp_server(
                 desc,
                 schema,
                 annotations=ann,
-            )(_make_truncating_wrapper(handler, name, required_args=["path"]))
+            )(
+                _bind_current_execution_context(
+                    _make_truncating_wrapper(handler, name, required_args=["path"])
+                )
+            )
             sdk_tools.append(decorated)
 
     # LocalPC computer-use tools, only when the connected shim advertised the
@@ -1187,11 +1249,13 @@ def create_copilot_mcp_server(
                 WRITE_TOOL_SCHEMA,
                 annotations=_MUTATING_ANNOTATION,
             )(
-                _make_truncating_wrapper(
-                    write_handler,
-                    WRITE_TOOL_NAME,
-                    input_schema=WRITE_TOOL_SCHEMA,
-                    required_args=["file_path", "content"],
+                _bind_current_execution_context(
+                    _make_truncating_wrapper(
+                        write_handler,
+                        WRITE_TOOL_NAME,
+                        input_schema=WRITE_TOOL_SCHEMA,
+                        required_args=["file_path", "content"],
+                    )
                 )
             )
             sdk_tools.append(write_tool)
@@ -1204,11 +1268,13 @@ def create_copilot_mcp_server(
                 READ_TOOL_SCHEMA,
                 annotations=_PARALLEL_ANNOTATION,
             )(
-                _make_truncating_wrapper(
-                    read_file_handler,
-                    READ_TOOL_NAME,
-                    input_schema=READ_TOOL_SCHEMA,
-                    required_args=["file_path"],
+                _bind_current_execution_context(
+                    _make_truncating_wrapper(
+                        read_file_handler,
+                        READ_TOOL_NAME,
+                        input_schema=READ_TOOL_SCHEMA,
+                        required_args=["file_path"],
+                    )
                 )
             )
             sdk_tools.append(read_file_tool)
@@ -1221,11 +1287,13 @@ def create_copilot_mcp_server(
                 EDIT_TOOL_SCHEMA,
                 annotations=_MUTATING_ANNOTATION,
             )(
-                _make_truncating_wrapper(
-                    edit_handler,
-                    EDIT_TOOL_NAME,
-                    input_schema=EDIT_TOOL_SCHEMA,
-                    required_args=["file_path", "old_string", "new_string"],
+                _bind_current_execution_context(
+                    _make_truncating_wrapper(
+                        edit_handler,
+                        EDIT_TOOL_NAME,
+                        input_schema=EDIT_TOOL_SCHEMA,
+                        required_args=["file_path", "old_string", "new_string"],
+                    )
                 )
             )
             sdk_tools.append(edit_tool)
@@ -1238,17 +1306,21 @@ def create_copilot_mcp_server(
             _READ_TOOL_SCHEMA,
             annotations=_PARALLEL_ANNOTATION,
         )(
-            _make_truncating_wrapper(
-                _read_file_handler, _READ_TOOL_NAME, required_args=["file_path"]
+            _bind_current_execution_context(
+                _make_truncating_wrapper(
+                    _read_file_handler, _READ_TOOL_NAME, required_args=["file_path"]
+                )
             )
         )
         sdk_tools.append(read_tool)
 
-    return create_sdk_mcp_server(
+    server = create_sdk_mcp_server(
         name=MCP_SERVER_NAME,
         version="1.0.0",
         tools=sdk_tools,
     )
+    name_calls_from_requests(server["instance"])
+    return server
 
 
 # SDK built-in tools allowed within the workspace directory.

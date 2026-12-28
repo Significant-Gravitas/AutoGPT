@@ -15,10 +15,8 @@ import {
   type CapturedEmail,
   capturedEmails,
   emailLink,
-  isEmailVerified,
   QUEUED_EMAIL_TIMEOUT_MS,
   requireCapturedEmail,
-  verifyAddress,
   waitForEmails,
 } from "./fake-postmark";
 import {
@@ -28,6 +26,7 @@ import {
   type Person,
 } from "./fixtures";
 import { authHeaders, provisionNewJourneyUser } from "./journey-user";
+import { isEmailVerified, verifyAddress } from "./verified-address";
 import {
   ADD_34,
   approveDirectly,
@@ -39,7 +38,7 @@ import {
 
 // The email the platform sends lands in the stack's fake Postmark, where these
 // read it (fake-postmark.ts). The subject is backend/notifications/auth.py's;
-// the verdict's is its template's.
+// a verification email's are in verified-address.ts.
 const RESET_SUBJECT = "Reset your AutoGPT Platform password";
 // Better Auth's link: /api/auth/reset-password/<token>?callbackURL=…
 const RESET_LINK = /\/api\/auth\/reset-password\/[^/?]+\?/;
@@ -343,7 +342,6 @@ async function sessionEmail(
   }
 }
 
-// Asks for the verification email a signed-in user can, and opens its link.
 async function submitListing(page: Page) {
   const agent = await createAgent(page, ADD_34);
   const listing = newListing();
