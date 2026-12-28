@@ -1,6 +1,13 @@
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { getPatchV1UpdateExecutionScheduleMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import { server } from "@/mocks/mock-server";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./useSelectedScheduleActions", () => ({
@@ -57,5 +64,52 @@ describe("SelectedScheduleActions", () => {
     expect(screen.getByRole("button", { name: "Delete schedule" })).not.toBe(
       null,
     );
+  });
+
+  it("selecting another schedule drops the open draft, so Save edits only the shown schedule", async () => {
+    const other = {
+      ...schedule,
+      id: "schedule-2",
+      name: "Evening digest",
+      cron: "30 18 * * *",
+    } as GraphExecutionJobInfo;
+    const saves: { scheduleId: unknown; body: unknown }[] = [];
+    server.use(
+      getPatchV1UpdateExecutionScheduleMockHandler(
+        async ({ request, params }) => {
+          saves.push({
+            scheduleId: params.scheduleId,
+            body: await request.json(),
+          });
+          return other;
+        },
+      ),
+    );
+
+    const { rerender } = renderActions(true);
+    fireEvent.click(screen.getByRole("button", { name: "Edit schedule" }));
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Draft for the morning" },
+    });
+
+    rerender(
+      <SelectedScheduleActions
+        agent={agent}
+        scheduleId={other.id}
+        schedule={other}
+        canDelete
+      />,
+    );
+    expect(screen.queryByDisplayValue("Draft for the morning")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit schedule" }));
+    expect(await screen.findByDisplayValue("Evening digest")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]).toEqual({
+      scheduleId: "schedule-2",
+      body: { name: "Evening digest" },
+    });
   });
 });
