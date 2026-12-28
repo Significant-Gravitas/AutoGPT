@@ -91,6 +91,7 @@ from backend.integrations.credential_scope import (
     TeamExpertActor,
     acting_as,
     acting_team_expert,
+    usable_here,
 )
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
@@ -100,6 +101,7 @@ from backend.integrations.credentials_store import (
     retired_system_credential_message,
 )
 from backend.integrations.expert_connections import (
+    connections_of_chat,
     team_expert_actor,
     turn_connections,
 )
@@ -1938,7 +1940,7 @@ async def _enforce_expert_credential_scope(
     """
     if not graph_credentials_inputs:
         return
-    allowed = set(
+    allowed = usable_here(
         await get_experts_db().expert_allowed_credential_ids(user_id, expert_id)
     )
     denied = sorted(
@@ -2085,6 +2087,28 @@ def _files_chat(
     if trigger == ExecutionTrigger.COPILOT:
         return trigger_ref
     return execution_context.files_session_id if execution_context else None
+
+
+def _only_connections() -> list[str] | None:
+    """Which connections a new run may use: those of the work that starts it."""
+    acting = acting_team_expert()
+    only = acting.only_connections if acting else None
+    return None if only is None else sorted(only)
+
+
+async def _only_connections_again(
+    started: GraphExecutionMeta | None,
+) -> list[str] | None:
+    """The same for a run that goes on, which nobody's work starts: what it began with is
+    asked, *started*, or None if that is gone, and then it may use none."""
+    acting = acting_team_expert()
+    if acting is None:
+        return None
+    if started is None:
+        return []
+    if started.trigger_source != ExecutionTrigger.COPILOT:
+        return None  # A member's, from elsewhere: a routine's run is a chat.
+    return await connections_of_chat(started.trigger_ref or "", acting.expert_id)
 
 
 async def _add_graph_execution(
@@ -2642,6 +2666,11 @@ async def _add_graph_execution(
             "graph_version": graph_exec.graph_version,
             "root_execution_id": execution_context.root_execution_id or graph_exec.id,
             "files_session_id": files_session_id,
+            "only_connections": (
+                _only_connections()
+                if is_new_execution
+                else await _only_connections_again(started)
+            ),
         }
     )
 

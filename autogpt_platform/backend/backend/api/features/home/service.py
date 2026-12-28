@@ -12,6 +12,10 @@ from pydantic import BaseModel, ValidationError
 
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
+from backend.api.features.experts.team_expert_attention import (
+    TeamExpertNeed,
+    list_team_expert_needs,
+)
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.library import db as library_db
 from backend.copilot import db as chat_db
@@ -106,6 +110,7 @@ class HomeSourceData(BaseModel):
     questions: list[ChatSessionInfo]
     work_events: list[activity_db.ActivityEvent]
     paused_chats: list[PausedScheduledChat]
+    team_expert_needs: list[TeamExpertNeed]
     timezone_name: str
 
 
@@ -176,6 +181,7 @@ async def build_home_dashboard(
         work_events=data.work_events,
         session_titles=session_titles,
         paused_chats=data.paused_chats,
+        team_expert_needs=data.team_expert_needs,
         schedules_unavailable=data.schedules_unavailable,
         organization_id=organization_id,
     )
@@ -334,6 +340,12 @@ async def _load_home_source_data(
             team_ids=team_ids,
         )
     )
+    needs_task = asyncio.create_task(
+        _get_team_expert_needs(
+            user_id=user_id,
+            organization_id=None if personal_workspace else organization_id,
+        )
+    )
     user_task = asyncio.create_task(user_db.get_user_by_id(user_id))
 
     async def work_events_still_scheduled() -> list[activity_db.ActivityEvent]:
@@ -359,6 +371,7 @@ async def _load_home_source_data(
         questions_task,
         work_events_task,
         paused_chats_task,
+        needs_task,
         user_task,
         filtered_work_events_task,
     ]
@@ -376,6 +389,7 @@ async def _load_home_source_data(
         questions=questions_task.result(),
         work_events=filtered_work_events_task.result(),
         paused_chats=paused_chats_task.result(),
+        team_expert_needs=needs_task.result(),
         timezone_name=get_user_timezone_or_utc(user.timezone if user else None),
     )
 
@@ -593,6 +607,23 @@ async def _get_paused_chats(
         job.routine_id or job.id for job in jobs if isinstance(job, CopilotTurnJobInfo)
     }
     return [chat for chat in paused if chat.schedule_key in in_scope]
+
+
+async def _get_team_expert_needs(
+    *, user_id: str, organization_id: str | None
+) -> list[TeamExpertNeed]:
+    # Fail-soft like schedules: a broken read costs these items, not the page.
+    if organization_id is None:
+        return []
+    try:
+        return await list_team_expert_needs(user_id, organization_id)
+    except Exception:
+        logger.warning(
+            "Home could not load what the teams' experts need for user %s",
+            user_id[:_LOG_ID_CHARS],
+            exc_info=True,
+        )
+        return []
 
 
 async def _get_pending_questions(

@@ -146,7 +146,8 @@ async def _hired_once(
         return created, True
     await change.tx.expert.update_many(
         where={"id": existing.id, **team_experts_where(change.standing)},
-        data={"isArchived": False},
+        # Its limits stay. That it never waits for approval was said of its last stay.
+        data={"isArchived": False, "spendApprovalThreshold": None},
     )
     # It starts with no connections, whatever its archived row still holds.
     await change.tx.expertcredential.delete_many(where={"expertId": existing.id})

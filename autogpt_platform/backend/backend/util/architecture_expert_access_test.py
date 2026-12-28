@@ -83,11 +83,13 @@ _ALONE = {"owned_rows_where", "OWNED_ROWS_SQL"}
 # The only modules that find an expert by the team that owns it, each write
 # under the tenancy locks its role is read with (`changing_team_experts`).
 _BY_TEAM = {
+    "api/features/experts/team_expert_attention.py",
     "api/features/experts/team_expert_grants.py",
     "api/features/experts/team_expert_hiring.py",
     "api/features/experts/team_expert_routines.py",
     "api/features/experts/team_expert_writes.py",
     "api/features/experts/team_experts.py",
+    "api/features/experts/team_routine_reading.py",
     # Archives them as it deletes the team.
     "api/features/orgs/team_db.py",
 }

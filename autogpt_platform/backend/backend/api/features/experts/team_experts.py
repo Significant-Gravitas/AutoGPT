@@ -15,10 +15,11 @@ import prisma.models
 from prisma.types import ExpertUpdateManyMutationInput
 
 from backend.api.features.experts.experts_db import WORKFLOW_INCLUDE
-from backend.api.features.experts.models import ExpertBudgetUpdate, ExpertSoulUpdate
-from backend.api.features.experts.spend_approval import waits_for_managers
+from backend.api.features.experts.models import ExpertSoulUpdate
+from backend.api.features.experts.spend_approval import approval_needed_by_team
 from backend.api.features.experts.team_expert_models import (
     TeamExpert,
+    TeamExpertBudgetUpdate,
     TeamExpertDetail,
     TeamExpertList,
     TeamExpertPermissions,
@@ -92,7 +93,8 @@ async def get_team_expert(
         permissions=await permissions_of(user_id, standing),
         # Said to those who see its limits.
         waits_for_spend_approval=(
-            expert.budgets is not None and await waits_for_managers(expert_id)
+            expert.budgets is not None
+            and await approval_needed_by_team(row) is not None
         ),
     )
 
@@ -138,7 +140,7 @@ async def update_budget(
     organization_id: str,
     team_id: str,
     expert_id: str,
-    budget: ExpertBudgetUpdate,
+    budget: TeamExpertBudgetUpdate,
 ) -> None:
     """Write the caps the request named; the rest keep their value."""
     named = budget.model_fields_set
@@ -149,12 +151,20 @@ async def update_budget(
         data["dailyBudget"] = budget.daily_budget or None
     if "five_hour_budget" in named:
         data["fiveHourBudget"] = budget.five_hour_budget or None
+    if "approval_threshold" in named:
+        data["spendApprovalThreshold"] = budget.approval_threshold
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         if not data:
             await change.expert(expert_id)
             return
         await change.update(expert_id, data)
-        await change.record("TEAM_EXPERT_CHANGED", expert_id, changed=sorted(named))
+        values = {"approvalThreshold": budget.approval_threshold}
+        await change.record(
+            "TEAM_EXPERT_CHANGED",
+            expert_id,
+            changed=sorted(named),
+            **(values if "approval_threshold" in named else {}),
+        )
 
 
 async def update_mode(
@@ -177,7 +187,8 @@ async def update_mode(
 async def pause(
     user_id: str, organization_id: str, team_id: str, expert_id: str
 ) -> None:
-    """Pause the expert's unattended work. One already paused stays so."""
+    """Pause the expert: it runs no routine or workflow and spends nothing, in a chat
+    either. One already paused stays so."""
     async with changing_team_experts(
         user_id, organization_id, team_id, "stop"
     ) as change:

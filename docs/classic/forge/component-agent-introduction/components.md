@@ -88,7 +88,7 @@ This file contains settings for individual [Components](README.md) that AutoGPT 
 To specify the file use `--component-config-file` CLI option, for example to use `config.json`:
 
 ```shell
-poetry run autogpt run --component-config-file config.json
+uv run autogpt run --component-config-file config.json
 ```
 
 {% hint style="info" %}

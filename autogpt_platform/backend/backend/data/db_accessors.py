@@ -490,6 +490,19 @@ def spend_approval_db():
     return spend_approval_db
 
 
+def expert_limits_db():
+    if db.is_connected():
+        from backend.api.features.experts import scheduling as _expert_limits
+
+        expert_limits_db = _expert_limits
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        expert_limits_db = get_database_manager_async_client()
+
+    return expert_limits_db
+
+
 def graph_db():
     if db.is_connected():
         from backend.data import graph as _graph_db
@@ -631,6 +644,21 @@ def understanding_db():
         understanding_db = get_database_manager_async_client()
 
     return understanding_db
+
+
+def company_profile_db(should_retry: bool = True):
+    if db.is_connected():
+        from backend.data import company_profile as _company_profile_db
+
+        company_profile_db = _company_profile_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        company_profile_db = get_database_manager_async_client(
+            should_retry=should_retry
+        )
+
+    return company_profile_db
 
 
 def workspace_db():

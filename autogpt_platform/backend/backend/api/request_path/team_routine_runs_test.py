@@ -10,19 +10,19 @@ from unittest.mock import AsyncMock
 import httpx
 import prisma.models
 import pytest
-from prisma.enums import OrgMemberStatus
+from prisma.enums import OrgMemberStatus, OwnerType, ResourceVisibility
 from pytest_mock import MockerFixture
 
 from backend.api.features.experts import team_expert_routines, team_routine_runs
 from backend.api.features.experts.team_routine_runs import (
     LATEST,
     claim_due_team_routines,
+    start_team_routine_once,
     team_routine_result,
-    team_routine_started,
     team_routine_to_run,
 )
 from backend.api.features.schedules import routes as schedule_routes
-from backend.api.request_path.conftest import Account
+from backend.api.request_path.conftest import Account, Accounts
 from backend.api.request_path.team_expert_routines_test import (
     _add,
     _change,
@@ -61,6 +61,7 @@ from backend.copilot.scheduled_chats.service import ScheduledRun
 from backend.data.activity_event import create_activity_event
 from backend.data.db import prisma as db
 from backend.executor.expert_posts import RUN_METADATA_KIND
+from backend.util.testing import migration_sql, sql_statements
 
 __all__ = ["chats_on", "organizations_on", "scene"]
 
@@ -130,6 +131,24 @@ async def test_a_run_that_is_due_is_claimed_once(
     assert routine.id not in await claim_due_team_routines(ALL)
 
 
+async def test_one_whose_time_is_changed_meanwhile_waits_for_the_new_one(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    routine = await _on(api, scene)
+    await _due(routine.id, minutes=1)
+    query = team_routine_runs.query_raw_with_schema
+
+    async def then_changed(*asked: Any) -> Any:
+        found = await query(*asked)
+        await _due(routine.id, minutes=-60)
+        return found
+
+    mocker.patch.object(team_routine_runs, "query_raw_with_schema", then_changed)
+    assert routine.id not in await claim_due_team_routines(ALL)
+    at = (await _row(routine.id)).nextRunAt
+    assert at is not None and at < datetime.now(UTC) + timedelta(minutes=61)
+
+
 @pytest.mark.parametrize(("late", "runs"), [(-10, True), (10, False)])
 async def test_a_run_missed_for_long_is_skipped_and_the_next_one_stays(
     api: httpx.AsyncClient, scene: Scene, late: int, runs: bool
@@ -157,10 +176,25 @@ async def test_one_that_runs_once_waits_until_it_could_start(
     await _due(routine.id, minutes=1)
     assert routine.id in await claim_due_team_routines(ALL)
 
-    await team_routine_started(routine.id)
+    await start_team_routine_once(routine.id)
     done = await _row(routine.id)
     assert done.firedAt is not None and done.nextRunAt is None
     assert (await team_routine_to_run(routine.id)).not_now == "off"
+
+
+async def test_one_that_waited_still_runs_at_its_next_time(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Hourly, and started ten minutes late, it doesn't leave the next hour out."""
+    routine = await _on(api, scene)
+    time = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(minutes=10)
+    await db.expertroutine.update(
+        where={"id": routine.id},
+        data={"crons": [f"{time.minute} * * * *"], "timezone": "UTC"},
+    )
+    await _due(routine.id, minutes=0)
+    assert routine.id in await claim_due_team_routines(ALL)
+    assert (await _row(routine.id)).nextRunAt == time + timedelta(hours=1)
 
 
 async def test_one_that_never_could_start_is_given_up(
@@ -176,43 +210,116 @@ async def test_one_that_never_could_start_is_given_up(
     assert row.firedAt is not None and row.nextRunAt is None
 
 
+async def test_each_organization_has_its_turn(
+    api: httpx.AsyncClient, scene: Scene, accounts: Accounts
+) -> None:
+    """One with many routines, due for longer, doesn't fill the minute."""
+    await claim_due_team_routines(ALL)  # Those that other tests left.
+    many = [await _on(api, scene)]
+    expert_id = str(many[0].expertId)
+    many += [await _on(api, scene, expert_id=expert_id) for _ in range(3)]
+    for place, routine in enumerate(many):
+        await _due(routine.id, minutes=60 - place)
+    other_org, other_team = await accounts.team_org(await accounts.personal())
+    theirs = await db.expert.create(
+        data={
+            "name": "Theirs",
+            "role": "",
+            "identity": "You are Theirs.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "organizationId": other_org,
+            "teamId": other_team,
+            "Routines": {
+                "create": [
+                    {
+                        "title": "Theirs",
+                        "prompt": "Theirs.",
+                        "crons": ["0 9 * * *"],
+                        "enabledAt": datetime.now(UTC),
+                        "nextRunAt": datetime.now(UTC) - timedelta(minutes=1),
+                    }
+                ]
+            },
+        },
+        include={"Routines": True},
+    )
+    [other] = theirs.Routines or []
+
+    ours = {routine.id for routine in many}
+    first = [id for id in await claim_due_team_routines(2) if id in {*ours, other.id}]
+    assert first == [many[0].id, other.id]
+    rest = await claim_due_team_routines(ALL)
+    assert [id for id in rest if id in ours] == [routine.id for routine in many[1:]]
+
+
 async def test_starting_a_repeating_one_doesnt_end_it(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene)
-    await team_routine_started(routine.id)
+    await start_team_routine_once(routine.id)
     row = await _row(routine.id)
     assert (row.firedAt, row.nextRunAt) == (None, routine.nextRunAt)
 
 
-async def test_one_that_is_on_without_a_next_time_gets_one_and_starts_nothing(
+async def test_one_switched_on_before_the_row_said_when_gets_its_time(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    """As those switched on before the row said when. One whose times can't be read
-    holds up no other."""
+    # Hours away, so that its next time can't pass meanwhile.
+    later = datetime.now(UTC) + timedelta(hours=6)
+    routine = await _on(api, scene, {"crons": [f"0 {later.hour} * * *"]})
+    expert_id = str(routine.expertId)
+    once = await _on(
+        api,
+        scene,
+        {"crons": None, "run_at": "2099-01-01T09:00:00Z"},
+        expert_id=expert_id,
+    )
+    off = await _on(api, scene, expert_id=expert_id)
+    await _switch(api, scene, expert_id, off.id, "disable")
+    ids = [routine.id, once.id, off.id]
+    await db.expertroutine.update_many(
+        where={"id": {"in": ids}}, data={"nextRunAt": None}
+    )
+    [gives] = sql_statements(migration_sql("20261227070200_team_routine_first_time"))
+    await db.execute_raw(gives)
+
+    assert not {*ids} & {*await claim_due_team_routines(ALL)}
+    assert (await _row(routine.id)).nextRunAt == routine.nextRunAt
+    assert (await _row(once.id)).nextRunAt == once.runAt
+    assert (await _row(off.id)).nextRunAt is None
+
+
+async def test_one_whose_times_cant_be_read_holds_up_no_other(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
     broken = await _on(api, scene)
     routine = await _on(api, scene, expert_id=str(broken.expertId))
-    await db.expertroutine.update(
-        where={"id": broken.id}, data={"nextRunAt": None, "crons": ["never"]}
-    )
-    await db.expertroutine.update(where={"id": routine.id}, data={"nextRunAt": None})
+    await _due(broken.id, minutes=2)
+    await _due(routine.id, minutes=1)
+    await db.expertroutine.update(where={"id": broken.id}, data={"crons": ["never"]})
 
-    assert routine.id not in await claim_due_team_routines(ALL)
-    assert (await _row(routine.id)).nextRunAt is not None
+    claimed = await claim_due_team_routines(ALL)
+    assert (broken.id in claimed, routine.id in claimed) == (False, True)
     later = (await _row(broken.id)).nextRunAt
     assert later is not None and later > datetime.now(UTC) + timedelta(minutes=50)
 
 
-async def test_its_first_time_may_be_soon(api: httpx.AsyncClient, scene: Scene) -> None:
-    """Nothing has run yet that it would have to keep away from."""
+async def test_one_that_is_resumed_runs_at_its_next_time_however_soon(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Nothing has run that it would have to keep away from."""
     routine = await _on(api, scene)
+    lead, keys = scene.lead.user_id, [team_routine_key(routine.id)]
     soon = datetime.now(UTC) + timedelta(minutes=30)
     cron = f"{soon.minute} {soon.hour} * * *"
     await db.expertroutine.update(
         where={"id": routine.id},
-        data={"nextRunAt": None, "crons": [cron], "timezone": "UTC"},
+        data={"crons": [cron], "timezone": "UTC"},
     )
-    await claim_due_team_routines(ALL)
+    assert await pause_jobs(lead, keys) == keys
+    assert (await _row(routine.id)).nextRunAt is None
+    await resume_jobs(lead, keys)
     first = (await _row(routine.id)).nextRunAt
     assert first == soon.replace(second=0, microsecond=0)
 
@@ -266,6 +373,8 @@ async def test_a_run_is_for_whoever_is_responsible(
         "user_id": scene.lead.user_id,
         "title": "Digest",
         "prompt": "Sum up the week.",
+        "repeats": True,
+        "connection_ids": [],
         "last_result": None,
     }
 
@@ -372,6 +481,10 @@ async def test_its_chat_runs_the_routines_turn_and_no_other(
     assert not runs(chat, ScheduledTurnOrigin(schedule_id="a-follow-up"))
     assert not runs(chat, None)
     assert runs(plain, None)
+    # Nor does its turn run in a chat whose copy doesn't say that it is a run.
+    assert runs(plain, ScheduledTurnOrigin(routine_id=routine.id))
+    its = ScheduledTurnOrigin(routine_id=routine.id, team_expert_id=routine.expertId)
+    assert runs(chat, its) and not runs(plain, its)
 
 
 async def test_only_a_teams_expert_unattended_gets_such_a_chat(
@@ -419,13 +532,14 @@ async def test_the_next_run_is_handed_what_the_last_one_that_worked_wrote(
             status=status,
             reason=None,
             result_message_id=result,
+            team_expert_id=routine.expertId,
         )
         await create_activity_event(scene.lead.user_id, event)
 
     async def handed() -> str | None:
         run = (await team_routine_to_run(routine.id)).run
         assert run is not None
-        return run.last_result
+        return run.last_result.text if run.last_result else None
 
     await ran("succeeded", "I'll look.", "Nothing new.", "[__COPILOT_SYSTEM_e3b0__] x")
     assert await handed() == "Nothing new."
@@ -439,7 +553,9 @@ async def test_a_result_is_read_only_from_the_routines_own_runs(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene)
-    private = await create_chat_session(scene.lead.user_id, dry_run=False)
+    private = await create_chat_session(
+        scene.lead.user_id, dry_run=False, expert_id=routine.expertId
+    )
     said = await append_and_save_message(
         private.session_id, ChatMessage(role="assistant", content="Private")
     )
@@ -452,6 +568,7 @@ async def test_a_result_is_read_only_from_the_routines_own_runs(
         status="succeeded",
         reason=None,
         result_message_id=await team_routine_result(private.session_id),
+        team_expert_id=routine.expertId,
     )
     await create_activity_event(scene.lead.user_id, event)
     run = (await team_routine_to_run(routine.id)).run
@@ -493,6 +610,10 @@ async def test_three_failures_in_a_row_switch_it_off_until_its_manager_resumes_i
     # team's experts, and nobody else does.
     mocker.patch.object(schedule_routes, "get_scheduler_client", _no_jobs)
     seat = {"teamId_userId": {"teamId": scene.squad, "userId": lead}}
+    # Nor does it start again once a login is connected anew.
+    await db.teammember.update(where=seat, data={"isAdmin": False})
+    assert not await scheduled_chats.resume_scheduled_chat(lead, routine.id)
+    assert len(await scheduled_chats.list_paused_scheduled_chats(lead)) == 1
     for person, leads, finds in (
         (scene.lead, False, False),
         (scene.member, True, False),
@@ -658,6 +779,7 @@ async def test_two_times_that_meet_rarely_are_kept_apart_as_they_are_claimed(
     assert routine.id in await claim_due_team_routines(ALL)
     moved = (await _row(routine.id)).nextRunAt
     assert was is not None and moved is not None
+    was = was.replace(second=0, microsecond=0)  # its times are whole minutes
     assert timedelta(minutes=59) <= moved - was <= timedelta(minutes=61)
 
 

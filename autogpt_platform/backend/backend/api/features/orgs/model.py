@@ -8,8 +8,8 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.api.features.store import media as store_media
+from backend.data.company_profile import CompanyText
 from backend.util.text_limits import (
-    MAX_DESCRIPTION_LENGTH,
     MAX_EMAIL_LENGTH,
     MAX_ID_LENGTH,
     MAX_LIST_ENTRIES,
@@ -29,7 +29,14 @@ class CreateOrgRequest(BaseModel):
         max_length=MAX_NAME_LENGTH,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
-    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    description: CompanyText = Field(
+        default=None,
+        description=(
+            "What the company does. Otto and its experts read it in every chat "
+            "there. Left out, it is what AutoGPT wrote when it set the customer "
+            "up, if anything."
+        ),
+    )
     for_team_plan: bool = Field(
         default=False,
         description=(
@@ -47,7 +54,13 @@ class UpdateOrgRequest(BaseModel):
         max_length=MAX_NAME_LENGTH,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
-    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    description: CompanyText = Field(
+        default=None,
+        description=(
+            "What the company does. Otto and its experts read it in every chat "
+            "there. Empty clears it; left out, it stays as it is."
+        ),
+    )
     # Shared-memory hold buffer toggle. None → leave unchanged. Persisted to
     # Organization.settings["memory"]["holdBuffer"] — the exact key
     # copilot/graphiti/tiers.hold_buffer_enabled reads.
@@ -228,6 +241,13 @@ class DefaultOrgResponse(OrgResponse):
         description=(
             "The name that organization has to have, when the plan was set up "
             "for one."
+        ),
+    )
+    team_plan_about: str | None = Field(
+        default=None,
+        description=(
+            "What AutoGPT wrote about the company when it set that plan up, to "
+            "start its description from."
         ),
     )
 
