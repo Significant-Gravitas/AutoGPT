@@ -292,7 +292,11 @@ _PR_NO_REVISION = (
     "so its changes can't be read."
 )
 # Bound the rendered diff before joining thousands of patches into one string.
-MAX_PR_DIFF_BYTES = 32 * 1024 * 1024
+# Kept below the 32 MiB cap a block run on its own may return
+# (DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE in backend.executor.direct_block_run_parent),
+# leaving room for the other outputs and for JSON encoding. That constant is not
+# imported here because that module imports backend.blocks, which would make a cycle.
+MAX_PR_DIFF_BYTES = 30 * 1024 * 1024
 
 
 def _file_patch(file: dict) -> str:
@@ -334,7 +338,13 @@ class GithubReadPullRequestBlock(Block):
         title: str = SchemaField(description="Title of the pull request")
         body: str = SchemaField(description="Body of the pull request")
         author: str = SchemaField(description="User who created the pull request")
-        changes: str = SchemaField(description="Changes made in the pull request")
+        changes: str = SchemaField(
+            description="Changes made in the pull request, as one diff of its "
+            "files. GitHub lists the files in pages, so this is not an atomic "
+            "snapshot of one commit. To act on exactly what was read (for "
+            "example before approving or merging), pin that action to "
+            "pull_request.head.sha."
+        )
         pull_request: dict = SchemaField(
             description="The full pull request object from the API, including "
             "head/base refs (with fork repo and branch name for cross-repo PRs), "

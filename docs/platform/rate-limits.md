@@ -138,7 +138,8 @@ With a delimiter set, a **File Read** block sends each row of the file on as an 
 With **Include PR Changes** on, a **Read Pull Request** block reads at most 3,000 changed files of a pull request, which is also the most GitHub lists for one. A **Get PR Review Comments** block reads at most 1,000 review comments, from the whole pull request or from the one review it names.
 
 - **Counted per:** run of the block.
-- **What you see:** the list stops at the limit. Reaching the comment limit also writes a warning in the server log. If the base or head commit changes while the block reads files, retry the block. The block reports an error if the combined changes exceed 32 MiB.
+- **What you see:** the list stops at the limit. When a pull request has more than 1,000 review comments, the block's **Comments Truncated** output is true, so the workflow can tell the list is incomplete. If the base or head commit changes while the block reads files, retry the block. The block reports an error if the combined changes exceed 30 MiB.
+- **Not an atomic snapshot:** GitHub lists a pull request's files in pages, and the block checks each page against the head commit it first read, but a change pushed and then undone while it reads can still slip through. Before approving or merging based on the changes, pin that action to the commit in `pull_request.head.sha`, so it fails if the pull request has moved on.
 - Not configurable.
 
 ### Schedules
