@@ -3534,10 +3534,12 @@ async def test_a_job_whose_routine_was_deleted_does_not_fire_and_removes_itself(
 async def test_a_routine_that_cannot_be_looked_up_skips_its_turn_but_keeps_its_job():
     """Only a lookup that answers "no such routine" stops the job. One that
     fails skips this turn rather than run it without the routine's saved
-    organization and team, and keeps the job for the next."""
+    organization and team, and keeps the job for the next. A one-shot has no
+    next, so it is tried once more."""
     args = _args(routine_id="routine-1")
     schedule_turn = AsyncMock()
     unschedule = AsyncMock()
+    scheduler = MagicMock(add_copilot_turn_schedule=AsyncMock())
     db = MagicMock()
     db.get_routine = AsyncMock(side_effect=RuntimeError("db down"))
     session = MagicMock(
@@ -3552,9 +3554,16 @@ async def test_a_routine_that_cannot_be_looked_up_skips_its_turn_but_keeps_its_j
         patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
         patch(f"{_SCHEDULER_PATH}._best_effort_unschedule", unschedule),
         patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+        patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=scheduler),
     ):
+        weekly = args.model_copy(update={"run_at": None, "cron": "0 9 * * 1"})
+        await _execute_copilot_turn(**weekly.model_dump())
+        scheduler.add_copilot_turn_schedule.assert_not_awaited()
         await _execute_copilot_turn(**args.model_dump())
 
+    retry = scheduler.add_copilot_turn_schedule.await_args.kwargs
+    assert retry["routine_schedule_id"] == args.schedule_id
+    assert retry["expert_lookup_retry_count"] == 1
     schedule_turn.assert_not_awaited()
     unschedule.assert_not_awaited()
 
@@ -3709,8 +3718,9 @@ async def test_a_one_shot_its_routine_does_not_name_yet_is_tried_once_more():
     removed.assert_not_awaited()
     retry = scheduler.add_copilot_turn_schedule.await_args.kwargs
     assert retry["routine_schedule_id"] == "sched-1"
-    # Old enough by then to be judged for good.
-    assert retry["run_at"] - now > timedelta(minutes=2)
+    # Old enough by then to be judged for good, however long adding it takes.
+    assert retry["run_at"] - retry["created_at"] > timedelta(minutes=2)
+    assert retry["created_at"] == now
     # A later expert lookup that fails still has its own retry.
     assert retry["expert_lookup_retry_count"] == 0
 

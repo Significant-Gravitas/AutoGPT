@@ -1337,13 +1337,36 @@ async def test_a_job_going_leaves_a_switch_on_that_lands_meanwhile_alone():
     stored = _stored_row(scheduleIds=["job-1"])
     limits = _LIMITS.model_dump(mode="json")
 
+    await _last_job_goes(stored, {"scheduleIds": ["job-2"], "permissions": limits})
+
+    assert stored["scheduleIds"] == ["job-2"]
+    assert stored["permissions"] == limits
+
+
+async def test_a_job_going_keeps_the_filter_a_switch_off_saves_meanwhile():
+    """A switch-off copies the filter off the job, leaving the job list as it
+    is. The job going without word of its filter must not mark it lost."""
+    stored = _stored_row(scheduleIds=["job-1"])
+    limits = _LIMITS.model_dump(mode="json")
+
+    await _last_job_goes(stored, {"permissions": limits})
+
+    assert stored["scheduleIds"] == []
+    assert stored["permissions"] == limits
+
+
+async def _last_job_goes(stored: dict, meanwhile: dict) -> None:
+    """Drop job-1 from *stored*, with *meanwhile* saved after the first read."""
+
     async def read(**_):
         row = SimpleNamespace(**stored)
-        stored.update(scheduleIds=["job-2"], permissions=limits)
+        stored.update(meanwhile)
         return row
 
     async def write(*, where, data):
         if stored["scheduleIds"] != where["scheduleIds"]["equals"]:
+            return 0
+        if "permissions" in where and stored["permissions"] is not None:
             return 0
         stored.update(data)
         return 1
@@ -1353,10 +1376,7 @@ async def test_a_job_going_leaves_a_switch_on_that_lands_meanwhile_alone():
         update_many=AsyncMock(side_effect=write),
     )
     with patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table):
-        await mark_routine_unscheduled("routine-1", "job-1", job_permissions=None)
-
-    assert stored["scheduleIds"] == ["job-2"]
-    assert stored["permissions"] == limits
+        await mark_routine_unscheduled("routine-1", "job-1")
 
 
 async def test_get_owned_routine_answers_the_owners_routine():

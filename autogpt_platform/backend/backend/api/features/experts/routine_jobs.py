@@ -10,7 +10,7 @@ minted, the one-shot it spent, the job it lost).
 import hashlib
 import logging
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Literal, cast
 
 import prisma
 import prisma.models
@@ -137,6 +137,9 @@ def names_same_jobs(
     }
 
 
+# Matches a Json column holding NULL. The client refuses ``None`` there, and
+# passes this on as Prisma's own name for it.
+_NO_JSON = cast(prisma.Json, "DbNull")
 # Tries at dropping a job from a row that keeps changing under it.
 _UNSCHEDULE_ATTEMPTS = 3
 
@@ -166,6 +169,7 @@ async def mark_routine_unscheduled(
 
     Written only over the job list it read: a switch-on landing in between
     names new jobs and saves its own filter, and neither is this job's to undo.
+    Nor is a filter a switch-off saves in between, off the same jobs.
     """
     for _ in range(_UNSCHEDULE_ATTEMPTS):
         row = await prisma.models.ExpertRoutine.prisma().find_unique(
@@ -177,16 +181,18 @@ async def mark_routine_unscheduled(
         data: prisma.types.ExpertRoutineUpdateManyMutationInput = {
             "scheduleIds": remaining
         }
+        where = names_same_jobs(row)
         if not remaining:
             data["enabledAt"] = None
             if row.permissions is None:
+                where["permissions"] = {"equals": _NO_JSON}
                 data["permissions"] = (
                     prisma.Json(LOST_FILTER)
                     if job_permissions == LOST_FILTER
                     else stored_filter(job_permissions)
                 )
         if await prisma.models.ExpertRoutine.prisma().update_many(
-            where=names_same_jobs(row), data=data
+            where=where, data=data
         ):
             return
     raise RoutineChangingError(routine_id)

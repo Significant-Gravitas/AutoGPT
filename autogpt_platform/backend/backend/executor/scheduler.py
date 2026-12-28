@@ -857,6 +857,9 @@ async def _execute_copilot_turn(**kwargs):
         )
         return
     if args.routine_id is not None and routine is None:
+        # The next tick reads it again; a one-shot has none, so it gets one.
+        if args.run_at is not None:
+            await _reschedule_one_shot_after_routine_unreadable(args)
         return
     if routine is not None and routine.expert_id is None:
         if (
@@ -1485,12 +1488,24 @@ async def _reschedule_one_shot_after_expert_unavailable(
     )
 
 
+async def _reschedule_one_shot_after_routine_unreadable(
+    args: "CopilotTurnJobArgs",
+) -> None:
+    await _reschedule_one_shot(
+        args,
+        reason="unreadable routine",
+        name_suffix="routine-lookup-retry",
+        retry_kind="expert_lookup",
+    )
+
+
 async def _reschedule_one_shot_before_its_routine_names_it(
     args: "CopilotTurnJobArgs",
 ) -> None:
     """Try again once the job is too old to be waited for (`_NEW_ROUTINE_JOB`):
-    it then runs if its routine names it, and is removed if not. That bounds
-    it, so it spends none of the retries kept for other failures."""
+    it then runs if its routine names it, and is removed if not. The copy
+    keeps this job's creation time, so it is never new again. That bounds it,
+    so it spends none of the retries kept for other failures."""
     await _reschedule_one_shot(
         args,
         reason="its routine not naming it yet",
@@ -1625,6 +1640,7 @@ async def _reschedule_one_shot(
             # And the filter the scheduling turn ran under.
             permissions=args.permissions,
             plan_hold=retry_kind in _HOURLY_HOLDS,
+            created_at=args.created_at if retry_kind is None else None,
         )
         logger.info(
             f"Rescheduled one-shot copilot turn for session "
