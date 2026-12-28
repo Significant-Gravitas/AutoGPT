@@ -1,6 +1,7 @@
 """Tests for All Quiet response models' handling of documented nullable fields."""
 
 import pytest
+from pydantic import ValidationError
 
 from backend.blocks.allquiet._types import (
     AllQuietEntity,
@@ -93,3 +94,17 @@ def test_real_shaped_incident_with_nulls():
     )
     assert incident.on_call_users[1].avatar_url == ""
     assert incident.on_call_users[1].email == ""
+
+
+@pytest.mark.parametrize(
+    ("model", "payload"),
+    [
+        (Incident, {"id": "inc-1", "title": 123}),
+        (Incident, {"id": "inc-1", "teams": "not-a-list"}),
+        (AllQuietUser, {"avatarUrl": {"url": "https://example.com/a.png"}}),
+    ],
+)
+def test_non_null_wrong_type_still_rejected(model: type, payload: dict):
+    """Before-validators only coerce None; Pydantic enforces all other types."""
+    with pytest.raises(ValidationError):
+        model.model_validate(payload)
