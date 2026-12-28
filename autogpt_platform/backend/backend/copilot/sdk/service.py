@@ -143,6 +143,7 @@ from backend.util.sandbox_limits import SandboxLimitError
 
 from ..config import ChatConfig, CopilotLLMModel
 from ..constants import (
+    ANOTHER_PERSONS_COMPUTER,
     AUTOPILOT_NAME,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
@@ -246,12 +247,14 @@ from ..builder_context import (
     build_builder_context_turn_prefix,
     build_builder_system_prompt_suffix,
 )
-from ..expert_context import build_expert_identity_suffix
+from ..company_context import company_context_now
+from ..expert_context import build_expert_identity_suffix, build_team_workflows_update
 from ..expert_kickoff import is_expert_kickoff_turn, is_hidden_chat_message
 from ..service import (
     _build_system_prompt,
     _set_expert_kickoff_title,
     _update_title_async,
+    company_context_after_kickoff,
     first_message_expert_context,
     inject_user_context,
     strip_user_context_tags,
@@ -265,7 +268,7 @@ from ..thinking_stripper import ThinkingStripper
 from ..token_tracking import persist_and_record_usage
 from ..tools import (
     ToolGroup,
-    expert_tool_disabled_groups,
+    session_expert_groups_disabled,
     interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
@@ -3612,6 +3615,12 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
     return builder.to_jsonl()
 
 
+# What leads each of the user's messages in a query that carries the history as
+# text, and the current one, which ends it (``_build_query_message``).
+_USER_LINE = "User: "
+_NOW_SAYS = "\n\nNow, the user says:\n"
+
+
 def _format_conversation_context(messages: list[ChatMessage]) -> str | None:
     """Format conversation messages into a context prefix for the user message.
 
@@ -3631,7 +3640,7 @@ def _format_conversation_context(messages: list[ChatMessage]) -> str | None:
     for msg in messages:
         if msg.role == "user":
             if msg.content:
-                lines.append(f"User: {msg.content}")
+                lines.append(f"{_USER_LINE}{msg.content}")
         elif msg.role == "assistant":
             if msg.content:
                 lines.append(f"You responded: {msg.content}")
@@ -3794,7 +3803,7 @@ async def _build_query_message(
                     len(gap_context),
                 )
                 return (
-                    f"{gap_context}\n\nNow, the user says:\n{current_message}",
+                    f"{gap_context}{_NOW_SAYS}{current_message}",
                     compaction_stats,
                 )
             logger.warning(
@@ -3840,7 +3849,7 @@ async def _build_query_message(
                     len(gap_context),
                 )
                 return (
-                    f"{gap_context}\n\nNow, the user says:\n{current_message}",
+                    f"{gap_context}{_NOW_SAYS}{current_message}",
                     compaction_stats,
                 )
             logger.warning(
@@ -3906,7 +3915,7 @@ async def _build_query_message(
                 len(history_context),
             )
             return (
-                f"{history_context}\n\nNow, the user says:\n{current_message}",
+                f"{history_context}{_NOW_SAYS}{current_message}",
                 compaction_stats,
             )
         logger.warning(
@@ -5007,6 +5016,24 @@ async def _maybe_prepend_builder_context(
     return block + query_message if block else query_message
 
 
+async def _maybe_prepend_company_context(
+    session: ChatSession,
+    user_id: str | None,
+    use_resume: bool,
+    query_message: str,
+    history_ends: int,
+) -> str:
+    """Lead the message with what the company says about itself now, when that
+    changed since the chat began, or when the query carries a history rebuilt
+    without the message that has it. A resumed session holds that message, or is
+    handed its blocks back after the CLI compacts."""
+    history, message = query_message[:history_ends], query_message[history_ends:]
+    reads = None if use_resume else [*history.split(f"\n{_USER_LINE}"), message]
+    block = await company_context_now(user_id, session, reads)
+    # Behind the history, whose first message can say something else.
+    return f"{history}{block}{message}"
+
+
 async def _maybe_prepend_interview_state(
     session: ChatSession, user_id: str | None, query_message: str
 ) -> str:
@@ -5031,6 +5058,11 @@ _LOCAL_PC_FOLDER_CHANGED = (
     "The folder this chat uses on your computer was moved or replaced, or "
     f"can't be reached, so {AUTOPILOT_NAME} can't work in it. Start a new chat "
     "and pick the folder again."
+)
+# What a Local PC chat says when its turn finds no computer to run on.
+_LOCAL_PC_NOT_CONNECTED = (
+    "Your Local PC executor isn't connected. Start it on your computer, then "
+    "try again."
 )
 
 
@@ -5490,6 +5522,25 @@ async def _maybe_prepend_skills_update(
     return notice + query_message if notice else query_message
 
 
+async def _maybe_prepend_workflows_update(
+    session: ChatSession,
+    user_id: str | None,
+    is_user_message: bool,
+    query_message: str,
+) -> str:
+    """Prepend the current ``<expert_workflows>`` of a team's expert, if its team
+    changed them since the chat started. Same query-only contract as the
+    skills-update notice."""
+    if not is_user_message:
+        return query_message
+    notice = await build_team_workflows_update(
+        user_id,
+        session.expert_id,
+        next((m.content for m in session.messages if m.role == "user"), None),
+    )
+    return notice + query_message
+
+
 def _discard_pending_refresh(
     pending: context_refresh.PendingRefresh | None,
 ) -> None:
@@ -5764,6 +5815,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
     # Type narrowing: session is guaranteed ChatSession after the check above
     session = cast(ChatSession, session)
+
+    # Told to the sender only, before anything of the chat changes: its history
+    # and its open question are its creator's too.
+    if session.is_on_someone_elses_computer(user_id):
+        yield StreamError(
+            errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
+        )
+        return
 
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
@@ -6249,11 +6308,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 errorText=organization_refusal.message, code=organization_refusal.code
             )
         elif execution_target.kind == "local" and e2b_sandbox is None:
+            # Saved so a reloaded chat still says why the message has no reply.
+            # Retryable because connecting the computer fixes it; the web's
+            # RETRYABLE_ERROR_CODES lists this code for the live card.
+            _append_error_marker(session, _LOCAL_PC_NOT_CONNECTED, retryable=True)
             setup_failure = StreamError(
-                errorText=(
-                    "Your Local PC executor is not connected. Start it for this "
-                    "chat session and try again."
-                ),
+                errorText=_LOCAL_PC_NOT_CONNECTED,
                 code="local_pc_executor_unavailable",
             )
         if setup_failure is not None:
@@ -6389,13 +6449,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         disabled_tool_groups: list[ToolGroup] = []
         if not graphiti_enabled:
             disabled_tool_groups.append("graphiti")
-        # ``experts_enabled`` was resolved with the system-prompt supplements
-        # above; the role split lives in the shared helper.
-        disabled_tool_groups.extend(
-            expert_tool_disabled_groups(
-                experts_enabled=experts_enabled, expert_id=session.expert_id
-            )
-        )
+        disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
 
         # Hide both permission-denied tools AND group-disabled tools at
         # registration. ``allowed_tools`` filtering alone routes group-
@@ -6874,6 +6928,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     user_id=user_id,
                     expert_id=session.expert_id,
                     organization_id=session.organization_id,
+                    company_organization_id=session.company_organization_id,
                     team_id=session.team_id,
                     others_read=own_team_only(session, envelope),
                     expert_blocks=expert_blocks,
@@ -6881,6 +6936,16 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 if prefixed_message is not None:
                     current_message = prefixed_message
                     env_context_sent = True
+            elif is_user_message and persisted_invocation is None:
+                current_message = (
+                    await company_context_after_kickoff(
+                        session_id,
+                        session.messages,
+                        user_id=user_id,
+                        company_organization_id=session.company_organization_id,
+                    )
+                    + current_message
+                )
 
             # A ``/skill-name arguments`` send carries the skill's instructions
             # into this turn and every later one. Same row as the injection
@@ -7007,8 +7072,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             else ""
         )
 
+        sent_message = budget_status + current_message + matched_skills_notice
         query_message, compaction_stats = await _build_query_message(
-            budget_status + current_message + matched_skills_notice,
+            sent_message,
             session,
             use_resume,
             transcript_msg_count,
@@ -7017,6 +7083,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             prior_messages=restore_context_messages,
             expect_compaction=forecast.expected,
         )
+        history_ends = len(query_message) - len(sent_message)
 
         # Snapshot before the close persists its synthetic assistant+tool pair:
         # ``_seed_transcript`` slices ``session.messages`` and would otherwise
@@ -7051,6 +7118,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         if attachments.hint:
             query_message = f"{query_message}\n\n{attachments.hint}"
 
+        query_message = await _maybe_prepend_company_context(
+            session, user_id, use_resume, query_message, history_ends
+        )
+
         # Inject per-turn builder context when the session is bound to a
         # graph via ``metadata.builder_graph_id``.  Runs on EVERY user turn
         # (including resumes) so the LLM always sees the live graph snapshot
@@ -7070,6 +7141,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Skill-drift notice — same query-only contract as builder
         # context: never persisted, re-diffed every turn.
         query_message = await _maybe_prepend_skills_update(
+            session, user_id, is_user_message, query_message
+        )
+        # What a team's expert may run, when that changed — same query-only
+        # contract.
+        query_message = await _maybe_prepend_workflows_update(
             session, user_id, is_user_message, query_message
         )
         # Already-seen capability record — same query-only contract.
@@ -7279,13 +7355,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 # falls back to full session.messages[:-1] from DB — the authoritative
                 # source.  transcript+gap is an optimisation for the first attempt only;
                 # on retry the extra overhead of full-DB context is acceptable.
-                # Keep the ``budget_status +`` prefix through any reflow of this
-                # call: dropping it silently un-ships the retry path's budget line.
+                # ``sent_message`` carries the turn's budget line on the retry, too.
                 (
                     state.query_message,
                     state.compaction_stats,
                 ) = await _build_query_message(
-                    budget_status + current_message + matched_skills_notice,
+                    sent_message,
                     session,
                     state.use_resume,
                     state.transcript_msg_count,
@@ -7294,6 +7369,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     target_tokens=state.target_tokens,
                     expect_compaction=True,
                 )
+                history_ends = len(state.query_message) - len(sent_message)
                 if _retry_reduced_context(
                     reduced=ctx,
                     compaction_stats=state.compaction_stats,
@@ -7307,6 +7383,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                         yield ev
                 if attachments.hint:
                     state.query_message = f"{state.query_message}\n\n{attachments.hint}"
+                state.query_message = await _maybe_prepend_company_context(
+                    session,
+                    user_id,
+                    state.use_resume,
+                    state.query_message,
+                    history_ends,
+                )
                 # Re-inject per-turn builder context so retries carry the
                 # same live graph snapshot + guide as the initial attempt.
                 state.query_message = await _maybe_prepend_builder_context(
@@ -7316,6 +7399,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session, user_id, state.query_message
                 )
                 state.query_message = await _maybe_prepend_skills_update(
+                    session, user_id, is_user_message, state.query_message
+                )
+                state.query_message = await _maybe_prepend_workflows_update(
                     session, user_id, is_user_message, state.query_message
                 )
                 state.query_message = _maybe_prepend_seen_capabilities(

@@ -270,7 +270,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Countdown Timer](block-integrations/text.md#countdown-timer) | This block triggers after a specified duration |
 | [Extract Text Information](block-integrations/text.md#extract-text-information) | This block extracts the text from the given text using the pattern (regex) |
 | [Fill Text Template](block-integrations/text.md#fill-text-template) | This block formats the given texts using the format template |
-| [Get Current Date](block-integrations/text.md#get-current-date) | This block outputs the current date with an optional offset |
+| [Get Current Date](block-integrations/text.md#get-current-date) | This block outputs the current date, as it is now, with an optional offset |
 | [Get Current Date And Time](block-integrations/text.md#get-current-date-and-time) | This block outputs the current date and time |
 | [Get Current Time](block-integrations/text.md#get-current-time) | This block outputs the current time |
 | [Match Text Pattern](block-integrations/text.md#match-text-pattern) | Matches text against a regex pattern and forwards data to positive or negative output based on the match |

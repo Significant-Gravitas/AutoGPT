@@ -468,6 +468,7 @@ class AutoPilotBlock(Block):
             # tools that restaff the user's team.
             origin="automation",
             text_only_result=True,
+            for_workflow=True,
             llm_auth_provider=llm_auth_provider,
             llm_credential_id=llm_credential_id,
         )

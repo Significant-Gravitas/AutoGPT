@@ -2915,7 +2915,10 @@ class TestSyncFailCloseSession:
                 "backend.copilot.executor.manager.ClusterLock",
                 return_value=cluster_lock,
             ),
-            patch("backend.copilot.executor.manager.redis.get_redis"),
+            patch(
+                "backend.copilot.executor.manager.redis.get_redis",
+                return_value=MagicMock(exists=MagicMock(return_value=0)),
+            ),
             # The done-callback's registry bookkeeping without its Redis-backed
             # engine switch: a turn left registered would defer later wakes.
             patch(

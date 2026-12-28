@@ -8,15 +8,15 @@ All commands run from the `classic/` directory (parent of this directory):
 
 ```bash
 # Run interactive CLI
-poetry run autogpt run
+uv run autogpt run
 
-# Run Agent Protocol server (port 8000)
-poetry run serve --debug
+# Run in a code editor, over the Agent Client Protocol (the editor starts this)
+uv run autogpt acp
 
 # Run tests
-poetry run pytest original_autogpt/tests/
-poetry run pytest original_autogpt/tests/unit/ -v
-poetry run pytest -k test_name
+uv run pytest original_autogpt/tests/
+uv run pytest original_autogpt/tests/unit/ -v
+uv run pytest -k test_name
 ```
 
 ## Entry Points
@@ -24,11 +24,11 @@ poetry run pytest -k test_name
 | Command | Entry | Description |
 |---------|-------|-------------|
 | `autogpt run` | `app/cli.py:run()` | Interactive agent mode |
-| `autogpt serve` | `app/cli.py:serve()` | Agent Protocol server (FastAPI) |
+| `autogpt acp` | `app/cli.py:acp()` | Agent for code editors, over the Agent Client Protocol |
 
 Both ultimately call functions in `app/main.py`:
 - `run_auto_gpt()` → `run_interaction_loop(agent)`
-- `run_auto_gpt_server()` → Hypercorn + FastAPI
+- `run_auto_gpt_acp()` → `serve_acp()`: one agent per session, each in a thread of its own
 
 ## Directory Structure
 
@@ -39,7 +39,7 @@ autogpt/
 │   ├── cli.py                     # Click CLI (@cli.command decorators)
 │   ├── main.py                    # run_auto_gpt(), run_interaction_loop()
 │   ├── config.py                  # AppConfig (Pydantic) + ConfigBuilder
-│   ├── agent_protocol_server.py   # FastAPI server for Agent Protocol
+│   ├── acp_server.py              # Agent Client Protocol, for code editors
 │   ├── setup.py                   # Interactive AI profile setup
 │   └── configurator.py            # Config overrides, model validation
 ├── agents/                        # Core agent
@@ -240,11 +240,11 @@ autogpt run [OPTIONS]
 
 **Running** (from `classic/` directory):
 ```bash
-poetry run pytest original_autogpt/tests/                    # All tests
-poetry run pytest original_autogpt/tests/unit/ -v            # Unit tests
-poetry run pytest original_autogpt/tests/integration/        # Integration tests
-poetry run pytest -k test_config                             # By name
-OPENAI_API_KEY=sk-dummy poetry run pytest original_autogpt/  # With dummy key
+uv run pytest original_autogpt/tests/                    # All tests
+uv run pytest original_autogpt/tests/unit/ -v            # Unit tests
+uv run pytest original_autogpt/tests/integration/        # Integration tests
+uv run pytest -k test_config                             # By name
+OPENAI_API_KEY=sk-dummy uv run pytest original_autogpt/  # With dummy key
 ```
 
 ## Common Tasks
@@ -289,19 +289,19 @@ Run performance benchmarks from the `classic/` directory:
 
 ```bash
 # Run a single test
-poetry run direct-benchmark run --tests ReadFile
+uv run direct-benchmark run --tests ReadFile
 
 # Run with specific strategies and models
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,rewoo \
     --models claude \
     --parallel 4
 
 # Run regression tests only
-poetry run direct-benchmark run --maintain
+uv run direct-benchmark run --maintain
 
 # List available challenges
-poetry run direct-benchmark list-challenges
+uv run direct-benchmark list-challenges
 ```
 
 See `direct_benchmark/CLAUDE.md` for full documentation on strategies, model presets, and CLI options.

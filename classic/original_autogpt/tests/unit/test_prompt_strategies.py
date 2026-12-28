@@ -69,7 +69,7 @@ def tool_call_without_text(name: str, **arguments: str) -> AssistantChatMessage:
     )
 
 
-def call(name: str, **arguments: str) -> AssistantFunctionCall:
+def call(name: str, **arguments: Any) -> AssistantFunctionCall:
     return AssistantFunctionCall(name=name, arguments=arguments)
 
 
@@ -316,7 +316,10 @@ def test_a_resumed_agent_asks_for_a_follow_up_if_it_had_finished(
     _ask_for_follow_up(agent)
 
     assert ask.called is had_finished
-    assert agent.state.task == (had_finished and answer or "Read the file")
+    has_next_task = had_finished and bool(answer)
+    assert agent.state.task == (answer if has_next_task else "Read the file")
+    assert history.first_task == ("Read the file" if has_next_task else None)
+    assert history[-1].user_message == (answer if has_next_task else None)
 
 
 async def test_results_from_the_last_reply_are_shown(
@@ -380,6 +383,28 @@ async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
     assert source == ActionSuccessResult(outputs="Hello World!")
     assert medium == ActionSuccessResult(outputs="word " * 60)
     assert isinstance(long, ActionErrorResult) and "too much output" in long.reason
+
+
+def test_results_without_a_tokenizer(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first use of one downloads it, and a stop must not wait for that.
+
+    If it isn't available, a long result gets left out, but not that of other commands.
+    """
+    count_tokens = Mock(side_effect=ConnectionError)
+    monkeypatch.setattr(type(agent.llm_provider), "count_tokens", count_tokens)
+    agent.config.send_token_limit = 300
+    calls = [call("read_file", filename=name) for name in ("a.txt", "b.txt")]
+    a, b = ActionSuccessResult(outputs="a" * 20), ActionSuccessResult(outputs="é" * 40)
+    result = agent.combine_for_prompt(calls, [a, b])
+    assert isinstance(result, ActionSuccessResult) and result.calls == [a, b]
+    count_tokens.assert_not_called()
+
+    long = ActionSuccessResult(outputs="é" * 41)
+    result = agent.combine_for_prompt(calls, [a, long])
+    assert isinstance(result, ActionSuccessResult) and result.calls
+    assert result.calls[0] == a and result.calls[1].status == "error"
 
 
 @pytest.mark.parametrize("other_calls", [0, 1])
@@ -1145,6 +1170,14 @@ async def test_tree_of_thoughts_backtracks_when_an_approach_keeps_failing(
     [
         ("[8] Do it", 8, "Do it"),
         ("**[8/10]** Do it", 8, "Do it"),
+        ("[8]: Do it", 8, "Do it"),
+        ("**[8]:** Do it", 8, "Do it"),
+        ("[8] - Do it", 8, "Do it"),
+        ("[8]  -  Do it", 8, "Do it"),
+        ("[8] : Do it", 8, "Do it"),
+        ("[8] ./run.sh does it", 8, "./run.sh does it"),
+        ("[8] /tmp has it", 8, "/tmp has it"),
+        ("[8] -v shows it", 8, "-v shows it"),
         ("**Do it** (score: 8.5/10)", 8.5, "Do it"),
         ("[Score: 80] Do it", 10, "Do it"),
         ("Do it in 3 steps\n   - Read\n   - Write", 5, "Do it in 3 steps"),
@@ -1156,3 +1189,29 @@ def test_tree_of_thoughts_reads_approaches(
     approach = Approach.from_text(text)
 
     assert (approach.score, approach.description) == (score, description)
+
+
+async def test_steps_of_the_default_strategy_share_the_start_of_their_prompt(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Model providers only charge a fraction for the part that they have cached."""
+    await give_default_permissions(agent, tmp_path)
+    settings: list[dict[str, Any]] = []
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(call("read_file", filename="source.txt")),
+        tool_calls(call("write_file", filename="target.txt", contents="Hello")),
+        tool_calls(call("finish", reason="done")),
+        settings=settings,
+    )
+
+    for _ in range(2):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    (first, *_), *others = prompts
+    assert first.role == ChatMessage.Role.SYSTEM
+    assert all(prompt[0] == first for prompt in others)
+    functions = [step["functions"] for step in settings]
+    assert functions[0] == functions[1] == functions[2]

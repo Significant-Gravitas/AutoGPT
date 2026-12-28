@@ -466,6 +466,27 @@ def test_kimi_k3_1_pro_bills_at_authored_rates():
     assert entry.supports_reasoning is True
 
 
+def test_kimi_k3_2_flash_bills_at_authored_rates():
+    """Kimi K3.2 Flash (OpenRouter, $0.30/$1.20 per 1M, $0.006/1M cached
+    input): flat tier and per-1M projections must match the authored entry."""
+    flash = LLMModel("moonshotai/kimi-k3.2-flash")
+    assert flash is LLMModel.KIMI_K3_2_FLASH
+    assert MODEL_COST[flash] == 1
+    assert TOKEN_COST[flash].model_dump() == {
+        "input": 45.0,
+        "output": 180.0,
+        "cache_read": 0.9,
+        "cache_creation": 0.0,
+    }
+    entry = next(m for m in CATALOG.models if m.slug == "moonshotai/kimi-k3.2-flash")
+    assert entry.cost.provider_cache_read_usd_per_1m == 0.006
+    assert entry.price_tier == 1
+    assert entry.context_window == 1048576
+    assert entry.max_output_tokens == 943718
+    assert entry.supports_tools is True
+    assert entry.supports_reasoning is True
+
+
 def test_deepseek_chat_display_rate_tracks_openrouter():
     """SECRT-2701 regression pin: deepseek-chat's shown price had drifted to
     ~3x understated ($0.14/$0.28 displayed against a live $0.32/$0.89) and

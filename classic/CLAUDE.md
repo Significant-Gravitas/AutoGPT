@@ -10,8 +10,8 @@ AutoGPT Classic is an experimental, **unsupported** project demonstrating autono
 
 ```
 classic/
-├── pyproject.toml          # Single consolidated Poetry project
-├── poetry.lock             # Single lock file
+├── pyproject.toml          # Single consolidated uv project
+├── uv.lock                 # Single lock file
 ├── forge/
 │   └── forge/              # Core agent framework package
 ├── original_autogpt/
@@ -29,49 +29,49 @@ All packages are managed by a single `pyproject.toml` at the classic/ root.
 ```bash
 # Install everything from classic/ directory
 cd classic
-poetry install
+uv sync
 ```
 
 ### Running Agents
 ```bash
 # Run forge agent
-poetry run python -m forge
-
-# Run original autogpt server
-poetry run serve --debug
+uv run python -m forge
 
 # Run autogpt CLI
-poetry run autogpt
+uv run autogpt
+
+# Run autogpt in a code editor, over the Agent Client Protocol (the editor starts this)
+uv run autogpt acp
 ```
 
-Agents run on `http://localhost:8000` by default.
+The Forge agent runs on `http://localhost:8000` by default.
 
 ### Benchmarking
 ```bash
 # Run benchmarks
-poetry run direct-benchmark run
+uv run direct-benchmark run
 
 # Run specific strategies and models
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,rewoo \
     --models claude \
     --parallel 4
 
 # Run a single test
-poetry run direct-benchmark run --tests ReadFile
+uv run direct-benchmark run --tests ReadFile
 
 # List available commands
-poetry run direct-benchmark --help
+uv run direct-benchmark --help
 ```
 
 ### Testing
 ```bash
-poetry run pytest                              # All tests
-poetry run pytest forge/tests/                 # Forge tests only
-poetry run pytest original_autogpt/tests/      # AutoGPT tests only
-poetry run pytest -k test_name                 # Single test by name
-poetry run pytest path/to/test.py              # Specific test file
-poetry run pytest --cov                        # With coverage
+uv run pytest                              # All tests
+uv run pytest forge/tests/                 # Forge tests only
+uv run pytest original_autogpt/tests/      # AutoGPT tests only
+uv run pytest -k test_name                 # Single test by name
+uv run pytest path/to/test.py              # Specific test file
+uv run pytest --cov                        # With coverage
 ```
 
 ### Linting & Formatting
@@ -80,16 +80,16 @@ Run from the classic/ directory:
 
 ```bash
 # Format everything (recommended to run together)
-poetry run black . && poetry run isort .
+uv run black . && uv run isort .
 
 # Check formatting (CI-style, no changes)
-poetry run black --check . && poetry run isort --check-only .
+uv run black --check . && uv run isort --check-only .
 
 # Lint
-poetry run flake8        # Style linting
+uv run flake8        # Style linting
 
 # Type check
-poetry run pyright       # Type checking (some errors are expected in infrastructure code)
+uv run pyright       # Type checking (some errors are expected in infrastructure code)
 ```
 
 Note: Always run linters over the entire directory, not specific files, for best results.
@@ -116,7 +116,7 @@ Benchmark harness for testing agent performance:
 - Reports written to `reports/` in the directory it runs from (`classic/reports/` for the commands above)
 
 ### Package Structure
-All three packages are included in a single Poetry project. Imports are fully qualified:
+All three packages are included in a single uv project. Imports are fully qualified:
 - `from forge.agent.base import BaseAgent`
 - `from autogpt.agents.agent import Agent`
 - `from direct_benchmark.harness import BenchmarkHarness`
@@ -153,7 +153,6 @@ Agents operate within a **workspace** - a directory containing all agent data an
 {workspace}/
 ├── .autogpt/
 │   ├── autogpt.yaml              # Workspace-level permissions
-│   ├── ap_server.db              # Agent Protocol database (server mode)
 │   └── agents/
 │       └── AutoGPT-{agent_id}/
 │           ├── state.json        # Agent profile, directives, action history
@@ -172,10 +171,10 @@ Agents operate within a **workspace** - a directory containing all agent data an
 
 ```bash
 # Default: uses current directory
-cd /path/to/my/project && poetry run autogpt
+cd /path/to/my/project && uv run --project /path/to/classic autogpt
 
 # Or specify explicitly via CLI (if supported)
-poetry run autogpt --workspace /path/to/workspace
+uv run autogpt --workspace /path/to/workspace
 ```
 
 ## Settings Location

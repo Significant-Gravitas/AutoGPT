@@ -1244,7 +1244,8 @@ async def test_the_model_is_told_only_what_is_true_in_this_chat(
     assert [block.tag for block in context] == ["expert_workflows", "expert_computer"]
     assert skills is None
     told = who + "".join(block.head for block in context)
-    for promise in ("list_routines", "delegate_to_expert", "stays", "shared folder"):
+    assert "tool:list_routines" in told and "tool:schedule_routine" in told
+    for promise in ("delegate_to_expert", "stays", "shared folder"):
         assert promise not in told
 
 

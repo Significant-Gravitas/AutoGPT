@@ -25,6 +25,22 @@ describe("slugify", () => {
   });
 });
 
+describe("what the company does", () => {
+  it.each([
+    [2000, "x", true],
+    [2001, "x", false],
+    // One character each to the server, and two in a string's length.
+    [2000, "🍞", true],
+    [2001, "🍞", false],
+  ])("may have %i of %s: %s", (length, character, fits) => {
+    const description = character.repeat(length);
+    expect(
+      createOrgSchema.safeParse({ name: "Acme", slug: "acme", description })
+        .success,
+    ).toBe(fits);
+  });
+});
+
 describe("slugForRequiredName", () => {
   it.each(["東京商事", "AB", "???"])(
     "gives %s a slug the form accepts",
