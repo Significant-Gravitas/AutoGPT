@@ -119,7 +119,22 @@ export function humanizeCronExpression(cronExpression: string): string {
   if (parts.length !== 5) {
     throw new Error("Invalid cron expression format.");
   }
+  return describeCron(parts) ?? `Cron Expression: ${cronExpression}`;
+}
 
+/**
+ * A plain-language description that says exactly when the expression runs,
+ * or undefined when it can only be shown as written (or isn't a cron).
+ */
+export function describeCronExactly(
+  cronExpression: string,
+): string | undefined {
+  const parts = cronExpression.trim().split(/\s+/);
+  if (parts.length !== 5) return undefined;
+  return describeCron(parts) ?? undefined;
+}
+
+function describeCron(parts: string[]): string | null {
   const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
 
   // A schedule can come from a workflow someone else published, so every
@@ -127,83 +142,55 @@ export function humanizeCronExpression(cronExpression: string): string {
   const expanded = parts
     .slice(0, FIELDS.length)
     .map((part, i) => expandCronField(part, FIELDS[i]));
-  if (expanded.some((values) => values === null)) {
-    return `Cron Expression: ${cronExpression}`;
-  }
+  if (expanded.some((values) => values === null)) return null;
   const [minutes, hours, monthDays, months] = expanded as number[][];
+  // Labels are built from the minutes and hours the fields select, never
+  // from their text, so `0-59` or `12,*` read as what they run.
+  const everyMinuteOfHour = minutes.length === 60;
+  const everyHour = hours.length === 24;
   // "At 09:00, 17:00" can be said of a few times a day.
   const hasFewTimes = hours.length * minutes.length <= MOST_TIMES_NAMED;
+  const everyDay = dayOfMonth === "*" && month === "*" && dayOfWeek === "*";
 
-  // Handle every minute
-  if (cronExpression === "* * * * *") {
-    return "Every minute";
-  }
-
-  // Existing schedules can have uneven gaps across an hour boundary.
-  if (
-    minute.includes("/") &&
-    hour === "*" &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*"
-  ) {
-    const step = /^\*\/(\d+)$/.exec(minute);
-    if (step && 60 % Number(step[1]) === 0) {
-      return Number(step[1]) === 1
-        ? "Every minute"
-        : `Every ${Number(step[1])} minutes`;
+  if (everyDay && everyHour) {
+    if (everyMinuteOfHour) return "Every minute";
+    const step = getEvenStep(minutes, 60);
+    if (step !== null) return `Every ${step} minutes`;
+    if (minutes.length === 1 && !minute.includes("/")) {
+      return `Every hour at minute ${minutes[0]}`;
     }
-    const positions = minutes.map((value) => padZero(String(value)));
-    const label = new Intl.ListFormat("en-US").format(positions);
-    return `At ${minutes.length === 1 ? "minute" : "minutes"} ${label} of every hour`;
+    // Existing schedules can have uneven gaps across an hour boundary.
+    if (minutes.length <= MOST_MINUTES_NAMED) {
+      const positions = minutes.map((value) => padZero(String(value)));
+      const label = new Intl.ListFormat("en-US").format(positions);
+      return `At ${minutes.length === 1 ? "minute" : "minutes"} ${label} of every hour`;
+    }
+    return null;
   }
 
-  // Handle hour intervals (e.g., 30 * * * *)
+  // Every N hours (e.g. 0 */2 * * *). Cron starts counting at hour zero
+  // again each day, so only steps that divide 24 keep an even gap overnight.
+  const hourStep = /^\*\/(\d+)$/.exec(hour);
   if (
-    hour === "*" &&
-    !minute.includes("/") &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*"
+    everyDay &&
+    hourStep &&
+    minutes.length === 1 &&
+    minutes[0] === 0 &&
+    24 % Number(hourStep[1]) === 0
   ) {
-    return `Every hour at minute ${minute}`;
+    return `Every ${Number(hourStep[1])} hours`;
   }
 
-  // Handle every N hours (e.g., 0 */2 * * *)
-  if (
-    hour.startsWith("*/") &&
-    minute === "0" &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*"
-  ) {
-    const interval = Number(hour.substring(2));
-    // Cron starts counting at hour zero again each day, so only steps that
-    // divide 24 keep an even gap overnight.
-    if (24 % interval === 0) return `Every ${interval} hours`;
-  }
+  if (!hasFewTimes) return null;
+  const times = formatTimes(hours, minutes);
 
   // Handle daily (e.g., 30 14 * * *)
-  if (dayOfMonth === "*" && month === "*" && dayOfWeek === "*" && hasFewTimes) {
-    return `Every day at ${formatTimes(hours, minutes)}`;
-  }
+  if (everyDay) return `Every day at ${times}`;
 
   // Handle weekly (e.g., 30 14 * * 1,3,5)
-  if (dayOfWeek !== "*" && dayOfMonth === "*" && month === "*" && hasFewTimes) {
+  if (dayOfWeek !== "*" && dayOfMonth === "*" && month === "*") {
     const days = getDayNames(dayOfWeek);
-    if (days) return `Every ${days} at ${formatTimes(hours, minutes)}`;
-  }
-
-  // Handle custom hour intervals with other fields as * (e.g., every N hours)
-  if (
-    hour.includes("/") &&
-    minute === "0" &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*"
-  ) {
-    const interval = Number(hour.split("/")[1]);
-    if (24 % interval === 0) return `Every ${interval} hours`;
+    return days ? `Every ${days} at ${times}` : null;
   }
 
   // Handle specific days with custom intervals (e.g., every N days)
@@ -212,37 +199,31 @@ export function humanizeCronExpression(cronExpression: string): string {
     const interval = Number(dayOfMonth.substring(2));
     // Day steps start again on the 1st of each month, so a gap of more than
     // one day is uneven across month ends and is shown as written.
-    if (interval > 1 || !hasFewTimes) {
-      return `Cron Expression: ${cronExpression}`;
-    }
-    return `Every ${interval} days at ${formatTimes(hours, minutes)}`;
+    return interval === 1 ? `Every ${interval} days at ${times}` : null;
   }
 
   // Handle monthly (e.g., 30 14 1,15 * *)
-  // Check that dayOfMonth doesn't start with */ to avoid matching day intervals
-  if (
-    dayOfMonth !== "*" &&
-    !dayOfMonth.startsWith("*/") &&
-    month === "*" &&
-    dayOfWeek === "*" &&
-    hasFewTimes
-  ) {
-    const dayList = monthDays.join(", ");
-    return `On day ${dayList} of every month at ${formatTimes(hours, minutes)}`;
+  if (dayOfMonth !== "*" && month === "*" && dayOfWeek === "*") {
+    return `On day ${monthDays.join(", ")} of every month at ${times}`;
   }
 
   // Handle yearly schedules on the first day (e.g., 30 14 1 1,6,12 *)
-  if (
-    /^0*1$/.test(dayOfMonth) &&
-    month !== "*" &&
-    dayOfWeek === "*" &&
-    hasFewTimes
-  ) {
-    const monthList = getMonthNames(months);
-    return `Every year on the 1st day of ${monthList} at ${formatTimes(hours, minutes)}`;
+  if (/^0*1$/.test(dayOfMonth) && month !== "*" && dayOfWeek === "*") {
+    return `Every year on the 1st day of ${getMonthNames(months)} at ${times}`;
   }
 
-  return `Cron Expression: ${cronExpression}`;
+  return null;
+}
+
+/**
+ * The gap between values that start at zero and repeat evenly through the
+ * field (0, 15, 30, 45 of 60), or null when the gaps differ or reset early.
+ */
+function getEvenStep(values: number[], size: number): number | null {
+  if (values.length < 2 || values[0] !== 0) return null;
+  const step = values[1];
+  if (size % step !== 0 || values.length !== size / step) return null;
+  return values.every((value, i) => value === i * step) ? step : null;
 }
 
 export function safeHumanizeCronExpression(cronExpression: string): string {
@@ -254,6 +235,8 @@ export function safeHumanizeCronExpression(cronExpression: string): string {
 }
 
 const MOST_TIMES_NAMED = 4;
+// Beyond this, the minutes of an hour are shown as the cron itself.
+const MOST_MINUTES_NAMED = 12;
 
 function formatTimes(hours: number[], minutes: number[]): string {
   return hours

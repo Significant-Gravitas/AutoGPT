@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   type CustomIntervalUnit,
+  describeCronExactly,
   getCustomIntervalError,
   humanizeCronExpression,
   isSupportedCronExpression,
@@ -197,6 +198,56 @@ describe("humanizeCronExpression with fields out of range", () => {
       "On day 1, 2, 3, 10 of every month at 09:00",
     );
   });
+});
+
+describe("humanizeCronExpression reads what the minute and hour fields select", () => {
+  it.each([
+    ["0-59 * * * *", "Every minute"],
+    ["0-59 0-23 * * *", "Every minute"],
+    ["* 12,* * * *", "Every minute"],
+    ["0 12,* * * *", "Every hour at minute 0"],
+    ["0 */1 * * *", "Every hour at minute 0"],
+    ["0,15,30,45 * * * *", "Every 15 minutes"],
+    ["0-59/20 * * * *", "Every 20 minutes"],
+    ["0,30 * * * *", "Every 30 minutes"],
+    ["0,20 * * * *", "At minutes 00 and 20 of every hour"],
+    ["7 * * * *", "Every hour at minute 7"],
+  ])("%s → %s", (cron, label) => {
+    expect(humanizeCronExpression(cron)).toBe(label);
+  });
+
+  it.each([
+    // Not a plain step of hours, so not "Every N hours".
+    "0 12,*/5 * * *",
+    "0 0-23/5 * * *",
+    // A step of hours at another minute.
+    "30 */5 * * *",
+    // Too many minutes of every hour to name.
+    "1-59 * * * *",
+    "0-29 * * * *",
+  ])("shows %s as written", (cron) => {
+    expect(humanizeCronExpression(cron)).toBe(`Cron Expression: ${cron}`);
+  });
+});
+
+describe("describeCronExactly", () => {
+  it.each([
+    [
+      "0 8 * * 1-5",
+      "Every Monday, Tuesday, Wednesday, Thursday, Friday at 08:00",
+    ],
+    ["0-59 * * * *", "Every minute"],
+    ["0 9,17 * * *", "Every day at 09:00, 17:00"],
+  ])("describes %s", (cron, label) => {
+    expect(describeCronExactly(cron)).toBe(label);
+  });
+
+  it.each(["* 9 * * 1-5", "0 9-17 * * *", "15 9 */2 * *", "not-a-cron", ""])(
+    "has no description for %j",
+    (cron) => {
+      expect(describeCronExactly(cron)).toBeUndefined();
+    },
+  );
 });
 
 describe("safeHumanizeCronExpression", () => {
