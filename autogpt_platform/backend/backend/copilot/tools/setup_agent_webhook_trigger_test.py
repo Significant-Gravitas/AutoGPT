@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -157,10 +158,17 @@ def _patches(graph, *, matched=None, available=None, preset=None, graph_db_mock=
     """
     mock_graph_db = graph_db_mock or MagicMock()
     mock_graph_db.get_graph = AsyncMock(return_value=graph)
+    scoped_agent = MagicMock(organization_id=None, team_id=None)
+    mock_library_db = MagicMock()
+    mock_library_db.get_library_agent_by_graph_id = AsyncMock(return_value=scoped_agent)
     mock_triggers = MagicMock()
     mock_triggers.setup_triggered_preset = AsyncMock(return_value=preset)
     return [
-        patch(f"{_PATH}.graph_db", return_value=mock_graph_db),
+        patch.multiple(
+            _PATH,
+            graph_db=MagicMock(return_value=mock_graph_db),
+            library_db=MagicMock(return_value=mock_library_db),
+        ),
         patch(
             f"{_PATH}.get_or_create_library_agent",
             new=AsyncMock(return_value=MagicMock(id="lib-1")),
@@ -240,6 +248,10 @@ async def test_manual_webhook_no_creds_proceeds(tool, session):
     assert result.webhook_url not in result.message
     setup_mock.assert_awaited_once()
     assert setup_mock.await_args.kwargs["expert_id"] is None
+    # Keyed by an id minted for it: a resend after a lost answer finds the
+    # preset this setup made, before a second webhook is registered.
+    preset_id = setup_mock.await_args.kwargs["preset_id"]
+    assert uuid.UUID(preset_id).version == 4
 
 
 @pytest.mark.asyncio
@@ -610,7 +622,12 @@ async def test_library_agent_id_resolves_and_proceeds(tool, session):
     ctxs, setup_mock = _patches(graph, preset=preset)
     mock_lib_db = MagicMock()
     mock_lib_db.get_library_agent = AsyncMock(
-        return_value=MagicMock(graph_id="graph-1", graph_version=1)
+        return_value=MagicMock(
+            graph_id="graph-1",
+            graph_version=1,
+            organization_id=None,
+            team_id=None,
+        )
     )
     with ctxs[0], ctxs[1], ctxs[2], ctxs[3], ctxs[4], patch(
         f"{_PATH}.library_db", return_value=mock_lib_db
@@ -659,6 +676,8 @@ async def test_an_external_call_files_the_library_entry_in_its_organization(tool
     session.external_caller = True
     session.organization_id, session.team_id = "org-1", "team-1"
     graph = _make_graph(manual=True, regular_credentials={})
+    # The workflow lives in the organization the external call is made from.
+    graph.organization_id, graph.team_id = "org-1", "team-1"
     preset = MagicMock(id="preset-1", is_active=True)
     preset.name = "My Trigger"
     preset.webhook.url, preset.webhook.provider = "https://x/ingress", "generic_webhook"
@@ -672,3 +691,31 @@ async def test_an_external_call_files_the_library_entry_in_its_organization(tool
         )
 
     assert library_entry.await_args.args[2:] == ("org-1", "team-1")
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_client_gets_the_webhook_url_in_the_text(tool):
+    """An MCP client has no card with a copy box, so the text carries the URL."""
+    session = make_session(_USER)
+    session.external_caller = True
+    session.organization_id, session.team_id = "org-1", "team-1"
+    graph = _make_graph(manual=True, regular_credentials={})
+    # The workflow is reached only in exactly the call's organization and team.
+    graph.organization_id, graph.team_id = "org-1", "team-1"
+    preset = _make_preset(provider="generic_webhook", webhook_id="wh-1")
+    ctxs, _ = _patches(graph, preset=preset)
+    with ctxs[0], ctxs[1], ctxs[2], ctxs[3], ctxs[4]:
+        result = await tool._execute(
+            user_id=_USER, session=session, name="My Trigger", graph_id="graph-1"
+        )
+
+    assert isinstance(result, TriggerSetupResponse)
+    assert result.webhook_url is not None
+    assert result.webhook_url in result.message
+
+
+def test_an_mcp_client_is_told_to_hand_on_the_webhook_url(tool):
+    """Otto's description points at the result card; an MCP client has none."""
+    assert "card" in tool.description
+    assert "card" not in tool.external_description
+    assert "'webhook_url': give it to the user" in tool.external_description

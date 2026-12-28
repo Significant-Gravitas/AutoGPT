@@ -1,6 +1,6 @@
 "use client";
 
-import { useGetExpertDetachPreview } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useGetExpertDetachPreview } from "@/services/experts/scoped-queries";
 import { useListWorkspaceFiles } from "@/app/api/__generated__/endpoints/workspace/workspace";
 import { okData } from "@/app/api/helpers";
 import { isInternalToolOutput } from "@/app/(platform)/copilot/components/ContextPanel/components/FilesTab/helpers";
@@ -15,7 +15,7 @@ export function useExpertSettingsSection(expertId: string) {
     query: { select: (res) => okData(res) ?? null },
   });
   const filesQuery = useListWorkspaceFiles(
-    { expert_id: expertId, limit: FILES_LIMIT },
+    { expert_id: expertId, limit: FILES_LIMIT, include_team_files: true },
     { query: { select: okData } },
   );
 

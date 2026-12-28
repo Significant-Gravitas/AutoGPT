@@ -10,7 +10,7 @@ import struct
 import zipfile
 import zlib
 from collections.abc import Callable
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -115,6 +115,9 @@ _READ_FAILURES = [
     pytest.param(_member_past_end, EOFError, id="member-past-end"),
     pytest.param(_negative_header_offset, ValueError, id="negative-header-offset"),
 ]
+# check_members_disjoint reads these refusals out of the central directory,
+# before a member is opened, so they carry no stdlib cause.
+_STRUCTURALLY_REFUSED = {_member_past_end}
 _OPEN_FAILURES = [
     pytest.param(_non_utf8_name, UnicodeDecodeError, id="non-utf8-name"),
     pytest.param(_unsupported_version, NotImplementedError, id="unsupported-version"),
@@ -171,7 +174,26 @@ def test_corrupt_archive_is_refused(
                     io.BytesIO(data), max_member_bytes=1 << 20, max_total_bytes=1 << 22
                 )
         refusal = refused_member.value
-    assert isinstance(refusal.__cause__, raised)
+    if build in _STRUCTURALLY_REFUSED:
+        assert refusal.__cause__ is None
+        assert "entries overlap" in str(refusal)
+    else:
+        assert isinstance(refusal.__cause__, raised)
+
+
+def test_the_central_directory_check_wins_over_the_read_refusal(monkeypatch):
+    """_member_past_end is both structurally inconsistent and unreadable, so it
+    reaches check_members_disjoint and the read path. The structural refusal is
+    the one a caller gets, and no member is opened to produce it."""
+    data = _member_past_end()  # writestr opens members, so build before the spy
+    opened = MagicMock(side_effect=AssertionError("a member was read"))
+    monkeypatch.setattr(zipfile.ZipFile, "open", opened)
+
+    with pytest.raises(ZipMemberError, match="entries overlap"):
+        check_unpacked_size(
+            io.BytesIO(data), max_member_bytes=1 << 20, max_total_bytes=1 << 22
+        )
+    opened.assert_not_called()
 
 
 def test_memory_error_while_reading_is_not_turned_into_a_refusal():

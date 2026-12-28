@@ -13,6 +13,7 @@ from backend.copilot.executor.utils import (
     COPILOT_EXECUTION_EXCHANGE,
     COPILOT_EXECUTION_QUEUE_NAME,
     COPILOT_EXECUTION_ROUTING_KEY,
+    COPILOT_LOCK_WAIT_QUEUE_NAME,
     create_copilot_queue_config,
 )
 from backend.data.rabbitmq import (
@@ -158,7 +159,10 @@ def test_copilot_config_declares_no_cancel_queue() -> None:
     """Copilot cancels fan out to a per-pod exclusive queue the consumer
     declares itself; a queue here would be shared by the whole fleet again."""
     cfg = create_copilot_queue_config()
-    assert [q.name for q in cfg.queues] == [COPILOT_EXECUTION_QUEUE_NAME]
+    assert [q.name for q in cfg.queues] == [
+        COPILOT_EXECUTION_QUEUE_NAME,
+        COPILOT_LOCK_WAIT_QUEUE_NAME,
+    ]
 
 
 # ---------- AsyncRabbitMQ.publish_message: mock-driven behaviour ----------

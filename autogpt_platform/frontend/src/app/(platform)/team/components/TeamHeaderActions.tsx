@@ -1,6 +1,7 @@
 "use client";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 
 export function TeamHeaderActions() {
   return (
@@ -10,7 +11,7 @@ export function TeamHeaderActions() {
       </Button>
       <Button
         as="NextLink"
-        href="/marketplace#experts"
+        href={MARKETPLACE_EXPERTS_HREF}
         variant="primary"
         size="small"
       >

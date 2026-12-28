@@ -1,4 +1,4 @@
-import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
+import { toastIfConnectPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import useCredentials from "@/hooks/useCredentials";
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
 import {
@@ -30,6 +30,7 @@ import {
   processCredentialDeletion,
   resolveActionTarget,
 } from "./helpers";
+import { getWebhooksLeftNotice } from "@/components/contextual/IntegrationsPanel/helpers";
 
 export type CredentialsInputState = ReturnType<typeof useCredentialsInput>;
 
@@ -168,7 +169,7 @@ export function useCredentialsInput({
         schema.refuses_platform_credentials,
     );
     const replacement =
-      isRefusedPlatformKey && availableCreds.length === 1
+      autoSelect && isRefusedPlatformKey && availableCreds.length === 1
         ? availableCreds[0]
         : undefined;
     if (isRefusedPlatformKey) {
@@ -190,6 +191,7 @@ export function useCredentialsInput({
     selectByItself(undefined);
     hasAttemptedAutoSelect.current = false;
   }, [
+    autoSelect,
     credentialToDelete?.id,
     credentials,
     isDeletingCredential,
@@ -440,10 +442,7 @@ export function useCredentialsInput({
       }
       // A superseded flow must not surface its errors over the newer flow.
       if (flowId !== oauthFlowIdRef.current) return;
-      if (
-        toastIfPlanRequired(error, "Connecting a service needs an active plan")
-      )
-        return;
+      if (toastIfConnectPlanRequired(error, provider)) return;
       const message = error instanceof Error ? error.message : String(error);
       if (
         message === OAUTH_ERROR_WINDOW_CLOSED ||
@@ -574,6 +573,12 @@ export function useCredentialsInput({
 
       if (state.shouldUnselectCurrent) {
         handleCredentialChange(undefined);
+      }
+      if (state.webhooksLeft) {
+        toast({
+          title: "Disconnected",
+          description: getWebhooksLeftNotice([provider]),
+        });
       }
       setDeleteWarningMessage(state.warningMessage);
       setCredentialToDelete(state.credentialToDelete);

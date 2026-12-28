@@ -48,7 +48,7 @@ def test_a_canonical_provider_is_left_alone():
 def test_an_unknown_legacy_member_survives_as_itself():
     """A provider we have since retired must not vanish from the set."""
     state = connection_state_from([_oauth("ProviderName.NOT_A_PROVIDER")])
-    assert state.providers == frozenset({"ProviderName.NOT_A_PROVIDER"})
+    assert state.providers == frozenset({"not_a_provider"})
 
 
 def test_a_non_mcp_credential_contributes_no_server_url():

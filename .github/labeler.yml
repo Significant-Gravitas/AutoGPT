@@ -1,3 +1,8 @@
+# Scope labels, set by .github/workflows/repo-pr-label-size-and-scope.yml on a
+# timer. Use changed-files rules only: head-branch and base-branch rules never
+# match there, because the labeler reads branch names from a pull request
+# event, and with sync-labels on, their labels would be taken off.
+
 Classic AutoGPT Agent:
 - changed-files:
   - any-glob-to-any-file: classic/original_autogpt/**

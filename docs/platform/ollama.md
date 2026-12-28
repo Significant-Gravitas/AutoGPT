@@ -149,7 +149,21 @@ Now that both Ollama and the AutoGPT platform are running, we can use Ollama wit
 
    > **Important**: Since AutoGPT runs in Docker containers, you must use your host machine's IP address instead of `localhost` or `127.0.0.1`. Docker containers cannot reach `localhost` on the host machine.
 
-5. Add prompts to your AI block, save the graph, and run it:
+5. **Set the same address on AutoGPT's server**, as `OLLAMA_HOST` in `autogpt_platform/backend/.env`:
+   ```
+   OLLAMA_HOST=192.168.0.39:11434
+   ```
+
+   Then apply it from the autogpt_platform directory:
+   ```bash
+   docker compose up -d
+   ```
+
+   > **Important**: AutoGPT only connects to an Ollama server on your network when this setting names it, with the same address and port as the "Ollama Host" field. It is AutoGPT's own setting, not the `OLLAMA_HOST` that Method C above sets for Ollama itself.
+
+   If you run [AutoGPT in one Docker container](single-container.md), set it in that container's environment file and recreate the container instead.
+
+6. Add prompts to your AI block, save the graph, and run it:
    ![Add Prompt](../content/imgs/ollama/Ollama-Add-Prompts.png)
 
 That's it! You've successfully setup the AutoGPT platform and made a LLM call to Ollama.
@@ -177,7 +191,7 @@ ifconfig
 
 Look for your IPv4 address (e.g., `192.168.0.39`).
 
-Then you can use the same steps above but you need to add the Ollama server's IP address to the "Ollama Host" field in the block settings like so:
+Then you can use the same steps above but you need to add the Ollama server's IP address, both to the "Ollama Host" field in the block settings (step 4) and as `OLLAMA_HOST` on AutoGPT's server (step 5), like so:
 ```
 192.168.0.39:11434
 ```
@@ -226,10 +240,16 @@ If you encounter any issues, verify that:
 
 #### Connection Refused / Cannot Connect to Ollama
 - **Most common cause**: Using `localhost` or `127.0.0.1` in the Ollama Host field
-- **Solution**: Use your host machine's IP address (e.g., `192.168.0.39:11434`)
+- **Solution**: Use your host machine's IP address (e.g., `192.168.0.39:11434`), in the block and as `OLLAMA_HOST` on AutoGPT's server
 - **Why**: AutoGPT runs in Docker containers and cannot reach `localhost` on the host
 - **Find your IP**: Use `ipconfig` (Windows) or `ifconfig` (Linux/macOS)
 - **Test Ollama is running**: `curl http://localhost:11434/api/tags` should work from your host machine
+
+#### "... could not be found, or is on a private network, which is not allowed."
+- **Cause**: The block's Ollama Host is not the address that `OLLAMA_HOST` names on AutoGPT's server. The address and the port must both match
+- **Solution**: Set `OLLAMA_HOST` in `autogpt_platform/backend/.env`, run `docker compose up -d`, and enter the same address in the block (steps 4 and 5 above)
+- **If the error names `localhost`**: The block still has its default, `localhost:11434`. Enter the address from `OLLAMA_HOST` instead
+- **In the backend's log**: The line about this error names `TRUST_ENDPOINTS_FOR_REQUESTS`. That setting does not cover Ollama, so use `OLLAMA_HOST`
 
 #### Model Not Found
 - Pull the model manually:

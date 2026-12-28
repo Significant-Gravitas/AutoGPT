@@ -35,24 +35,21 @@ class WatchdogComponent(AfterParse[AnyProposal]):
             self.revert_big_brain = False
 
         if not self.config.big_brain and self.config.fast_llm != self.config.smart_llm:
-            previous_command, previous_command_args = None, None
+            previous_tools = None
             if len(self.event_history) > 1:
                 # Detect repetitive commands
                 previous_cycle = self.event_history.episodes[
                     self.event_history.cursor - 1
                 ]
-                previous_command = previous_cycle.action.use_tool.name
-                previous_command_args = previous_cycle.action.use_tool.arguments
+                previous_tools = previous_cycle.action.get_tools()
 
             rethink_reason = ""
 
             if not result.use_tool:
                 rethink_reason = "AI did not specify a command"
-            elif (
-                result.use_tool.name == previous_command
-                and result.use_tool.arguments == previous_command_args
-            ):
-                rethink_reason = f"Repititive command detected ({result.use_tool.name})"
+            elif (tools := result.get_tools()) == previous_tools:
+                names = ", ".join(tool.name for tool in tools)
+                rethink_reason = f"Repetitive command detected ({names})"
 
             if rethink_reason:
                 logger.info(f"{rethink_reason}, re-thinking with SMART_LLM...")

@@ -2,7 +2,9 @@ import {
   getGetBrainDumpRecommendedProvidersMockHandler200,
   getGetBrainDumpStatusMockHandler200,
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
 import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { setIntroPath } from "@/services/onboarding/brain-dump-handoff";
 import {
   act,
@@ -22,7 +24,7 @@ const GENERIC_CHECKLIST = [
   "Building your space",
 ];
 const DUMP_CHECKLIST = [
-  "Reading your brain dump",
+  "Reading what you told us",
   "Setting up your team",
   "Building your space",
   "Finding tools for your work",
@@ -140,7 +142,7 @@ describe("PreparingStep checklist copy", () => {
     for (const item of GENERIC_CHECKLIST) {
       expect(await screen.findByText(item)).toBeDefined();
     }
-    expect(screen.queryByText("Reading your brain dump")).toBeNull();
+    expect(screen.queryByText("Reading what you told us")).toBeNull();
     expect(screen.queryByText("Finding tools for your work")).toBeNull();
   });
 
@@ -150,6 +152,37 @@ describe("PreparingStep checklist copy", () => {
     for (const item of GENERIC_CHECKLIST) {
       expect(await screen.findByText(item)).toBeDefined();
     }
-    expect(screen.queryByText("Reading your brain dump")).toBeNull();
+    expect(screen.queryByText("Reading what you told us")).toBeNull();
   });
 });
+
+describe("PreparingStep's word for the experts", () => {
+  it("sets up your team while organizations are off", async () => {
+    setIntroPath("B");
+    server.use(serveOrganizations(false));
+
+    render(<PreparingStep onComplete={vi.fn()} />);
+
+    expect(await screen.findByText("Setting up your team")).toBeDefined();
+    expect(screen.queryByText("Setting up your experts")).toBeNull();
+  });
+
+  it("sets up your experts where organizations are on", async () => {
+    setIntroPath("B");
+    server.use(serveOrganizations(true));
+
+    render(<PreparingStep onComplete={vi.fn()} />);
+
+    expect(await screen.findByText("Setting up your experts")).toBeDefined();
+    expect(screen.queryByText("Setting up your team")).toBeNull();
+  });
+});
+
+// The server answers the flag on for the rollout and for an account an admin
+// granted organizations alike.
+function serveOrganizations(enabled: boolean) {
+  return getGetFeatureFlagsMockHandler({
+    flags: { [Flag.SHOW_ORG_SETTINGS]: enabled },
+    configured: true,
+  });
+}

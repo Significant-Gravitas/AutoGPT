@@ -1,11 +1,19 @@
 import {
   useGetV1ListExecutionSchedulesForAUser,
   useListCopilotFollowupSchedules,
+  getGetV1ListExecutionSchedulesForAUserQueryKey,
+  getListCopilotFollowupSchedulesQueryKey,
+  getListPausedScheduledChatsQueryKey,
   useListPausedScheduledChats,
 } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { CopilotTurnJobInfo } from "@/app/api/__generated__/models/copilotTurnJobInfo";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { okData } from "@/app/api/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { isSchedulerUnavailableError } from "@/services/schedules/scheduler-availability";
 import { useSchedulerOutage } from "@/services/schedules/useSchedulerOutage";
 import { useSchedulerQueryOptions } from "@/services/schedules/useSchedulerQueryOptions";
@@ -21,24 +29,55 @@ function nextRunMs(item: { next_run_time?: string | null }): number {
 }
 
 export function useSchedulesPanel() {
-  // A 503 means the scheduler is restarting: recheck after its Retry-After.
   const schedulerQueryOptions = useSchedulerQueryOptions();
+  const organizationId = useOrgTeamStore((state) => state.activeOrgID);
+  const teamId = useOrgTeamStore((state) => state.activeTeamID);
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   // Followups (copilot_turn) — the scheduled-message side of the
   // feature.  Stored via ``schedule_followup`` MCP tool.
   const copilotQuery = useListCopilotFollowupSchedules({
-    query: { select: (res) => okData(res) ?? [], ...schedulerQueryOptions },
+    query: {
+      ...schedulerQueryOptions,
+      select: (res) => okData(res) ?? [],
+      enabled: isReady,
+      queryKey: getTeamScopedQueryKey(
+        getListCopilotFollowupSchedulesQueryKey(),
+        organizationId,
+        teamId,
+      ),
+    },
+    request: getTenantRequestInit(organizationId, teamId, isReady),
   });
   // Graph schedules — recurring agent runs created via the agent
   // builder.  Same scheduler, different ``kind`` discriminator.  This
   // page now unifies both so users see ALL their pending automated
   // work in one place (briefing pill, this list, single Delete flow).
   const graphQuery = useGetV1ListExecutionSchedulesForAUser({
-    query: { select: (res) => okData(res) ?? [], ...schedulerQueryOptions },
+    query: {
+      ...schedulerQueryOptions,
+      select: (res) => okData(res) ?? [],
+      enabled: isReady,
+      queryKey: getTeamScopedQueryKey(
+        getGetV1ListExecutionSchedulesForAUserQueryKey(),
+        organizationId,
+        teamId,
+      ),
+    },
+    request: getTenantRequestInit(organizationId, teamId, isReady),
   });
   // Scheduled chats paused after failing the same way: their jobs drop out
   // of the followups list, so they are listed apart, with Resume.
   const pausedQuery = useListPausedScheduledChats({
-    query: { select: (res) => okData(res) ?? [] },
+    query: {
+      select: (res) => okData(res) ?? [],
+      enabled: isReady,
+      queryKey: getTeamScopedQueryKey(
+        getListPausedScheduledChatsQueryKey(),
+        organizationId,
+        teamId,
+      ),
+    },
+    request: getTenantRequestInit(organizationId, teamId, isReady),
   });
 
   const copilotItems: ScheduleItem[] = (copilotQuery.data ?? []).map(
@@ -63,7 +102,10 @@ export function useSchedulesPanel() {
   const copilotOut = useSchedulerOutage(copilotQuery);
   const graphOut = useSchedulerOutage(graphQuery);
   const outage = copilotOut || graphOut;
+  // The lists wait for the workspace, and a query that waits reports it
+  // isn't loading: "no schedules" would show before they were asked for.
   const isLoading =
+    !isReady ||
     (copilotQuery.isLoading && !copilotOut) ||
     (graphQuery.isLoading && !graphOut) ||
     pausedQuery.isLoading;
