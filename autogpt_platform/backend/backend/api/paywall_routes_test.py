@@ -139,6 +139,27 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/members",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
+    # A team sees, changes and stops the experts it has. Hiring, raising,
+    # adding a workflow or a connection and resuming check the
+    # organization's plan. The approval mode is only what new chats start on:
+    # nothing acts on it until a message, and each message checks the plan.
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/avatar",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections/{credential_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/mode",
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/profile",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}",
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
     "GET /api/platform-linking/links",
     "DELETE /api/platform-linking/links/{link_id}",
     "GET /api/platform-linking/platforms",
@@ -150,6 +171,10 @@ OPEN_WHILE_PAYWALLED = {
     # A phone registers and leaves like a browser's Web Push subscription.
     "DELETE /api/push/devices",
     "POST /api/push/devices",
+    # So do the lock screen tasks it follows: a paywalled account starts no
+    # turn to follow, and one that ends must still be able to leave.
+    "DELETE /api/push/live-activities",
+    "POST /api/push/live-activities",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
     # A tab saying it is in use only decides where a notification goes.
@@ -346,6 +371,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/workspace/storage/usage",
     # Stopping, deleting or revoking.
     "DELETE /api/chat/sessions/{session_id}",
+    "DELETE /api/chat/sessions/{session_id}/folders/{folder_id}",
     "DELETE /api/chat/sessions/{session_id}/at-reset/{kind}",
     "POST /api/chat/sessions/{session_id}/cancel",
     "DELETE /api/chat/sessions/{session_id}/share",

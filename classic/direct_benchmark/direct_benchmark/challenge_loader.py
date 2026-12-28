@@ -79,8 +79,10 @@ class ChallengeLoader:
             Challenge objects for each matching challenge.
         """
         for data_json in self.challenges_dir.rglob("data.json"):
-            # Skip deprecated challenges
+            # Skip deprecated challenges, and the library of challenges from users
             if "deprecated" in str(data_json).lower():
+                continue
+            if data_json.is_relative_to(self.challenges_dir / "library"):
                 continue
 
             try:

@@ -28,6 +28,7 @@ ADVISORY_CHECK_RUNS = {
     "Post, edit or remove the release's message",
     # The rollout sheet and digest run on master's head on a schedule; a
     # failed post must not hold a pull request opened from that commit.
+    "Collect the release range and the declared flags",
     "Build and send the rollout sheet or digest",
 }
 # The journeys e2e legs, one per Playwright shard ("end-to-end tests

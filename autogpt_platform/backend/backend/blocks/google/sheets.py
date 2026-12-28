@@ -5,7 +5,6 @@ import re
 from enum import Enum
 
 from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 
 from backend.blocks._base import (
     Block,
@@ -32,8 +31,16 @@ settings = Settings()
 GOOGLE_SHEETS_DISABLED = not GOOGLE_OAUTH_IS_CONFIGURED
 
 
+# A quoted sheet name, and its "!" if cells follow; an apostrophe in the name is
+# written twice.
+_QUOTED_SHEET_PREFIX_RE = re.compile(r"\s*('(?:[^']|'')*')\s*(?:!|$)")
+
+
 def parse_a1_notation(a1: str) -> tuple[str | None, str]:
     """Split an A1‑notation string into *(sheet_name, cell_range)*.
+
+    A ``!`` inside a quoted sheet name (``'Q1!Plan'!A1``) belongs to the name.
+    An apostrophe that opens no quoted name (``Bob's Sheet!A1``) is just text.
 
     Examples
     --------
@@ -41,8 +48,16 @@ def parse_a1_notation(a1: str) -> tuple[str | None, str]:
     ("Sheet1", "A1:B2")
     >>> parse_a1_notation("A1:B2")
     (None, "A1:B2")
+    >>> parse_a1_notation("'Q1!Plan'!A1:B2")
+    ("'Q1!Plan'", "A1:B2")
+    >>> parse_a1_notation("Bob's Sheet!A1")
+    ("Bob's Sheet", "A1")
+    >>> parse_a1_notation("'Q1!Plan'")
+    ("'Q1!Plan'", "")
     """
 
+    if quoted := _QUOTED_SHEET_PREFIX_RE.match(a1):
+        return quoted.group(1), a1[quoted.end() :]
     if "!" in a1:
         sheet, cell_range = a1.split("!", 1)
         return sheet, cell_range
@@ -69,21 +84,65 @@ def extract_spreadsheet_id(spreadsheet_id_or_url: str) -> str:
 def format_sheet_name(sheet_name: str) -> str:
     """Format sheet name for Google Sheets API, adding quotes if needed.
 
+    Per Google A1 notation, names that contain spaces, special characters
+    (including apostrophes) or that start with a digit must be wrapped in
+    single quotes. Embedded apostrophes are escaped by doubling them.
+
     Examples
     --------
     >>> format_sheet_name("Sheet1")
     "Sheet1"
     >>> format_sheet_name("Non-matching Leads")
     "'Non-matching Leads'"
+    >>> format_sheet_name("Bob's Sheet")
+    "'Bob''s Sheet'"
+    >>> format_sheet_name("It's")
+    "'It''s'"
     """
-    # If sheet name contains spaces, special characters, or starts with a digit, wrap in quotes
-    if (
+    needs_quotes = (
         " " in sheet_name
+        or "'" in sheet_name
         or any(char in sheet_name for char in "!@#$%^&*()+-=[]{}|;:,.<>?")
         or (sheet_name and sheet_name[0].isdigit())
-    ):
-        return f"'{sheet_name}'"
+    )
+    return quote_sheet_name(sheet_name) if needs_quotes else sheet_name
+
+
+def quote_sheet_name(sheet_name: str) -> str:
+    """Quote a sheet name for A1 notation, doubling the apostrophes in it.
+
+    Quoted, a name such as ``Q1`` can only mean the sheet, not the cell.
+    """
+    escaped = sheet_name.replace("'", "''")
+    return f"'{escaped}'"
+
+
+def unquote_sheet_name(sheet_name: str) -> str:
+    """Undo `quote_sheet_name`; a name that isn't quoted is returned as it is."""
+    if len(sheet_name) >= 2 and sheet_name[0] == sheet_name[-1] == "'":
+        return sheet_name[1:-1].replace("''", "'")
     return sheet_name
+
+
+def clean_a1_range(a1_range: str) -> tuple[str | None, str]:
+    """The sheet title a typed range names, if any, and the range to send.
+
+    Accepts what people type for a sheet name that needs quotes: none at all
+    (``Bob's Sheet!A1``), double ones (``"My Sheet"!A1``) or stray spaces.
+    """
+    sheet, cells = parse_a1_notation(a1_range)
+    if sheet is None:
+        return None, a1_range
+    title = sheet.strip()
+    title = unquote_sheet_name(title) if title.startswith("'") else title.strip('"')
+    if not title:
+        raise ValueError("Sheet name cannot be empty")
+    if cells := cells.strip():
+        return title, f"{format_sheet_name(title)}!{cells}"
+    if a1_range.rstrip().endswith("!"):
+        return title, f"{format_sheet_name(title)}!A:Z"
+    # The name alone is the whole sheet, and only quoted is it surely a name.
+    return title, quote_sheet_name(title)
 
 
 def _first_sheet_meta(service, spreadsheet_id: str) -> tuple[str, int]:
@@ -136,6 +195,8 @@ def sheet_id_by_name(service, spreadsheet_id: str, sheet_name: str) -> int | Non
 
 def _build_sheets_service(credentials: GoogleCredentials):
     """Build Sheets service from platform credentials (with refresh token)."""
+    from googleapiclient.discovery import build
+
     settings = Settings()
     creds = Credentials(
         token=(
@@ -158,6 +219,8 @@ def _build_sheets_service(credentials: GoogleCredentials):
 
 def _build_drive_service(credentials: GoogleCredentials):
     """Build Drive service from platform credentials (with refresh token)."""
+    from googleapiclient.discovery import build
+
     settings = Settings()
     creds = Credentials(
         token=(
@@ -356,17 +419,7 @@ class GoogleSheetsReadBlock(Block):
 
     def _read_sheet(self, service, spreadsheet_id: str, range: str) -> list[list[str]]:
         sheet = service.spreadsheets()
-        range_to_use = range or "A:Z"
-        sheet_name, cell_range = parse_a1_notation(range_to_use)
-        if sheet_name:
-            cleaned_sheet = sheet_name.strip().strip("'\"")
-            formatted_sheet = format_sheet_name(cleaned_sheet)
-            cell_part = cell_range.strip() if cell_range else ""
-            if cell_part:
-                range_to_use = f"{formatted_sheet}!{cell_part}"
-            else:
-                range_to_use = f"{formatted_sheet}!A:Z"
-        # If no sheet name, keep the original range (e.g., "A1:B2" or "B:B")
+        _, range_to_use = clean_a1_range(range or "A:Z")
         result = (
             sheet.values()
             .get(spreadsheetId=spreadsheet_id, range=range_to_use)
@@ -1539,7 +1592,7 @@ class GoogleSheetsFindBlock(Block):
             # Search each sheet
             for sheet in sheets:
                 sheet_name = sheet.get("properties", {}).get("title", "")
-                sheet_range = f"'{sheet_name}'"
+                sheet_range = quote_sheet_name(sheet_name)
                 self._search_range(
                     service,
                     spreadsheet_id,
@@ -1555,7 +1608,7 @@ class GoogleSheetsFindBlock(Block):
                     break
         else:
             # Search specific range
-            sheet_name, cell_range = parse_a1_notation(search_range)
+            sheet_name, search_range = clean_a1_range(search_range)
             if not sheet_name:
                 # Get first sheet name if not specified
                 meta = (
@@ -1566,7 +1619,7 @@ class GoogleSheetsFindBlock(Block):
                     .get("properties", {})
                     .get("title", "Sheet1")
                 )
-                search_range = f"'{sheet_name}'!{search_range}"
+                search_range = f"{quote_sheet_name(sheet_name)}!{search_range}"
 
             self._search_range(
                 service,
@@ -1784,6 +1837,10 @@ class GoogleSheetsFormatBlock(Block):
         font_size: int,
     ) -> dict:
         sheet_name, cell_range = parse_a1_notation(a1_range)
+        if sheet_name:
+            sheet_name = unquote_sheet_name(sheet_name)
+            if not sheet_name:
+                return {"error": "Sheet name cannot be empty"}
         sheet_name = resolve_sheet_name(service, spreadsheet_id, sheet_name)
 
         sheet_id = sheet_id_by_name(service, spreadsheet_id, sheet_name)
@@ -5772,7 +5829,7 @@ class GoogleSheetsExportCsvBlock(Block):
         include_headers: bool,
     ) -> dict:
         target_sheet = resolve_sheet_name(service, spreadsheet_id, sheet_name or None)
-        range_name = f"'{target_sheet}'"
+        range_name = quote_sheet_name(target_sheet)
 
         result = (
             service.spreadsheets()
@@ -5930,11 +5987,11 @@ class GoogleSheetsImportCsvBlock(Block):
         if clear_existing:
             service.spreadsheets().values().clear(
                 spreadsheetId=spreadsheet_id,
-                range=f"'{target_sheet}'",
+                range=quote_sheet_name(target_sheet),
             ).execute()
 
         # Write data
-        range_name = f"'{target_sheet}'!{start_cell}"
+        range_name = f"{quote_sheet_name(target_sheet)}!{start_cell}"
         service.spreadsheets().values().update(
             spreadsheetId=spreadsheet_id,
             range=range_name,
@@ -6209,7 +6266,7 @@ class GoogleSheetsGetNotesBlock(Block):
     ) -> dict:
 
         target_sheet = resolve_sheet_name(service, spreadsheet_id, sheet_name or None)
-        full_range = f"'{target_sheet}'!{range_str}"
+        full_range = f"{quote_sheet_name(target_sheet)}!{range_str}"
 
         # Get spreadsheet data including notes
         result = (

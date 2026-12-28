@@ -39,7 +39,7 @@ async def test_a_video_with_chapters_gets_its_narration(
             "_store_output_video",
             new=AsyncMock(side_effect=lambda _ctx, file: file),
         ),
-        patch("backend.blocks.video.narration.ElevenLabs") as elevenlabs,
+        patch("elevenlabs.ElevenLabs") as elevenlabs,
     ):
         elevenlabs.return_value.text_to_speech.convert.return_value = [
             _spoken_script(tmp_path)
@@ -92,7 +92,7 @@ def test_an_expired_default_voice_is_sent_as_its_replacement(
 ):
     monkeypatch.setattr(_voices, "_today", lambda: today)
 
-    with patch("backend.blocks.video.narration.ElevenLabs") as elevenlabs:
+    with patch("elevenlabs.ElevenLabs") as elevenlabs:
         convert = elevenlabs.return_value.text_to_speech.convert
         convert.return_value = [b"mp3"]
         VideoNarrationBlock()._generate_narration_audio(

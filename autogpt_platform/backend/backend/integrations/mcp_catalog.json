@@ -76,7 +76,40 @@
         "oauth",
         "bearer"
       ],
-      "provider": "aiml_api"
+      "provider": "aiml_api",
+      "aliases": [
+        "aiml",
+        "ai_ml_api"
+      ],
+      "gateway": {
+        "source": "The live server's tools/list and searches, 2026-12-26",
+        "covers": "Web and news search, web page scraping and content extraction, website screenshots. Social media profiles, posts, videos and comments on TikTok, Instagram, YouTube, Reddit, X, Facebook and LinkedIn. Amazon and Walmart product data and reviews, app store reviews, Google Maps places and reviews. SEO keywords and backlinks. Stock prices, market and crypto data, company data, job listings, real estate listings, weather, air quality.",
+        "steps": {
+          "search": {
+            "tool": "jev_tool_search",
+            "arguments": {
+              "query": "<the job in plain words>",
+              "limit": 8
+            }
+          },
+          "inspect": {
+            "tool": "tools_inspect",
+            "arguments": {
+              "tool": "<id from the search>"
+            }
+          },
+          "run": {
+            "tool": "tools_run",
+            "arguments": {
+              "tool": "<id>",
+              "input": {
+                "<per its inputSchema>": "..."
+              }
+            }
+          }
+        },
+        "notes": "Runs are billed to the user's AI/ML API balance, and each jev_tool_search for a fraction of a cent. tools_search is free but matches keywords only, so give it one or two. When requires_max_cost is true, pass max_cost_usd just above the price shown. A reply with run_id is still running: poll tools_run_status. Skip a tool whose health is outage."
+      }
     }
   },
   {
@@ -619,7 +652,10 @@
       "auth_methods": [
         "oauth"
       ],
-      "icon_id": "composio"
+      "icon_id": "composio",
+      "gateway": {
+        "source": "Composio's docs only, not checked against the live server, 2026-12-26"
+      }
     }
   },
   {
@@ -818,6 +854,21 @@
         "bearer"
       ],
       "icon_id": "deel"
+    }
+  },
+  {
+    "name": "mcp_depot",
+    "display_name": "Depot",
+    "description": "Find out why a CI run or container build failed, read its logs, retry CI runs, and check build usage in Depot.",
+    "mcp_server": {
+      "server_url": "https://mcp.depot.dev/mcp",
+      "documentation_url": "https://depot.dev/docs/mcp",
+      "setup_instructions": "Sign in with your Depot account and choose the organization to connect. Otto works in that organization and can also start, cancel, and retry CI runs and change projects.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "depot"
     }
   },
   {

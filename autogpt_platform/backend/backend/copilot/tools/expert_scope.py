@@ -16,8 +16,9 @@ from pydantic import BaseModel, Field
 
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession
-from backend.data.db_accessors import experts_db
+from backend.data.db_accessors import experts_db, team_expert_chats_db
 from backend.data.model import Credentials, CredentialsFieldInfo, CredentialsType
+from backend.integrations.credential_scope import TeamExpertActor, acting_team_expert
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.integrations.service_identity import credential_display_name
@@ -48,6 +49,7 @@ class ExpertWorkflowScope(BaseModel):
     expert_id: str
     library_agent_ids: list[str] = Field(default_factory=list)
     graph_ids: list[str] = Field(default_factory=list)
+    entry_of_graph: dict[str, str] = Field(default_factory=dict)
 
     def allows_graph(self, graph_id: str) -> bool:
         return graph_id in self.graph_ids
@@ -90,9 +92,14 @@ async def expert_workflow_scope(
     user_id: str, expert_id: str, *, organization_id: str | None = None
 ) -> ExpertWorkflowScope:
     """Installed workflows of *expert_id*. Fails closed to an empty scope."""
-    expert = await experts_db().get_expert(
-        user_id, expert_id, organization_id=organization_id
-    )
+    if acting_team_expert() is not None:
+        expert = await team_expert_chats_db().team_expert_with_workflows(
+            user_id, expert_id
+        )
+    else:
+        expert = await experts_db().get_expert(
+            user_id, expert_id, organization_id=organization_id
+        )
     if expert is None:
         return ExpertWorkflowScope(expert_id=expert_id)
     return ExpertWorkflowScope(
@@ -101,6 +108,11 @@ async def expert_workflow_scope(
             w.library_agent_id for w in expert.workflows if w.library_agent_id
         ],
         graph_ids=[w.graph_id for w in expert.workflows if w.graph_id],
+        entry_of_graph={
+            w.graph_id: w.library_agent_id
+            for w in expert.workflows
+            if w.graph_id and w.library_agent_id
+        },
     )
 
 
@@ -113,6 +125,12 @@ async def session_workflow_scope(
     return await expert_workflow_scope(
         user_id, session.expert_id, organization_id=session.organization_id
     )
+
+
+TEAM_WORKFLOW_NOT_GIVEN = (
+    "'{name}' is not one of the workflows this expert's team gave it, so it can't "
+    "run it. Say so plainly. Someone who manages the team's experts can add it."
+)
 
 
 async def require_installed_workflow(
@@ -133,8 +151,10 @@ async def require_installed_workflow(
         library_agent_id=library_agent_id, graph_id=graph_id
     ):
         return None
+    teams = acting_team_expert() is not None
+    message = TEAM_WORKFLOW_NOT_GIVEN if teams else WORKFLOW_NOT_INSTALLED
     return ErrorResponse(
-        message=WORKFLOW_NOT_INSTALLED.format(name=name),
+        message=message.format(name=name),
         error="workflow_not_installed",
         session_id=session.session_id,
     )
@@ -183,9 +203,12 @@ class RoutineOwner(BaseModel):
     the platform's default assistant rather than a row in ``Expert``, so its
     routines hang off the owner, and a personal AutoPilot session that names no
     expert is asking about its own.
+
+    ``team`` is set for a team's expert, whose routines are its team's.
     """
 
     expert_id: str | None = None
+    team: TeamExpertActor | None = None
 
 
 async def resolve_routine_owner(
@@ -206,6 +229,9 @@ async def resolve_routine_owner(
                 session_id=session.session_id,
             )
         requested_expert_id = session.expert_id
+        team = acting_team_expert()
+        if team is not None:
+            return RoutineOwner(expert_id=team.expert_id, team=team)
     if not requested_expert_id:
         return RoutineOwner()
     expert = await experts_db().get_expert(

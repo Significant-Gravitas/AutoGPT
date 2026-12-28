@@ -146,12 +146,24 @@ class RoutineChangingError(Exception):
     again finishes it."""
 
 
+class RoutineChangedError(ValueError):
+    """The routine isn't any more what the caller agreed to."""
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 
     A seeded proposal names what it needs to know — which repo, which inbox,
     what hour. Scheduling it before those are answered would run it against
     guesses on somebody's account, every day, unattended.
+    """
+
+
+class RoutineUnreadableLimitsError(ValueError):
+    """The tool limits saved on the routine no longer parse.
+
+    Running it with no limits is what saving them prevents, and switching it on
+    again only reads the same value, so the way out is a new routine.
     """
 
 
@@ -409,6 +421,11 @@ class DatabaseError(Exception):
     pass
 
 
+class UnreadableIntegrationsError(Exception):
+    """A person's integrations record is there but can't be decrypted or validated.
+    It must be left as it is: it may be readable again under the right key."""
+
+
 class RedisError(Exception):
     """Raised when there is an error interacting with Redis"""
 
@@ -523,6 +540,20 @@ class ScopeLocksBusyError(DatabaseError):
     where the error is raised, and doesn't cross the RPC."""
 
     lock: str = "unknown"
+
+
+NEW_CHAT_UNAVAILABLE_MESSAGE = (
+    "Your chat couldn't be started just now. Try again in a moment."
+)
+
+
+class NewChatUnavailableError(DatabaseError):
+    """A chat wasn't created because Redis, which holds what waits for a chat's
+    next turn, failed or didn't answer in time. The create is rolled back, so
+    asking again is safe (HTTP 503). Its message is written for the person."""
+
+    def __init__(self, message: str = NEW_CHAT_UNAVAILABLE_MESSAGE):
+        super().__init__(message)
 
 
 class ExpertRunPausedError(ValueError):

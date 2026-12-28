@@ -6,11 +6,12 @@ import { useState } from "react";
 
 interface Props {
   organizationName: string | null;
+  about: string | null;
 }
 
 // The buyer's first page when their team plan waits for an organization. Once
 // they create it, onboarding starts over there, covered by the plan.
-export function TeamPlanStart({ organizationName }: Props) {
+export function TeamPlanStart({ organizationName, about }: Props) {
   const [isCreating, setIsCreating] = useState(false);
 
   return (
@@ -35,6 +36,7 @@ export function TeamPlanStart({ organizationName }: Props) {
         onOpenChange={setIsCreating}
         forTeamPlan
         requiredName={organizationName}
+        about={about}
       />
       <Button
         as="NextLink"

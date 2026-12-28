@@ -25,7 +25,10 @@ from prisma.types import (
 from pydantic import BaseModel
 
 from backend.data import db
-from backend.data.expert_attribution import resolve_attributable_expert
+from backend.data.expert_attribution import (
+    resolve_attributable_expert,
+    resolve_attributable_team_expert,
+)
 from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import live_resource_access_barrier, tenancy_for_new_row
@@ -479,12 +482,17 @@ async def _create_chat_session_locked(
     async with db.transaction() as tx:
         if expert_id:
             requested_expert_id = expert_id
-            expert_id = await resolve_attributable_expert(
-                tx,
-                user_id,
-                requested_expert_id,
-                lock_for_update=True,
-            )
+            if metadata is not None and metadata.team_expert:
+                expert_id = await resolve_attributable_team_expert(
+                    tx, user_id, requested_expert_id
+                )
+            else:
+                expert_id = await resolve_attributable_expert(
+                    tx,
+                    user_id,
+                    requested_expert_id,
+                    lock_for_update=True,
+                )
             if expert_id is None:
                 # Fail closed: the expert vanished (archived/deleted/shared)
                 # between the caller's tenancy pre-check and this locked
@@ -720,18 +728,61 @@ async def update_chat_session_llm_route(
 
 
 async def update_chat_session_autopilot_mode(
-    session_id: str, user_id: str, mode: str
+    session_id: str, user_id: str, mode: str, before: str | None = None
 ) -> bool:
-    """Merge only the mode key into stored metadata, scoped to the owner."""
+    """Merge only the mode, and the one it had *before*, into stored metadata,
+    scoped to the owner."""
     result = await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "
-        "jsonb_build_object('autopilot_mode', $3::text), "
+        "jsonb_build_object("
+        "'autopilot_mode', $3::text, 'autopilot_mode_before', $4::text), "
         '"updatedAt" = NOW() '
         'WHERE "id" = $1 AND "userId" = $2',
         session_id,
         user_id,
         mode,
+        before,
+    )
+    return result > 0
+
+
+async def update_chat_session_local_folders(
+    session_id: str,
+    user_id: str,
+    folders: list[dict[str, Any]],
+    last_folder_number: int,
+) -> bool:
+    """Replace only the folders-after-the-first key and the folder-number
+    high-water mark of stored metadata, scoped to the owner."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('local_folders', $3::jsonb, "
+        "'last_folder_number', $4::int), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(folders),
+        last_folder_number,
+    )
+    return result > 0
+
+
+async def update_chat_session_folder_notice_roots(
+    session_id: str, user_id: str, roots: list[str]
+) -> bool:
+    """Remember the extra-folder roots last named in a folder-update notice."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('folder_notice_roots', $3::jsonb), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(roots),
     )
     return result > 0
 
@@ -1151,7 +1202,8 @@ async def get_user_chat_sessions(
     experts_only: bool = False,
     pinned_first: bool = True,
     pinned: bool | None = None,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
+    without_team_experts: bool = False,
 ) -> list[ChatSessionInfo]:
     """Get chat sessions for a user, ordered by most recent.
 
@@ -1179,8 +1231,12 @@ async def get_user_chat_sessions(
     ``pinned`` keeps only pinned (``True``) or only unpinned (``False``)
     sessions; ``None`` keeps both.
 
-    ``experts_elsewhere``, expert id to team id, adds to those of ``team_id`` the
-    user's own private sessions with these experts, each in its expert's team.
+    ``experts_elsewhere``, expert id to team id or None, adds to those of
+    ``team_id`` the user's own private sessions with these experts, each in its
+    expert's team, or in no team with its expert.
+
+    ``without_team_experts`` leaves out those with an expert a team owns, also
+    once that is gone.
     """
     where, params = _visible_sessions_where(
         user_id,
@@ -1193,6 +1249,7 @@ async def get_user_chat_sessions(
         experts_only=experts_only,
         pinned=pinned,
         experts_elsewhere=experts_elsewhere,
+        without_team_experts=without_team_experts,
     )
     params.extend((limit, offset))
     # "id" breaks ties: without a total order, LIMIT/OFFSET paging can skip or
@@ -1341,7 +1398,8 @@ def _visible_sessions_where(
     autopilot_only: bool = False,
     experts_only: bool = False,
     pinned: bool | None = None,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
+    without_team_experts: bool = False,
 ) -> tuple[str, list[Any]]:
     """The WHERE clause, and its parameters, for the sessions a user sees in
     lists. The session list, its count and the grouped read all build theirs
@@ -1360,6 +1418,9 @@ def _visible_sessions_where(
         _EXCLUDE_ONBOARDING_INTERVIEW_SQL,
         EXCLUDE_ARCHIVED_SESSIONS_SQL,
     ]
+    if without_team_experts:
+        # Not "<> 'true'", which is null, so no match, for a chat without the key.
+        conditions.append("(\"metadata\"->>'team_expert') IS DISTINCT FROM 'true'")
     if team_id is not None and team_ids is not None:
         raise ValueError("team_id and team_ids are mutually exclusive")
     if organization_id is not None:
@@ -1380,12 +1441,12 @@ def _visible_sessions_where(
                 params.append(team_id)
                 in_team = f'"teamId" = ${len(params)}'
             if experts_elsewhere:
-                params.extend(
-                    (list(experts_elsewhere), list(experts_elsewhere.values()))
-                )
+                # A missing team as "": NULL is IN nothing.
+                teams = [team or "" for team in experts_elsewhere.values()]
+                params.extend((list(experts_elsewhere), teams))
                 in_team = (
                     f'({in_team} OR ("userId" = $1 AND NOT "isMultiplayer" '
-                    'AND ("expertId", "teamId") IN (SELECT * FROM '
+                    'AND ("expertId", COALESCE("teamId", \'\')) IN (SELECT * FROM '
                     f"unnest(${len(params) - 1}::text[], ${len(params)}::text[]))))"
                 )
             conditions.append(in_team)
@@ -1536,6 +1597,23 @@ async def set_session_pending_question(
         user_id,
         dumps({"text": text, "asked_at": asked_at.isoformat()}),
     )
+
+
+async def mark_team_routine_read(session_id: str) -> None:
+    """Keep that this run of a team expert's routine has read what mustn't go out
+    (`copilot/unwatched_run.py`).
+
+    Raises:
+        NotFoundError: there is no such run.
+    """
+    kept = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "\"metadata\" || jsonb_build_object('team_routine_has_read', true) "
+        'WHERE "id" = $1 AND "metadata"->>\'team_routine_id\' IS NOT NULL',
+        session_id,
+    )
+    if not kept:
+        raise NotFoundError(f"No run of a routine in chat #{session_id}")
 
 
 async def clear_session_pending_question(session_id: str, user_id: str) -> None:
@@ -2050,6 +2128,7 @@ async def update_chat_message_stamps(
     llm_auth_provider: str | None = None,
     llm_credential_id: str | None = None,
     trace_id: str | None = None,
+    add_metadata: dict[str, Any] | None = None,
 ) -> bool:
     """Back-fill the execution stamps on an already-persisted message row.
 
@@ -2058,10 +2137,11 @@ async def update_chat_message_stamps(
     analytics columns survive in the DB. Same mechanism and authorization
     reasoning as ``update_chat_message_tool_calls``.
 
-    The route and the trace are written only when known. Passing None for
-    the route would blank a row that a previous stamp already got right,
+    The route and the trace are written only when known. Passing None for the
+    route would blank a row that a previous stamp already got right,
     which is precisely the rewriting of history per-turn segments exist to
-    prevent.
+    prevent. *add_metadata* is merged into the row's metadata, which others
+    write to as well.
     """
     data: ChatMessageUpdateInput = {
         "model": model,
@@ -2073,6 +2153,15 @@ async def update_chat_message_stamps(
         data["llmCredentialId"] = llm_credential_id
     if trace_id is not None:
         data["traceId"] = trace_id
+    if add_metadata:
+        await db.execute_raw_with_schema(
+            'UPDATE {schema_prefix}"ChatMessage" SET "metadata" = '
+            "COALESCE(\"metadata\", '{{}}'::jsonb) || $3::jsonb "
+            'WHERE "sessionId" = $1 AND "sequence" = $2',
+            session_id,
+            sequence,
+            dumps(add_metadata),
+        )
     result = await PrismaChatMessage.prisma().update(
         where={"sessionId_sequence": {"sessionId": session_id, "sequence": sequence}},
         data=data,
@@ -2202,7 +2291,7 @@ async def list_recent_chat_sessions(
     status: str | None = None,
     limit: int = 50,
     skip: int = 0,
-    experts_elsewhere: dict[str, str] | None = None,
+    experts_elsewhere: dict[str, str | None] | None = None,
 ) -> list[ChatSessionInfo]:
     """The user's most recently active sessions, newest first.
 
@@ -2217,8 +2306,8 @@ async def list_recent_chat_sessions(
     the caller past rows it has already looked at, for the one filter that
     cannot move into the query (``task`` reads the metadata JSON). Only the
     exact organization and team are listed, with the private sessions with
-    ``experts_elsewhere`` (expert id to team id), each in its expert's team: a chat
-    reaches no others of another workspace.
+    ``experts_elsewhere`` (expert id to team id or None), each in its expert's team
+    or in none with it: a chat reaches no others of another workspace.
     """
     where: ChatSessionWhereInput = {
         "userId": user_id,
@@ -2538,15 +2627,19 @@ async def append_expert_run_message(
     organization_id: str,
     team_id: str | None,
     metadata: dict[str, Any] | None = None,
+    session_id: str | None = None,
 ) -> str | None:
     """Post an assistant message into the expert's latest thread, creating a
     thread when none exists — run results land in her workspace, not a void.
+
+    With *session_id*, the message goes into that one chat of theirs with the
+    expert, or nowhere when it is gone.
 
     Deduplicates on *message_id* (deterministic per event at the caller), so
     executor retries and double-fires never produce duplicate posts.
     ``metadata`` rides on the row's JSONB bag so the thread can render a
     structured work card; ``None`` keeps legacy posts rendering as plain text.
-    Returns the session id the message landed in, or None when deduped.
+    Returns the session id the message landed in, or None when none was written.
     """
     if not organization_id:
         raise NotAuthorizedError("Expert messages require an organization scope")
@@ -2555,17 +2648,21 @@ async def append_expert_run_message(
     if existing is not None:
         return None
 
+    where: ChatSessionWhereInput = {
+        "userId": user_id,
+        "expertId": expert_id,
+        "organizationId": organization_id,
+        "teamId": team_id,
+    }
+    if session_id is not None:
+        where["id"] = session_id
     session = await PrismaChatSession.prisma().find_first(
-        where={
-            "userId": user_id,
-            "expertId": expert_id,
-            "organizationId": organization_id,
-            "teamId": team_id,
-        },
-        order={"updatedAt": "desc"},
+        where=where, order={"updatedAt": "desc"}
     )
     if session is not None:
         session_id = session.id
+    elif session_id is not None:
+        return None
     else:
         created = await create_chat_session(
             session_id=str(uuid.uuid4()),
