@@ -484,7 +484,8 @@ class APIKeyCredentials(_BaseCredentials):
         they picked; in UTC when that zone is unknown."""
         try:
             zone = ZoneInfo(user_timezone)
-        except (KeyError, ValueError):  # not a zone name, or not one we know
+        # Not a zone name, not one we know, or a folder of zones.
+        except (KeyError, ValueError, OSError):
             zone = ZoneInfo("UTC")
         # Clamped: a key stored with a far-past expiry still gets this message.
         expired_on = datetime.fromtimestamp(max(self.expires_at or 0, 0), zone)
@@ -598,6 +599,17 @@ Credentials = Annotated[
 # For validating a bare Credentials union outside a parent model (e.g.
 # decrypted IntegrationCredential row payloads).
 CREDENTIALS_ADAPTER: TypeAdapter[Credentials] = TypeAdapter(Credentials)
+
+
+def bare_token(credentials: Credentials) -> str | None:
+    """The one token *credentials* authenticate with, None for a kind that has none.
+    What puts a token into a sandbox's requests and what removes it from the answers
+    both ask here, so a kind added for the one counts for the other."""
+    if isinstance(credentials, OAuth2Credentials):
+        return credentials.access_token.get_secret_value()
+    if isinstance(credentials, APIKeyCredentials):
+        return credentials.api_key.get_secret_value()
+    return None
 
 
 CredentialsType = Literal[

@@ -41,6 +41,7 @@ from backend.copilot.tools.skills import (
     list_user_skills,
     resolve_skill_scope,
 )
+from backend.integrations.credential_scope import acting_team_expert
 
 logger = logging.getLogger(__name__)
 
@@ -337,9 +338,10 @@ async def inject_skill_invocation(
     Returns the new message, or None when there is nothing to expand. A failed lookup
     leaves the message unchanged; persistence failures raise before sending. A
     skill too long once its arguments are filled in is logged and replaced by
-    a note asking the model to tell the user.
+    a note asking the model to tell the user. A team's expert expands none: a
+    skill is one person's.
     """
-    if not user_id:
+    if not user_id or acting_team_expert() is not None:
         return None
     prefix, text = split_leading_server_blocks(message)
     invocation = parse_skill_invocation(text)
