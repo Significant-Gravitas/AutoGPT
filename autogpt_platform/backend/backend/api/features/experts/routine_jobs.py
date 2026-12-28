@@ -21,7 +21,7 @@ from backend.api.features.experts.routine_scope import (
 )
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.copilot.permissions import CopilotPermissions
-from backend.util.clients import get_scheduler_client
+from backend.util.clients import get_scheduler_client, read_schedules
 from backend.util.exceptions import RoutineUnreadableLimitsError
 
 logger = logging.getLogger(__name__)
@@ -268,6 +268,9 @@ async def create_routine_schedules(
 # Stored in place of a filter that switching off could not copy from the jobs
 # it deleted. A string, so it never parses as a filter, not even an empty one.
 LOST_FILTER = "lost"
+# Stored by a switch-on that brings no filter, so the row tells "runs with no
+# filter" apart from "never stored one", which reads back as None too.
+NO_FILTER = "none"
 _UNREADABLE_LIMITS = (
     "This routine's saved tool limits could not be read. Delete it and set it "
     "up again in chat."
@@ -278,7 +281,7 @@ def stored_permissions(row: prisma.models.ExpertRoutine) -> CopilotPermissions |
     """The filter stored on the row. One that no longer parses, or one lost
     when the routine was switched off, refuses the switch rather than letting
     the routine run with no filter at all."""
-    if row.permissions is None:
+    if row.permissions is None or row.permissions == NO_FILTER:
         return None
     if row.permissions == LOST_FILTER:
         logger.warning(
@@ -308,9 +311,13 @@ async def listed_jobs_permissions(
     user_id: str, schedule_ids: list[str]
 ) -> tuple[bool, CopilotPermissions | None]:
     """Whether any of the routine's jobs *schedule_ids* is still scheduled, and
-    the filter they fire under, if they have one."""
-    jobs = await get_scheduler_client().get_execution_schedules(
-        user_id=user_id, kind="copilot_turn", include_paused=True
+    the filter they fire under, if they have one. Bounded by `read_schedules`,
+    so a scheduler that is out fails fast instead of holding the caller for
+    the RPC timeout."""
+    jobs = await read_schedules(
+        get_scheduler_client().get_execution_schedules(
+            user_id=user_id, kind="copilot_turn", include_paused=True
+        )
     )
     listed = [
         job for job in jobs if job.kind == "copilot_turn" and job.id in schedule_ids

@@ -7,6 +7,7 @@ ship unattended standing work fails in a fast test rather than on someone's
 account.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from apscheduler.triggers.cron import CronTrigger
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS
 from backend.api.features.experts.routine_jobs import (
     LOST_FILTER,
+    NO_FILTER,
     create_routine_schedules,
     spread_cron,
 )
@@ -49,6 +51,7 @@ from backend.data.acting_for import ActingFor
 from backend.data.db_manager import DatabaseManager
 from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.scheduler import CopilotTurnJobInfo
+from backend.util import clients
 from backend.util.exceptions import (
     RoutineChangingError,
     RoutineUnreadableLimitsError,
@@ -1120,6 +1123,50 @@ async def test_a_switch_off_whose_jobs_are_already_gone_marks_the_filter_lost():
     with pytest.raises(RoutineUnreadableLimitsError):
         await _switch(enable_routine, stored, scheduler)
     assert scheduler.jobs == {}
+
+
+async def test_a_routine_with_no_filter_switches_back_on_after_the_listing_fails():
+    """A routine switched on with no filter stores that, so a switch-off that
+    can't list the jobs has nothing to lose, and switching it back on from
+    the app or an ordinary chat still works."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler)
+    assert stored["permissions"] == NO_FILTER
+
+    with patch(
+        f"{_ROUTINES}.listed_jobs_permissions",
+        AsyncMock(side_effect=RuntimeError("scheduler unavailable")),
+    ):
+        await _switch(disable_routine, stored, scheduler)
+    assert stored["permissions"] == NO_FILTER
+
+    await _switch(enable_routine, stored, scheduler)
+    (job,) = scheduler.jobs.values()
+    assert job.permissions is None
+
+
+async def test_a_switch_off_does_not_wait_on_a_scheduler_that_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A listing the scheduler never answers is cut off by the schedule-read
+    deadline, so the switch-off goes ahead with the filter marked lost
+    instead of waiting out the RPC timeout."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    async def never_answers(**_):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(scheduler, "get_execution_schedules", never_answers)
+    monkeypatch.setattr(clients.settings.config, "schedule_list_timeout_seconds", 0.01)
+    monkeypatch.setattr(clients, "_scheduler_outage", clients._SchedulerOutage())
+    await asyncio.wait_for(_switch(disable_routine, stored, scheduler), timeout=5)
+
+    assert stored["enabledAt"] is None
+    assert stored["permissions"] == LOST_FILTER
 
 
 async def test_get_owned_routine_answers_the_owners_routine():

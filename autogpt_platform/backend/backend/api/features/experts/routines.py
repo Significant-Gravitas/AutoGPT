@@ -42,6 +42,7 @@ from pydantic import ValidationError
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
 from backend.api.features.experts.routine_jobs import (
     LOST_FILTER,
+    NO_FILTER,
     create_routine_schedules,
     delete_routine_schedules,
     listed_jobs_permissions,
@@ -357,7 +358,7 @@ async def enable_routine(
         "permissions": prisma.Json(
             resolved_permissions.model_dump(mode="json")
             if resolved_permissions is not None
-            else None
+            else NO_FILTER
         ),
     }
     # ``None`` means "leave the grant as it is", which is what an owner
@@ -625,7 +626,8 @@ async def _keep_job_filter(
     from: a switch-on landing in between stored its own, newer filter, and a
     job dropping itself changes the list, so the row is read again.
 
-    Switching off always goes ahead. When the copy can't
+    Only a row that never stored a filter needs this: a switch-on with none
+    stores ``NO_FILTER``. Switching off always goes ahead. When the copy can't
     be made, because the scheduler can't be listed or the row keeps changing,
     the filter is lost, and the caller stores ``LOST_FILTER`` with the
     switch-off so a later switch-on that brings no filter of its own is
