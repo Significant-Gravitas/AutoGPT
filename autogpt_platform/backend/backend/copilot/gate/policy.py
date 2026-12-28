@@ -85,6 +85,7 @@ _READ = frozenset(
         "memory_forget_search",
         "memory_search",
         "read_expert_chat",
+        "read_last_result",
         "request_work_check",
         "read_skill",
         "read_workspace_file",
@@ -132,6 +133,12 @@ _PLATFORM = frozenset(
         "schedule_followup",
         "schedule_routine",
         "setup_agent_webhook_trigger",
+        # Turn a run's public link on or off. Judged, not asked, in Auto: the
+        # supervisor holds a share the person didn't ask for. The link comes
+        # back to the chat, which can hand it on with any tool it has,
+        # web_fetch and browser_navigate included.
+        "share_run",
+        "unshare_run",
         "create_feature_request",
         "confirm_expert_change",
         "confirm_expert_soul_update",
@@ -209,7 +216,7 @@ _EFFECTS: dict[str, Effect] = {
 # decides for some call: this table, an effect, what can be parked, or a step
 # of ``check_action``. ``policy_test.py`` fails a change to this table until
 # the version moves with it.
-POLICY_VERSION = 4
+POLICY_VERSION = 5
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a

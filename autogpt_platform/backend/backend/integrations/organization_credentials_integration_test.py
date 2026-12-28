@@ -188,7 +188,9 @@ async def test_worker_uses_saved_scope_after_switch(owner, monkeypatch):
 
     monkeypatch.setattr(execution, "_execute_node_authorized", run)
     saved = SimpleNamespace(
-        execution_context=SimpleNamespace(organization_id=personal, expert_id=None),
+        execution_context=SimpleNamespace(
+            organization_id=personal, expert_id=None, only_connections=None
+        ),
         user_id=owner_id,
         graph_id="graph",
         graph_version=1,

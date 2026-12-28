@@ -146,12 +146,24 @@ class RoutineChangingError(Exception):
     again finishes it."""
 
 
+class RoutineChangedError(ValueError):
+    """The routine isn't any more what the caller agreed to."""
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 
     A seeded proposal names what it needs to know — which repo, which inbox,
     what hour. Scheduling it before those are answered would run it against
     guesses on somebody's account, every day, unattended.
+    """
+
+
+class RoutineUnreadableLimitsError(ValueError):
+    """The tool limits saved on the routine no longer parse.
+
+    Running it with no limits is what saving them prevents, and switching it on
+    again only reads the same value, so the way out is a new routine.
     """
 
 

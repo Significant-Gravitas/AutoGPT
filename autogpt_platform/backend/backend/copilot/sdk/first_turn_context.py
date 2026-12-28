@@ -145,8 +145,9 @@ async def rebuild_first_turn_context(
 ) -> list[ContextBlock]:
     """The first user message's blocks again, from the builders the first
     turn used: skills index, expert or team blocks, follow-ups, working
-    directory and user context. Graphiti memory is not among them: it was
-    never on that message, and the next turn's own refresh brings it back.
+    directory, the company's text and user context. Graphiti memory is not
+    among them: it was never on that message, and the next turn's own refresh
+    brings it back.
 
     The kickoff check reads the turn being served, as the first turn's did.
     A compaction during a hire's kickoff turn gets the kickoff's narrower
@@ -191,6 +192,7 @@ async def rebuild_first_turn_context(
         # The plan the user context names is the one that applies in the
         # chat's organization, as on the first turn.
         organization_id=session.organization_id,
+        company_organization_id=session.company_organization_id,
         skills=skills,
         session_ctx=session_ctx,
         env_ctx=env_ctx,

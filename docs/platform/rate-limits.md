@@ -79,7 +79,7 @@ Each Expert you hire has a weekly budget for the work it runs on its own: its sc
 
 You can also give an Expert a daily limit, a 5-hour limit, or both. Neither is set unless you set it, and both count the same spend as the weekly budget.
 
-- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. A run that has already started isn't held up, so one waiting for your review or approval goes ahead as soon as you approve it. Its schedules aren't paused, so they carry on by themselves after the reset. If the weekly budget is used up as well, the Expert pauses as for the weekly budget, and you resume it to continue.
+- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. A run that has already started isn't held up, so one waiting for your review or approval goes ahead as soon as you approve it. An Expert's limits, the weekly budget included, are checked when a run starts and nothing is set aside for it, so runs that are going at the same time can take the Expert past a limit by what they cost. Its schedules aren't paused, so they carry on by themselves after the reset. If the weekly budget is used up as well, the Expert pauses as for the weekly budget, and you resume it to continue.
 - The daily limit resets at 00:00 UTC. The 5-hour limit resets every five hours, counted from 00:00 UTC on 1 January 1970, so its reset times move through the day. The Expert's page shows when each one resets.
 - The Expert's page shows what each limit has used, with a Reset button that starts its count over at once.
 
@@ -89,9 +89,22 @@ Where spending approval is enabled, an Expert that has spent $2.50 in a week ask
 
 **Self-hosting:** approval needs the credit system on (`ENABLE_CREDIT=true`). `EXPERT_SPEND_APPROVAL_THRESHOLD_DEFAULT` sets the amount in credits (default `250`; `0` turns it off), and `EXPERT_SPEND_APPROVAL_WINDOW` counts it per `week` (the default) or per UTC `day`.
 
+### Limits of an Expert a team owns
+
+An Expert that belongs to a team in a company organization has the same weekly budget, daily and 5-hour limits and spending approval, and they count the work of all the team's members together.
+
+- When its weekly budget is used up, it pauses for the whole team. While it is paused, for that or by a person, it runs no routine, workflow or paid tool, also not in a chat.
+- Its limits are also checked before each paid tool it uses in a chat, and before each run of its routines. Runs that are left out for that are noted in the list of runs, once for each routine until the limit resets.
+- When it needs approval to spend more, its new work is refused until someone approves; nothing waits for review. The people who manage the team's Experts can set the amount for each Expert, or turn the approval off for it. For now that works only through the API (`approval_threshold` in `PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget`): the web app has no field for it yet.
+- Only the people who manage the team's Experts can set, reset and approve its limits, and resume it.
+- Its thinking in a chat counts toward the chat allowance of the member who chats, not toward these limits. They count what its workflows and tools cost.
+- The team can add up to 20 routines to one Expert, besides the ones it came with. Another one is refused with `400 Bad Request`.
+- A routine's runs use the chat allowance of the member who is responsible for it: whoever switched it on, or last changed what it does. When that is used up, the run is skipped, and that member is told once for each reset. While that member has 15 tasks running or waiting, a run waits a few minutes.
+- A routine can run once an hour at most. Times that come closer together are refused with `400 Bad Request`, looking at the first eight days. Of two that first meet after that, the later one is skipped. Neither limit is configurable.
+
 ### Results posted in an Expert's chat
 
-An Expert posts the result of each finished run in its chat, up to 10 a day per Expert (UTC). Later results that day appear only in your activity feed. Not configurable.
+An Expert posts the result of each finished run in its chat, up to 10 a day per Expert (UTC). Later results that day appear only in your activity feed. For an Expert a team owns, each member has 10 a day of their own, and a result goes into the chat the run was started from. Not configurable.
 
 ### Avatar generation
 
@@ -267,6 +280,14 @@ Up to 10 phones can be signed up for push notifications on one account. Signing 
 
 - **Counted per:** account. Signing out of the app on a phone frees its place. A phone whose sign-in has ended, for example a lost phone whose session expired, stops counting the next time any of your phones signs up.
 - **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached".
+- Not configurable.
+
+### Tasks on the iPhone lock screen
+
+Up to 20 tasks at once can follow their chat on an account's iPhone lock screens. A task's step changes reach the lock screen at most once every 5 seconds; its last state always arrives.
+
+- **Counted per:** account. A task leaves the count when it ends, when its chat is deleted, when the phone that started it signs out, or 12 hours after the phone last checked in for it. A task waiting on you keeps its place until one of those happens.
+- **What you see:** a task past the limit stays in the app only, and the phone's request is refused with `400` and "Live activity limit of 20 per user reached".
 - Not configurable.
 
 ## Signing in and account emails

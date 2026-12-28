@@ -6,11 +6,13 @@ from typing import Any
 import prisma.models
 import pytest
 import pytest_asyncio
+from pydantic_core import PydanticSerializationError, to_json
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.blocks.basic import StoreValueBlock
+from backend.copilot.capabilities.models import SKILL_TOOL
 from backend.copilot.context import set_execution_context
-from backend.copilot.permissions import MCP_GATE, CopilotPermissions
+from backend.copilot.permissions import BLOCK_GATE, MCP_GATE, CopilotPermissions
 from backend.copilot.tools.test.mcp_tool_search_catalog import catalog, tool
 from backend.copilot.tools.test.mcp_tool_search_test_support import (
     ERAS,
@@ -26,14 +28,16 @@ from ._test_data import make_session
 from .base import _LARGE_OUTPUT_THRESHOLD
 from .describe_capability import DescribeCapabilityTool
 from .mcp_discovery import (
-    EXPANDED_REPLY_MAX_CHARS,
     NAME_INDEX_MAX_CHARS,
     NAME_MAX_CHARS,
-    ONE_TOOL_DESCRIPTION_MAX_CHARS,
-    ONE_TOOL_SCHEMA_MAX_CHARS,
     RUN_NAME_INDEX_MAX_CHARS,
     SEARCH_MAX_RESULTS,
     TOOL_DESCRIPTION_MAX_CHARS,
+)
+from .mcp_one_tool import (
+    EXPANDED_REPLY_MAX_CHARS,
+    ONE_TOOL_DESCRIPTION_MAX_CHARS,
+    ONE_TOOL_SCHEMA_MAX_CHARS,
 )
 from .mcp_schema_bounds import PARAMS_SUMMARY_MAX_CHARS
 from .models import (
@@ -88,6 +92,26 @@ def _schema_of(length: int) -> dict[str, Any]:
     return {"type": "object", "properties": {"blob": {"description": blob}}}
 
 
+def _nested(levels: int) -> dict[str, Any]:
+    """An object *levels* deep."""
+    schema: dict[str, Any] = {}
+    for _ in range(levels):
+        schema = {"a": schema}
+    return schema
+
+
+def _deepest_writable() -> int:
+    """The deepest ``_nested`` object pydantic writes on its own, three levels
+    deeper than it can inside a reply (the limit differs by platform)."""
+    levels = 1
+    while True:
+        try:
+            to_json(_nested(levels + 1))
+        except PydanticSerializationError:
+            return levels
+        levels += 1
+
+
 # A description at the expanded cap whose quotes and newlines take two
 # characters each as sent, beside a schema that would fit were it counted raw
 # against 43,000 characters: too much for one reply of 45,000.
@@ -97,6 +121,27 @@ HOSTILE_SCHEMAS = [
         "quoted_description",
         QUOTED_DESCRIPTION,
         _schema_of(43_000 - len(QUOTED_DESCRIPTION)),
+    ),
+    tool("control_characters", chr(1) * 9000, _schema_of(100)),
+    tool(
+        "small_numbers",
+        "Numbers the reply writes longer than json.dumps does.",
+        {"type": "object", "properties": {"rate": {"enum": [1e-05] * 5650}}},
+    ),
+    tool(
+        "nested_past_the_reply",
+        "Writable alone, too deep once the reply nests it.",
+        _nested(_deepest_writable()),
+    ),
+    tool(
+        "nested_too_deep",
+        "Deeper than the reply can write.",
+        {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "x-extra": _nested(300),
+        },
     ),
     tool(
         "schema_5000_properties",
@@ -333,11 +378,14 @@ async def test_a_hostile_schema_is_cut_to_its_cap(
     assert isinstance(response, MCPToolsDiscoveredResponse)
     [info] = response.tools
     assert info.input_schema is not None
+    assert info.input_schema.get("type") == "object"
     if not expand:
         assert len(json.dumps(info.input_schema)) <= ONE_TOOL_SCHEMA_MAX_CHARS
     assert len(response.model_dump_json(exclude_none=True)) <= EXPANDED_REPLY_MAX_CHARS
     assert EXPANDED_REPLY_MAX_CHARS == _LARGE_OUTPUT_THRESHOLD
-    assert response.message.endswith(STILL_SHORTENED if expand else MORE_OF_IT)
+    assert response.message.endswith(
+        STILL_SHORTENED if expand else (MORE_OF_IT, STILL_SHORTENED)
+    )
     assert server.calls == []
 
 
@@ -367,6 +415,131 @@ async def test_query_or_tool_on_a_capability_that_is_not_an_mcp_server_is_refuse
         f"{article} {kind}, so nothing was searched. Describe it without them: "
         f"describe_capability(id='{capability_id}')."
     )
+
+
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("expand", [False, True])
+async def test_a_schema_too_deep_to_write_keeps_its_parameters(
+    account: Account, era: str, expand: bool
+):
+    server = account.servers[era]
+    server.serve(HOSTILE_SCHEMAS)
+
+    response = await DescribeCapabilityTool()._execute(
+        account.user_id,
+        make_session(account.user_id),
+        id=server.url,
+        tool="nested_too_deep",
+        expand=expand,
+    )
+
+    assert isinstance(response, MCPToolsDiscoveredResponse)
+    [info] = response.tools
+    assert info.input_schema is not None
+    assert list(info.input_schema["properties"]) == ["query"]
+    assert info.input_schema["required"] == ["query"]
+
+
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("listed", HOSTILE_SCHEMAS, ids=lambda listed: listed["name"])
+async def test_the_default_note_offers_expand_only_when_it_returns_more(
+    account: Account, era: str, listed: dict[str, Any]
+):
+    server = account.servers[era]
+    server.serve(HOSTILE_SCHEMAS)
+    session = make_session(account.user_id)
+
+    default, expanded = [
+        await DescribeCapabilityTool()._execute(
+            account.user_id, session, id=server.url, tool=listed["name"], expand=expand
+        )
+        for expand in (False, True)
+    ]
+
+    assert isinstance(default, MCPToolsDiscoveredResponse)
+    assert isinstance(expanded, MCPToolsDiscoveredResponse)
+    [before], [after] = default.tools, expanded.tools
+    returns_more = (
+        after.description != before.description
+        or after.input_schema != before.input_schema
+    )
+    assert default.message.endswith(MORE_OF_IT if returns_more else STILL_SHORTENED)
+
+
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("name", ["quoted_description", "control_characters"])
+async def test_expand_never_returns_less_of_the_description(
+    account: Account, era: str, name: str
+):
+    server = account.servers[era]
+    server.serve(HOSTILE_SCHEMAS)
+    session = make_session(account.user_id)
+
+    default, expanded = [
+        await DescribeCapabilityTool()._execute(
+            account.user_id, session, id=server.url, tool=name, expand=expand
+        )
+        for expand in (False, True)
+    ]
+
+    assert isinstance(default, MCPToolsDiscoveredResponse)
+    assert isinstance(expanded, MCPToolsDiscoveredResponse)
+    assert expanded.tools[0].description.startswith(default.tools[0].description)
+    assert len(expanded.tools[0].description) > len(default.tools[0].description)
+
+
+@pytest.mark.parametrize("argument", ["query", "tool"])
+@pytest.mark.parametrize(
+    "capability_id, gate",
+    [
+        (f"block:{StoreValueBlock().id}", BLOCK_GATE),
+        ("skill:agent_building_guide", SKILL_TOOL),
+    ],
+)
+async def test_query_or_tool_on_a_withheld_kind_gets_its_refusal_first(
+    account: Account, capability_id: str, gate: str, argument: str
+):
+    session = make_session(account.user_id)
+    set_execution_context(
+        account.user_id, session, permissions=CopilotPermissions(tools=[gate])
+    )
+    try:
+        plain, with_argument = [
+            await DescribeCapabilityTool()._execute(
+                account.user_id, session, id=capability_id, **arguments
+            )
+            for arguments in ({}, {argument: "list projects"})
+        ]
+    finally:
+        set_execution_context(None, None)
+
+    assert isinstance(with_argument, ErrorResponse)
+    assert with_argument.error == "tool_disabled"
+    assert with_argument.message == plain.message
+
+
+@pytest.mark.parametrize("era", ERAS)
+async def test_a_malformed_required_list_leaves_the_listing_whole(
+    account: Account, era: str
+):
+    server = account.servers[era]
+    malformed = tool(
+        "malformed_required",
+        "Lists one required name as an object.",
+        {"type": "object", "properties": {"a": {}}, "required": [{"name": "a"}, "a"]},
+    )
+    server.serve([malformed, *CATALOG[:2]])
+
+    response = await DescribeCapabilityTool()._execute(
+        account.user_id, make_session(account.user_id), id=server.url
+    )
+
+    assert isinstance(response, MCPToolsDiscoveredResponse)
+    assert [info.name for info in response.tools] == [
+        listed["name"] for listed in [malformed, *CATALOG[:2]]
+    ]
+    assert response.tools[0].params == "a*"
+    assert server.calls == []
 
 
 async def test_a_blank_query_on_a_block_describes_it_as_usual(account: Account):

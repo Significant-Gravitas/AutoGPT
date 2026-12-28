@@ -9,6 +9,7 @@ const NO_COVER = {
   coveringOrgID: null,
   teamPlanWaiting: false,
   teamPlanOrganizationName: null,
+  teamPlanAbout: null,
 };
 
 /**
@@ -27,7 +28,8 @@ const NO_COVER = {
  * `teamPlanWaiting`: a team plan is ready for them and starts with the
  * organization they create, which comes before the wizard. It would otherwise
  * ask them to buy a plan of their own first. `teamPlanOrganizationName` is the
- * name that organization has to have, when the plan was set up for one.
+ * name that organization has to have, when the plan was set up for one, and
+ * `teamPlanAbout` what AutoGPT wrote about the company.
  */
 export function useCoveringOrganization(
   userID: string | null,
@@ -56,6 +58,7 @@ export function useCoveringOrganization(
               teamPlanWaiting: res.data.team_plan_waiting,
               teamPlanOrganizationName:
                 res.data.team_plan_organization_name ?? null,
+              teamPlanAbout: res.data.team_plan_about ?? null,
             }
           : null,
     },
@@ -91,5 +94,6 @@ export function useCoveringOrganization(
     coversOpenOrg: isOpen,
     teamPlanWaiting: waiting?.teamPlanWaiting ?? false,
     teamPlanOrganizationName: waiting?.teamPlanOrganizationName ?? null,
+    teamPlanAbout: waiting?.teamPlanAbout ?? null,
   };
 }

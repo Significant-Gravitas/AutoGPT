@@ -39,7 +39,7 @@ The AutoGPT Classic project consists of three main components:
 - The [Benchmark](#benchmark) &ndash; AKA `direct_benchmark`
 - The [Forge](#forge)
 
-To tie these together, they share one Poetry project in the `classic` folder, which provides the [commands](#cli) to run them.
+To tie these together, they share one [uv](https://docs.astral.sh/uv/) project in the `classic` folder, which provides the [commands](#cli) to run them.
 
 ### 🤖 Agent
 
@@ -89,14 +89,14 @@ Forge your own agent! The Forge is a ready-to-go template for your agent applica
 
 ### 🔧 CLI
 
-All the components of AutoGPT Classic are in one Poetry project, in the `classic` folder of the repo. To install its dependencies, simply run `poetry install` in that folder, and you're ready to go!
+All the components of AutoGPT Classic are in one [uv](https://docs.astral.sh/uv/) project, in the `classic` folder of the repo. [Install uv](https://docs.astral.sh/uv/getting-started/installation/), and you're ready to go. The commands below install what they need the first time that you use them!
 
 Common commands, run in the `classic` folder:
 
-* `poetry run autogpt` &ndash; [runs](../setup/usage.md#run-cli-mode) the AutoGPT Classic agent in your terminal
-* `poetry run autogpt serve` &ndash; [serves](../setup/usage.md#serve-agent-protocol-mode) the AutoGPT Classic agent through the Agent Protocol
-* `poetry run python -m forge` &ndash; runs the Forge agent
-* `poetry run direct-benchmark run` &ndash; benchmarks the AutoGPT Classic agent
+* `uv run autogpt` &ndash; [runs](../setup/usage.md#run-cli-mode) the AutoGPT Classic agent in your terminal
+* `uv run autogpt acp` &ndash; runs the AutoGPT Classic agent [in your code editor](../setup/usage.md#acp-in-your-code-editor). The editor starts this itself
+* `uv run python -m forge` &ndash; runs the Forge agent
+* `uv run direct-benchmark run` &ndash; benchmarks the AutoGPT Classic agent
 
 ---
 

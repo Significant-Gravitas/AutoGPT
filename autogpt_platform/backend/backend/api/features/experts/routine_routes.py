@@ -21,7 +21,11 @@ from backend.api.features.experts import routines as routines_db
 from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.experts.tenancy import expert_paid_for
 from backend.copilot.scheduled_chats.run_log import RoutineRun, list_routine_runs
-from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
+from backend.util.exceptions import (
+    RoutineNotFoundError,
+    RoutineUnansweredAsksError,
+    RoutineUnreadableLimitsError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +77,9 @@ async def enable_expert_routine(
             status_code=409,
             detail="This routine needs a few answers before it can run.",
         )
+    except RoutineUnreadableLimitsError as e:
+        # Changing it in chat reads the same saved limits and fails again.
+        raise HTTPException(status_code=400, detail=str(e))
     except ValueError:
         # A one-off whose time has passed, most often: only a new time,
         # agreed in chat, makes it runnable again.

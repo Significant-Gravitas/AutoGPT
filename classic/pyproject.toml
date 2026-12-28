@@ -1,161 +1,159 @@
-[tool.poetry]
+[project]
 name = "autogpt-classic"
 version = "0.5.0"
 description = "AutoGPT Classic - autonomous agent framework"
-authors = ["Significant Gravitas <support@agpt.co>"]
+authors = [{ name = "Significant Gravitas", email = "support@agpt.co" }]
 license = "MIT"
 readme = "README.md"
-homepage = "https://github.com/Significant-Gravitas/AutoGPT"
+requires-python = ">=3.12,<3.14" # spaCy doesn't work with 3.14 yet
 keywords = ["autogpt", "ai", "agents", "autonomous", "llm", "gpt", "openai"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-packages = [
-    { include = "forge", from = "forge" },
-    { include = "autogpt", from = "original_autogpt" },
-    { include = "direct_benchmark", from = "direct_benchmark" },
+dependencies = [
+    # Core networking & web
+    "aiohttp>=3.8.5,<4",
+    "beautifulsoup4>=4.12.2,<5",
+    "requests",
+    "trafilatura>=2.0,<3",
+
+    # Agent Client Protocol
+    "agent-client-protocol>=1.1.0,<2",
+
+    # LLM providers
+    "anthropic>=0.45.0,<0.46",
+    "groq>=1.7.0,<2",
+    "openai>=1.50.0,<2",
+    "tiktoken>=0.7.0,<1.0.0",
+
+    # Web frameworks
+    "fastapi>=0.168.1,<0.169",
+    "uvicorn[standard]>=0.23.2,<1",
+    "python-multipart>=0.0.31,<0.0.32",
+
+    # Data processing
+    "charset-normalizer>=3.1.0,<4",
+    "demjson3>=3.0.0,<4",
+    "jsonschema",
+    "pydantic>=2.7.2,<3",
+    "pyyaml>=6.0,<7",
+    "toml>=0.10.2,<0.11",
+
+    # Database & storage
+    "boto3>=1.33.6,<2",
+    "google-cloud-logging>=3.8.0,<4",
+    "google-cloud-storage>=2.13.0,<3",
+    "sqlalchemy>=2.0.19,<3",
+
+    # CLI & UI
+    "click>=8.0,<9",
+    "colorama>=0.4.6,<0.5",
+    "prompt-toolkit>=3.0.0,<4",
+    "rich>=13.0,<14",
+
+    # Document processing
+    "pypdf>=7.2.0,<8",
+    "python-docx",
+    "pylatexenc",
+    "Pillow",
+
+    # NLP
+    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+    "spacy>=3.8.0,<4",
+
+    # Web automation & search
+    "ddgs>=9.9,<10",
+    "google-api-python-client>=2.116,<3",
+    "playwright>=1.50.0,<2",
+
+    # Utilities
+    "distro>=1.8.0,<2",
+    "docker",
+    "gitpython>=3.1.32,<4",
+    "gTTS>=2.3.1,<3",
+    "jinja2>=3.1.2,<4",
+    "numpy>=2.0.0",
+    "playsound>=1.2.2,<1.3",
+    "python-dotenv>=1.0.0,<2",
+    "sentry-sdk>=1.40.4,<2",
+    "tenacity>=8.2.2,<9",
+    "watchdog>=6.0.0,<7",
+
+    # Testing (needed for direct_benchmark challenge evaluation)
+    "pytest>=9.0,<10",
 ]
 
-[tool.poetry.urls]
+[project.urls]
+Homepage = "https://github.com/Significant-Gravitas/AutoGPT"
 "Bug Tracker" = "https://github.com/Significant-Gravitas/AutoGPT/issues"
-"Documentation" = "https://docs.agpt.co"
+Documentation = "https://docs.agpt.co"
 
-[tool.poetry.scripts]
+[project.scripts]
 autogpt = "autogpt.app.cli:cli"
-serve = "autogpt.app.cli:serve"
 direct-benchmark = "direct_benchmark.__main__:main"
 
-[tool.poetry.dependencies]
-python = "^3.12"
 
-# Core networking & web
-aiohttp = "^3.8.5"
-beautifulsoup4 = "^4.12.2"
-requests = "*"
-trafilatura = "^2.0"
+# `uv sync` installs the dev group, too. The others need `--group build` or
+# `--group benchmarks`.
+[dependency-groups]
+dev = [
+    # Formatting & linting
+    "black>=26.3.1,<27",
+    "flake8>=7.0.0,<8",
+    "isort>=5.13.1,<6",
+    "pre-commit>=3.3.3,<4",
+    "pyright>=1.1.364,<2",
 
-# LLM providers
-anthropic = "^0.45.0"
-groq = "^0.8.0"
-openai = "^1.50.0"
-tiktoken = ">=0.7.0,<1.0.0"
+    # Type stubs
+    "boto3-stubs[s3]>=1.33.6,<2",
+    "google-api-python-client-stubs>=1.24,<2",
+    "types-beautifulsoup4",
+    "types-colorama",
+    "types-Pillow",
+    "types-requests>=2.31.0.2,<3",
 
-# Web frameworks
-fastapi = "^0.168.1"
-hypercorn = "^0.14.4"
-uvicorn = { extras = ["standard"], version = ">=0.23.2,<1" }
-python-multipart = "^0.0.31"
-
-# Data processing
-charset-normalizer = "^3.1.0"
-demjson3 = "^3.0.0"
-jsonschema = "*"
-pydantic = "^2.7.2"
-pyyaml = "^6.0"
-toml = "^0.10.2"
-
-# Database & storage
-boto3 = "^1.33.6"
-google-cloud-logging = "^3.8.0"
-google-cloud-storage = "^2.13.0"
-sqlalchemy = "^2.0.19"
-
-# CLI & UI
-click = "^8.0"
-colorama = "^0.4.6"
-prompt-toolkit = "^3.0.0"
-rich = "^13.0"
-
-# Document processing
-pypdf = "^7.2.0"
-python-docx = "*"
-pylatexenc = "*"
-Pillow = "*"
-
-# NLP
-en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
-spacy = "^3.8.0"
-
-# Web automation & search
-ddgs = "^9.9"
-google-api-python-client = "^2.116"
-playwright = "^1.50.0"
-
-# Utilities
-distro = "^1.8.0"
-docker = "*"
-gitpython = "^3.1.32"
-gTTS = "^2.3.1"
-jinja2 = "^3.1.2"
-numpy = ">=2.0.0"
-playsound = "~1.2.2"
-python-dotenv = "^1.0.0"
-sentry-sdk = "^1.40.4"
-tenacity = "^8.2.2"
-watchdog = "^6.0.0"
-
-# Testing (needed for direct_benchmark challenge evaluation)
-pytest = "^9.0"
-
-
-[tool.poetry.group.dev.dependencies]
-# Formatting & linting
-black = "^26.3.1"
-flake8 = "^7.0.0"
-isort = "^5.13.1"
-pre-commit = "^3.3.3"
-pyright = "^1.1.364"
-
-# Type stubs
-boto3-stubs = { extras = ["s3"], version = "^1.33.6" }
-google-api-python-client-stubs = "^1.24"
-types-beautifulsoup4 = "*"
-types-colorama = "*"
-types-Pillow = "*"
-types-requests = "^2.31.0.2"
-
-# Testing
-pytest-asyncio = "^1.5.0"
-pytest-cov = "^5.0.0"
-pytest-mock = "*"
-pytest-recording = "*"
-pytest-xdist = "*"
-mock = "^5.1.0"
-aiohttp-retry = "^2.9.1"
-pytest-rerunfailures = "^16.1"
-
-
-[tool.poetry.group.build]
-optional = true
-
-[tool.poetry.group.build.dependencies]
-cx-freeze = { version = "^8.8.0", python = "<3.16" }
-
-
-[tool.poetry.group.benchmarks]
-optional = true
-
-[tool.poetry.group.benchmarks.dependencies]
-# External benchmark adapters
-datasets = "^5.0"
-huggingface-hub = ">=0.25,<3.0"
-# SWE-bench evaluation (optional - requires Docker)
-# swebench = "^2.0"  # Install separately if needed
-# Modal for cloud evaluation (optional)
-# modal = "^0.70"  # Install separately if needed
+    # Testing
+    "pytest-asyncio>=1.5.0,<2",
+    "pytest-cov>=5.0.0,<6",
+    "pytest-mock",
+    "pytest-recording",
+    "pytest-xdist",
+    "mock>=5.1.0,<6",
+    "aiohttp-retry>=2.9.1,<3",
+    "pytest-rerunfailures>=16.1,<17",
+]
+build = [
+    "cx-freeze>=8.8.0,<9",
+]
+benchmarks = [
+    # External benchmark adapters
+    "datasets>=5.0,<6",
+    "huggingface-hub>=0.25,<3.0",
+    # SWE-bench evaluation (optional, requires Docker). Install separately if needed:
+    # uv pip install "swebench>=2,<3"
+    # Modal for cloud evaluation (optional). Install separately if needed:
+    # uv pip install "modal>=0.70,<0.71"
+]
 
 
 [build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+dev-mode-dirs = ["forge", "original_autogpt", "direct_benchmark"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["forge/forge", "original_autogpt/autogpt", "direct_benchmark/direct_benchmark"]
+
+[tool.hatch.metadata]
+allow-direct-references = true # for the spaCy model, which is not on PyPI
 
 
 [tool.black]
