@@ -3400,14 +3400,18 @@ _to_thread = asyncio.to_thread
 
 
 # Private graph-job kwargs a workflow removal keeps: the receipt of the pause
-# it may undo, and the removals whose undo arrived before their pause.
+# it may undo, and the removals whose undo arrived before their pause. The
+# receipt is a plain tuple of the removal's id, whether the job carried the
+# re-hire mark, and the installation being removed; it is pickled with the
+# job, so its shape must stay readable by every running Scheduler.
+_WORKFLOW_REMOVAL = "_workflow_removal"
 _CANCELLED_REMOVALS = "_cancelled_removals"
 # ``_REMOVING_INSTALL`` marks the install-time job of a workflow being
 # removed, by the removal's id; listings show it as ``removal_pending``. A
 # generic resume refuses it: once the unlink commits it must stay stopped
 # even if its delete never lands. So does a selected resume through any
 # workflow but the one still recording the job. Undoing that removal clears it.
-_REMOVAL_KWARGS = ("_workflow_removal", _CANCELLED_REMOVALS, _REMOVING_INSTALL)
+_REMOVAL_KWARGS = (_WORKFLOW_REMOVAL, _CANCELLED_REMOVALS, _REMOVING_INSTALL)
 _MAX_CANCELLED_REMOVALS = 8
 
 
@@ -4736,7 +4740,7 @@ class Scheduler(AppService):
                 team_ids=team_ids,
             )
             if paused_by_removal is not None:
-                receipt = job.kwargs.get("_workflow_removal")
+                receipt = job.kwargs.get(_WORKFLOW_REMOVAL)
                 if not (
                     isinstance(info, GraphExecutionJobInfo)
                     and job.next_run_time is None
@@ -5060,9 +5064,9 @@ class Scheduler(AppService):
                 # Keep the rollback receipt private to this job, in the same
                 # write as the pause. A later owner action supersedes it.
                 kwargs = dict(job.kwargs)
-                receipt = kwargs.get("_workflow_removal")
+                receipt = kwargs.get(_WORKFLOW_REMOVAL)
                 if not removal_id:
-                    kwargs.pop("_workflow_removal", None)
+                    kwargs.pop(_WORKFLOW_REMOVAL, None)
                 if removal_id and removal_id in kwargs.get(_CANCELLED_REMOVALS, ()):
                     # Its removal already gave up and undid this pause before
                     # it landed. Pausing now would stop an installed workflow.
@@ -5070,7 +5074,7 @@ class Scheduler(AppService):
                 if removal_id and receipt and receipt[0] == removal_id:
                     return not receipt[1]
                 if removal_id and (running or info.paused_by_expert_archive):
-                    kwargs["_workflow_removal"] = (
+                    kwargs[_WORKFLOW_REMOVAL] = (
                         removal_id,
                         info.paused_by_expert_archive,
                         removal_workflow,
@@ -5080,8 +5084,8 @@ class Scheduler(AppService):
                     and receipt
                     and (
                         (
-                            # Every receipt names its installation: dev
-                            # never stored one before this field existed.
+                            # Receipts from before the installation field
+                            # have two entries and never match.
                             removal_workflow is not None
                             and len(receipt) > 2
                             and receipt[2] == removal_workflow
@@ -5101,7 +5105,7 @@ class Scheduler(AppService):
                     # that failed can't restart a removed workflow. Any other
                     # receipt stays as it is, for its own undo: its removal
                     # may have committed, or may yet undo its pause.
-                    kwargs["_workflow_removal"] = (
+                    kwargs[_WORKFLOW_REMOVAL] = (
                         removal_id,
                         receipt[1],
                         removal_workflow,
@@ -5263,7 +5267,7 @@ class Scheduler(AppService):
             ):
                 raise NotFoundError(f"Workflow schedule #{schedule_id} changed.")
             if undo_removal is not None:
-                held = job.kwargs.get("_workflow_removal")
+                held = job.kwargs.get(_WORKFLOW_REMOVAL)
                 if not held or held[0] != undo_removal:
                     # Its pause has not landed (it may still be on its way),
                     # or a later pause superseded it, or the job was already
@@ -5281,7 +5285,7 @@ class Scheduler(AppService):
                     # undo restarts it if not.
                     kwargs = {
                         **job.kwargs,
-                        "_workflow_removal": (removing, held[1], None),
+                        _WORKFLOW_REMOVAL: (removing, held[1], None),
                     }
                     self.scheduler.modify_job(
                         schedule_id, jobstore=Jobstores.EXECUTION.value, kwargs=kwargs
@@ -5308,7 +5312,7 @@ class Scheduler(AppService):
                     f"Schedule #{schedule_id} belongs to a workflow being removed."
                 )
             kwargs = dict(job.kwargs)
-            receipt = kwargs.pop("_workflow_removal", None)
+            receipt = kwargs.pop(_WORKFLOW_REMOVAL, None)
             kwargs.pop(_REMOVING_INSTALL, None)
             restore_mark = bool(undo_removal and receipt and receipt[1])
             if restore_mark:
