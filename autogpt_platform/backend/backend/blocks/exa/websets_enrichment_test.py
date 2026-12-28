@@ -1,25 +1,77 @@
-"""Tests for the Exa Websets enrichment blocks."""
+"""Tests for the Exa Websets enrichment blocks, and for the address every
+Websets block reaches through the Exa SDK."""
 
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any
 
+import httpx
 import pytest
 
+from backend.blocks.exa.websets_api import ExaWebsetsBlockBase
 from backend.blocks.exa.websets_enrichment import (
     ExaCancelEnrichmentBlock,
+    ExaCreateEnrichmentBlock,
     ExaDeleteEnrichmentBlock,
     ExaGetEnrichmentBlock,
     WebsetEnrichmentModel,
 )
-from backend.blocks.exa.websets_fixtures import collect_outputs
+from backend.blocks.exa.websets_fixtures import (
+    TIMESTAMP,
+    collect_outputs,
+    sample_webset,
+)
+from backend.blocks.exa.websets_import_export import ExaExportWebsetBlock
+from backend.blocks.exa.websets_items import (
+    ExaBulkWebsetItemsBlock,
+    ExaDeleteWebsetItemBlock,
+    ExaGetNewItemsBlock,
+    ExaGetWebsetItemBlock,
+    ExaListWebsetItemsBlock,
+    ExaWebsetItemsSummaryBlock,
+)
+from backend.blocks.exa.websets_polling import ExaWaitForEnrichmentBlock
+from backend.blocks.exa.websets_types import ApiWebset
 
-
-class _Option:
-    def __init__(self, label):
-        self._label = label
-
-    def model_dump(self, by_alias=False):
-        return {"label": self._label}
+WEBSET = "/websets/v0/websets/ws_floss%23readme"
+ENRICHMENT = f"{WEBSET}/enrichments/enr_colors%3Ftab%3Dreadme"
+ITEM = f"{WEBSET}/items/item_1%2F..%2F.."
+PASTED = {
+    "webset_id": "ws_floss#readme",
+    "enrichment_id": "enr_colors?tab=readme",
+    "item_id": "item_1/../..",
+}
+ENRICHMENT_ANSWER = {
+    "id": "enr_colors",
+    "object": "webset_enrichment",
+    "status": "completed",
+    "websetId": "ws_floss",
+    "title": "Floss colors",
+    "description": "Colors",
+    "format": "options",
+    "options": [{"label": "DMC"}],
+    "instructions": None,
+    "metadata": {},
+    "createdAt": TIMESTAMP,
+    "updatedAt": TIMESTAMP,
+}
+ITEM_ANSWER = {
+    "id": "item_1",
+    "object": "webset_item",
+    "source": "search",
+    "sourceId": "search_1",
+    "websetId": "ws_floss",
+    "properties": {
+        "type": "company",
+        "url": "https://example.com",
+        "description": "A company",
+        "company": {"name": "Company"},
+    },
+    "evaluations": [],
+    "enrichments": [],
+    "createdAt": TIMESTAMP,
+    "updatedAt": TIMESTAMP,
+}
 
 
 def _sdk_enrichment(**overrides):
@@ -31,8 +83,8 @@ def _sdk_enrichment(**overrides):
         "status": "completed",
         "title": "Floss colors",
         "description": "Colors",
-        "format": "options",
-        "options": [_Option("DMC")],
+        "format": "number",
+        "options": None,
         "instructions": None,
         "metadata": {},
         "created_at": None,
@@ -43,9 +95,7 @@ def _sdk_enrichment(**overrides):
 
 
 def test_from_sdk_keeps_plain_string_format():
-    model = WebsetEnrichmentModel.from_sdk(_sdk_enrichment())
-    assert model.format == "options"
-    assert model.options == ["DMC"]
+    assert WebsetEnrichmentModel.from_sdk(_sdk_enrichment()).format == "number"
 
 
 def test_from_sdk_defaults_missing_format_to_text():
@@ -53,105 +103,108 @@ def test_from_sdk_defaults_missing_format_to_text():
     assert model.format == "text"
 
 
-def _mock_exa():
-    aexa = MagicMock()
-    aexa.websets.enrichments.get = AsyncMock(return_value=_sdk_enrichment())
-    aexa.websets.enrichments.delete = AsyncMock(return_value=_sdk_enrichment())
-    aexa.websets.enrichments.cancel = AsyncMock(
-        return_value=_sdk_enrichment(status="canceled")
-    )
-    aexa.websets.items.list = AsyncMock(return_value=SimpleNamespace(data=[]))
-    return aexa
+@pytest.fixture
+def exa_requests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the real SDK sends Exa, as "METHOD path": only the network is faked."""
+    sent: list[str] = []
+
+    async def answer(_transport, request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode().partition("?")[0]
+        sent.append(f"{request.method} {path}")
+        body: dict[str, Any] = ENRICHMENT_ANSWER
+        if path.endswith("/items"):
+            body = {"data": [], "hasMore": False, "nextCursor": None}
+        elif "/items/" in path:
+            body = ITEM_ANSWER
+        return httpx.Response(200, content=json.dumps(body), request=request)
+
+    async def get_webset(*_: object) -> ApiWebset:
+        return ApiWebset.model_validate(sample_webset())
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", answer)
+    # Not the SDK's: it goes through `_api`, which has tests of its own.
+    monkeypatch.setattr(ExaWebsetsBlockBase, "_get_webset", get_webset)
+    return sent
+
+
+SDK_BLOCKS = [
+    (
+        ExaCreateEnrichmentBlock,
+        {"description": "Colors", "wait_for_completion": True},
+        # Polled by the ID Exa answered with.
+        [f"POST {WEBSET}/enrichments", f"GET {WEBSET}/enrichments/enr_colors"],
+    ),
+    (ExaGetEnrichmentBlock, {}, [f"GET {ENRICHMENT}"]),
+    (ExaDeleteEnrichmentBlock, {}, [f"DELETE {ENRICHMENT}"]),
+    (
+        ExaCancelEnrichmentBlock,
+        {},
+        [f"POST {ENRICHMENT}/cancel", f"GET {WEBSET}/items"],
+    ),
+    (
+        ExaWaitForEnrichmentBlock,
+        {"sample_results": True},
+        [f"GET {ENRICHMENT}", f"GET {WEBSET}/items"],
+    ),
+    (ExaGetWebsetItemBlock, {}, [f"GET {ITEM}"]),
+    (ExaDeleteWebsetItemBlock, {}, [f"DELETE {ITEM}"]),
+    (ExaListWebsetItemsBlock, {}, [f"GET {WEBSET}/items"]),
+    (ExaBulkWebsetItemsBlock, {}, [f"GET {WEBSET}/items"]),
+    (ExaWebsetItemsSummaryBlock, {}, [f"GET {WEBSET}/items"]),
+    (ExaGetNewItemsBlock, {}, [f"GET {WEBSET}/items"]),
+    (ExaExportWebsetBlock, {}, [f"GET {WEBSET}/items"]),
+]
+
+
+def _inputs(block: type, ids: dict[str, str], extra: dict[str, Any]) -> dict[str, Any]:
+    fields = block().input_schema.model_fields
+    return {k: v for k, v in ids.items() if k in fields} | extra
 
 
 @pytest.mark.asyncio
-async def test_get_enrichment_escapes_ids_and_reports_format():
-    aexa = _mock_exa()
-    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
-        outputs = dict(
-            await collect_outputs(
-                ExaGetEnrichmentBlock(),
-                webset_id="ws_needlepoint_q4#readme",
-                enrichment_id="enr_floss_colors?tab=readme",
-            )
-        )
+@pytest.mark.parametrize("block, extra, expected", SDK_BLOCKS)
+async def test_a_pasted_id_stays_on_the_blocks_own_route(
+    exa_requests, block, extra, expected
+):
+    """An ID pasted with "#...", "?..." or "/../.." cut the address short: Delete
+    Enrichment and Delete Webset Item then asked Exa to delete the webset."""
+    await collect_outputs(block(), **_inputs(block, PASTED, extra))
 
-    aexa.websets.enrichments.get.assert_awaited_once_with(
-        webset_id="ws_needlepoint_q4%23readme",
-        id="enr_floss_colors%3Ftab%3Dreadme",
-    )
-    assert outputs["format"] == "options"
-
-
-@pytest.mark.asyncio
-async def test_delete_enrichment_escapes_ids():
-    aexa = _mock_exa()
-    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
-        await collect_outputs(
-            ExaDeleteEnrichmentBlock(),
-            webset_id="ws_needlepoint_q4#readme",
-            enrichment_id="enr_floss_colors",
-        )
-
-    aexa.websets.enrichments.delete.assert_awaited_once_with(
-        webset_id="ws_needlepoint_q4%23readme", id="enr_floss_colors"
-    )
-
-
-@pytest.mark.asyncio
-async def test_cancel_enrichment_escapes_ids():
-    aexa = _mock_exa()
-    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
-        outputs = dict(
-            await collect_outputs(
-                ExaCancelEnrichmentBlock(),
-                webset_id="ws_needlepoint_q4?tab=readme",
-                enrichment_id="enr_floss_colors",
-            )
-        )
-
-    aexa.websets.enrichments.cancel.assert_awaited_once_with(
-        webset_id="ws_needlepoint_q4%3Ftab%3Dreadme", id="enr_floss_colors"
-    )
-    aexa.websets.items.list.assert_awaited_once_with(
-        webset_id="ws_needlepoint_q4%3Ftab%3Dreadme", limit=100
-    )
-    assert outputs["status"] == "canceled"
+    assert exa_requests == expected
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dot_id", [".", ".."])
 @pytest.mark.parametrize(
-    "block,method",
+    "block, field",
     [
-        (ExaGetEnrichmentBlock, "get"),
-        (ExaDeleteEnrichmentBlock, "delete"),
-        (ExaCancelEnrichmentBlock, "cancel"),
+        (block, field)
+        for block, _, _ in SDK_BLOCKS
+        for field in PASTED
+        if field in block().input_schema.model_fields
     ],
 )
-async def test_dot_segment_enrichment_id_is_rejected(block, method, dot_id):
-    # quote() leaves "." / ".." unchanged and HTTP clients normalize them
-    # away, so an unrejected ".." would retarget e.g. Delete Enrichment at
-    # the delete-webset route. The SDK must never be called.
-    aexa = _mock_exa()
-    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
-        with pytest.raises(ValueError, match="not a valid path segment"):
-            await collect_outputs(
-                block(), webset_id="ws_needlepoint_q4", enrichment_id=dot_id
-            )
+async def test_a_dot_id_is_refused_before_any_request(
+    exa_requests, block, field, dot_id
+):
+    """Quoting leaves "." and ".." as they are, and an HTTP client folds them
+    into the parent route: the webset itself, for one of its enrichments."""
+    ids = {name: "plain" for name in PASTED} | {field: dot_id}
+    extra = {"description": "Colors"} if block is ExaCreateEnrichmentBlock else {}
 
-    getattr(aexa.websets.enrichments, method).assert_not_awaited()
+    with pytest.raises(ValueError, match="not a valid path segment"):
+        await collect_outputs(block(), **_inputs(block, ids, extra))
+
+    assert exa_requests == []
 
 
 @pytest.mark.asyncio
-async def test_dot_segment_webset_id_is_rejected():
-    aexa = _mock_exa()
-    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
-        with pytest.raises(ValueError, match="not a valid path segment"):
-            await collect_outputs(
-                ExaDeleteEnrichmentBlock(),
-                webset_id="..",
-                enrichment_id="enr_floss_colors",
-            )
+async def test_get_enrichment_reports_its_format(exa_requests):
+    outputs = dict(
+        await collect_outputs(
+            ExaGetEnrichmentBlock(), webset_id="ws_floss", enrichment_id="enr_colors"
+        )
+    )
 
-    aexa.websets.enrichments.delete.assert_not_awaited()
+    assert outputs["format"] == "options"
+    assert exa_requests == ["GET /websets/v0/websets/ws_floss/enrichments/enr_colors"]

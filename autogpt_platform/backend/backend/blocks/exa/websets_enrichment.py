@@ -217,7 +217,7 @@ class ExaCreateEnrichmentBlock(ExaWebsetsBlockBase):
         aexa = sdk_client(credentials.api_key.get_secret_value())
 
         sdk_enrichment = await aexa.websets.enrichments.create(
-            webset_id=input_data.webset_id, params=payload
+            webset_id=segment(input_data.webset_id), params=payload
         )
         merge_exa_cost(self, sdk_enrichment)
 
@@ -237,7 +237,7 @@ class ExaCreateEnrichmentBlock(ExaWebsetsBlockBase):
 
             while time.time() - poll_start < input_data.polling_timeout:
                 current_enrich = await aexa.websets.enrichments.get(
-                    webset_id=input_data.webset_id, id=enrichment_id
+                    webset_id=segment(input_data.webset_id), id=segment(enrichment_id)
                 )
                 merge_exa_cost(self, current_enrich)
                 current_status = (
@@ -344,9 +344,6 @@ class ExaGetEnrichmentBlock(Block):
         refuse_platform_credentials(self, credentials)
         aexa = sdk_client(credentials.api_key.get_secret_value())
 
-        # The SDK interpolates ids into the request path unescaped, so quote
-        # them as single path segments (as ExaUpdateEnrichmentBlock does):
-        # an id containing '#', '?' or '/' must not retarget the request.
         sdk_enrichment = await aexa.websets.enrichments.get(
             webset_id=segment(input_data.webset_id),
             id=segment(input_data.enrichment_id),
