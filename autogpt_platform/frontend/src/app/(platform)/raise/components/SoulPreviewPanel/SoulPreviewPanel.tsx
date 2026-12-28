@@ -8,6 +8,7 @@ import Image from "next/image";
 import { kitBudgetLabel, kitToolsLabel, type RaiseKit } from "../../helpers";
 import { roleFor } from "../CategoryStep/helpers";
 import { SoulDetailCard } from "./SoulDetailCard";
+import { resolveExpertAvatarUrl } from "@/components/molecules/ExpertAvatar/helpers";
 
 const REVEAL =
   "duration-700 animate-in fade-in slide-in-from-bottom-2 fill-mode-both motion-reduce:animate-none";
@@ -54,7 +55,7 @@ export function SoulPreviewPanel({
         <div className="size-28 shrink-0 overflow-hidden rounded-full">
           {avatarUrl ? (
             <Image
-              src={avatarUrl}
+              src={resolveExpertAvatarUrl(avatarUrl)}
               alt={`${name || "Your expert"}'s picture`}
               width={112}
               height={112}

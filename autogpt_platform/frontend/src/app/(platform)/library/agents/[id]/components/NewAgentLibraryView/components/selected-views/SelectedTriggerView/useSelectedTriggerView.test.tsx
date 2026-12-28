@@ -1,3 +1,4 @@
+import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { server } from "@/mocks/mock-server";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -24,6 +25,13 @@ const STORED_INPUTS = {
   _node_input_mask_abc123: { repo: "owner/repo" },
 };
 
+// A personal library entry: its views read the graph and scope from it.
+const AGENT = getGetV2GetLibraryAgentResponseMock({
+  graph_id: "graph-1",
+  organization_id: null,
+  team_id: null,
+});
+
 function wrapper({ children }: { children: ReactNode }) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -33,7 +41,7 @@ function wrapper({ children }: { children: ReactNode }) {
 
 function renderTriggerView() {
   return renderHook(
-    () => useSelectedTriggerView({ triggerId: "preset-1", graphId: "graph-1" }),
+    () => useSelectedTriggerView({ triggerId: "preset-1", agent: AGENT }),
     { wrapper },
   );
 }
@@ -44,6 +52,7 @@ function respondWithPreset() {
       id: "preset-1",
       name: "Watcher",
       description: "",
+      webhook_id: "webhook-1",
       inputs: STORED_INPUTS,
       credentials: {},
     }),
@@ -133,6 +142,7 @@ function respondWithFlatPreset(onPatch: (body: Record<string, any>) => void) {
         id: "preset-1",
         name: "Watcher",
         description: "",
+        webhook_id: "webhook-1",
         inputs: FLAT_INPUTS,
         credentials: {},
       }),

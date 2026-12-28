@@ -105,6 +105,12 @@ class CopilotTurnJobArgs(BaseModel):
     limits_retry_count: int = 0
     # How often a one-shot has already waited for a used-up limit to reset.
     usage_wait_count: int = 0
+    # How often a one-shot has already waited for its organization's ended
+    # plan to be renewed.
+    plan_ended_wait_count: int = 0
+    # How often a one-shot has already waited for organizations to be on for
+    # its owner there again (`background_start_refusal`).
+    rollout_wait_count: int = 0
     # Persisted so ``_reschedule_one_shot_after_cap`` can preserve the user's
     # timezone when re-creating a one-shot job after a concurrency-cap miss —
     # otherwise the rescheduled job's trigger defaults to UTC and the timezone

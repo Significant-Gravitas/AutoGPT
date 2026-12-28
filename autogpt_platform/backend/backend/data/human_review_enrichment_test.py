@@ -29,7 +29,7 @@ from backend.copilot.constants import COPILOT_NODE_PREFIX
 from backend.copilot.db import create_chat_session
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,7 @@ async def _create_user(user_id: str) -> None:
 
 
 async def _create_graph(graph_id: str, user_id: str, name: str) -> None:
+    await join_test_org(user_id)
     await AgentGraph.prisma().create(
         data={
             "organizationId": "org-test",

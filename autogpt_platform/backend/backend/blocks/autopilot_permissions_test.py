@@ -16,6 +16,16 @@ from backend.blocks.autopilot import (
 from backend.copilot.permissions import CopilotPermissions, all_known_tool_names
 from backend.data.execution import ExecutionContext
 
+
+@pytest.fixture(autouse=True)
+def _live_workspace_access():
+    """The run's org/team is still live for its user; the checks that refuse
+    a revoked one are covered in autopilot_codex_test.py."""
+    client = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    with patch("backend.blocks.autopilot.credit_db", return_value=client):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

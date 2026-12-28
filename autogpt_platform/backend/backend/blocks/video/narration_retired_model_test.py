@@ -60,7 +60,7 @@ async def narrate(block: VideoNarrationBlock, inputs: dict, tmp_path) -> MagicMo
                 side_effect=lambda data, **_: (False, data)
             ),
         ),
-        patch("backend.blocks.video.narration.ElevenLabs") as elevenlabs,
+        patch("elevenlabs.ElevenLabs") as elevenlabs,
     ):
         convert = elevenlabs.return_value.text_to_speech.convert
         convert.return_value = [b"mp3"]

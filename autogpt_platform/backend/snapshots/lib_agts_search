@@ -39,6 +39,10 @@
       "is_favorite": false,
       "folder_id": null,
       "folder_name": null,
+      "organization_id": "test-org",
+      "team_id": "test-team",
+      "owner_type": "USER",
+      "can_delete": null,
       "is_hidden": false,
       "recommended_schedule_cron": null,
       "is_scheduled": false,
@@ -48,9 +52,8 @@
         "human_in_the_loop_safe_mode": true,
         "builder_chat_session_id": null
       },
-      "organization_id": null,
-      "team_id": null,
-      "marketplace_listing": null
+      "marketplace_listing": null,
+      "store_listing_version_id": null
     },
     {
       "id": "test-agent-2",
@@ -91,6 +94,10 @@
       "is_favorite": false,
       "folder_id": null,
       "folder_name": null,
+      "organization_id": null,
+      "team_id": null,
+      "owner_type": "USER",
+      "can_delete": null,
       "is_hidden": false,
       "recommended_schedule_cron": null,
       "is_scheduled": false,
@@ -100,9 +107,8 @@
         "human_in_the_loop_safe_mode": true,
         "builder_chat_session_id": null
       },
-      "organization_id": null,
-      "team_id": null,
-      "marketplace_listing": null
+      "marketplace_listing": null,
+      "store_listing_version_id": null
     }
   ],
   "pagination": {

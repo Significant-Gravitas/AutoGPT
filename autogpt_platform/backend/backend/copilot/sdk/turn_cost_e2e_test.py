@@ -26,7 +26,7 @@ from .launch_env import launch_options
 from .retry_scenarios_test import _make_sdk_patches
 
 _SVC = "backend.copilot.sdk.service"
-_MODEL = "claude-sonnet-5-5"
+_MODEL = "claude-sonnet-5-6"
 _CALL_USAGE = {
     "input_tokens": 1000,
     "output_tokens": 100,

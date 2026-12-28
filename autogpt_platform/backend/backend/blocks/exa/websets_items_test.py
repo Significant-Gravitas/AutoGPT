@@ -50,7 +50,7 @@ async def test_get_new_items_pages_in_chunks_of_100():
     list_items = AsyncMock(side_effect=[_page(0, 100, True), _page(100, 50, True)])
     client = MagicMock()
     client.websets.items.list = list_items
-    with patch("backend.blocks.exa.websets_items.AsyncExa", return_value=client):
+    with patch("exa_py.AsyncExa", return_value=client):
         outputs = await collect_outputs(
             ExaGetNewItemsBlock(), webset_id=WEBSET_ID, max_items=150
         )
@@ -70,7 +70,7 @@ async def test_list_items_passes_source_filter():
     list_items = AsyncMock(return_value=_page(0, 1, False))
     client = MagicMock()
     client.websets.items.list = list_items
-    with patch("backend.blocks.exa.websets_items.AsyncExa", return_value=client):
+    with patch("exa_py.AsyncExa", return_value=client):
         await collect_outputs(
             ExaListWebsetItemsBlock(), webset_id=WEBSET_ID, source_id="import_9"
         )

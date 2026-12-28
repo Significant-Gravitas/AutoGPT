@@ -314,13 +314,14 @@ export function getSystemCredentials<
 }
 
 export type DeleteResult =
-  | { deleted: true }
+  | { deleted: true; webhooks_left?: boolean }
   | { deleted: false; need_confirmation: true; message: string };
 
 export type DeleteState = {
   warningMessage: string | null;
   credentialToDelete: { id: string; title: string } | null;
   shouldUnselectCurrent: boolean;
+  webhooksLeft?: boolean;
 };
 
 export async function processCredentialDeletion(
@@ -336,6 +337,7 @@ export async function processCredentialDeletion(
       warningMessage: null,
       credentialToDelete: null,
       shouldUnselectCurrent: selectedCredentialId === credentialToDelete.id,
+      webhooksLeft: result.webhooks_left,
     };
   }
 

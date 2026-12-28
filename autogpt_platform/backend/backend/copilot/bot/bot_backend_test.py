@@ -23,6 +23,7 @@ from backend.copilot.tools.models import (
     UserReadiness,
 )
 from backend.copilot.turn_pause import TurnPause
+from backend.data.db_accessors import PlatformLinkLost, PlatformLinkOwnerGuard
 from backend.platform_linking.models import (
     BotExpert,
     ChatTurnHandle,
@@ -37,12 +38,15 @@ from backend.util.exceptions import (
     LinkAlreadyExistsError,
     NotFoundError,
 )
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 from .adapters.base import InboundAttachment
 from .bot_backend import (
+    PLATFORM_LINK_REVOKED_CANCEL_MESSAGE,
     BotBackend,
     BotStreamError,
     ChatTurnDeniedError,
+    PlatformLinkRevokedError,
     _extract_clarification_needed,
     _extract_setup_requirements,
     _is_corrupted_setup_requirements,
@@ -56,7 +60,29 @@ def api() -> BotBackend:
     # Swap in a MagicMock whose RPC methods are AsyncMocks — simpler than
     # patching each call site.
     instance._client = MagicMock()
+    instance._client.is_platform_link_owner = AsyncMock(return_value=True)
     return instance
+
+
+@pytest.fixture
+def checked_often(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The link checked every 10 ms rather than every second, so a test
+    bounded at 10 s sees a loss a thousand times over."""
+    monkeypatch.setattr(PlatformLinkOwnerGuard, "check_interval", 0.01)
+
+
+def _subscribed(queue: asyncio.Queue):
+    """The turn's stream read from *queue*."""
+    return (
+        patch(
+            "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
+            new=AsyncMock(return_value=queue),
+        ),
+        patch(
+            "backend.copilot.bot.bot_backend.stream_registry.unsubscribe_from_session",
+            new=AsyncMock(),
+        ),
+    )
 
 
 class TestResolve:
@@ -176,6 +202,220 @@ class TestCreateLinkTokens:
 
 class TestStreamChat:
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("checked_often")
+    async def test_stops_once_the_platform_link_is_revoked(self, api: BotBackend):
+        """The link is checked while the stream waits for its next item,
+        holding nothing: once it is no longer its owner's, the stream stops
+        within a check."""
+        handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        queue: asyncio.Queue = asyncio.Queue()
+        await queue.put((None, StreamTextDelta(id="1", delta="first")))
+        subscribe, unsubscribe = _subscribed(queue)
+
+        with subscribe, unsubscribe as unsubscribed:
+            stream = api.stream_chat(
+                platform="discord",
+                platform_user_id="platform-u1",
+                platform_server_id="server-1",
+                message="hi",
+            )
+            assert await anext(stream) == "first"
+            api._client.is_platform_link_owner.return_value = False
+            with pytest.raises(PlatformLinkRevokedError):
+                async with asyncio.timeout(10):
+                    await anext(stream)
+
+        unsubscribed.assert_awaited_once()
+        api._client.is_platform_link_owner.assert_awaited_with(
+            platform=Platform.DISCORD,
+            platform_server_id="server-1",
+            platform_user_id="platform-u1",
+            expected_owner_user_id="u1",
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_notice_goes_only_while_the_link_is_its_owners(
+        self, api: BotBackend
+    ):
+        """The turn's notice, a one-off send before its stream, is checked the
+        same way: with the link no longer its owner's, it isn't delivered."""
+        handle = ChatTurnHandle(
+            session_id="sess", turn_id="turn", user_id="u1", notice="Fell back."
+        )
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        api._client.is_platform_link_owner.return_value = False
+        notices: list[str] = []
+
+        async def capture(notice: str) -> None:
+            notices.append(notice)
+
+        subscribe, unsubscribe = _subscribed(asyncio.Queue())
+        with subscribe, unsubscribe, pytest.raises(PlatformLinkRevokedError):
+            async for _ in api.stream_chat(
+                platform="discord",
+                platform_user_id="platform-u1",
+                platform_server_id="server-1",
+                message="hi",
+                on_notice=capture,
+            ):
+                pass
+
+        assert notices == []
+
+    @pytest.mark.asyncio
+    async def test_a_notice_whose_check_gets_no_answer_is_a_failure_to_tell(
+        self, api: BotBackend
+    ):
+        """The notice's check gets no answer: no sign the link is gone, so
+        it isn't ended quietly as a lost link would be, but as a failure the
+        user is told of (`BotStreamError`). The notice isn't delivered."""
+        handle = ChatTurnHandle(
+            session_id="sess", turn_id="turn", user_id="u1", notice="Fell back."
+        )
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        api._client.is_platform_link_owner = AsyncMock(
+            side_effect=ConnectionError("the platform-linking service is out of reach")
+        )
+        notices: list[str] = []
+
+        async def capture(notice: str) -> None:
+            notices.append(notice)
+
+        subscribe, unsubscribe = _subscribed(asyncio.Queue())
+        with subscribe, unsubscribe, pytest.raises(BotStreamError) as failed:
+            # Bounded, so a regression fails here rather than hanging.
+            async with asyncio.timeout(10):
+                async for _ in api.stream_chat(
+                    platform="discord",
+                    platform_user_id="platform-u1",
+                    platform_server_id="server-1",
+                    message="hi",
+                    on_notice=capture,
+                ):
+                    pass
+
+        assert (failed.value.error_kind, notices) == ("link_check_unanswered", [])
+
+    @pytest.mark.asyncio
+    async def test_a_loss_found_as_a_chunk_is_handed_over_stops_its_delivery(
+        self, api: BotBackend, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The link's watch finds it lost just as a step hands its chunk over,
+        before the stream takes the chunk up, when there is no delivery yet
+        for the watch to stop. The chunk isn't delivered: the stream ends as
+        for any loss."""
+        handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        queue: asyncio.Queue = asyncio.Queue()
+        await queue.put((None, StreamTextDelta(id="1", delta="after the loss")))
+        the_real_step = PlatformLinkOwnerGuard.run_step
+
+        async def lost_as_the_step_ends(guard, action, **kwargs):
+            result = await the_real_step(guard, action, **kwargs)
+            # The order fixed: the watch's own checks stop here, and what it
+            # found is that the link is gone, before the stream goes on.
+            watch = guard._heartbeat
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+            found = asyncio.get_running_loop().create_future()
+            found.set_exception(PlatformLinkLost("platform_link_revoked"))
+            guard._heartbeat = found
+            return result
+
+        monkeypatch.setattr(PlatformLinkOwnerGuard, "run_step", lost_as_the_step_ends)
+        delivered: list[str] = []
+        subscribe, unsubscribe = _subscribed(queue)
+        with subscribe, unsubscribe, pytest.raises(PlatformLinkRevokedError):
+            async with asyncio.timeout(10):
+                async for chunk in api.stream_chat(
+                    platform="discord",
+                    platform_user_id="platform-u1",
+                    platform_server_id="server-1",
+                    message="hi",
+                ):
+                    delivered.append(chunk)
+
+        assert delivered == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("checked_often")
+    async def test_a_loss_during_the_final_delivery_stops_it(self, api: BotBackend):
+        """The link is watched through the turn's final delivery
+        (``on_finish``): lost during it, that delivery is stopped."""
+        handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        queue: asyncio.Queue = asyncio.Queue()
+        await queue.put((None, StreamFinish()))
+        delivering = asyncio.Event()
+
+        async def on_finish() -> None:
+            delivering.set()
+            await asyncio.sleep(10)
+
+        subscribe, unsubscribe = _subscribed(queue)
+        with subscribe, unsubscribe:
+            stream = api.stream_chat(
+                platform="discord",
+                platform_user_id="platform-u1",
+                platform_server_id="server-1",
+                message="hi",
+                on_finish=on_finish,
+            )
+            finish = asyncio.create_task(anext(stream))
+            try:
+                async with asyncio.timeout(10):
+                    await delivering.wait()
+                api._client.is_platform_link_owner.return_value = False
+                done, _ = await asyncio.wait([finish], timeout=10)
+            finally:
+                await cancel_left_running(finish)
+
+        assert finish in done
+        with pytest.raises(asyncio.CancelledError) as stopped:
+            finish.result()
+        assert stopped.value.args == (PLATFORM_LINK_REVOKED_CANCEL_MESSAGE,)
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("checked_often")
+    async def test_the_watch_ends_when_its_check_drops_the_cancel(
+        self, api: BotBackend
+    ):
+        """The link's watch is stopped, and waited for, when the stream ends.
+        A check that drops that cancel, as a service RPC opening a connection
+        does, mustn't keep the watch, and so the stream, going."""
+        handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        check = DroppedCancel(armed=False)
+        api._client.is_platform_link_owner = check.call
+        queue: asyncio.Queue = asyncio.Queue()
+        await queue.put((None, StreamFinish()))
+
+        async def on_finish() -> None:
+            check.armed = True
+            await check.in_flight.wait()
+
+        subscribe, unsubscribe = _subscribed(queue)
+        with subscribe, unsubscribe:
+            stream = api.stream_chat(
+                platform="discord",
+                platform_user_id="platform-u1",
+                platform_server_id="server-1",
+                message="hi",
+                on_finish=on_finish,
+            )
+            finish = asyncio.create_task(anext(stream))
+            try:
+                done, _ = await asyncio.wait([finish], timeout=10)
+            finally:
+                await cancel_left_running(finish)
+
+        assert finish in done
+        with pytest.raises(StopAsyncIteration):
+            finish.result()
+        assert check.dropped
+
+    @pytest.mark.asyncio
     async def test_yields_text_deltas_and_terminates_on_finish(self, api: BotBackend):
         handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
         api._client.start_chat_turn = AsyncMock(return_value=handle)
@@ -187,9 +427,13 @@ class TestStreamChat:
         await queue.put((None, StreamFinish()))
 
         captured_session_ids: list[str] = []
+        captured_owner_ids: list[str] = []
 
         async def capture(sid: str) -> None:
             captured_session_ids.append(sid)
+
+        async def capture_owner(user_id: str) -> None:
+            captured_owner_ids.append(user_id)
 
         with (
             patch(
@@ -207,11 +451,13 @@ class TestStreamChat:
                 platform_user_id="u1",
                 message="hi",
                 on_session_id=capture,
+                on_owner_user_id=capture_owner,
             ):
                 chunks.append(chunk)
 
         assert "".join(chunks) == "Hello world"
         assert captured_session_ids == ["sess"]
+        assert captured_owner_ids == ["u1"]
 
     @pytest.mark.asyncio
     async def test_inserts_paragraph_break_between_text_blocks(self, api: BotBackend):

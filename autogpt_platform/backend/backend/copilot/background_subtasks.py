@@ -84,7 +84,7 @@ async def start_background_subtask(
         SpawnRequest(may_spawn=True, shares_memory=True),
         spawner_permissions=permissions,
     )
-    await admit_turn(child_envelope, user_id=user_id)
+    await admit_turn(child_envelope, user_id=user_id, org_id=parent.organization_id)
     child: ChatSession | None = None
     try:
         child = await create_chat_session(
@@ -96,6 +96,7 @@ async def start_background_subtask(
             origin="automation",
             # The parent receives only the child's final text.
             text_only_result=True,
+            for_workflow=parent.metadata.for_workflow,
             delegated_by_session_id=parent.session_id,
             delegated_by_expert_id=parent.expert_id,
             llm_auth_provider=parent.metadata.llm_auth_provider,
@@ -116,7 +117,9 @@ async def start_background_subtask(
                 envelope=envelope,
                 child_envelope=child_envelope,
                 permissions=permissions,
-                cost_context=await capture_org_cost_context(user_id, None),
+                cost_context=await capture_org_cost_context(
+                    user_id, parent.organization_id
+                ),
                 organization_id=parent.organization_id,
                 team_id=parent.team_id,
                 expert_id=parent.expert_id,

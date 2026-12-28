@@ -4,14 +4,16 @@ import functools
 import logging
 import os
 import re
-import socket
 import sys
 from pathlib import Path
-from typing import Any, Callable, Coroutine, ParamSpec, TypeVar, cast
+from typing import Any, Callable, Coroutine, Optional, ParamSpec, TypeVar, cast
 
 import requests
 from colorama import Fore, Style
 from git import InvalidGitRepositoryError, Repo
+
+from forge.components.action_history import EpisodicActionHistory
+from forge.utils.const import FINISH_COMMAND
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -72,6 +74,9 @@ def vcs_state_diverges_from_master() -> bool:
             # Original AutoGPT remote is not configured: assume local codebase diverges
             return True
 
+        if "master" not in og_remote.refs:
+            # This can't tell, for example in a clone of a single branch
+            return True
         master_branch = og_remote.refs.master
         with contextlib.suppress(StopIteration):
             next(repo.iter_commits(f"HEAD..{master_branch}", paths=paths_we_care_about))
@@ -231,26 +236,25 @@ def set_env_config_value(key: str, value: str) -> None:
         file.truncate()
 
 
-def is_port_free(port: int, host: str = "127.0.0.1"):
-    # Probe the way hypercorn binds: without IPv6 brackets, so "[::1]" is ::1, with
-    # its address family rule, so "localhost" is IPv4, and with SO_REUSEADDR, so
-    # connections left in TIME_WAIT don't count as in use. Not on Windows: there
-    # SO_REUSEADDR binds over a live listener, and TIME_WAIT doesn't block a bind.
-    host = host.replace("[", "").replace("]", "")
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    with socket.socket(family, socket.SOCK_STREAM) as s:
-        if sys.platform != "win32":
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.bind((host, port))  # Try to bind to the port
-            return True  # If successful, the port is free
-        except OSError:
-            return False  # If failed, the port is likely in use
-
-
 def coroutine(f: Callable[P, Coroutine[Any, Any, T]]) -> Callable[P, T]:
     @functools.wraps(f)
     def wrapper(*args: P.args, **kwargs: P.kwargs):
         return asyncio.run(f(*args, **kwargs))
 
     return wrapper
+
+
+def get_finish_reason(history: EpisodicActionHistory) -> Optional[str]:
+    """Get the final answer of the agent, if finishing was the last thing it did."""
+    if not history:
+        return None
+    action, result = history[-1].action, history[-1].result
+    tools = action.get_tools()
+    if len(tools) == 1:
+        # There is no result until the user has given a follow-up assignment
+        finished = tools[0].name == FINISH_COMMAND and not result
+        return tools[0].arguments["reason"] if finished else None
+    for tool, tool_result in action.match_results(result) if result else []:
+        if tool.name == FINISH_COMMAND and tool_result.status == "success":
+            return tool.arguments["reason"]
+    return None

@@ -12,7 +12,9 @@ import fastapi.testclient
 import pytest
 from pydantic import SecretStr
 
+from backend.api.credential_scope import credential_user_id
 from backend.api.features.integrations.router import router
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import OAuth2Credentials, OAuthState, UserIntegrations
 from backend.integrations.oauth.server_scoped import (
     SERVER_METADATA_KEY,
@@ -32,6 +34,10 @@ def setup_auth(mock_jwt_user):
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    # The user a credential route acts for, and the paywall, read the
+    # request's organization from the database, which these tests don't use.
+    app.dependency_overrides[credential_user_id] = lambda: mock_jwt_user["user_id"]
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
     yield
     app.dependency_overrides.clear()
 

@@ -13,12 +13,25 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 
 type Props = {
   sessionId: string;
+  organizationId?: string | null;
+  teamId?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 };
 
-export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
-  const state = useShareChatDialog({ sessionId, open });
+export function ShareChatDialog({
+  sessionId,
+  organizationId = null,
+  teamId = null,
+  open,
+  onOpenChange,
+}: Props) {
+  const state = useShareChatDialog({
+    sessionId,
+    organizationId,
+    teamId,
+    open,
+  });
 
   return (
     <Dialog
@@ -120,8 +133,22 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
             </div>
           )}
         </div>
+        {state.isShared && state.hasReadFailed && (
+          <Text variant="small" tone="muted" role="status" className="mt-4">
+            We couldn&apos;t check this chat&apos;s sharing. Try again to stop
+            it.
+          </Text>
+        )}
         <Dialog.Footer>
-          {state.isShared ? (
+          {state.isShared && state.hasReadFailed ? (
+            <Button
+              variant="secondary"
+              onClick={state.readAgain}
+              loading={state.isReading}
+            >
+              Try again
+            </Button>
+          ) : state.isShared ? (
             // Two-step destructive confirmation.  First click flips
             // confirmingStop so the button copy reads "Confirm stop";
             // second click fires the DELETE.  A "Cancel" affordance
@@ -136,6 +163,7 @@ export function ShareChatDialog({ sessionId, open, onOpenChange }: Props) {
                 variant="destructive"
                 onClick={state.requestStop}
                 loading={state.isDisabling}
+                disabled={!state.canStop}
               >
                 {state.confirmingStop ? "Confirm stop sharing" : "Stop sharing"}
               </Button>

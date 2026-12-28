@@ -71,6 +71,7 @@ async def test_a_failed_marketplace_update_preserves_baseline_and_retries(
             len(await fake_learning_store.list_versions("user-1", "personal", "checks"))
             == 2
         )
-        invalidate.assert_awaited_once_with("user-1", None)
+        # The index cached for the user's own workspace: no organization here.
+        invalidate.assert_awaited_once_with("user-1", None, organization_id=None)
         assert remember.await_count > 0
         assert patched.skill_db.get_version_packages.await_count == 2

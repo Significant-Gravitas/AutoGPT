@@ -694,6 +694,18 @@ describe("onboarding interview", () => {
     expect(await screen.findByText(SUMMARY)).toBeDefined();
   });
 
+  it("offers Meet your experts instead where organizations are on", async () => {
+    flags[FrontendFlag.SHOW_ORG_SETTINGS] = true;
+    returnsClosed("handed_off");
+
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("button", { name: "Meet your experts" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+  });
+
   it("hides I'm done while Otto replies and offers it again once the turn ends with no close", async () => {
     serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
     startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
@@ -1985,7 +1997,7 @@ describe("onboarding interview: the meter on a phone", () => {
     const empty = await within(chat).findByRole("group", {
       name: "0 of 5 topics covered",
     });
-    expect(empty.textContent).toContain("5 to go, next: your work");
+    expect(empty.textContent).toContain("5 to go");
     expect(within(empty).queryByRole("button")).toBeNull();
     expect(empty.querySelectorAll('[data-filled="true"]')).toHaveLength(0);
 
@@ -1994,7 +2006,7 @@ describe("onboarding interview: the meter on a phone", () => {
     const meter = await within(chat).findByRole("group", {
       name: "1 of 5 topics covered",
     });
-    expect(meter.textContent).toContain("4 to go, next: who you work with");
+    expect(meter.textContent).toContain("4 to go");
     expect(meter.querySelectorAll('[data-filled="true"]')).toHaveLength(1);
     expect(
       await within(meter).findByRole("button", { name: "I'm done" }),

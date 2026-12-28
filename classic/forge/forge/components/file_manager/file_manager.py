@@ -14,6 +14,7 @@ from forge.agent.protocols import CommandProvider, DirectiveProvider
 from forge.command import Command, command
 from forge.file_storage.base import FileStorage
 from forge.models.json_schema import JSONSchema
+from forge.permissions import GitData, OwnData
 from forge.utils.exceptions import CommandExecutionError
 from forge.utils.file_operations import decode_textual_file
 
@@ -53,6 +54,7 @@ class FileManagerComponent(
         agent_state: BaseAgentSettings,
         config: Optional[FileManagerConfiguration] = None,
         workspace_root: Optional[Path] = None,
+        state_storage: Optional[FileStorage] = None,
     ):
         """Initialise the FileManagerComponent.
         Either `agent_id` or `config` must be provided.
@@ -66,6 +68,8 @@ class FileManagerComponent(
             file_storage is rooted at the workspace directory. Agent files go to
             .autogpt/agents/{id}/ and the workspace is the current directory.
             When None (server mode), uses sandboxed paths under agents/{id}/.
+            state_storage (FileStorage, optional): Where to keep the agent's own files,
+            if not in file_storage.
         """
         if not agent_state.agent_id:
             raise ValueError("Agent must have an ID.")
@@ -91,12 +95,16 @@ class FileManagerComponent(
         else:
             ConfigurableComponent.__init__(self, config)
 
-        self.storage = file_storage.clone_with_subroot(self.config.storage_path)
+        self.storage = state_storage or file_storage.clone_with_subroot(
+            self.config.storage_path
+        )
         """Agent-related files, e.g. state, logs.
         Use `workspace` to access the agent's workspace files."""
         self.workspace = file_storage.clone_with_subroot(self.config.workspace_path)
         """Workspace that the agent has access to, e.g. for reading/writing files.
         Use `storage` to access agent-related files, e.g. state, logs."""
+        if workspace_root:
+            self.workspace.protected = OwnData(workspace_root).includes
         self._file_storage = file_storage
 
     async def save_state(self, save_as_id: Optional[str] = None) -> None:
@@ -214,7 +222,18 @@ class FileManagerComponent(
         Returns:
             list[str]: A list of files found in the folder
         """
-        return [str(p) for p in self.workspace.list_files(folder)]
+        return [str(p) for p in self._list_files(folder)]
+
+    def _list_files(self, folder: str | Path) -> list[Path]:
+        files = self.workspace.list_files(folder)
+        if (
+            not files
+            and not self.workspace.exists(folder)
+            # An empty workspace may not exist as a folder yet
+            and self.workspace.get_path(folder) != self.workspace.get_path(".")
+        ):
+            raise CommandExecutionError(f"Folder '{folder}' does not exist.")
+        return files
 
     @command(
         ["append_to_file", "append_file"],
@@ -285,8 +304,35 @@ class FileManagerComponent(
         if directory := os.path.dirname(destination):
             self.workspace.make_dir(directory)
 
-        self.workspace.copy(source, destination)
-        return f"Copied '{source}' to '{destination}' successfully."
+        files = self.workspace.list_files(source)
+        others = [
+            file
+            for file in files
+            if self.workspace.can_use(source / file)
+            and not self._leads_to_git(destination, file)
+        ]
+        if len(others) == len(files):
+            self.workspace.copy(source, destination)
+            return f"Copied '{source}' to '{destination}' successfully."
+
+        for file in others:
+            self.workspace.copy(source / file, destination / file)
+        return (
+            f"Copied '{source}' to '{destination}', except for links that lead out of "
+            "the workspace, and for .git folders. Copy such a folder separately if you "
+            "need it, because the user has to allow that."
+        )
+
+    def _leads_to_git(self, folder: str | Path, file: Path) -> bool:
+        """Whether a file gets into a .git folder that the name of its folder hides."""
+        git_data = GitData(self.workspace.root)
+        if git_data.is_named_in(file):
+            return True
+        # There can be a link
+        target = self.workspace.get_path(folder / file)
+        return git_data.includes(target) and not git_data.includes(
+            self.workspace.get_path(folder)
+        )
 
     @command(
         ["move_file", "rename_file"],
@@ -399,12 +445,13 @@ class FileManagerComponent(
             raise CommandExecutionError(f"Invalid regex pattern: {e}")
 
         results = []
-        files = self.workspace.list_files(directory)
+        files = self._list_files(directory)
 
-        for file_path in files:
-            if not fnmatch.fnmatch(str(file_path), file_pattern):
+        for name in files:
+            if not fnmatch.fnmatch(str(name), file_pattern):
                 continue
 
+            file_path = directory / name
             try:
                 file = self.workspace.open_file(file_path, binary=True)
                 content = decode_textual_file(

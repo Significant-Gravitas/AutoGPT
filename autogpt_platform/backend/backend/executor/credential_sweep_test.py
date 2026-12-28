@@ -73,7 +73,9 @@ def test_persisted_idle_sweep_catches_up_once_after_restart(
         if not paused:
             restarted.resume()
             assert executed.wait(5)
-            assert calls == [None]
+            # One catch-up run: the people's sweep, then the one for the
+            # sign-ins teams and organizations own.
+            assert calls == [None, None]
             updated = restarted.get_job(JOB_ID, jobstore="execution")
             assert updated is not None
             assert updated.next_run_time > datetime.now(timezone.utc)

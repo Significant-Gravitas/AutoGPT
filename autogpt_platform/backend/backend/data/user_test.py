@@ -1154,6 +1154,10 @@ class TestTableBackedCredentials:
 
         mock_prisma = MagicMock()
         mock_prisma.integrationcredential.find_many = AsyncMock(return_value=[row])
+        # Without an organization, the user's own personal org is read.
+        mock_prisma.organization.find_first = AsyncMock(
+            return_value=MagicMock(id="personal-org")
+        )
         mocker.patch("backend.data.user.prisma", mock_prisma)
 
         result = await get_user_credentials("u1")
@@ -1162,7 +1166,17 @@ class TestTableBackedCredentials:
         assert result[0].id == "cred-1"
         assert result[0].api_key.get_secret_value() == "sk-1"
         where = mock_prisma.integrationcredential.find_many.call_args.kwargs["where"]
-        assert where == {"ownerType": "USER", "ownerId": "u1", "status": "active"}
+        assert where == {
+            "ownerType": "USER",
+            "ownerId": "u1",
+            "organizationId": "personal-org",
+            "status": "active",
+        }
+        org_where = mock_prisma.organization.find_first.call_args.kwargs["where"]
+        assert org_where == {
+            "isPersonal": True,
+            "Members": {"some": {"userId": "u1", "isOwner": True}},
+        }
 
     @pytest.mark.asyncio
     async def test_get_near_expiry_oauth_credentials_returns_only_refreshable_due_rows(
@@ -1210,6 +1224,7 @@ class TestTableBackedCredentials:
             return MagicMock(
                 id=credentials.id,
                 ownerId=owner_id,
+                organizationId="org-a",
                 encryptedPayload=cryptor.encrypt(credentials.model_dump()),
             )
 
@@ -1234,9 +1249,15 @@ class TestTableBackedCredentials:
         mocker.patch("backend.data.user.prisma", mock_prisma)
         mocker.patch("backend.data.user.time", return_value=2_000_000)
 
+        mocker.patch(
+            "backend.data.user.has_live_resource_access", AsyncMock(return_value=True)
+        )
         result = await get_near_expiry_oauth_credentials(790_400)
 
-        assert result == [("user-due", due), ("user-expired", expired)]
+        assert result == [
+            ("user-due", "org-a", due),
+            ("user-expired", "org-a", expired),
+        ]
         mock_prisma.integrationcredential.find_many.assert_awaited_once_with(
             where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
         )
@@ -1249,6 +1270,7 @@ class TestTableBackedCredentials:
 
         from backend.data.model import APIKeyCredentials
         from backend.data.user import set_user_credentials
+        from backend.util.encryption import JSONCryptor
 
         kept = APIKeyCredentials(
             id="cred-kept", provider="github", api_key=SecretStr("sk-2"), title="GH"
@@ -1263,6 +1285,9 @@ class TestTableBackedCredentials:
         row_gone = MagicMock()
         row_gone.id = "cred-gone"
         row_gone.status = "active"
+        row_gone.encryptedPayload = JSONCryptor().encrypt(
+            kept.model_copy(update={"id": "cred-gone"}).model_dump()
+        )
 
         mock_tx = _credentials_tx(mocker)
         mock_tx.integrationcredential.find_many = AsyncMock(

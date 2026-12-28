@@ -90,6 +90,8 @@ async def test_a_jev_timeout_falls_through_to_the_llm():
     async def hang(*_args, **_kwargs):
         await asyncio.Event().wait()
 
+    timed_out = ("copilot_gate_first_stage_total", {"outcome": "timeout"})
+    before = REGISTRY.get_sample_value(*timed_out) or 0.0
     with patch.object(jev.config, "gate_jev_timeout_s", 0.01):
         judgement, llm, _ = await _supervise(
             AsyncMock(side_effect=hang), "allow\nreason: lists files"
@@ -98,6 +100,7 @@ async def test_a_jev_timeout_falls_through_to_the_llm():
     assert judgement.allowed
     assert judgement.decided_by == "llm"
     llm.assert_awaited_once()
+    assert REGISTRY.get_sample_value(*timed_out) == before + 1
 
 
 async def test_an_unreadable_jev_answer_falls_through_to_the_llm():

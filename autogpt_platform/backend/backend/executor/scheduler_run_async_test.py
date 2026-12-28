@@ -1,20 +1,28 @@
 """``run_async``, the scheduler's bridge from its sync job bodies onto the
 shared event loop: what a timeout does to the coroutine it gave up on.
 
-Only the memory-registry bridges ask for cancellation (see
-``TestMemoryScopeGateBridge`` in ``scheduler_test.py``); every other
-caller's coroutine runs on, because graph dispatch is not safe to stop
-midway.
+Only callers whose coroutine is safe to stop anywhere ask for cancellation,
+such as the memory-registry bridges (``TestMemoryScopeGateBridge`` in
+``scheduler_test.py``) and the session file sweep. By default the coroutine
+runs on, because graph dispatch is not safe to stop midway.
 """
 
 import asyncio
 import threading
 import time
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.executor.scheduler import GraphExecutionJobArgs, execute_graph, run_async
+from backend.copilot.session_file_sweep import sweep_session_files
+from backend.executor.scheduler import (
+    GraphExecutionJobArgs,
+    execute_graph,
+    run_async,
+    sweep_copilot_session_files,
+)
+from backend.util.settings import Config
 
 _SCHEDULER_PATH = "backend.executor.scheduler"
 _JOB = GraphExecutionJobArgs(
@@ -75,6 +83,50 @@ def test_run_async_leaves_the_coroutine_running_by_default(scheduler_loop):
     assert finished.wait(timeout=2)
 
 
+def test_a_timed_out_session_file_sweep_stops(scheduler_loop, monkeypatch):
+    """Left running, it could still be deleting when the next day's starts."""
+    started, stopped = threading.Event(), threading.Event()
+
+    async def slow_storage(*args, **kwargs) -> dict:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        return {}
+
+    submit = asyncio.run_coroutine_threadsafe
+
+    def submit_and_start(coro, loop):
+        """The time limit starts once the sweep is listing, however slowly
+        the loop's thread gets to it."""
+        future = submit(coro, loop)
+        assert started.wait(timeout=30)
+        return future
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", submit_and_start)
+    config = Config()
+    config.copilot_session_file_sweep = "on"
+    config.private_user_data_bucket = "private-bucket"
+    config.sentry_environment = "dev"
+    config.platform_base_url = config.frontend_base_url = ""
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.config", config)
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.SESSION_FILE_SWEEP_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.sweep_session_files",
+        partial(
+            sweep_session_files,
+            client=MagicMock(list_objects=slow_storage),
+            existing_chats=AsyncMock(return_value=[]),
+        ),
+    )
+
+    with pytest.raises(TimeoutError):
+        sweep_copilot_session_files()
+
+    assert stopped.wait(timeout=30)
+
+
 def test_a_timed_out_graph_dispatch_still_publishes_its_execution(scheduler_loop):
     """Codex's round-2 reproduction at the durable boundary: graph dispatch
     creates its execution before its remaining lookups, so the bridge timing
@@ -85,7 +137,13 @@ def test_a_timed_out_graph_dispatch_still_publishes_its_execution(scheduler_loop
     def scaled(coro, timeout=None, **kwargs):
         return run_async(coro, timeout=0.05, **kwargs)
 
-    db = MagicMock(increment_onboarding_runs=AsyncMock())
+    db = MagicMock(
+        increment_onboarding_runs=AsyncMock(),
+        # The job's org/team, and its owner's live access there, are looked
+        # up before the dispatch.
+        resolve_unique_library_agent_scope=AsyncMock(return_value=("org-1", None)),
+        has_live_resource_access=AsyncMock(return_value=True),
+    )
     with (
         patch(f"{_SCHEDULER_PATH}.run_async", new=scaled),
         patch(

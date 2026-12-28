@@ -1,6 +1,8 @@
 """Moderation of workflows with Marketplace dependencies against PostgreSQL."""
 
 import asyncio
+import contextvars
+from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -23,6 +25,7 @@ from backend.api.features.store.marketplace_db_test_helpers import (
 )
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data.graph import is_graph_published_in_marketplace
+from backend.data.request_scopes import request_scope_record
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.json import SafeJson
 
@@ -41,11 +44,11 @@ async def test_concurrent_approvals_of_nested_workflows(server, monkeypatch):
         outer_has_parent, parent_has_leaf = asyncio.Event(), asyncio.Event()
         approve_child = store_db._approve_sub_agent
 
-        async def overlap(tx, graph, main_name, main_version, main_user, main_org):
+        async def overlap(tx, graph, main_name, main_version, main_user):
             if main_name == outer and graph.id == leaf:
                 await outer_has_parent.wait()
                 await wait_for_blocked_statement(tx, until=parent_has_leaf)
-            await approve_child(tx, graph, main_name, main_version, main_user, main_org)
+            await approve_child(tx, graph, main_name, main_version, main_user)
             if main_name == outer and graph.id == parent:
                 outer_has_parent.set()
             if main_name == parent and graph.id == leaf:
@@ -54,9 +57,9 @@ async def test_concurrent_approvals_of_nested_workflows(server, monkeypatch):
         monkeypatch.setattr(store_db, "_approve_sub_agent", overlap)
         monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
         async with asyncio.timeout(15), asyncio.TaskGroup() as reviews:
-            reviews.create_task(approve(outer_id, owner))
+            reviews.create_task(_as_admin(lambda: approve(outer_id, owner)))
             await outer_has_parent.wait()
-            reviews.create_task(approve(parent_id, owner))
+            reviews.create_task(_as_admin(lambda: approve(parent_id, owner)))
 
         for graph, live in [(outer, outer_id), (parent, parent_id), (leaf, None)]:
             listing = await prisma.models.StoreListing.prisma().find_unique_or_raise(
@@ -174,7 +177,7 @@ async def test_parent_approval_handles_a_child_withdrawn_before_its_first_read(
 
         async def withdraw_before_child_read(graph):
             if graph.id == parent_graph:
-                await reject(child, owner)
+                await _as_admin(lambda: reject(child, owner))
             return await get_sub_graphs(graph)
 
         monkeypatch.setattr(store_db, "get_sub_graphs", withdraw_before_child_read)
@@ -183,7 +186,7 @@ async def test_parent_approval_handles_a_child_withdrawn_before_its_first_read(
             _after_child_listing_read(
                 monkeypatch, child_graph, lambda: approve(child, owner)
             )
-        await approve(parent, owner)
+        await _as_admin(lambda: approve(parent, owner))
 
         assert await is_graph_published_in_marketplace(child_graph, 1)
         listing = await prisma.models.StoreListing.prisma().find_unique_or_raise(
@@ -226,7 +229,7 @@ async def test_parent_review_rolls_back_when_the_child_submission_is_replaced(
         with monkeypatch.context() as overlap:
             _after_child_listing_read(overlap, child_graph, replace_child)
             with pytest.raises(ConflictError, match="changed during review"):
-                await approve(parent, owner)
+                await _as_admin(lambda: approve(parent, owner))
 
         listing = await listings.find_unique_or_raise(
             where={"agentGraphId": child_graph}
@@ -267,10 +270,25 @@ def _after_child_listing_read(monkeypatch, child_graph: str, action):
         ):
             fired = True
             async with asyncio.timeout(10):
-                await action()
+                await _as_admin(action)
         return listing
 
     monkeypatch.setattr(listing_actions, "find_first", read_then_act)
+
+
+async def _as_admin(call: Callable[[], Awaitable[object]]) -> None:
+    """*call* as an admin's request makes it: in a request of its own, whose
+    barriers share one transaction (`backend.data.tenancy`), and on a task
+    that carries nothing of a request it interrupts, as another admin's call
+    would. Called outside a request, each workflow's barrier holds a
+    connection of its own, and a review with a call inside it would want more
+    than CI's pool has."""
+
+    async def in_a_request() -> None:
+        with request_scope_record():
+            await call()
+
+    await asyncio.create_task(in_a_request(), context=contextvars.Context())
 
 
 async def _seed_parent_with_child(

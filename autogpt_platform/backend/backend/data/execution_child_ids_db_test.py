@@ -9,6 +9,7 @@ from backend.data.execution import (
     ExecutionStatus,
     get_unfinished_child_graph_execution_ids,
 )
+from backend.util.test import join_test_org
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -20,6 +21,7 @@ async def test_only_a_runs_unfinished_live_children_are_listed(server):
             await prisma.models.User.prisma().create(
                 data={"id": user, "email": f"child-ids-{user}@example.com"}
             )
+            await join_test_org(user)
             await prisma.models.AgentGraph.prisma().create(
                 data={
                     "organizationId": "org-test",
