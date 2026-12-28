@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
 
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     ValidationError,
     ValidatorFunctionWrapHandler,
@@ -189,6 +191,51 @@ def _job_info_fields(job_obj: "JobObj") -> dict[str, str]:
 # The private job kwarg naming the removal whose workflow's install-time job
 # this is (see ``Scheduler.pause_execution_schedule``).
 REMOVING_INSTALL = "_removing_install"
+# The private job kwarg holding a workflow removal's receipt for its pause
+# (see ``WorkflowRemovalReceipt``).
+WORKFLOW_REMOVAL = "_workflow_removal"
+
+
+class WorkflowRemovalReceipt(BaseModel):
+    """The receipt a workflow removal leaves on a graph job it paused, so
+    only that removal's undo restarts the job, or its delete removes it.
+
+    It is pickled with the job, so the job's kwargs never hold this model:
+    ``read`` and ``stored`` are the only reader and writer of the stored
+    shape, a plain tuple ``(removal_id, paused_by_expert_archive,
+    removal_workflow)``. A tuple keeps the job readable by every Scheduler
+    that may run during a rollout or a rollback: one that indexes the tuple,
+    and one that predates receipts and has no class to unpickle. ``read``
+    also accepts the older two-entry tuple, which names no installation.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    removal_id: str
+    # Whether the job carried the re-hire mark when the removal paused it,
+    # so its undo gives the mark back.
+    paused_by_expert_archive: bool
+    # The installation being removed; None on a two-entry receipt.
+    removal_workflow: str | None = None
+
+    @classmethod
+    def read(cls, kwargs: Mapping[str, Any]) -> WorkflowRemovalReceipt | None:
+        """The receipt in a job's *kwargs*, or None when it carries none."""
+        stored = kwargs.get(WORKFLOW_REMOVAL)
+        if not stored:
+            return None
+        if isinstance(stored, (tuple, list)) and len(stored) in (2, 3):
+            removal_id, paused_by_expert_archive, *rest = stored
+            return cls(
+                removal_id=removal_id,
+                paused_by_expert_archive=paused_by_expert_archive,
+                removal_workflow=rest[0] if rest else None,
+            )
+        raise ValueError(f"Unreadable workflow removal receipt: {stored!r}")
+
+    def stored(self) -> tuple[str, bool, str | None]:
+        """The value to keep under ``WORKFLOW_REMOVAL`` in the job's kwargs."""
+        return (self.removal_id, self.paused_by_expert_archive, self.removal_workflow)
 
 
 # State a pause, a resume or a skipped run changes, not the configuration.

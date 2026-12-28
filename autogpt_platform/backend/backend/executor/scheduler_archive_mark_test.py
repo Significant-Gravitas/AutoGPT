@@ -9,6 +9,7 @@ in ``api/features/experts/rehire_schedules_test.py``.
 """
 
 import asyncio
+import pickle
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -40,6 +41,7 @@ from backend.executor.scheduler_jobstore_test_helpers import (
     sqlite_scheduler,
     stored,
 )
+from backend.executor.scheduler_models import WorkflowRemovalReceipt
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.json import dumps as json_dumps
 from backend.util.testing import cancel_left_running
@@ -970,3 +972,166 @@ def test_the_installation_check_names_a_missing_direct_url(monkeypatch):
 
     monkeypatch.setenv("DIRECT_URL", "postgresql://db/platform?schema=tenant")
     assert _platform_database() == ("tenant", "postgresql://db/platform")
+
+
+def _store_receipt(scheduler, receipt: tuple) -> None:
+    """A paused job carrying *receipt* exactly as a running Scheduler pickled
+    it into the job's kwargs."""
+    job = scheduler.scheduler.get_job("job-1", jobstore=STORE)
+    kwargs = {
+        **job.kwargs,
+        "_workflow_removal": receipt,
+        "paused_by_expert_archive": False,
+    }
+    scheduler.scheduler.modify_job(
+        "job-1", jobstore=STORE, kwargs=kwargs, next_run_time=None
+    )
+
+
+@pytest.mark.parametrize(
+    "stored_receipt",
+    [("old", False), ["old", False], ("old", False, "wf-a"), ("old", False, None)],
+    ids=["two-entry", "two-entry-list", "three-entry", "three-entry-no-install"],
+)
+def test_a_receipt_a_running_scheduler_stored_is_read(stored_receipt):
+    receipt = WorkflowRemovalReceipt.read({"_workflow_removal": stored_receipt})
+
+    assert receipt is not None
+    assert receipt.removal_id == "old"
+    assert receipt.paused_by_expert_archive is False
+    assert receipt.removal_workflow == (
+        stored_receipt[2] if len(stored_receipt) > 2 else None
+    )
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"_workflow_removal": None}])
+def test_a_job_without_a_receipt_reads_none(kwargs):
+    assert WorkflowRemovalReceipt.read(kwargs) is None
+
+
+@pytest.mark.parametrize(
+    "stored_receipt", [("old",), ("old", True, "wf", "extra"), "old", {"id": "old"}]
+)
+def test_an_unreadable_receipt_is_refused_not_ignored(stored_receipt):
+    """Reading it as no receipt would let a removal's delete or a generic
+    resume act on a job another removal holds."""
+    with pytest.raises(ValueError):
+        WorkflowRemovalReceipt.read({"_workflow_removal": stored_receipt})
+
+
+def test_a_receipt_is_stored_as_a_plain_tuple():
+    """The job is pickled with its kwargs. A plain tuple stays readable by a
+    Scheduler that indexes it and by one with no receipt class at all."""
+    receipt = WorkflowRemovalReceipt(
+        removal_id="r1", paused_by_expert_archive=True, removal_workflow="wf-a"
+    )
+
+    value = receipt.stored()
+
+    assert type(value) is tuple
+    assert value == ("r1", True, "wf-a")
+    assert b"WorkflowRemovalReceipt" not in pickle.dumps(value)
+    assert WorkflowRemovalReceipt.read({"_workflow_removal": value}) == receipt
+
+
+def test_a_removal_pause_stores_the_three_entry_tuple(tmp_path):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="r1", removal_workflow="wf-a"
+        )
+
+        kwargs = scheduler.scheduler.get_job("job-1", jobstore=STORE).kwargs
+        assert kwargs["_workflow_removal"] == ("r1", False, "wf-a")
+        assert type(kwargs["_workflow_removal"]) is tuple
+
+
+@pytest.mark.parametrize("archive_mark", [False, True])
+@pytest.mark.parametrize(
+    "stored_receipt",
+    [("old", "MARK"), ("old", "MARK", "wf-a")],
+    ids=["two-entry", "three-entry"],
+)
+def test_an_older_receipt_still_lets_its_own_undo_restart_the_job(
+    tmp_path, stored_receipt, archive_mark
+):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        # The second entry is the re-hire mark the removal took off, which
+        # its undo gives back.
+        _store_receipt(
+            scheduler, tuple(archive_mark if v == "MARK" else v for v in stored_receipt)
+        )
+
+        assert not scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="other"
+        )
+        assert not stored(scheduler).next_run_time
+        restarted = scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="old"
+        )
+
+        job = stored(scheduler)
+        kwargs = scheduler.scheduler.get_job("job-1", jobstore=STORE).kwargs
+        assert "_workflow_removal" not in kwargs
+        # An archive-marked job gets its mark back for the re-hire instead.
+        assert bool(job.next_run_time) is (not archive_mark) is bool(restarted)
+        assert job.paused_by_expert_archive is archive_mark
+
+
+@pytest.mark.parametrize(
+    "stored_receipt", [("old", False), ("old", False, "wf-a")], ids=["two", "three"]
+)
+def test_an_older_receipt_still_lets_its_removal_delete_the_job(
+    tmp_path, stored_receipt
+):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _store_receipt(scheduler, stored_receipt)
+
+        with pytest.raises(NotFoundError):
+            scheduler.delete_graph_execution_schedule(
+                "job-1", USER, paused_by_removal="other", graph_id="graph-1"
+            )
+        scheduler.delete_graph_execution_schedule(
+            "job-1", USER, paused_by_removal="old", graph_id="graph-1"
+        )
+
+        assert scheduler.scheduler.get_job("job-1", jobstore=STORE) is None
+
+
+def test_a_retry_never_takes_over_a_two_entry_receipt(tmp_path):
+    """A two-entry receipt names no installation, so a retry on wf-a can't
+    tell it was its own attempt: the receipt stays for its own undo."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _store_receipt(scheduler, ("old", False))
+
+        assert not scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="retry", removal_workflow="wf-a"
+        )
+
+        kwargs = scheduler.scheduler.get_job("job-1", jobstore=STORE).kwargs
+        assert kwargs["_workflow_removal"] == ("old", False)
+        assert not scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="retry"
+        )
+        assert scheduler.resume_execution_schedule("job-1", USER, undo_removal="old")
+        assert stored(scheduler).next_run_time
+
+
+def test_a_retry_takes_over_a_three_entry_receipt_of_its_installation(tmp_path):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _store_receipt(scheduler, ("old", False, "wf-a"))
+
+        assert scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="retry", removal_workflow="wf-a"
+        )
+
+        kwargs = scheduler.scheduler.get_job("job-1", jobstore=STORE).kwargs
+        assert kwargs["_workflow_removal"] == ("retry", False, "wf-a")
+        assert not scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="old"
+        )
+        assert not stored(scheduler).next_run_time
