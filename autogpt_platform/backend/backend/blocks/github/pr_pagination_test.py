@@ -276,6 +276,71 @@ class TestReadPrChangesPagination:
         assert len(changes.encode()) == full
         assert [r["page"] for r in api.requests] == ["1", "2", "3"]
 
+    async def test_a_page_one_file_from_another_revision_is_refused(self):
+        # A single page whose content link names a commit other than head.
+        files = [_file(1), _file(2)]
+        files[1]["contents_url"] = files[1]["contents_url"].replace(
+            "ref=old", "ref=new"
+        )
+        api = _PagedApi(files)
+        with pytest.raises(ValueError, match="changed while"):
+            await _read_pr_changes(api)
+        assert len(api.requests) == 1
+
+    async def test_page_one_is_refused_when_a_later_page_matches_head(self):
+        # Pages two and three are from head; page one is from another commit.
+        files = [_file(n) for n in range(1, 251)]
+        for file in files[:100]:
+            file["contents_url"] = file["contents_url"].replace("ref=old", "ref=new")
+        with pytest.raises(ValueError, match="changed while"):
+            await _read_pr_changes(_PagedApi(files))
+
+    async def test_a_content_link_with_extra_query_params_still_matches(self):
+        file = _file(1)
+        file["contents_url"] = file["contents_url"].replace(
+            "?ref=old", "?foo=bar&ref=old"
+        )
+        changes = await _read_pr_changes(_PagedApi([file]))
+        assert "+++ file_1.py" in changes
+
+    async def test_a_renamed_file_names_its_old_and_new_paths(self):
+        file = {
+            **_file(1),
+            "filename": "new/name.py",
+            "previous_filename": "old/name.py",
+            "status": "renamed",
+            "patch": "@@ -1 +1 @@",
+        }
+        changes = await _read_pr_changes(_PagedApi([file]))
+        assert changes == "--- old/name.py\n+++ new/name.py\n@@ -1 +1 @@"
+
+    async def test_a_renamed_file_without_a_patch_still_has_headers(self):
+        # A pure rename has no patch, only the two paths.
+        file = {
+            **_file(1),
+            "filename": "new.py",
+            "previous_filename": "old.py",
+            "status": "renamed",
+        }
+        del file["patch"]
+        changes = await _read_pr_changes(_PagedApi([file]))
+        assert changes == "--- old.py\n+++ new.py\n"
+
+    async def test_an_added_file_has_only_a_new_path_header(self):
+        file = {**_file(1), "status": "added", "patch": "@@ -0,0 +1 @@\n+x"}
+        changes = await _read_pr_changes(_PagedApi([file]))
+        assert changes == "+++ file_1.py\n@@ -0,0 +1 @@\n+x"
+        assert "--- " not in changes
+
+    async def test_a_modified_file_names_the_same_path_twice(self):
+        changes = await _read_pr_changes(_PagedApi([_file(1)]))
+        assert changes == "--- file_1.py\n+++ file_1.py\n@@ 1 @@"
+
+    async def test_a_removed_file_has_only_an_old_path_header(self):
+        file = {"filename": "gone.py", "status": "removed", "patch": "-x"}
+        changes = await _read_pr_changes(_PagedApi([file]))
+        assert changes == "--- gone.py\n-x"
+
     async def test_a_pr_with_no_files_returns_no_changes(self):
         api = _PagedApi([])
 
