@@ -1,4 +1,5 @@
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import { expandWeekDays } from "@/lib/cron-expression-utils";
 
 export const REPEAT_OPTIONS = [
   { value: "daily", label: "Daily" },
@@ -72,22 +73,10 @@ function parseEditableCron(cron: string) {
   if (Number(minute) > 59 || Number(hour) > 23) return undefined;
 
   const time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
-  if (dayOfWeek === "*") return { repeat: "daily", selectedDays: [], time };
-
-  // A range such as 1-5, which the schedule picker keeps, is the same days
-  // as their list.
-  const days = new Set<string>();
-  for (const part of dayOfWeek.split(",")) {
-    const range = /^([0-6])-([0-6])$/.exec(part);
-    if (range) {
-      const [from, to] = [Number(range[1]), Number(range[2])];
-      if (from > to) return undefined;
-      for (let day = from; day <= to; day++) days.add(String(day));
-    } else if (/^[0-6]$/.test(part)) {
-      days.add(part);
-    } else {
-      return undefined;
-    }
-  }
-  return { repeat: "weekly", selectedDays: [...days], time };
+  // The same days the Scheduler runs, so a range (1-5, 5-2), a step (1-5/2),
+  // day names or Sunday as 7 can be retimed, and all seven days are daily.
+  const days = expandWeekDays(dayOfWeek);
+  if (!days) return undefined;
+  if (days.length === 7) return { repeat: "daily", selectedDays: [], time };
+  return { repeat: "weekly", selectedDays: days.map(String), time };
 }

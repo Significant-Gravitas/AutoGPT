@@ -42,14 +42,21 @@ export function useSavedCron(
 /**
  * Says what a kept schedule runs when the fields show something else (two
  * times a day, say, where the fields hold only the first), and nothing when
- * the fields already describe it.
+ * the fields already describe it. `keeps` names where the schedule came from,
+ * such as a suggestion the user never set.
  */
 export function getKeptScheduleNote(
   preservedCron: string | undefined,
   fieldsCron: string,
+  keeps = "Keeps your current schedule",
 ): string | undefined {
   if (!preservedCron) return undefined;
-  const kept = safeHumanizeCronExpression(preservedCron);
-  if (kept === safeHumanizeCronExpression(fieldsCron)) return undefined;
-  return `Keeps your current schedule: ${kept}`;
+  if (
+    safeHumanizeCronExpression(preservedCron) ===
+    safeHumanizeCronExpression(fieldsCron)
+  ) {
+    return undefined;
+  }
+  const kept = describeCronExactly(preservedCron);
+  return kept ? `${keeps}: ${kept}` : `${keeps} as written: ${preservedCron}`;
 }

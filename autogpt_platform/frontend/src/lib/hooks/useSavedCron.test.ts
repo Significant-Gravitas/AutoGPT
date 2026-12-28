@@ -26,6 +26,46 @@ describe("getKeptScheduleNote", () => {
   );
 
   it.each([
+    ["0 9 * * 0-6", "0 9 * * *"],
+    ["0 9 * * 1-7", "0 9 * * *"],
+    ["0 9 * * SUN-SAT", "0 9 * * 0,1,2,3,4,5,6"],
+    ["0 9 * * mon,fri", "0 9 * * 1,5"],
+    ["0 9 * * 1,1,5", "0 9 * * 1,5"],
+    ["0 9 * * MON-FRI", "0 9 * * 1,2,3,4,5"],
+    ["0/15 * * * *", "*/15 * * * *"],
+    ["0 0/6 * * *", "0 */6 * * *"],
+    ["0 0-23/5 * * *", "0 */5 * * *"],
+  ])("says nothing when %s runs the same as %s", (kept, fields) => {
+    expect(getKeptScheduleNote(kept, fields)).toBeUndefined();
+  });
+
+  it("names where the kept schedule came from when asked", () => {
+    expect(
+      getKeptScheduleNote(
+        "0 9,17 * * *",
+        "0 9 * * *",
+        "Uses the suggested schedule",
+      ),
+    ).toBe("Uses the suggested schedule: Every day at 09:00, 17:00");
+  });
+
+  it("shows a kept schedule it can't put in words as written", () => {
+    expect(getKeptScheduleNote("* 9 * * 1-5", "0 9 * * 1,2,3,4,5")).toBe(
+      "Keeps your current schedule as written: * 9 * * 1-5",
+    );
+  });
+
+  it.each([
+    [
+      "5/15 * * * *",
+      "*/15 * * * *",
+      "At minutes 05, 20, 35, and 50 of every hour",
+    ],
+    [
+      "0 9 * * 1-5",
+      "0 9 * * 1,2,3,4,5,6",
+      "Every Monday, Tuesday, Wednesday, Thursday, Friday at 09:00",
+    ],
     ["0-59 * * * *", "0 * * * *", "Every minute"],
     ["0 9,17 * * *", "0 9 * * *", "Every day at 09:00, 17:00"],
     ["*/45 * * * *", "", "At minutes 00 and 45 of every hour"],
@@ -42,7 +82,7 @@ describe("useSavedCron", () => {
     expect(result.current.preservedCron).toBe("* 9 * * 1-5");
   });
 
-  it.each(["* 9 * * 1-5", "0 0-23/5 * * *"])(
+  it.each(["* 9 * * 1-5", "0 9-17 * * *", "0 9 1 * 1-5"])(
     "when asked, keeps only a schedule it can describe exactly, not %s",
     (cron) => {
       const { result } = renderHook(() =>

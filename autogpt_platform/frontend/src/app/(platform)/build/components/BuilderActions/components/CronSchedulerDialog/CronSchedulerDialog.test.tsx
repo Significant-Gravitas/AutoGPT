@@ -39,7 +39,10 @@ vi.mock("@/components/molecules/Dialog/Dialog", () => ({ Dialog: MockDialog }));
 
 // The inline dialog mounts the scheduler in the same commit as the hook's
 // open effect, which resets the cron to the default one, so pass one.
-function renderDialog(searchParams: string) {
+function renderDialog(
+  searchParams: string,
+  defaultCronExpression = "0 9 * * *",
+) {
   return render(
     <NuqsTestingAdapter searchParams={searchParams}>
       <CronSchedulerDialog
@@ -47,7 +50,7 @@ function renderDialog(searchParams: string) {
         setOpen={vi.fn()}
         inputs={{}}
         credentials={{}}
-        defaultCronExpression="0 9 * * *"
+        defaultCronExpression={defaultCronExpression}
       />
     </NuqsTestingAdapter>,
   );
@@ -157,5 +160,38 @@ describe("CronSchedulerDialog interval", () => {
     await user.clear(field);
     await user.type(field, "30");
     expect(done()).toHaveProperty("disabled", false);
+  });
+
+  it("keeps Done enabled for an untouched uneven default and sends it unchanged", async () => {
+    const sent: string[] = [];
+    server.use(
+      http.post(
+        "/api/proxy/api/graphs/:graphId/schedules",
+        async ({ request }) => {
+          const body = (await request.json()) as { cron: string };
+          sent.push(body.cron);
+          return HttpResponse.json(
+            getPostV1CreateExecutionScheduleResponseMock({ cron: body.cron }),
+          );
+        },
+      ),
+    );
+    renderDialog("?flowID=graph-xyz&flowVersion=2", "*/45 * * * *");
+    const field = await screen.findByRole<HTMLInputElement>("spinbutton", {
+      name: "Every",
+    });
+    expect(field.value).toBe("45");
+    expect(
+      screen.queryByText(
+        "Use a number that divides 60, such as 10, 15, 20 or 30",
+      ),
+    ).toBeNull();
+    fireEvent.change(screen.getByLabelText("Schedule Name"), {
+      target: { value: "Uneven run" },
+    });
+    const done = screen.getByRole("button", { name: "Done" });
+    expect(done).toHaveProperty("disabled", false);
+    fireEvent.click(done);
+    await waitFor(() => expect(sent).toEqual(["*/45 * * * *"]));
   });
 });

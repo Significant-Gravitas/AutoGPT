@@ -180,6 +180,78 @@ describe("CronExpressionDialog", () => {
     },
   );
 
+  test.each([
+    "0 8 * * 5,1",
+    "0 8 * * mon,fri",
+    "0 8 * * FRI,MON",
+    "0 8 * * 1,1,5",
+    "0 8 * * 5-1",
+    "0 8 * * 7,1",
+    "0 8 * * 1-7/2",
+    "0 8 * * */2",
+  ])(
+    "a saved schedule naming the days another way gets no note: %s",
+    async (cron) => {
+      const onSubmit = vi.fn();
+      render(
+        <CronExpressionDialog
+          open
+          setOpen={vi.fn()}
+          onSubmit={onSubmit}
+          defaultCronExpression={cron}
+        />,
+      );
+      await screen.findByDisplayValue("08:00");
+      expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(cron);
+    },
+  );
+
+  test.each(["0-6", "1-7", "0-7", "0,1,2,3,4,5,6", "SUN-SAT"])(
+    "a saved schedule on all seven days (%s) opens as daily with no note",
+    async (days) => {
+      const onSubmit = vi.fn();
+      const cron = `0 8 * * ${days}`;
+      render(
+        <CronExpressionDialog
+          open
+          setOpen={vi.fn()}
+          onSubmit={onSubmit}
+          defaultCronExpression={cron}
+        />,
+      );
+      const time = await screen.findByDisplayValue("08:00");
+      expect(screen.getAllByRole("combobox")[0].textContent).toBe("Daily");
+      expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(onSubmit).toHaveBeenLastCalledWith(cron);
+
+      fireEvent.change(time, { target: { value: "09:15" } });
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(onSubmit).toHaveBeenLastCalledWith("15 9 * * *");
+    },
+  );
+
+  test("says a kept schedule it can't put in words is kept as written", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="* 9 * * 1-5"
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "Keeps your current schedule as written: * 9 * * 1-5",
+      ),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("* 9 * * 1-5");
+  });
+
   test("Cancel closes the dialog without submitting", async () => {
     const setOpen = vi.fn();
     const onSubmit = vi.fn();

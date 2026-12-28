@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   makeCronExpression,
   expandWeekDays,
+  isEveryWeekDay,
   parseCustomInterval,
 } from "@/lib/cron-expression-utils";
 import { type CustomIntervalDraft } from "@/lib/hooks/useCustomIntervalField";
@@ -71,7 +72,12 @@ export function CronScheduler({
     const parts = initialCronExpression.trim().split(/\s+/);
     if (parts.length !== 5) return;
 
-    const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
+    const [minute, hour, dayOfMonth, month, listedWeekDays] = parts;
+    // A day-of-week field naming all seven days (`0-6`, `1-7`) is every day.
+    const dayOfWeek =
+      dayOfMonth === "*" && isEveryWeekDay(listedWeekDays)
+        ? "*"
+        : listedWeekDays;
     setSelectedWeekDays([]);
     setSelectedMonthDays([]);
     setSelectedMonths([]);
@@ -243,7 +249,11 @@ export function CronScheduler({
   }, [initialized, preservedCron, cronExpression, onCronExpressionChange]);
 
   const keptNote = initialized
-    ? getKeptScheduleNote(preservedCron, cronExpression)
+    ? getKeptScheduleNote(
+        preservedCron,
+        cronExpression,
+        "Uses the suggested schedule",
+      )
     : undefined;
 
   return (

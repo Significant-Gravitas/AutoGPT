@@ -221,8 +221,10 @@ describe("ScheduleAgentModal recommended schedule the fields can't show", () => 
   test.each([
     // Weekly at 9:00 AM in the fields, but every minute 9:00-9:59.
     ["* 9 * * 1-5", "0 9 * * 1,2,3,4,5"],
-    // Daily at 00:00 in the fields, but every 5 hours with a short last gap.
-    ["0 0-23/5 * * *", "0 0 * * *"],
+    // Daily at 09:00 in the fields, but every hour from 9:00 to 17:00.
+    ["0 9-17 * * *", "0 9 * * *"],
+    // Daily in the fields, but only on a 1st that falls on a weekday.
+    ["0 9 1 * 1-5", "0 9 * * *"],
   ])(
     "sends what the fields show for %s, which can't be said exactly",
     async (cron, shown) => {
@@ -230,7 +232,7 @@ describe("ScheduleAgentModal recommended schedule the fields can't show", () => 
       const crons = captureSentCrons();
       renderRecommended(cron);
       await screen.findByRole("combobox", { name: "Repeats" });
-      expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+      expect(screen.queryByText(/Uses the suggested schedule/)).toBeNull();
       await user.click(scheduleButton());
       await waitFor(() => expect(crons).toEqual([shown]));
     },
@@ -241,7 +243,7 @@ describe("ScheduleAgentModal recommended schedule the fields can't show", () => 
     const crons = captureSentCrons();
     renderRecommended("0-59 * * * *");
     expect(
-      await screen.findByText("Keeps your current schedule: Every minute"),
+      await screen.findByText("Uses the suggested schedule: Every minute"),
     ).toBeDefined();
     await user.click(scheduleButton());
     await waitFor(() => expect(crons).toEqual(["0-59 * * * *"]));
@@ -253,11 +255,53 @@ describe("ScheduleAgentModal recommended schedule the fields can't show", () => 
     renderRecommended("0 9,17 * * *");
     expect(
       await screen.findByText(
-        "Keeps your current schedule: Every day at 09:00, 17:00",
+        "Uses the suggested schedule: Every day at 09:00, 17:00",
       ),
     ).toBeDefined();
     await user.click(scheduleButton());
     await waitFor(() => expect(crons).toEqual(["0 9,17 * * *"]));
+  });
+
+  test("says a kept uneven hour step restarts at midnight", async () => {
+    const user = userEvent.setup();
+    const crons = captureSentCrons();
+    renderRecommended("0 0-23/5 * * *");
+    expect(
+      await screen.findByText(
+        "Uses the suggested schedule: Every 5 hours, restarting at 00:00 each day",
+      ),
+    ).toBeDefined();
+    await user.click(scheduleButton());
+    await waitFor(() => expect(crons).toEqual(["0 0-23/5 * * *"]));
+  });
+
+  test.each([
+    "0 8 * * 5,1",
+    "0 8 * * mon,fri",
+    "0 8 * * 5-1",
+    "0 8 * * 1,1,5",
+    "0 8 * * MON-FRI",
+    "0 8 * * 1-7/2",
+    "0 8 * * 0-6",
+    "0 8 * * 1-7",
+    "0 8 * * SUN-SAT",
+    "0 */5 * * *",
+    "0 9 */2 * *",
+  ])("%s, which the fields show as it is, gets no note", async (cron) => {
+    const user = userEvent.setup();
+    const crons = captureSentCrons();
+    renderRecommended(cron);
+    await screen.findByRole("combobox", { name: "Repeats" });
+    expect(screen.queryByText(/Uses the suggested schedule/)).toBeNull();
+    await user.click(scheduleButton());
+    await waitFor(() => expect(crons).toEqual([cron]));
+  });
+
+  test("a recommendation on all seven days opens as Daily", async () => {
+    renderRecommended("0 8 * * 0-6");
+    expect(
+      (await screen.findByRole("combobox", { name: "Repeats" })).textContent,
+    ).toBe("Daily");
   });
 
   test("a weekday range the fields show as it is gets no note", async () => {
@@ -265,7 +309,7 @@ describe("ScheduleAgentModal recommended schedule the fields can't show", () => 
     const crons = captureSentCrons();
     renderRecommended("0 8 * * 1-5");
     await screen.findByRole("combobox", { name: "Repeats" });
-    expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+    expect(screen.queryByText(/Uses the suggested schedule/)).toBeNull();
     await user.click(scheduleButton());
     await waitFor(() => expect(crons).toEqual(["0 8 * * 1-5"]));
   });
@@ -274,10 +318,10 @@ describe("ScheduleAgentModal recommended schedule the fields can't show", () => 
     const user = userEvent.setup();
     const crons = captureSentCrons();
     renderRecommended("0 9,17 * * *");
-    await screen.findByText(/Keeps your current schedule/);
+    await screen.findByText(/Uses the suggested schedule/);
     await user.click(screen.getByRole("combobox", { name: "Repeats" }));
     await user.click(await screen.findByRole("option", { name: "Custom" }));
-    expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+    expect(screen.queryByText(/Uses the suggested schedule/)).toBeNull();
     const field = screen.getByRole<HTMLInputElement>("spinbutton", {
       name: "Every",
     });

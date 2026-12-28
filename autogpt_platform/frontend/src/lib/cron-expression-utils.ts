@@ -164,7 +164,10 @@ function describeCron(parts: string[]): string | null {
   const everyHour = hours.length === 24;
   // "At 09:00, 17:00" can be said of a few times a day.
   const hasFewTimes = hours.length * minutes.length <= MOST_TIMES_NAMED;
-  const everyDay = dayOfMonth === "*" && month === "*" && dayOfWeek === "*";
+  // `0-6`, `1-7` or `SUN-SAT` run on every day just as `*` does. With the day
+  // of month restricted the two fields combine, so only `*` counts there.
+  const everyWeekDay = isEveryWeekDay(dayOfWeek);
+  const everyDay = dayOfMonth === "*" && month === "*" && everyWeekDay;
 
   if (everyDay && everyHour) {
     if (everyMinuteOfHour) return "Every minute";
@@ -183,16 +186,18 @@ function describeCron(parts: string[]): string | null {
   }
 
   // Every N hours (e.g. 0 */2 * * *). Cron starts counting at hour zero
-  // again each day, so only steps that divide 24 keep an even gap overnight.
-  const hourStep = /^\*\/(\d+)$/.exec(hour);
+  // again each day, so a step that doesn't divide 24 leaves a shorter gap
+  // before midnight, and the label says so.
+  const hourStep = hour.includes("/") ? getStepFromZero(hours, 24) : null;
   if (
     everyDay &&
-    hourStep &&
+    hourStep !== null &&
     minutes.length === 1 &&
-    minutes[0] === 0 &&
-    24 % Number(hourStep[1]) === 0
+    minutes[0] === 0
   ) {
-    return `Every ${Number(hourStep[1])} hours`;
+    return 24 % hourStep === 0
+      ? `Every ${hourStep} hours`
+      : `Every ${hourStep} hours, restarting at 00:00 each day`;
   }
 
   if (!hasFewTimes) return null;
@@ -202,7 +207,7 @@ function describeCron(parts: string[]): string | null {
   if (everyDay) return `Every day at ${times}`;
 
   // Handle weekly (e.g., 30 14 * * 1,3,5)
-  if (dayOfWeek !== "*" && dayOfMonth === "*" && month === "*") {
+  if (!everyWeekDay && dayOfMonth === "*" && month === "*") {
     const days = getDayNames(dayOfWeek);
     return days ? `Every ${days} at ${times}` : null;
   }
@@ -212,8 +217,10 @@ function describeCron(parts: string[]): string | null {
   if (dayOfMonth.startsWith("*/") && month === "*" && dayOfWeek === "*") {
     const interval = Number(dayOfMonth.substring(2));
     // Day steps start again on the 1st of each month, so a gap of more than
-    // one day is uneven across month ends and is shown as written.
-    return interval === 1 ? `Every ${interval} days at ${times}` : null;
+    // one day is uneven across month ends, and the label says so.
+    return interval === 1
+      ? `Every ${interval} days at ${times}`
+      : `Every ${interval} days at ${times}, restarting on the 1st of each month`;
   }
 
   // Handle monthly (e.g., 30 14 1,15 * *)
@@ -234,9 +241,19 @@ function describeCron(parts: string[]): string | null {
  * field (0, 15, 30, 45 of 60), or null when the gaps differ or reset early.
  */
 function getEvenStep(values: number[], size: number): number | null {
+  const step = getStepFromZero(values, size);
+  return step !== null && size % step === 0 ? step : null;
+}
+
+/**
+ * The gap between values that start at zero and keep that gap up to the end
+ * of the field (0, 5, 10, 15, 20 of 24), even when the last gap, back round to
+ * zero, is shorter. Null when the values don't follow one step.
+ */
+function getStepFromZero(values: number[], size: number): number | null {
   if (values.length < 2 || values[0] !== 0) return null;
   const step = values[1];
-  if (size % step !== 0 || values.length !== size / step) return null;
+  if (values.length !== Math.ceil(size / step)) return null;
   return values.every((value, i) => value === i * step) ? step : null;
 }
 
@@ -347,11 +364,10 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
   // backend/util/cron.py hands a lone `?` to APScheduler unchanged, which
   // refuses it; only `?` inside a list or with a step is expanded to days.
   if (dayOfWeek === "?") return null;
-  const names = WEEKDAY_NAMES;
   function weekdayNumber(value: string): number {
     const numeric = parseCronNumber(value, 0, 7);
     if (numeric !== null) return numeric;
-    return names.findIndex(
+    return WEEKDAY_NAMES.findIndex(
       (name) => name.slice(0, 3).toLowerCase() === value.toLowerCase(),
     );
   }
@@ -384,6 +400,11 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
   }
   // Week order, not listed order, so `5,1` and `1,5` read the same.
   return [...days].sort((a, b) => a - b);
+}
+
+/** Whether a day-of-week field runs on all seven days (`*`, `0-6`, `1-7`...). */
+export function isEveryWeekDay(dayOfWeek: string): boolean {
+  return expandWeekDays(dayOfWeek)?.length === 7;
 }
 
 export function isSupportedCronExpression(expression: string): boolean {

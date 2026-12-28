@@ -15,6 +15,7 @@ import {
   CronFrequency,
   CUSTOM_INTERVAL_MAX,
   expandWeekDays,
+  isEveryWeekDay,
   isCronFrequency,
   makeCronExpression,
   parseCustomInterval,
@@ -97,7 +98,12 @@ export function CronScheduler({
     const parts = initialCronExpression.trim().split(/\s+/);
     if (parts.length !== 5) return;
 
-    const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
+    const [minute, hour, dayOfMonth, month, listedWeekDays] = parts;
+    // A day-of-week field naming all seven days (`0-6`, `1-7`) is every day.
+    const dayOfWeek =
+      dayOfMonth === "*" && isEveryWeekDay(listedWeekDays)
+        ? "*"
+        : listedWeekDays;
 
     // Reset all state first
     setSelectedWeekDays([]);

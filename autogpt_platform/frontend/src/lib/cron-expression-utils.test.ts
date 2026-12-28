@@ -7,11 +7,13 @@ import {
   getCustomIntervalError,
   humanizeCronExpression,
   isCronFrequency,
+  isEveryWeekDay,
   isSupportedCronExpression,
   makeCronExpression,
   parseCustomInterval,
   safeHumanizeCronExpression,
 } from "./cron-expression-utils";
+import { getKeptScheduleNote } from "./hooks/useSavedCron";
 
 describe("isCronFrequency", () => {
   it.each([
@@ -52,19 +54,50 @@ describe("humanizeCronExpression", () => {
     expect(humanizeCronExpression(cron)).toBe(label);
   });
 
-  it.each(["0 */5 * * *", "0 0-23/5 * * *"])(
-    "shows hour steps with a short gap at midnight as written: %s",
-    (cron) => {
-      expect(humanizeCronExpression(cron)).toBe(`Cron Expression: ${cron}`);
+  it.each([
+    ["0 */5 * * *", "Every 5 hours, restarting at 00:00 each day"],
+    ["0 0-23/5 * * *", "Every 5 hours, restarting at 00:00 each day"],
+    ["0 0/5 * * *", "Every 5 hours, restarting at 00:00 each day"],
+    ["0 */7 * * *", "Every 7 hours, restarting at 00:00 each day"],
+    ["0 */23 * * *", "Every 23 hours, restarting at 00:00 each day"],
+    ["0 0/6 * * *", "Every 6 hours"],
+    ["0 0-23/6 * * *", "Every 6 hours"],
+    ["0 */6 * * 0-6", "Every 6 hours"],
+  ])(
+    "says an hour step with a short gap at midnight restarts each day: %s",
+    (cron, label) => {
+      expect(humanizeCronExpression(cron)).toBe(label);
     },
   );
 
-  it.each(["0 9 */5 * *", "15 9 */2 * *"])(
-    "shows day steps that restart each month as written: %s",
-    (cron) => {
-      expect(humanizeCronExpression(cron)).toBe(`Cron Expression: ${cron}`);
+  it.each([
+    // Not starting from midnight, so the times are listed.
+    ["0 3/6 * * *", "Every day at 03:00, 09:00, 15:00, 21:00"],
+    // Stops before the end of the day.
+    ["0 0-12/6 * * *", "Every day at 00:00, 06:00, 12:00"],
+  ])(
+    "lists the hours of %s that are not a step from midnight",
+    (cron, label) => {
+      expect(humanizeCronExpression(cron)).toBe(label);
     },
   );
+
+  it.each([
+    [
+      "0 9 */5 * *",
+      "Every 5 days at 09:00, restarting on the 1st of each month",
+    ],
+    [
+      "15 9 */2 * *",
+      "Every 2 days at 09:15, restarting on the 1st of each month",
+    ],
+    [
+      "0 8 */30 * *",
+      "Every 30 days at 08:00, restarting on the 1st of each month",
+    ],
+  ])("says a day step restarts each month: %s", (cron, label) => {
+    expect(humanizeCronExpression(cron)).toBe(label);
+  });
 
   it("keeps the label for a one-day step", () => {
     expect(humanizeCronExpression("0 9 */1 * *")).toBe("Every 1 days at 09:00");
@@ -108,7 +141,8 @@ describe("humanizeCronExpression", () => {
     ["2,mon-fri/9007199254740993", "Monday, Tuesday"],
     ["2,?/2", "Sunday, Tuesday, Thursday, Saturday"],
     ["?/2", "Sunday, Tuesday, Thursday, Saturday"],
-    ["1,?", "Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday"],
+    // `?` in a list is every day, so the list is daily.
+    ["1,?", "day"],
   ])("accepts and describes named weekday steps for %s", (weekday, label) => {
     const cron = `0 9 * * ${weekday}`;
     expect(isSupportedCronExpression(cron)).toBe(true);
@@ -239,7 +273,6 @@ describe("humanizeCronExpression reads what the minute and hour fields select", 
   it.each([
     // Not a plain step of hours, so not "Every N hours".
     "0 12,*/5 * * *",
-    "0 0-23/5 * * *",
     // A step of hours at another minute.
     "30 */5 * * *",
     // Too many minutes of every hour to name.
@@ -262,12 +295,22 @@ describe("describeCronExactly", () => {
     expect(describeCronExactly(cron)).toBe(label);
   });
 
-  it.each(["* 9 * * 1-5", "0 9-17 * * *", "15 9 */2 * *", "not-a-cron", ""])(
-    "has no description for %j",
-    (cron) => {
-      expect(describeCronExactly(cron)).toBeUndefined();
-    },
-  );
+  it.each([
+    "* 9 * * 1-5",
+    "0 9-17 * * *",
+    "30 */5 * * *",
+    // A month restriction outside the 1st of the month.
+    "0 8 * 1 *",
+    "0 8 * 1-12 *",
+    // The day of month and the day of week together.
+    "0 8 1 * 1",
+    "0 8 1 * 0-6",
+    "0 8 1-31 * 1",
+    "not-a-cron",
+    "",
+  ])("has no description for %j", (cron) => {
+    expect(describeCronExactly(cron)).toBeUndefined();
+  });
 });
 
 describe("weekdays in week order", () => {
@@ -299,6 +342,103 @@ describe("weekdays in week order", () => {
     expect(humanizeCronExpression("30,0 17,8 * * *")).toBe(
       humanizeCronExpression("0,30 8,17 * * *"),
     );
+  });
+});
+
+describe("every spelling of the same days reads the same", () => {
+  const spellings = [
+    ["1,5", "5,1", "MON,FRI", "mon,fri", "fri,mon", "1,1,5", "5,1,5", "Mon,5"],
+    ["1-5", "MON-FRI", "mon-fri", "1,2,3,4,5", "1-3,4-5", "5,4,3,2,1"],
+    ["0", "7", "SUN", "sun", "0,7", "7-7"],
+    ["5-1", "5,6,0,1", "FRI-MON", "5-7,1", "fri-mon"],
+    ["*/2", "0-6/2", "0,2,4,6", "SUN-SAT/2"],
+    ["1-7/2", "0,1,3,5", "1/2,7"],
+  ];
+
+  it.each(spellings)(
+    "%s and its other spellings share one label",
+    (...fields) => {
+      const labels = fields.map((field) =>
+        humanizeCronExpression(`0 9 * * ${field}`),
+      );
+      expect(new Set(labels).size).toBe(1);
+      expect(labels[0]).toMatch(/^Every [A-Z][a-z]+day/);
+    },
+  );
+
+  it.each(spellings)(
+    "%s keeps no note against its other spellings",
+    (...fields) => {
+      for (const field of fields) {
+        expect(
+          getKeptScheduleNote(`0 9 * * ${field}`, `0 9 * * ${fields[0]}`),
+        ).toBe(undefined);
+      }
+    },
+  );
+
+  it("reads 1-5 as the five weekdays and 1-7/2 with Sunday first", () => {
+    expect(humanizeCronExpression("0 9 * * MON-FRI")).toBe(
+      "Every Monday, Tuesday, Wednesday, Thursday, Friday at 09:00",
+    );
+    expect(humanizeCronExpression("0 9 * * 1-7/2")).toBe(
+      "Every Sunday, Monday, Wednesday, Friday at 09:00",
+    );
+  });
+});
+
+describe("a day-of-week field covering all seven days is every day", () => {
+  const sevenDays = [
+    "*",
+    "0-6",
+    "1-7",
+    "0-7",
+    "0,1,2,3,4,5,6",
+    "SUN-SAT",
+    "sun-sat",
+    "MON-SUN",
+    "*/1",
+    "?/1",
+    "1-5,6-7",
+    "4-3",
+  ];
+
+  it.each(sevenDays)("%s reads as daily", (field) => {
+    expect(isEveryWeekDay(field)).toBe(true);
+    expect(humanizeCronExpression(`0 9 * * ${field}`)).toBe(
+      "Every day at 09:00",
+    );
+    expect(humanizeCronExpression(`*/15 * * * ${field}`)).toBe(
+      "Every 15 minutes",
+    );
+    expect(humanizeCronExpression(`* * * * ${field}`)).toBe("Every minute");
+    expect(humanizeCronExpression(`0 */4 * * ${field}`)).toBe("Every 4 hours");
+    expect(getKeptScheduleNote(`0 9 * * ${field}`, "0 9 * * *")).toBe(
+      undefined,
+    );
+  });
+
+  it.each(["1-5", "0-5", "1-6", "*/2", "?"])("%s is not every day", (field) => {
+    expect(isEveryWeekDay(field)).toBe(false);
+  });
+
+  it("still lists a partial week", () => {
+    expect(humanizeCronExpression("0 9 * * 1-5")).toMatch(/^Every Monday/);
+  });
+});
+
+describe("minute steps read as the minutes they run", () => {
+  it.each([
+    ["*/15", "Every 15 minutes"],
+    ["0/15", "Every 15 minutes"],
+    ["0-59/15", "Every 15 minutes"],
+    ["5/15", "At minutes 05, 20, 35, and 50 of every hour"],
+    ["*/45", "At minutes 00 and 45 of every hour"],
+    ["*/7", "At minutes 00, 07, 14, 21, 28, 35, 42, 49, and 56 of every hour"],
+    ["*/59", "At minutes 00 and 59 of every hour"],
+    ["*/1", "Every minute"],
+  ])("%s → %s", (minute, label) => {
+    expect(humanizeCronExpression(`${minute} * * * *`)).toBe(label);
   });
 });
 
@@ -388,6 +528,23 @@ describe("custom interval field", () => {
       "Enter 1 to 24 hours",
     );
     expect(getCustomIntervalError("days", 31)).toBe("Enter 1 to 30 days");
+  });
+
+  it.each([
+    [1, undefined],
+    [2, undefined],
+    [30, undefined],
+    [59, "Use a number that divides 60, such as 10, 15, 20 or 30"],
+    [60, undefined],
+    [61, "Enter 1 to 60 minutes"],
+    [0, "Enter 1 to 60 minutes"],
+    [-15, "Enter 1 to 60 minutes"],
+    [7.5, "Enter 1 to 60 minutes"],
+    [45, "Use a number that divides 60, such as 10, 15, 20 or 30"],
+    [7, "Use a number that divides 60, such as 10, 15, 20 or 30"],
+    [Number.NaN, "Enter 1 to 60 minutes"],
+  ])("a custom interval of %s minutes → %j", (value, error) => {
+    expect(getCustomIntervalError("minutes", value)).toBe(error);
   });
 
   it("states the rule for an uneven minute interval", () => {
