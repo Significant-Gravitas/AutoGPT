@@ -42,6 +42,7 @@ from backend.util.text import split_camelcase
         ("OpenAIBlock", "OpenAI Block"),
         ("AutoGPTAgent", "AutoGPT Agent"),
         ("GitHubIntegration", "GitHub Integration"),
+        ("AimlToolsRunBlock", "AI/ML API Tools Run Block"),
         ("LinkedInBlock", "LinkedIn Block"),
         ("PostToLinkedInBlock", "Post To LinkedIn Block"),
         ("PostToTikTokBlock", "Post To TikTok Block"),

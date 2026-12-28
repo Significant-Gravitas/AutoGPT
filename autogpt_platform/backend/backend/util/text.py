@@ -760,6 +760,7 @@ _CAMELCASE_EXCEPTIONS: dict[str, str] = {
     "All Quiet": "AllQuiet",
     "Any Search": "AnySearch",
     "Hey Gen": "HeyGen",
+    "Aiml": "AI/ML API",
 }
 
 _CAMELCASE_EXCEPTION_RE = re.compile(

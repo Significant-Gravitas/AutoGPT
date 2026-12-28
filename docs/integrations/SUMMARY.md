@@ -16,6 +16,8 @@
 * [Agent Mail Messages](block-integrations/agent_mail/messages.md)
 * [Agent Mail Pods](block-integrations/agent_mail/pods.md)
 * [Agent Mail Threads](block-integrations/agent_mail/threads.md)
+* [AI/ML API Tools Catalog](block-integrations/aiml_tools/catalog.md)
+* [AI/ML API Tools Run](block-integrations/aiml_tools/run.md)
 * [Airtable Bases](block-integrations/airtable/bases.md)
 * [Airtable Records](block-integrations/airtable/records.md)
 * [Airtable Schema](block-integrations/airtable/schema.md)

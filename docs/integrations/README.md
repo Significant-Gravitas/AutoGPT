@@ -636,6 +636,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 
 | Block Name | Description |
 |------------|-------------|
+| [AI/ML API Tools Inspect](block-integrations/aiml_tools/catalog.md#aiml-api-tools-inspect) | Look up one of AI/ML API's tools before running it: the inputs it takes and what a run costs |
+| [AI/ML API Tools Run](block-integrations/aiml_tools/run.md#aiml-api-tools-run) | Run one of AI/ML API's third-party tools by id: social media, shopping, maps, SEO, web search, scraping and more |
+| [AI/ML API Tools Search](block-integrations/aiml_tools/catalog.md#aiml-api-tools-search) | Search AI/ML API's third-party tools (social media, shopping, maps, SEO, web search, scraping) by what you need done, with prices |
 | [AllQuiet Create Incident](block-integrations/allquiet/incidents.md#allquiet-create-incident) | Creates an incident in All Quiet and pages the on-call responder |
 | [AllQuiet Get Incident](block-integrations/allquiet/incident_search.md#allquiet-get-incident) | Fetches a single All Quiet incident by ID |
 | [AllQuiet Get On Call](block-integrations/allquiet/on_call.md#allquiet-get-on-call) | Looks up who is on call in All Quiet, now or at a given time |

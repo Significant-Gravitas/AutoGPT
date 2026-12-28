@@ -148,6 +148,8 @@ AI/ML API also runs a hosted MCP server at `https://mcp.aimlapi.com/mcp`. It is 
 
 Anything that runs a model or an Agent Tool is billed to your AI/ML API balance, and so are the `jev_tool_search` and `jev_model_search` searches. Model lookups, account checks and `ping` are free. See the [AI/ML API MCP documentation](https://docs.aimlapi.com/quickstart/mcp) for details.
 
+To run an Agent Tool as a step of its own in a workflow, use the **AI/ML API Tools Search**, **AI/ML API Tools Inspect** and **AI/ML API Tools Run** blocks with your own AI/ML API key. The Run block caps what one run may cost with `max_cost_usd` ($0.25 unless you change it) and reports what it did cost.
+
 In a chat you don't need the block, or to name a tool. Once your AI/ML API account is connected, ask Otto for the result, such as a TikTok profile or recent app store reviews. When nothing built into AutoGPT does the job, Otto finds the right Agent Tool and runs it. Because the tools are billed to your own balance, Otto doesn't suggest AI/ML API until you've connected it; ask for it by name and Otto shows you where to connect. To cap what it can spend, set a spending limit on your key in AI/ML API.
 
 ---

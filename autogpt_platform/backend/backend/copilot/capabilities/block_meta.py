@@ -31,6 +31,12 @@ COPILOT_EXCLUDED_BLOCK_IDS = {
     # poll lifecycle. Running it as a capability would block the parent stream
     # for the sub-Otto's entire runtime (15-45+ min typical).
     "c069dc6b-c3ed-4c12-b6e5-d47361e64ce6",
+    # The AI/ML API Tools blocks (search, inspect, run). In a chat Otto reaches the
+    # same tools through the AI/ML API gateway, once the user has connected it; as
+    # plain hits these would offer a paid service to everyone, ahead of free blocks.
+    "98d9d764-4a9d-47ed-856c-db2a5b47dd32",
+    "a82d2baa-461c-4d09-843b-213d5e009a59",
+    "cd9f0fc1-d860-4776-96ab-c9397188c145",
 }
 
 

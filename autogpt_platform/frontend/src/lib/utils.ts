@@ -94,6 +94,8 @@ const exceptionMap: Record<string, string> = {
   Creds: "Credentials",
   Id: "ID",
   Openai: "OpenAI",
+  "Aiml Api": "AI/ML API",
+  Aiml: "AI/ML API",
   Api: "API",
   Url: "URL",
   Http: "HTTP",

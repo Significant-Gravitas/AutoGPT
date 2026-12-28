@@ -30,7 +30,8 @@ def platform_credentials_refused_message(provider: str) -> str:
     return (
         f"This block keeps what it creates in the {label} account behind "
         f"its key, so it can't use the platform's shared {label} key. "
-        f"Connect your own {label} API key and select it instead."
+        f"Connect your own {label.removesuffix(' API')} API key and select it "
+        "instead."
     )
 
 

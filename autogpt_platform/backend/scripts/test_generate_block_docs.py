@@ -33,6 +33,7 @@ class TestFilePathToTitle:
         [
             ("dataforb2b/enrich.md", "DataForB2B Enrich"),
             ("allquiet/on_call.md", "All Quiet On Call"),
+            ("aiml_tools/run.md", "AI/ML API Tools Run"),
             ("stripe_link/mpp.md", "Stripe Link MPP"),
             ("stripe/triggers.md", "Stripe Triggers"),
         ],
@@ -163,6 +164,9 @@ class TestGenerateAnchor:
 
     def test_name_with_parentheses(self):
         assert generate_anchor("Something (Optional)") == "something-optional"
+
+    def test_name_with_slash(self):
+        assert generate_anchor("AI/ML API Tools Run") == "aiml-api-tools-run"
 
     def test_already_lowercase(self):
         assert generate_anchor("already lowercase") == "already-lowercase"

@@ -304,6 +304,7 @@ def file_path_to_title(file_path: str) -> str:
         "Gmb": "GMB",  # Google My Business
         "Mpp": "MPP",  # Machine Payments Protocol
         "Hubspot": "HubSpot",
+        "Aiml": "AI/ML API",
         "Allquiet": "All Quiet",
         "Anysearch": "AnySearch",
         "Heygen": "HeyGen",
@@ -430,7 +431,7 @@ def extract_block_doc(block_cls: Type["AnyBlockSchema"]) -> BlockDoc:
 
 def generate_anchor(name: str) -> str:
     """Generate markdown anchor from block name."""
-    return name.lower().replace(" ", "-").replace("(", "").replace(")", "")
+    return re.sub(r"[()/]", "", name.lower()).replace(" ", "-")
 
 
 def extract_manual_content(existing_content: str) -> dict[str, str]:

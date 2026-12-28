@@ -412,6 +412,7 @@ def provider_label(provider: str) -> str:
 
 _PROVIDER_LABELS: dict[str, str] = {
     "agent_mail": "AgentMail",
+    "aiml_api": "AI/ML API",
     "airtable": "Airtable",
     "allquiet": "All Quiet",
     "baas": "Meeting BaaS",

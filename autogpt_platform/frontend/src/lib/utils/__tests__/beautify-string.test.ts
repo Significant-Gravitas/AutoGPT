@@ -21,6 +21,13 @@ describe("beautifyString", () => {
     );
   });
 
+  it("writes AI/ML API as the company does", () => {
+    expect(beautifyString("AimlToolsRunBlock")).toBe(
+      "AI/ML API Tools Run Block",
+    );
+    expect(beautifyString("aiml_api")).toBe("AI/ML API");
+  });
+
   it("splits ordinary camel case into words", () => {
     expect(beautifyString("CompanySearchBlock")).toBe("Company Search Block");
   });

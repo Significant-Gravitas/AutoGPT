@@ -132,6 +132,23 @@ def test_a_gateway_asked_for_by_name_leads_the_hits(index, query, first, connect
     assert _gateway_ids(result) == []
 
 
+@pytest.mark.parametrize(
+    "connections",
+    [NOTHING, ConnectionState(providers=frozenset({"aiml_api"}))],
+    ids=["off", "on"],
+)
+@pytest.mark.parametrize("query", ["shopping prices", "seo keywords", "web search"])
+def test_the_blocks_behind_a_gateway_are_offered_only_for_workflows(
+    index, query, connections
+):
+    def offered(context):
+        found = index.search(query, connections=connections, context=context, limit=50)
+        return {name for name in found.names if name.startswith("AimlTools")}
+
+    assert offered("direct") == set()
+    assert "AimlToolsRunBlock" in offered("graph")
+
+
 def test_a_graph_search_or_a_kind_filter_lists_no_gateway(index):
     for options in ({"context": "graph"}, {"kind": "block"}):
         result = index.search("tiktok profile", connections=WITH_AIMLAPI, **options)
