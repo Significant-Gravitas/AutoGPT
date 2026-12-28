@@ -239,6 +239,38 @@ class WorkflowShape(unittest.TestCase):
         )
         self.assertEqual(env["LINK_STATE_URL"], "https://roles.agpt.co/link-state")
 
+    def test_the_values_that_decide_a_real_run_are_unchanged(self) -> None:
+        # The scenarios set SWITCH and DRY_RUN_INPUT themselves, so pin the
+        # workflows' own values here, with the job's condition and limits.
+        gates = {
+            INVITE: (
+                "community-discord-invite",
+                "github.repository == 'Significant-Gravitas/AutoGPT'",
+            ),
+            CONTRIBUTOR: (
+                "community-contributor-role",
+                "github.repository == 'Significant-Gravitas/AutoGPT' && "
+                "(vars.DISCORD_CONTRIBUTOR_COMMENT == 'on' || "
+                "(github.event_name == 'workflow_dispatch' && inputs.dry_run))",
+            ),
+        }
+        for workflow, (group, condition) in gates.items():
+            with self.subTest(workflow=workflow.file):
+                spec = load(workflow)
+                self.assertEqual(
+                    spec["concurrency"], {"group": group, "cancel-in-progress": False}
+                )
+                job = spec["jobs"][workflow.job]
+                self.assertEqual(job["if"], condition)
+                self.assertEqual(job["timeout-minutes"], 10)
+                env = job["steps"][1]["env"]
+                self.assertEqual(env["DRY_RUN_INPUT"], "${{ inputs.dry_run }}")
+                switch = env.get("SWITCH")
+                if workflow is CONTRIBUTOR:
+                    self.assertEqual(switch, "${{ vars.DISCORD_CONTRIBUTOR_COMMENT }}")
+                else:
+                    self.assertIsNone(switch)
+
     def test_the_scripts_load_no_other_code(self) -> None:
         for workflow in (INVITE, CONTRIBUTOR):
             with self.subTest(module=workflow.module):
