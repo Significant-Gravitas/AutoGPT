@@ -63,8 +63,8 @@ class GradesSendReviewRequestBlock(GradesBlockBase):
         )
         existing: bool = SchemaField(
             description=(
-                "True when a request with this reference was already sent, so "
-                "nothing new was sent"
+                "True when a request with this reference already exists, so no "
+                "new request was created"
             )
         )
         note: str = SchemaField(

@@ -108,6 +108,14 @@ class GradesBlockBase(Block):
                 "Grades.com sent more data than a block can read. Ask for fewer results."
             ) from None
         except (ClientError, OSError, ValueError):
+            if method != "GET":
+                # The connection can break after Grades.com took the request.
+                raise ValueError(
+                    "The connection to Grades.com broke before it answered, so it is "
+                    "not known whether this went through. Check Grades.com before "
+                    "running it again; a review request with the same reference is "
+                    "never sent twice."
+                ) from None
             raise ValueError("Could not reach Grades.com. Try again later.") from None
 
         data = _json_object(response)

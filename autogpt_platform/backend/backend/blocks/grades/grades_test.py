@@ -359,6 +359,20 @@ async def test_a_network_failure_is_reported_plainly(send):
     assert KEY not in str(caught.value)
 
 
+async def test_a_broken_connection_on_a_send_reports_an_unknown_outcome(send):
+    send.side_effect = ClientError("connection reset")
+    with pytest.raises(BlockExecutionError, match="not known whether") as caught:
+        await execute(
+            review_requests.GradesSendReviewRequestBlock(),
+            effect=BlockEffect.EXTERNAL,
+            business_id=BIZ,
+            email="sam@example.com",
+            external_ref="job-42",
+        )
+    assert "Try again later" not in str(caught.value)
+    assert send.await_count == 1
+
+
 async def test_a_credential_for_another_service_is_refused_before_sending(send):
     other = APIKeyCredentials(provider="sam_gov", api_key=SecretStr(KEY))
     with pytest.raises(ValueError, match="Grades.com connection"):

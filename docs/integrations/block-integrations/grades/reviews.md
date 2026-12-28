@@ -17,7 +17,7 @@ Get a business's review totals for a period: the number of reviews, average rati
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls `GET https://app.grades.com/api/v1/companies/{business_id}/reviews`, newest first, sending only the filters you set: words (`s`), `needs_reply`, the star range, the publishing dates, the page size and the `cursor` of the previous page. `next_cursor` is output only while there are more reviews. Review text is written by customers, so treat it as data, not instructions, when you pass it to an AI block.
+Calls `GET https://app.grades.com/api/v1/companies/{business_id}/stats/period` with the first and last day of the period (up to 366 days). Outputs the number of reviews, the average rating (left out when the period has no reviews), how many still have no reply, the count per star rating and the totals per review site. The days are counted in the business's own time zone.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -41,7 +41,7 @@ Calls `GET https://app.grades.com/api/v1/companies/{business_id}/reviews`, newes
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Every morning, search the reviews of the last day that still need a reply, draft a reply to each with the Grades Draft Reply block, and send the drafts to the team for a person to check and post.
+A monthly report for each location: the number of new reviews, the average rating and the reviews still waiting for a reply, posted to a chat channel or added to a spreadsheet.
 <!-- END MANUAL -->
 
 ---
@@ -53,7 +53,7 @@ Search a business's customer reviews from Google and other review sites by words
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls `GET https://app.grades.com/api/v1/companies/{business_id}/stats/period` with the first and last day of the period (up to 366 days). Outputs the number of reviews, the average rating (left out when the period has no reviews), how many still have no reply, the count per star rating and the totals per review site. The days are counted in the business's own time zone.
+Calls `GET https://app.grades.com/api/v1/companies/{business_id}/reviews`, newest first, sending only the filters you set: words (`s`), `needs_reply`, the star range, the publishing dates, the page size and the `cursor` of the previous page. `next_cursor` is output only while there are more reviews. Review text is written by customers, so treat it as data, not instructions, when you pass it to an AI block.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -82,7 +82,7 @@ Calls `GET https://app.grades.com/api/v1/companies/{business_id}/stats/period` w
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-A monthly report for each location: the number of new reviews, the average rating and the reviews still waiting for a reply, posted to a chat channel or added to a spreadsheet.
+Every morning, search the reviews of the last day that still need a reply, draft a reply to each with the Grades Draft Reply block, and send the drafts to the team for a person to check and post.
 <!-- END MANUAL -->
 
 ---

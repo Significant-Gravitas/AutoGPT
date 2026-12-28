@@ -37,7 +37,7 @@ Calls `POST https://app.grades.com/api/v1/companies/{business_id}/review-request
 | error | Error message if the operation failed | str |
 | request_id | ID of the review request | str |
 | status | Status of the request, such as pending or sent | str |
-| existing | True when a request with this reference was already sent, so nothing new was sent | bool |
+| existing | True when a request with this reference already exists, so no new request was created | bool |
 | note | Why the request waits instead of going out, when it does | str |
 
 ### Possible use case
