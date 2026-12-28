@@ -5,11 +5,9 @@ validated straight off the wire.
 """
 
 from enum import Enum
-from typing import Any, Optional
+from typing import Optional
 
-from pydantic import model_validator
-from pydantic.fields import FieldInfo
-from pydantic_core import PydanticUndefined
+from pydantic import ValidationInfo, field_validator
 
 from backend.sdk import BaseModel, Field
 
@@ -26,26 +24,14 @@ class _ResponseModel(BaseModel):
     ``None`` (genuinely optional) keep ``None``.
     """
 
-    @model_validator(mode="before")
+    @field_validator("*", mode="before")
     @classmethod
-    def _nulls_to_defaults(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        data = dict(data)
-        for name, field in cls.model_fields.items():
-            key = field.alias if field.alias in data else name
-            if key not in data or data[key] is not None:
-                continue
-            default = _field_default(field)
-            if default is not PydanticUndefined:
-                data[key] = default
-        return data
-
-
-def _field_default(field: FieldInfo) -> Any:
-    if field.default_factory is not None:
-        return field.default_factory()  # type: ignore[call-arg]
-    return field.default
+    def _null_to_default(cls, value: object, info: ValidationInfo) -> object:
+        if value is None and info.field_name:
+            return cls.model_fields[info.field_name].get_default(
+                call_default_factory=True
+            )
+        return value
 
 
 class AllQuietRegion(str, Enum):
