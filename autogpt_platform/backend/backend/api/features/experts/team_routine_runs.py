@@ -14,6 +14,7 @@ whoever starts it (`backend.copilot.turn_queue.turn_refusal`).
 """
 
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -23,6 +24,10 @@ from prisma.enums import OwnerType
 from prisma.types import ExpertRoutineUpdateManyMutationInput
 from pydantic import BaseModel
 
+from backend.api.features.experts.scheduling import (
+    enforce_expert_run_budget,
+    short_window_used_up,
+)
 from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.active_turns import get_inflight_turn_limit
@@ -32,13 +37,20 @@ from backend.copilot.constants import (
     COPILOT_SYSTEM_PREFIX,
 )
 from backend.copilot.model import ChatSessionInfo
-from backend.copilot.scheduled_chats.run_log import RESULT, RUN_FINISHED
+from backend.copilot.scheduled_chats.run_log import (
+    RESULT,
+    RUN_FINISHED,
+    finished_event,
+)
 from backend.copilot.turn_queue import count_inflight_turns
 from backend.copilot.unwatched_run import LastResult
-from backend.data.activity_event import ActivityEvent
+from backend.data.activity_event import ActivityEvent, create_activity_event
 from backend.data.db import query_raw_with_schema
 from backend.data.expert_access import team_expert_at_work_where, team_expert_standing
+from backend.data.expert_spend import window_start
 from backend.util.cron import next_run
+from backend.util.exceptions import ExpertRunPausedError
+from backend.util.json import SafeJson
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +63,9 @@ TRY_AGAIN = timedelta(hours=1)
 # As one is whose responsible person has too many chats going.
 WAIT_FOR_A_CHAT = timedelta(minutes=5)
 _A_MINUTE = timedelta(minutes=1)
+_LEFT_OUT = uuid.UUID("5e0a3c1f-6d0b-4d39-9a5e-0c7f5d1b2e84")
+ROUTINE_STOPPED = "TEAM_EXPERT_ROUTINE_STOPPED"
+ROUTINE_GOES_ON = "TEAM_EXPERT_ROUTINE_GOES_ON"
 # Enough of the last result to compare with. The whole text is in its chat.
 MAX_LAST_RESULT = 8_000
 # A run's result among its chat's last messages, which end in calls of tools and notes.
@@ -68,6 +83,8 @@ NotNow = Literal[
     # The expert is archived, or its team or organization is gone.
     "expert_gone",
     "expert_paused",
+    # One of its credit limits is used up; the weekly one has paused it just now.
+    "past_its_limits",
     # As many chats of theirs work or wait as may at once. Asked again soon.
     "too_many_chats",
 ]
@@ -292,7 +309,9 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
     standing = await team_expert_standing(
         row.responsibleUserId, expert.organizationId, expert.teamId
     )
-    if standing is None or not standing.may_manage:
+    may_manage = standing is not None and standing.may_manage
+    await _record_a_stop_or_its_end(row, expert, may_manage)
+    if not may_manage:
         return _not_now(routine_id, "not_a_manager")
     # Read by the rule every start of work with it is read by, a chat's included.
     at_work = await prisma.models.Expert.prisma().find_first(
@@ -302,6 +321,11 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
         return _not_now(routine_id, "expert_gone")
     if at_work.schedulesPausedAt is not None:
         return _not_now(routine_id, "expert_paused")
+    try:
+        await enforce_expert_run_budget(row.responsibleUserId, expert.id)
+    except ExpertRunPausedError as why:
+        await _log_left_out(row, expert, str(why))
+        return _not_now(routine_id, "past_its_limits")
     if await count_inflight_turns(row.responsibleUserId) >= get_inflight_turn_limit():
         await _wait_for_a_chat(row)
         return _not_now(routine_id, "too_many_chats")
@@ -318,6 +342,68 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
             connection_ids=row.connectionIds,
             last_result=await _last_result(row),
         )
+    )
+
+
+async def _log_left_out(
+    row: prisma.models.ExpertRoutine, expert: prisma.models.Expert, why: str
+) -> None:
+    """Keep that it didn't run, for the team to read. Once for one that runs a single
+    time, which is tried again, and once until the limit that is used up resets."""
+    if row.runAt is not None:
+        once = f"{row.id}:{row.runAt}"
+    elif (past := await short_window_used_up(expert)) is not None:
+        once = f"{row.id}:{past[0]}:{window_start(past[0])}"
+    else:
+        # The weekly one has paused it, so there is no next time before it is resumed.
+        once = str(uuid.uuid4())
+    turn_id = str(uuid.uuid5(_LEFT_OUT, once))
+    await create_activity_event(
+        str(row.responsibleUserId),
+        finished_event(
+            routine_id=row.id,
+            team_expert_id=expert.id,
+            turn_id=turn_id,
+            session_id=None,
+            title=row.title,
+            status="failed",
+            reason=f"It didn't run: {why}",
+        ),
+        event_id=turn_id,
+    )
+
+
+async def _record_a_stop_or_its_end(
+    row: prisma.models.ExpertRoutine, expert: prisma.models.Expert, may_run: bool
+) -> None:
+    """An audit row when a run is left out because its person doesn't manage the team's
+    experts any more, and one when it goes on because they do again."""
+    last = await prisma.models.AuditLog.prisma().find_first(
+        where={
+            "entityType": "Expert",
+            "entityId": expert.id,
+            "action": {"in": [ROUTINE_STOPPED, ROUTINE_GOES_ON]},
+            "actorUserId": str(row.responsibleUserId),
+            "afterJson": {"path": ["routineId"], "equals": Json(row.id)},
+            # What was before somebody switched it on is over.
+            "createdAt": {"gte": row.enabledAt or row.createdAt},
+        },
+        order={"createdAt": "desc"},
+    )
+    stopped = last is not None and last.action == ROUTINE_STOPPED
+    if stopped is not may_run:
+        return
+    await prisma.models.AuditLog.prisma().create(
+        data={
+            "organizationId": expert.organizationId,
+            "teamId": expert.teamId,
+            # Nobody acted on the routine: it is theirs that stopped, or goes on.
+            "actorUserId": str(row.responsibleUserId),
+            "entityType": "Expert",
+            "entityId": expert.id,
+            "action": ROUTINE_GOES_ON if may_run else ROUTINE_STOPPED,
+            "afterJson": SafeJson({"routineId": row.id, "because": "their role"}),
+        }
     )
 
 

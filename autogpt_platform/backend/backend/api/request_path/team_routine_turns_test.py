@@ -9,7 +9,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -17,6 +17,7 @@ import prisma.models
 import pytest
 import pytest_asyncio
 from prisma.enums import OwnerType
+from prisma.types import ExpertUpdateInput
 from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
@@ -36,6 +37,7 @@ from backend.api.request_path.team_expert_routines_test import (
     _tool,
     chats_on,
 )
+from backend.api.request_path.team_expert_runs_test import clock_mid_window
 from backend.api.request_path.team_experts_test import (
     Scene,
     _hire,
@@ -84,6 +86,7 @@ from backend.data import shared_credential_access
 from backend.data.db import prisma as db
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.execution import GraphExecutionEntry
+from backend.data.expert_spend import add_weekly_spend
 from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
 from backend.executor import team_routines
@@ -99,7 +102,7 @@ from backend.util.json import SafeJson
 from backend.util.service import get_service_client
 from backend.util.service_auth import internal_auth_headers
 
-__all__ = ["chats_on", "organizations_on", "scene"]
+__all__ = ["chats_on", "clock_mid_window", "organizations_on", "scene"]
 
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
@@ -378,6 +381,54 @@ async def test_a_run_waits_while_its_person_has_too_many_chats_going(
     assert soon is not None and soon <= datetime.now(UTC) + WAIT_FOR_A_CHAT
     await _due(routine.id, minutes=0)
     assert routine.id in await claim_due_team_routines(1_000)
+
+
+@pytest.mark.parametrize(("limit", "pauses"), [("weekly", True), ("daily", False)])
+async def test_none_starts_past_the_experts_limits(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    turns: Turns,
+    limit: Literal["weekly", "daily"],
+    pauses: bool,
+) -> None:
+    routine = await _on(api, scene)
+    expert_id = str(routine.expertId)
+    weekly: ExpertUpdateInput = {"weeklyBudget": 40}
+    daily: ExpertUpdateInput = {"dailyBudget": 40}
+    await db.expert.update(
+        where={"id": expert_id}, data=weekly if limit == "weekly" else daily
+    )
+    await add_weekly_spend(expert_id, 60)
+    await _due(routine.id, minutes=1)
+    await team_routines.start_due_team_routines()
+
+    assert turns.queued() == []
+    if not pauses:
+        # Said once until the limit resets, however often it is left out.
+        assert (await team_routine_to_run(routine.id)).not_now == "past_its_limits"
+    [(end, session_id)] = await _ends(routine.id)
+    assert (end["status"], session_id) == ("failed", None)
+    assert end["reason"].startswith("It didn't run: Ada has used its ")
+    assert "(60/40)" in end["reason"]
+    expert = await db.expert.find_unique_or_raise(where={"id": expert_id})
+    assert (expert.schedulesPausedAt is not None) is pauses
+    assert not await db.chatsession.count(where={"expertId": expert_id})
+
+    # One that runs a single time is tried again, and said once.
+    once = await _on(
+        api,
+        scene,
+        {"crons": None, "run_at": "2099-01-01T09:00:00Z"},
+        expert_id=expert_id,
+    )
+    at = datetime.now(UTC) - timedelta(minutes=1)
+    await db.expertroutine.update(where={"id": once.id}, data={"runAt": at})
+    for _ in range(2):
+        await db.expert.update(
+            where={"id": expert_id}, data={"schedulesPausedAt": None}
+        )
+        assert (await team_routine_to_run(once.id)).not_now == "past_its_limits"
+    assert len(await _ends(once.id)) == 1
 
 
 @pytest.mark.parametrize(

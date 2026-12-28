@@ -179,11 +179,30 @@ async def test_the_list_goes_back_a_page_at_a_time(
         runs = page.json()["runs"]
         seen += [run["session_id"] for run in runs]
         assert {run["status"] for run in runs} == {"succeeded"}
-        before = {"before": runs[-1]["id"]}
+        next_before = page.json()["next_before"]
+        assert next_before == (runs[-1]["id"] if more else None)
+        before = {"before": next_before}
     assert seen == newest_first
 
     [run] = await _runs(api, scene, expert_id, scene.member, routine_id=other.id)
     assert (run["session_id"], run["title"]) == (third, "Inbox")
+    # Entries that can't be read are left out, and the way past them is known.
+    for _ in range(2):
+        await db.activityevent.create(
+            data={
+                "User": {"connect": {"id": scene.lead.user_id}},
+                "expertId": expert_id,
+                "category": "RUN",
+                "eventType": "routine.run.started",
+                "title": "Broken",
+            }
+        )
+    broken = (await _list_runs(api, scene, expert_id, limit=2)).json()
+    assert (broken["runs"], broken["has_more"]) == ([], True)
+    older = await _list_runs(
+        api, scene, expert_id, limit=2, before=broken["next_before"]
+    )
+    assert [run["session_id"] for run in older.json()["runs"]] == newest_first[:2]
     # From no run of the list, there is nothing older: one that isn't there, one of
     # another routine, or an entry that is no run of this expert's.
     elsewhere = await db.activityevent.create(
@@ -200,7 +219,7 @@ async def test_the_list_goes_back_a_page_at_a_time(
         (run["id"], {"routine_id": routine.id}),
     ):
         page = await _list_runs(api, scene, expert_id, before=id, **asked)
-        assert page.json() == {"runs": [], "has_more": False}
+        assert page.json() == {"runs": [], "has_more": False, "next_before": None}
 
 
 async def test_a_run_whose_chat_is_archived_is_listed_without_it(

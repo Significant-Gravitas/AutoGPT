@@ -1,13 +1,14 @@
 "use client";
 
-import { createContext, type ReactNode } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 
 /** Whether a picture may be drawn from another site. */
 export const OutsidePicturesContext = createContext(true);
 
-/** Whether a diagram is drawn. One can name an address in many ways, so where
- *  nobody else limits what it loads, it shows as its text. */
-export const DiagramsContext = createContext(true);
+/** Whether what loads things by itself is shown at work: a diagram, a page of
+ *  HTML, a map, a player. Such a thing can name an address in many ways, so where
+ *  it isn't, it shows as its text or a link. */
+export const LiveContentContext = createContext(true);
 
 interface Props {
   children: ReactNode;
@@ -39,9 +40,18 @@ export function RoutineRunMedia({
 }: RoutineRunMediaProps) {
   return (
     <OutsidePicturesContext.Provider value={!isRun}>
-      <DiagramsContext.Provider value={!isRun}>
+      <LiveContentContext.Provider value={!isRun}>
         {children}
-      </DiagramsContext.Provider>
+      </LiveContentContext.Provider>
     </OutsidePicturesContext.Provider>
   );
+}
+
+interface LiveOnlyProps extends Props {
+  /** Shown where such things aren't. */
+  instead: ReactNode;
+}
+
+export function LiveOnly({ instead, children }: LiveOnlyProps) {
+  return <>{useContext(LiveContentContext) ? children : instead}</>;
 }

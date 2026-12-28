@@ -1,3 +1,4 @@
+import { useCopilotUIStore } from "../store";
 import { useChatSession } from "../useChatSession";
 import { server } from "@/mocks/mock-server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -5,7 +6,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const SESSIONS_URL = "http://localhost:3000/api/proxy/api/chat/sessions";
 
@@ -81,6 +82,8 @@ function answer(isRun: boolean) {
   return release;
 }
 
+afterEach(() => useCopilotUIStore.setState({ chatBegunHere: null }));
+
 describe("whether a chat may be a run of a routine", () => {
   it.each([true, false])(
     "is yes until the chat is read, then what it says: %s",
@@ -124,6 +127,10 @@ describe("whether a chat may be a run of a routine", () => {
       expect(result.current.sessionId).toBe("session-1");
       expect(result.current.sessionView).toBeNull();
       expect(result.current.mayBeRoutineRun).toBe(false);
+      // The page mounts the chat anew once it has an id.
+      const remounted = openChat("session-1").result;
+      expect(remounted.current.sessionView).toBeNull();
+      expect(remounted.current.mayBeRoutineRun).toBe(false);
     } finally {
       release();
     }

@@ -390,6 +390,10 @@ executors and the credential swap service, and the scheduler last: it starts the
 an executor from before them doesn't know what a run may do. To go back, take the
 scheduler first, and wait until the runs it queued and the workflows they started are done.
 
+**What a team's expert needs from its managers** is on their Home page. The threshold after
+which it waits for approval is a column of `Expert`, and the executors ask it through the
+database manager, so that goes first here too. An older one goes by the platform's default.
+
 ## What a company says about itself
 
 **Settings → Organization → About \<name\>** is one text of up to 2,000

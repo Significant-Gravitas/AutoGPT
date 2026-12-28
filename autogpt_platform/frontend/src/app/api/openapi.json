@@ -18748,7 +18748,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ExpertBudgetUpdate" }
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertBudgetUpdate"
+              }
             }
           }
         },
@@ -19079,7 +19081,7 @@
       "post": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Pause a team's expert",
-        "description": "Also for the organization's owner and admins, in the team or not.",
+        "description": "It runs no routine, workflow or paid tool until it is resumed. Also for the\norganization's owner and admins, in the team or not.",
         "operationId": "pause_team_expert",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -19615,7 +19617,9 @@
           "404": {
             "description": "No such team or expert, or not one the caller may see"
           },
-          "409": { "description": "It has questions to answer first" },
+          "409": {
+            "description": "It has questions to answer first, or has changed"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -36215,6 +36219,12 @@
               { "type": "null" }
             ]
           },
+          "team_expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HomeTeamExpertAction" },
+              { "type": "null" }
+            ]
+          },
           "primary_action": { "$ref": "#/components/schemas/HomeAction" },
           "secondary_action": {
             "anyOf": [
@@ -36560,6 +36570,31 @@
         "type": "object",
         "required": ["id", "category", "event_type", "title", "occurred_at"],
         "title": "HomeRecentWorkItem"
+      },
+      "HomeTeamExpertAction": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["resume", "approve_more", "take_over"],
+            "title": "Action"
+          },
+          "organization_id": { "type": "string", "title": "Organization Id" },
+          "team_id": { "type": "string", "title": "Team Id" },
+          "expert_id": { "type": "string", "title": "Expert Id" },
+          "routine_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Routine Id"
+          },
+          "paused_by_a_person": {
+            "type": "boolean",
+            "title": "Paused By A Person",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["action", "organization_id", "team_id", "expert_id"],
+        "title": "HomeTeamExpertAction",
+        "description": "What someone who manages a team's experts can do about the item right there."
       },
       "HomeTeamSummary": {
         "properties": {
@@ -47444,6 +47479,14 @@
             ],
             "title": "Connection Ids",
             "description": "Which of the expert's connections its runs may use, replacing those it had. Left out, it keeps them; a new routine has none."
+          },
+          "version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Version",
+            "description": "The routine's version that was agreed to. It is refused with 409 if the routine has changed since."
           }
         },
         "type": "object",
@@ -47670,6 +47713,41 @@
         "required": ["avatar_url"],
         "title": "TeamExpertAvatarUpdate"
       },
+      "TeamExpertBudgetUpdate": {
+        "properties": {
+          "weekly_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Weekly Budget"
+          },
+          "daily_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Daily Budget"
+          },
+          "five_hour_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Budget"
+          },
+          "approval_threshold": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Approval Threshold"
+          }
+        },
+        "type": "object",
+        "title": "TeamExpertBudgetUpdate",
+        "description": "``approval_threshold``: ``None`` falls back to the platform default, ``0`` lets\nit spend up to its limits without asking."
+      },
       "TeamExpertBudgets": {
         "properties": {
           "weekly": {
@@ -47683,10 +47761,15 @@
           "five_hour": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Five Hour"
+          },
+          "approval_threshold": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Approval Threshold",
+            "description": "After how many credits its paid work waits until someone who manages the team's experts approves more; null is never. The web app has no field for it yet."
           }
         },
         "type": "object",
-        "required": ["weekly", "daily", "five_hour"],
+        "required": ["weekly", "daily", "five_hour", "approval_threshold"],
         "title": "TeamExpertBudgets",
         "description": "The spending limits in force, in credits; null means no limit. Setting a\nweekly one to null puts back the platform's default, and to 0 removes it."
       },
@@ -47874,6 +47957,16 @@
             ],
             "title": "Stopped By",
             "description": "Why it doesn't run although it is on, in the list: whoever was responsible has no account any more, or doesn't manage the team's experts now. Switching it on makes the caller responsible. A run can also be left out for another reason, such as an organization without a plan."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Stands for what it does, when, with which accounts and for whom. Sent along when switching it on, it is refused if any of that has changed."
+          },
+          "notice": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Notice",
+            "description": "What whoever switches it on, or takes it over, should know first, in the list and for those who can."
           }
         },
         "type": "object",
@@ -47889,7 +47982,8 @@
           "asks",
           "from_roster",
           "enabled",
-          "responsible_user_id"
+          "responsible_user_id",
+          "version"
         ],
         "title": "TeamExpertRoutine",
         "description": "Work a team's expert does on its own, each run in a new chat."
@@ -48008,11 +48102,16 @@
           "has_more": {
             "type": "boolean",
             "title": "Has More",
-            "description": "Whether there are older ones: ask with the last one's id as 'before'."
+            "description": "Whether there are older ones: ask with 'next_before' as 'before'."
+          },
+          "next_before": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Next Before",
+            "description": "Where the next page begins, if there is one. It isn't always the last run of this one: an entry that can't be read is left out."
           }
         },
         "type": "object",
-        "required": ["runs", "has_more"],
+        "required": ["runs", "has_more", "next_before"],
         "title": "TeamExpertRunList"
       },
       "TeamMemberResponse": {

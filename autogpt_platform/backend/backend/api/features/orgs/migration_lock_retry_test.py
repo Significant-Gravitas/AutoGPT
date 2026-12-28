@@ -51,6 +51,7 @@ RETRY_FILES = {
     "20261227060000_team_expert_routines": "User",
     "20261227070000_team_routine_next_run": "ExpertRoutine",
     "20261227070100_team_routine_connections": "ExpertRoutine",
+    "20261227223000_team_expert_approval_threshold": "Expert",
     "20261227120000_customer_setup_about": "OrgCustomerSetup",
 }
 # Each adds what the migrated test database already has, so once it has
@@ -71,6 +72,7 @@ RUN_IN_AN_EARLIER_SCHEMA = {
     "20261227060000_team_expert_routines",
     "20261227070000_team_routine_next_run",
     "20261227070100_team_routine_connections",
+    "20261227223000_team_expert_approval_threshold",
     "20261227120000_customer_setup_about",
 }
 _EARLIER_SCHEMA = """

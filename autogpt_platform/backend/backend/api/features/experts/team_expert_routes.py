@@ -37,7 +37,6 @@ from backend.api.features.experts.errors import (
 )
 from backend.api.features.experts.models import (
     ExpertBudgetReset,
-    ExpertBudgetUpdate,
     ExpertModeUpdate,
     ExpertSoulUpdate,
 )
@@ -50,6 +49,7 @@ from backend.api.features.experts.team_expert_models import (
     RaiseForTeamRequest,
     SwitchTeamExpertRoutineOnRequest,
     TeamExpertAvatarUpdate,
+    TeamExpertBudgetUpdate,
     TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
@@ -63,7 +63,7 @@ from backend.api.features.orgs.rollout import require_org_collaboration
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.copilot.sharing.models import SharedChatMessagesPage
 from backend.data.entitlement import enforce_payment_paywall
-from backend.util.exceptions import RoutineUnansweredAsksError
+from backend.util.exceptions import RoutineChangedError, RoutineUnansweredAsksError
 
 
 async def caller_in_organization(
@@ -202,7 +202,7 @@ async def update_team_expert_budget(
     org_id: str,
     ws_id: str,
     expert_id: str,
-    request: ExpertBudgetUpdate,
+    request: TeamExpertBudgetUpdate,
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_budget(user_id, org_id, ws_id, expert_id, request)
@@ -382,7 +382,7 @@ async def update_team_expert_routine(
     dependencies=[Depends(enforce_payment_paywall)],
     responses={
         400: {"description": "Its times don't work, e.g. one that has passed"},
-        409: {"description": "It has questions to answer first"},
+        409: {"description": "It has questions to answer first, or has changed"},
     },
 )
 async def enable_team_expert_routine(
@@ -402,8 +402,9 @@ async def enable_team_expert_routine(
             expert_id,
             routine_id,
             connection_ids=request.connection_ids if request else None,
+            version=request.version if request else None,
         )
-    except RoutineUnansweredAsksError as e:
+    except (RoutineUnansweredAsksError, RoutineChangedError) as e:
         raise HTTPException(409, detail=str(e)) from e
 
 
@@ -502,7 +503,8 @@ async def remove_team_expert_routine(
 async def pause_team_expert(
     org_id: str, ws_id: str, expert_id: str, user_id: Caller
 ) -> TeamExpertDetail:
-    """Also for the organization's owner and admins, in the team or not."""
+    """It runs no routine, workflow or paid tool until it is resumed. Also for the
+    organization's owner and admins, in the team or not."""
     await team_experts.pause(user_id, org_id, ws_id, expert_id)
     return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
 
