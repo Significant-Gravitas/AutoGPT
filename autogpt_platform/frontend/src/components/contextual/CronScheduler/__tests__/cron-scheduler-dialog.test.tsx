@@ -3,12 +3,12 @@ import { describe, expect, test, vi } from "vitest";
 
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 
-const UNEVEN_MINUTES = "Use a number that divides 60, such as 10, 15, 20 or 30";
-
 import {
   CronExpressionDialog,
   CronSchedulerDialog,
 } from "../cron-scheduler-dialog";
+
+const UNEVEN_MINUTES = "Use a number that divides 60, such as 10, 15, 20 or 30";
 
 describe("CronExpressionDialog", () => {
   test("accepts a saved weekday step longer than the rest of the week", async () => {

@@ -99,8 +99,8 @@ describe("humanizeCronExpression", () => {
     expect(humanizeCronExpression(cron)).toBe(label);
   });
 
-  it("keeps the label for a one-day step", () => {
-    expect(humanizeCronExpression("0 9 */1 * *")).toBe("Every 1 days at 09:00");
+  it("reads a one-day step as every day", () => {
+    expect(humanizeCronExpression("0 9 */1 * *")).toBe("Every day at 09:00");
   });
 
   it("renders comma-separated weekdays", () => {

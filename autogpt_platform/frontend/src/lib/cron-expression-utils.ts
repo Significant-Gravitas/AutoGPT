@@ -219,7 +219,7 @@ function describeCron(parts: string[]): string | null {
     // Day steps start again on the 1st of each month, so a gap of more than
     // one day is uneven across month ends, and the label says so.
     return interval === 1
-      ? `Every ${interval} days at ${times}`
+      ? `Every day at ${times}`
       : `Every ${interval} days at ${times}, restarting on the 1st of each month`;
   }
 

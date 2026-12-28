@@ -137,8 +137,26 @@ describe("CronSchedulerDialog team picker", () => {
 });
 
 describe("CronSchedulerDialog interval", () => {
+  function captureSentCrons() {
+    const sent: string[] = [];
+    server.use(
+      http.post(
+        "/api/proxy/api/graphs/:graphId/schedules",
+        async ({ request }) => {
+          const body = (await request.json()) as { cron: string };
+          sent.push(body.cron);
+          return HttpResponse.json(
+            getPostV1CreateExecutionScheduleResponseMock({ cron: body.cron }),
+          );
+        },
+      ),
+    );
+    return sent;
+  }
+
   it("keeps Done disabled while the interval is uneven", async () => {
     const user = userEvent.setup();
+    const sent = captureSentCrons();
     renderDialog("?flowID=graph-xyz&flowVersion=2");
     const done = () => screen.getByRole("button", { name: "Done" });
 
@@ -160,22 +178,16 @@ describe("CronSchedulerDialog interval", () => {
     await user.clear(field);
     await user.type(field, "30");
     expect(done()).toHaveProperty("disabled", false);
+
+    fireEvent.change(screen.getByLabelText("Schedule Name"), {
+      target: { value: "Half-hourly run" },
+    });
+    await user.click(done());
+    await waitFor(() => expect(sent).toEqual(["*/30 * * * *"]));
   });
 
   it("keeps Done enabled for an untouched uneven default and sends it unchanged", async () => {
-    const sent: string[] = [];
-    server.use(
-      http.post(
-        "/api/proxy/api/graphs/:graphId/schedules",
-        async ({ request }) => {
-          const body = (await request.json()) as { cron: string };
-          sent.push(body.cron);
-          return HttpResponse.json(
-            getPostV1CreateExecutionScheduleResponseMock({ cron: body.cron }),
-          );
-        },
-      ),
-    );
+    const sent = captureSentCrons();
     renderDialog("?flowID=graph-xyz&flowVersion=2", "*/45 * * * *");
     const field = await screen.findByRole<HTMLInputElement>("spinbutton", {
       name: "Every",

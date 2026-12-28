@@ -100,6 +100,24 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     },
   );
 
+  test("retyping a kept uneven recommendation brings the error back", async () => {
+    const user = userEvent.setup();
+    const crons = captureSentCrons();
+    renderRecommended("*/45 * * * *");
+    const field = await screen.findByRole<HTMLInputElement>("spinbutton", {
+      name: "Every",
+    });
+    expect(screen.queryByText(UNEVEN_MINUTES)).toBeNull();
+    await user.clear(field);
+    await user.type(field, "15");
+    await user.clear(field);
+    await user.type(field, "45");
+    expect(screen.getByText(UNEVEN_MINUTES)).toBeDefined();
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    await user.click(scheduleButton());
+    expect(crons).toEqual([]);
+  });
+
   test.each([
     ["Minutes", "60", "0 * * * *"],
     ["Hours", "24", "0 0 * * *"],
