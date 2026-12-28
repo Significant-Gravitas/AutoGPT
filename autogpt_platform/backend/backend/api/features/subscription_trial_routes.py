@@ -60,8 +60,7 @@ async def get_trial_status(
     if trial:
         return TrialStatusResponse(
             eligible=(
-                trial.status == "checkout_pending"
-                and trial.consumed_at is None
+                trial.can_start
                 and (offer := await get_trial_offer(user_id, country=country))
                 is not None
                 and await trial_seat_available(offer, trial_id=trial.id)

@@ -257,6 +257,7 @@ def _patch_shared_lookup(mocker: MockerFixture, lookup: AsyncMock) -> AsyncMock:
 def _patch_store(mocker: MockerFixture, get_all_creds: AsyncMock) -> MagicMock:
     store = MagicMock()
     store.get_all_creds = get_all_creds
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,

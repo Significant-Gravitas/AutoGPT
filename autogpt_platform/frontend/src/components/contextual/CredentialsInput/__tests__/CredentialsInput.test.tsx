@@ -12,7 +12,10 @@ import type {
   CredentialsMetaInput,
   CredentialsMetaResponse,
 } from "@/lib/autogpt-server-api";
+import { http, HttpResponse } from "msw";
 import React from "react";
+import { server } from "@/mocks/mock-server";
+import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { CredentialsInput } from "../CredentialsInput";
 
 // The default variant mounts ConnectCredentialDialog, which reads the pure
@@ -557,6 +560,132 @@ describe("CredentialsInput – device auth", () => {
     expect(mockOpenOAuthPopup).not.toHaveBeenCalled();
     expect(mockPreOpenOAuthPopup).not.toHaveBeenCalled();
   });
+
+  it("switches a builder node to the Microsoft account just chosen", async () => {
+    const chosen = {
+      id: "second",
+      provider: "microsoft",
+      type: "oauth2",
+      title: "Second account",
+      scopes: ["userinfo:read"],
+    };
+    server.use(
+      http.get("*/api/integrations/providers", () =>
+        HttpResponse.json([
+          {
+            name: "microsoft",
+            supported_auth_types: ["oauth2", "device_code"],
+          },
+        ]),
+      ),
+      http.get("*/api/integrations/:provider/credentials", () =>
+        HttpResponse.json([chosen]),
+      ),
+      http.post("*/api/integrations/microsoft/check", () =>
+        HttpResponse.json({
+          verified: true,
+          account_type: "personal",
+          message: "Connected.",
+          admin_consent_url: null,
+          capabilities: [],
+        }),
+      ),
+    );
+    const schema = {
+      ...deviceSchema,
+      credentials_provider: ["microsoft"],
+    } as unknown as BlockIOCredentialsSubSchema;
+    const first = { ...chosen, id: "first", title: "First account" };
+    mockUseCredentials.mockReturnValue(
+      makeCredentialsReturn({
+        provider: "microsoft",
+        providerName: "Microsoft",
+        schema,
+        savedCredentials: [first],
+        allProviderCredentials: [first],
+        supportsOAuth2: false,
+        supportsDeviceCode: true,
+      } as any),
+    );
+    const onSelect = vi.fn();
+    const upsert = vi.fn();
+    render(
+      <CredentialsActionsContext.Provider value={{ reload: vi.fn(), upsert }}>
+        <CredentialsInput
+          schema={schema}
+          selectedCredentials={first as unknown as CredentialsMetaInput}
+          onSelectCredentials={onSelect}
+          variant="node"
+        />
+      </CredentialsActionsContext.Provider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Connect another account" }),
+    );
+    const done = await screen.findByRole("button", { name: "Done" });
+    await waitFor(() => expect(done.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(done);
+
+    expect(onSelect).toHaveBeenCalledWith({
+      id: "second",
+      provider: "microsoft",
+      type: "oauth2",
+      title: "Second account",
+    });
+    // Or the list, not yet reloaded, would report the new account as removed.
+    expect(upsert).toHaveBeenCalledWith(
+      "microsoft",
+      expect.objectContaining({ id: "second" }),
+    );
+  });
+
+  it("opens Microsoft's own sign-in view from a builder node", async () => {
+    server.use(
+      http.get("*/api/integrations/providers", () =>
+        HttpResponse.json([
+          {
+            name: "microsoft",
+            supported_auth_types: ["oauth2", "device_code"],
+          },
+        ]),
+      ),
+      http.get("*/api/integrations/:provider/credentials", () =>
+        HttpResponse.json([]),
+      ),
+    );
+    const schema = {
+      ...deviceSchema,
+      credentials_provider: ["microsoft"],
+    } as unknown as BlockIOCredentialsSubSchema;
+    mockUseCredentials.mockReturnValue(
+      makeCredentialsReturn({
+        provider: "microsoft",
+        providerName: "Microsoft",
+        schema,
+        supportsOAuth2: false,
+        supportsDeviceCode: true,
+      } as any),
+    );
+    render(
+      <CredentialsInput
+        schema={schema}
+        selectedCredentials={undefined}
+        onSelectCredentials={vi.fn()}
+        variant="node"
+      />,
+    );
+
+    expect(
+      document.querySelector('img[src="/integrations/microsoft.webp"]'),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByText("Add account"));
+
+    expect(
+      await screen.findByRole("button", { name: "Sign in with Microsoft" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/device authorization/i)).toBeNull();
+  });
 });
 function StatefulCredentialsInput({
   initial,
@@ -770,6 +899,33 @@ describe("CredentialsInput – blocks that refuse the platform's keys", () => {
         type: ownCredential.type,
       }),
     );
+  });
+
+  it("lets go of a refused system credential, and leaves the user's own to pick where it doesn't select by itself", async () => {
+    const onSelectionChange = vi.fn();
+    mockExa([systemCredential, ownCredential]);
+
+    render(
+      <StatefulCredentialsInput
+        schema={{ ...exaSchema, refuses_platform_credentials: true }}
+        initial={{
+          id: systemCredential.id,
+          provider: "exa",
+          title: systemCredential.title,
+          type: systemCredential.type,
+        }}
+        onSelectionChange={onSelectionChange}
+        autoSelect={false}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(onSelectionChange).toHaveBeenCalledWith(undefined),
+    );
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByRole("option", { name: /My Exa key/ }),
+    ).toBeDefined();
   });
 
   it("still auto-selects a lone system credential for other blocks", async () => {

@@ -76,7 +76,7 @@ def membership(mocker):
 def writes(mocker):
     """What the routes would write: workflows, library rows, runs, schedules."""
 
-    async def same_graph(graph, user_id):
+    async def same_graph(graph, **_):
         return graph
 
     mocker.patch.object(v1_routes, "before_graph_activate", side_effect=same_graph)

@@ -195,7 +195,7 @@ async def test_saved_worker_after_reload_and_scope_mismatch(owner_orgs, monkeypa
     await routines.enable_routine(owner, None, routine.id, organization_id=orgs[1])
     payload = json.loads(json.dumps(jobs.add_copilot_turn_schedule.await_args.kwargs))
     payload.pop("name")
-    payload["schedule_id"] = "saved-job"
+    (payload["schedule_id"],) = (await routines.get_routine(routine.id)).schedule_ids
     await db.disconnect()
     await db.connect()
     delivered = AsyncMock(return_value=True)
@@ -285,7 +285,7 @@ async def test_legacy_job_retry_keeps_saved_business_org(owner_orgs, monkeypatch
     payload = jobs.add_copilot_turn_schedule.await_args.kwargs.copy()
     for key in ("name", "organization_id", "team_id"):
         payload.pop(key)
-    payload["schedule_id"] = "saved-retry"
+    (payload["schedule_id"],) = (await routines.get_routine(routine.id)).schedule_ids
     jobs.add_copilot_turn_schedule.reset_mock()
     monkeypatch.setattr(
         scheduler,

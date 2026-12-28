@@ -67,7 +67,7 @@ async def push_chat_finished(
         # out, and a failure there may be a schedule's, not the person's.
         if turn_origin is None and status == "failed":
             return
-        context = await _load_reply_context(user_id, session_id, status, turn_origin)
+        context = await load_reply_context(user_id, session_id, status, turn_origin)
         if context is None:
             return
         message = compose_reply(context)
@@ -129,11 +129,15 @@ async def push_review_waiting(
 
 # The single place a finished chat's reply context is loaded: its last
 # assistant message, its open question and the name of who answered.
-async def _load_reply_context(
+# `respect_mute=False` reads a muted expert's chat too: muting silences its
+# pushes, not the lock screen task the person chose to follow.
+async def load_reply_context(
     user_id: str,
     session_id: str,
     status: Literal["completed", "failed"],
     turn_origin: str | None,
+    *,
+    respect_mute: bool = True,
 ) -> ReplyContext | None:
     page = await chat_db().get_chat_messages_paginated(
         session_id, limit=_TAIL_MESSAGES, user_id=user_id
@@ -145,8 +149,10 @@ async def _load_reply_context(
     # it, such as a reply in the thread an expert's run posted to.
     if session.metadata.origin == "automation" and turn_origin != "chat":
         return None
-    if session.expert_id and await expert_notifications_db().is_expert_muted(
-        user_id, session.expert_id
+    if (
+        respect_mute
+        and session.expert_id
+        and await expert_notifications_db().is_expert_muted(user_id, session.expert_id)
     ):
         return None
     sender_name = AUTOPILOT_NAME

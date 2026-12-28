@@ -1,0 +1,61 @@
+{
+  "answer": {
+    "body": {
+      "detail": "Session <expert chat> not found.",
+      "hint": "Adjust the request and retry.",
+      "message": "Failed to process POST /api/chat/sessions/<expert chat>/stream"
+    },
+    "headers": {
+      "cache-control": "no-store, no-cache, must-revalidate, private",
+      "content-type": "application/json",
+      "expires": "0",
+      "pragma": "no-cache",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "x-xss-protection": "1; mode=block"
+    },
+    "status": 404
+  },
+  "chat": {
+    "queued_follow_ups": {
+      "body": {
+        "count": 0,
+        "messages": []
+      },
+      "headers": {
+        "cache-control": "no-store, no-cache, must-revalidate, private",
+        "content-type": "application/json",
+        "expires": "0",
+        "pragma": "no-cache",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "x-xss-protection": "1; mode=block"
+      },
+      "status": 200
+    },
+    "session": {
+      "body": {
+        "detail": {
+          "expert_id": "<expert>",
+          "expert_name": "Frankie <name>",
+          "message": "This chat was removed when Frankie <name> was reset.",
+          "type": "chat_removed"
+        }
+      },
+      "headers": {
+        "cache-control": "no-store, no-cache, must-revalidate, private",
+        "content-type": "application/json",
+        "expires": "0",
+        "pragma": "no-cache",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "x-xss-protection": "1; mode=block"
+      },
+      "status": 410
+    }
+  },
+  "turns": []
+}

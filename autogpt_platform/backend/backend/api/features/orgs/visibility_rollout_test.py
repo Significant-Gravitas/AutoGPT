@@ -183,6 +183,7 @@ async def test_default_context_uses_canonical_owner_lookup(
             "covering_org_id",
             "team_plan_waiting",
             "team_plan_organization_name",
+            "team_plan_about",
         }
     ) == (personal.model_dump())
     assert result.default_team == default_team

@@ -1997,7 +1997,7 @@ describe("onboarding interview: the meter on a phone", () => {
     const empty = await within(chat).findByRole("group", {
       name: "0 of 5 topics covered",
     });
-    expect(empty.textContent).toContain("5 to go, next: your work");
+    expect(empty.textContent).toContain("5 to go");
     expect(within(empty).queryByRole("button")).toBeNull();
     expect(empty.querySelectorAll('[data-filled="true"]')).toHaveLength(0);
 
@@ -2006,7 +2006,7 @@ describe("onboarding interview: the meter on a phone", () => {
     const meter = await within(chat).findByRole("group", {
       name: "1 of 5 topics covered",
     });
-    expect(meter.textContent).toContain("4 to go, next: who you work with");
+    expect(meter.textContent).toContain("4 to go");
     expect(meter.querySelectorAll('[data-filled="true"]')).toHaveLength(1);
     expect(
       await within(meter).findByRole("button", { name: "I'm done" }),

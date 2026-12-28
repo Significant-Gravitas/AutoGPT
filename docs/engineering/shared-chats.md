@@ -51,6 +51,7 @@ Engineering calls for the first version:
   answering is refused (409) for the client to send again once the reply
   ends; the sender's own follow-ups still join their running turn.
 - Expert chats can't become multiplayer yet.
+- Neither can a chat on someone's computer: it is for the person who started it.
 
 ## How it works
 
@@ -72,6 +73,7 @@ stay single-person and nothing is backfilled.
 | See it in their chat list | yes | yes (never pinned for them) |
 | Read history, follow the live reply | yes | yes |
 | Send a message (runs as the sender) | yes | yes |
+| Send a message in a chat on the creator's computer | yes | no |
 | Stop the running reply | yes | yes |
 | Add people from the chat's organization (and team) | yes | yes |
 | Take someone else out | yes | no |
@@ -89,7 +91,9 @@ remains. A chat holds at most 20 people.
   turn into the chat's slot (`slot_user_id` = creator) and dispatches it with
   `user_id` = sender. The executor loads the chat with `participants=True`
   and checks the sender's leases, so billing, rate limits, credentials,
-  workspace files and approvals are all the sender's.
+  workspace files and approvals are all the sender's. That includes the rules
+  an approval card sets ("allow in this chat") and the asking after a decline:
+  each counts only for the person who gave it.
 - At the start of each turn the executor reads `isMultiplayer` from the
   database (`refresh_multiplayer`), because a cached copy of the chat can
   predate people being added and the flag decides memory and the prompt.
@@ -158,6 +162,13 @@ Slices 1 and 2 stand on their own and can merge first; 3 needs 1; 3b needs 1–3
   creator's Codex subscription, someone else's turn fails: the subscription is
   looked up as the sender's and isn't found. Each person still picks the model
   for their own messages.
+- How cloud computers work in a chat with several people is still to be decided.
+  Today a turn only gets a computer made for its sender, and the chat remembers
+  one. So when the sender changes, the earlier computer stays paused and the new
+  one starts without its programs, screen and unsaved files. Deleting the chat
+  ends only the computers made for the person who deletes it. Erasing the
+  account the chat belongs to also ends the one the chat remembers, whoever it was
+  made for, as it holds what was done in that chat.
 - Background subtasks started by one person's turn aren't cancelled when someone
   else presses Stop.
 - The "needs you" question Otto raises in someone else's turn doesn't reach
@@ -179,6 +190,11 @@ Slices 1 and 2 stand on their own and can merge first; 3 needs 1; 3b needs 1–3
   appears on the next read.
 - The copy preview names tools, not the account behind them (a connected
   account's tool shows by its tool name); provenance comes with slice 4.
+- **The roster Otto was told.** It names the creator's experts anywhere in the
+  organization while the chat is theirs alone, and stays in the first message. The
+  tools ask each time (`copilot/expert_reach.py`), so others would see names and
+  roles at most. A private chat with messages can't gain people today, only be
+  shared as a copy, so check what a copy shows of it.
 
 ## Tests
 

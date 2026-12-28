@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
 from backend.api.org_rollout import require_personal_scope_without_collaboration
+from backend.api.utils.address_text import AddressText
 from backend.copilot.db import ChatSessionSource, get_chat_session_sources
 from backend.copilot.tools.skills import (
     invalidate_skills_index_for_path,
@@ -46,6 +47,7 @@ from backend.data.workspace_scope import (
     session_path_prefix,
 )
 from backend.util.exceptions import NotAuthorizedError
+from backend.util.text_limits import UNSAVEABLE_CHARACTER
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import (
     WorkspaceStorageBackend,
@@ -260,6 +262,8 @@ class RenameFileRequest(BaseModel):
     @classmethod
     def _plain_file_name(cls, value: str) -> str:
         name = value.strip()
+        if "\x00" in name:
+            raise ValueError(f"File name {UNSAVEABLE_CHARACTER}")
         if not name or name in {".", ".."} or "/" in name or "\\" in name:
             raise ValueError("File name must be a plain name without slashes")
         return name
@@ -312,7 +316,7 @@ def _derive_origin(metadata: dict | None) -> Literal["uploaded", "generated"]:
 )
 async def download_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
 ) -> Response:
     """
     Download a file by its ID.
@@ -373,7 +377,7 @@ async def _own_file_elsewhere(
 )
 async def preview_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
     w: int = Query(default=400, ge=16, le=1024),
     bytes_: int = Query(default=4096, ge=256, le=131072, alias="bytes"),
 ) -> Response:
@@ -406,7 +410,7 @@ async def preview_file(
 )
 async def delete_workspace_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
 ) -> DeleteFileResponse:
     """
     Soft-delete a workspace file and attempt to remove it from storage.
@@ -447,7 +451,7 @@ async def delete_workspace_file(
 )
 async def rename_workspace_file_route(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
     payload: RenameFileRequest,
 ) -> WorkspaceFileItem:
     """Rename a file; it stays in its folder and conversation."""
@@ -665,7 +669,7 @@ def _to_file_item(
 )
 async def list_workspace_files(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    session_id: str | None = Query(default=None),
+    session_id: AddressText | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     q: str | None = Query(
@@ -686,7 +690,7 @@ async def list_workspace_files(
             "Ignored when ``session_id`` is set."
         ),
     ),
-    folder_id: str | None = Query(
+    folder_id: AddressText | None = Query(
         default=None,
         min_length=1,
         description="Only return files in this folder.",
@@ -695,7 +699,7 @@ async def list_workspace_files(
         default=False,
         description="Only return root-level files (not in any folder).",
     ),
-    expert_id: str | None = Query(
+    expert_id: AddressText | None = Query(
         default=None,
         min_length=1,
         description=(
