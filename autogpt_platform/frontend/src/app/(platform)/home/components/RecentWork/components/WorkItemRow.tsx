@@ -38,12 +38,17 @@ export function WorkItemRow({ item, timezone }: Props) {
   );
 
   if (!item.link) {
-    return <div className={ROW_CLASS}>{content}</div>;
+    return (
+      <div data-testid="home-work-item" className={ROW_CLASS}>
+        {content}
+      </div>
+    );
   }
   return (
     <Link
       href={item.link}
       title={item.session_title ?? undefined}
+      data-testid="home-work-item"
       className={cn(
         ROW_CLASS,
         "-mx-1 rounded px-1 transition-colors outline-none hover:bg-surface-muted focus-visible:bg-surface-muted",

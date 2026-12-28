@@ -263,13 +263,12 @@ test.describe("Home recent work journey", () => {
   );
 });
 
-/** The card's item rows titled `title`. Until a builder workflow is named on
- * Home (#17357), the group that lists a schedule can take the schedule's name,
- * so its header link is left out. */
+/** The card's item rows titled `title`. A group's header is not an item row,
+ * so a group named after the schedule is not counted. */
 function itemRows(card: Locator, title: string) {
-  return card.locator(
-    `xpath=.//p[not(ancestor::a)][normalize-space(.)=${JSON.stringify(title)}]`,
-  );
+  return card
+    .getByTestId("home-work-item")
+    .filter({ has: card.page().getByText(title, { exact: true }) });
 }
 
 function uniqueStamp() {
