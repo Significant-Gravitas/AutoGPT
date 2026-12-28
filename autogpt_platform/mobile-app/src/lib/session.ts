@@ -1,5 +1,6 @@
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 
+import { clearHomeWidget } from "@/features/homeWidget/homeWidget";
 import { clearAllDrafts } from "@/features/chat/drafts";
 import { clearHomeDraft } from "@/features/home/homeDraft";
 import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
@@ -87,6 +88,7 @@ async function clearSession() {
   clearSharedFiles();
   clearHomeDraft();
   clearShortcutExperts();
+  clearHomeWidget();
   clearAllDrafts();
   releaseHeldPrompt();
   clearDeliveredNotifications();
@@ -103,6 +105,7 @@ async function clearSession() {
     clearAccessToken();
     queryClient.clear();
     clearShortcutExperts();
+    clearHomeWidget();
     await queryPersister.removeClient();
   }
 }
