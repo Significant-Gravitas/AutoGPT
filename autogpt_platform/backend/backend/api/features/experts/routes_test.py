@@ -215,10 +215,12 @@ def test_resume_one_expert_schedule(
     )
 
 
-def test_resume_one_schedule_accepts_no_configuration_in_its_body(
+def test_resume_one_schedule_refuses_a_body_without_a_fingerprint(
     mocker: pytest_mock.MockerFixture,
 ):
-    """The request must carry a fingerprint. A full schedule is refused."""
+    """The request must carry a fingerprint: a schedule's configuration in
+    its place is refused. Extra fields next to a fingerprint are ignored, as
+    the scheduler only reads the fingerprint."""
     mocker.patch.object(experts_db, "get_expert", return_value=_make_expert())
     scheduler = mocker.patch(
         "backend.api.features.experts.scheduling.get_scheduler_client"

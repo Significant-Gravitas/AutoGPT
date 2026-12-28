@@ -345,6 +345,21 @@ async def test_removal_clears_the_rehire_mark_of_a_paused_schedule(mocker):
     stopped = await removal.remove()
 
     assert removal.events.count("pause archived") == 1
+    # The pause cleared the schedule's re-hire mark, and the unlink cleared
+    # its presets' in the same transaction.
+    assert removal.schedules[0].paused_by_expert_archive is False
+    [archived] = [
+        call
+        for call in removal.scheduler.pause_schedule.await_args_list
+        if call.args[0] == "archived"
+    ]
+    assert "for_expert_archive" not in archived.kwargs
+    marks = removal.events.index("clear re-hire marks")
+    assert removal.events[marks : marks + 3] == [
+        "clear re-hire marks",
+        "unlink",
+        "commit",
+    ]
     # Sent, but a job someone else paused stays theirs: no receipt to undo.
     assert "paused-by-owner" not in removal.receipts
     assert not removal.scheduler.resume_schedule.await_count
