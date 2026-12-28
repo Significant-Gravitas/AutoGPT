@@ -721,6 +721,10 @@ export function useChatSession({
   const isRoutineRun =
     sessionQuery.data?.status === 200 &&
     !!sessionQuery.data.data.metadata?.team_routine_run;
+  // A chat with a team's Expert works for the team: no task of the person's.
+  const isTeamExpertChat =
+    sessionQuery.data?.status === 200 &&
+    !!sessionQuery.data.data.metadata?.team_expert;
   // One whose session isn't read yet can be one too, but for a chat begun here.
   const isUnread = !!sessionId && sessionQuery.data?.status !== 200;
   const mayBeRoutineRun =
@@ -782,6 +786,7 @@ export function useChatSession({
     isInterviewSession,
     isRoutineRun,
     mayBeRoutineRun,
+    isTeamExpertChat,
   };
 }
 

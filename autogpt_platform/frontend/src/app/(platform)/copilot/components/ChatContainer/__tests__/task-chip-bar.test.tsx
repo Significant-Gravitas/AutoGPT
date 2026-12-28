@@ -156,6 +156,23 @@ describe("the bar above the message box", () => {
     ).toBeTruthy();
   });
 
+  it("in a chat with a team's Expert, which takes no tasks, the bar shows as with tasks off and no chip does", () => {
+    enabledFlags.add("task-progress-bar");
+    enabledFlags.add("expert-tasks");
+    render(<ChatContainer {...props} isTeamExpertChat />);
+    act(() =>
+      useTaskChipStore.getState().show(SESSION, {
+        taskId: "task-1",
+        label: "Plan my week: 1 of 3 done",
+        tone: "working",
+        live: false,
+      }),
+    );
+
+    expect(screen.getByText("2/3")).toBeDefined();
+    expect(screen.queryByTestId("task-chip")).toBeNull();
+  });
+
   it("a chip for another chat does not show here", () => {
     enabledFlags.add("expert-tasks");
     render(<ChatContainer {...props} />);

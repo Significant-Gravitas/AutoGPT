@@ -57,7 +57,7 @@ function openChat(sessionId?: string) {
   return renderHook(() => useChatSession({}), { wrapper: TestProviders });
 }
 
-function answer(isRun: boolean) {
+function answer(isRun: boolean, metadata: Record<string, unknown> = {}) {
   let release: () => void = () => {};
   const released = new Promise<void>((resolve) => (release = resolve));
   server.use(
@@ -68,7 +68,7 @@ function answer(isRun: boolean) {
         created_at: "2026-12-27T09:00:00Z",
         updated_at: "2026-12-27T09:00:00Z",
         user_id: "user-1",
-        metadata: { dry_run: false, team_routine_run: isRun },
+        metadata: { dry_run: false, team_routine_run: isRun, ...metadata },
         chat_status: "idle",
         messages: [],
         active_stream: null,
@@ -135,4 +135,24 @@ describe("whether a chat may be a run of a routine", () => {
       release();
     }
   });
+});
+
+describe("whether a chat is with a team's Expert", () => {
+  it.each([true, false])(
+    "is no until the chat is read, then what it says: %s",
+    async (teamExpert) => {
+      const release = answer(false, { team_expert: teamExpert });
+      const { result } = openChat("session-1");
+
+      try {
+        expect(result.current.isTeamExpertChat).toBe(false);
+      } finally {
+        release();
+      }
+      await waitFor(() =>
+        expect(result.current.sessionView?.id).toBe("session-1"),
+      );
+      expect(result.current.isTeamExpertChat).toBe(teamExpert);
+    },
+  );
 });

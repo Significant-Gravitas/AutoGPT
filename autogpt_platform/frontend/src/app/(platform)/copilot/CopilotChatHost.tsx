@@ -133,6 +133,7 @@ function ChatHostView({
     isInterviewSession,
     isRoutineRun,
     mayBeRoutineRun,
+    isTeamExpertChat,
     chatLlmAuthProvider,
     sessionLlmCredentialId,
     expertIdentity,
@@ -204,6 +205,7 @@ function ChatHostView({
             <RoutineRunMedia isRun={mayBeRoutineRun}>
               <ChatContainer
                 isRoutineRun={isRoutineRun}
+                isTeamExpertChat={isTeamExpertChat}
                 isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}
                 usageFailure={platformLimitFailure}
                 onDismissUsage={dismissAfterProviderChange}

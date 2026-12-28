@@ -121,6 +121,9 @@ interface Props {
    *  review banners, queued-message strip.  Anonymous viewers of a shared
    *  chat get the rich renderer without any controls that would 401. */
   readOnly?: boolean;
+  /** The chat is with a team's Expert, whose work is the team's: it shows
+   *  no task of the person's, as with tasks off. */
+  isTeamExpertChat?: boolean;
   /** URL→file-ID matcher used to decide whether a ``FileUIPart`` becomes
    *  an ArtifactCard.  Owner side defaults to the workspace-file URL
    *  shape; the public viewer passes a per-token pattern so its file
@@ -317,6 +320,7 @@ export function ChatMessagesContainer({
   pendingSend,
   bottomContentPadding,
   readOnly = false,
+  isTeamExpertChat = false,
   filePattern,
   fileUrlBuilder,
   expertIdentity,
@@ -335,13 +339,15 @@ export function ChatMessagesContainer({
       : { organizationId: ownOrganizationId, teamId: ownTeamId ?? null };
   const isCompact = variant === "compact";
   // Tasks are the owner's: a shared copy and a chat with no id show none,
-  // and the onboarding interview, which is never a task, shows none either.
+  // and the onboarding interview, which is never a task, shows none either,
+  // nor a chat with a team's Expert, whose work is the team's.
   const isInterview = useContext(InterviewSurfaceContext);
   const tasksOn =
     useGetFlag(Flag.EXPERT_TASKS) === true &&
     !readOnly &&
     !!sessionID &&
-    !isInterview;
+    !isInterview &&
+    !isTeamExpertChat;
   // With tasks on, answers go to this chat's own Expert; off, to Otto as on dev.
   const chatCopy = {
     answerer: chatAnswerer({
