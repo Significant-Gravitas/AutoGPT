@@ -10,9 +10,14 @@ from typing import Any, cast
 
 from claude_agent_sdk.types import HookEvent, HookMatcher
 
+from backend.api.features.local_executor.organization import organization_rule
 from backend.copilot.ai_spans import ToolSpanTimer
 from backend.copilot.context import get_execution_context, is_allowed_local_path
-from backend.copilot.pending_messages import drain_and_format_for_injection
+from backend.copilot.model import ChatSession
+from backend.copilot.pending_messages import (
+    drain_and_format_for_injection,
+    peek_pending_count,
+)
 from backend.copilot.tools import deferred_name_message, is_deferred_name_slip
 from backend.copilot.tools.capability_gates import tool_refused_message
 
@@ -67,6 +72,25 @@ def _sanitize(value: str, max_len: int = 200) -> str:
         and c not in _BIDI_AND_ZW_CHARS
     )
     return cleaned[:max_len]
+
+
+async def _takes_follow_ups(session: ChatSession) -> bool:
+    """Whether a message sent meanwhile joins this turn. One that works on the
+    person's computer takes none once the chat's organization doesn't allow
+    that, or can't be asked: the message waits for the next turn, which says so."""
+    if session.metadata.execution_target.kind != "local":
+        return True
+    try:
+        # Asked after every tool call, when nearly always nobody has written.
+        if not await peek_pending_count(session.session_id):
+            return False
+    except Exception:
+        logger.warning(
+            f"[SDK] Could not see whether a message waits in {session.session_id}",
+            exc_info=True,
+        )
+        return False
+    return (await organization_rule(session.organization_id)).computers == "on"
 
 
 def _deny(reason: str) -> dict[str, Any]:
@@ -419,7 +443,11 @@ def create_security_hooks(
             # ``sdk/service.py`` can append a matching user row to the UI.
             _, session = get_execution_context()
             followup = ""
-            if session is not None and session.session_id:
+            if (
+                session is not None
+                and session.session_id
+                and await _takes_follow_ups(session)
+            ):
                 followup = await drain_and_format_for_injection(
                     session.session_id,
                     log_prefix="[SDK][PostToolUse]",

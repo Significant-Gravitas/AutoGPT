@@ -8,7 +8,10 @@ and in the merge queue with FLAG_CHECK_MODE=check, holding no secret: it
 compares the flags the code declares with the newest snapshot of the flags
 PostHog defines. `.github/workflows/platform-feature-flags-snapshot.yml`
 writes that snapshot on dev and master with FLAG_CHECK_MODE=snapshot, the only
-mode that reads PostHog. No PostHog key is stored anywhere: the snapshot job
+mode that reads PostHog: once a day, by hand, or when a check asks for it.
+A first check that the snapshot can't settle exits 3, and
+`flag_snapshot_check.sh` then asks for a fresh read and checks again with
+FLAG_CHECK_FINAL=1. No PostHog key is stored anywhere: the snapshot job
 trades its GitHub OIDC token for a PostHog token that lasts minutes
 (PostHog's workload identity). The snapshot holds SHA-256 digests of flag
 keys and nothing else, because it is a public artifact.
@@ -52,8 +55,21 @@ USER_AGENT = "autogpt-feature-flag-check"
 # Key: (label, PostHog project id). Prod first: it is the project users meet.
 PROJECTS = {"prod": ("Prod", 117338), "dev": ("Dev", 281733)}
 SNAPSHOT_VERSION = 1
-SNAPSHOT_MAX_AGE = datetime.timedelta(hours=24)
+STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# PostHog is read once a day; two days leaves room for a late or failed read.
+SNAPSHOT_MAX_AGE = datetime.timedelta(hours=48)
+# A final look that follows a first look comes after the wait for a fresh
+# read, within the job's 10 minutes, so a snapshot the first look could use,
+# the final look still can. The snapshot workflow's own check had no first
+# look, so it gets none.
+FINAL_LOOK_GRACE = datetime.timedelta(minutes=15)
+# Runner clocks differ by seconds; a snapshot dated further ahead is bad.
+CLOCK_SKEW = datetime.timedelta(minutes=5)
 SNAPSHOT_WORKFLOW = "AutoGPT Platform - PostHog Flag Snapshot"
+# The exit code of a first check (FLAG_CHECK_FINAL unset) that a fresh read
+# might settle: the snapshot lacks a declared flag. With no usable snapshot
+# the check warns and passes, so nothing waits on a read that writes nothing.
+ASK_FOR_A_FRESH_READ = 3
 PAGE_SIZE = 200
 MAX_PAGES = 50
 HTTP_TIMEOUT = 30
@@ -580,8 +596,8 @@ def snapshot(
                 untrusted[name] = str(error)
         if len(untrusted) == len(PROJECTS):
             # Trusted in neither project: not set up yet, or switched off. A
-            # warning, not a failure: nothing is written, and the pull request
-            # check warns and passes once the last snapshot is a day old.
+            # warning, not a failure: nothing is written, and checks warn and
+            # pass once the last snapshot is two days old.
             for line in untrusted.values():
                 out(f"::warning::{line}")
             out("No snapshot was written.")
@@ -609,13 +625,9 @@ def snapshot(
         for name, (label, project_id) in PROJECTS.items():
             flags = read_project(project_id, label, tokens[name], transport)
             projects[name] = {
-                "defined": sorted({digest(k) for k, _ in flags}),
-                "not_local": sorted({digest(k) for k, local in flags if not local}),
+                "defined": {digest(k) for k, _ in flags},
+                "not_local": {digest(k) for k, local in flags if not local},
             }
-            out(
-                f"{label}: {len(projects[name]['defined'])} flags defined, "
-                f"{len(projects[name]['not_local'])} outside local evaluation."
-            )
     except SnapshotError as error:
         out(f"::error::{error}")
         return 1
@@ -624,10 +636,32 @@ def snapshot(
             f"::error::Unexpected {type(error).__name__} while reading PostHog; no details are logged."
         )
         return 1
+    _write_snapshot(env, path, now, projects, out)
+    return 0
+
+
+def _write_snapshot(
+    env: Mapping[str, str],
+    path: str,
+    read_at: datetime.datetime,
+    projects: dict,
+    out: Callable[[str], None],
+) -> None:
+    for name, (label, _) in PROJECTS.items():
+        out(
+            f"{label}: {len(projects[name]['defined'])} flags defined, "
+            f"{len(projects[name]['not_local'])} outside local evaluation."
+        )
     document = {
         "version": SNAPSHOT_VERSION,
-        "read_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "projects": projects,
+        "read_at": _stamp(read_at),
+        "projects": {
+            name: {
+                "defined": sorted(projects[name]["defined"]),
+                "not_local": sorted(projects[name]["not_local"]),
+            }
+            for name in PROJECTS
+        },
     }
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -636,7 +670,10 @@ def snapshot(
     )
     _set_output(env, "written", "true")
     out("Snapshot written.")
-    return 0
+
+
+def _stamp(moment: datetime.datetime) -> str:
+    return moment.strftime(STAMP_FORMAT)
 
 
 def _set_output(env: Mapping[str, str], name: str, value: str) -> None:
@@ -649,18 +686,46 @@ def _set_output(env: Mapping[str, str], name: str, value: str) -> None:
 # --- The comparison -----------------------------------------------------------
 
 
-def load_snapshot(path: str, now: datetime.datetime) -> tuple[dict | None, str]:
+def load_snapshot(
+    path: str,
+    now: datetime.datetime,
+    max_age: datetime.timedelta = SNAPSHOT_MAX_AGE,
+) -> tuple[dict | None, str]:
     """The snapshot's projects, or None and why it can't be used."""
     if not path or not Path(path).is_file():
         return None, (
             "No PostHog flag snapshot was found, so this check compared nothing. "
-            "The snapshot job on dev may not have run yet."
+            "PostHog may not trust the snapshot job yet."
         )
     try:
+        read_at, projects = _parse_snapshot(path)
+    except ValueError:
+        return (
+            None,
+            "The PostHog flag snapshot is unreadable, so this check compared nothing.",
+        )
+    if now - read_at > max_age:
+        return None, (
+            "The newest PostHog flag snapshot is more than "
+            f"{int(SNAPSHOT_MAX_AGE.total_seconds()) // 3600} hours old, so this "
+            "check compared nothing."
+        )
+    if read_at - now > CLOCK_SKEW:
+        return None, (
+            "The newest PostHog flag snapshot is dated in the future, so this "
+            "check compared nothing."
+        )
+    return projects, ""
+
+
+def _parse_snapshot(path: str) -> tuple[datetime.datetime, dict]:
+    """When PostHog was read for the snapshot, and its projects' digests.
+    ValueError when it isn't a snapshot this script wrote."""
+    try:
         document = json.loads(Path(path).read_text(encoding="utf-8"))
-        read_at = datetime.datetime.strptime(
-            document["read_at"], "%Y-%m-%dT%H:%M:%SZ"
-        ).replace(tzinfo=datetime.timezone.utc)
+        read_at = datetime.datetime.strptime(document["read_at"], STAMP_FORMAT).replace(
+            tzinfo=datetime.timezone.utc
+        )
         projects = {
             name: {
                 "defined": _digests(document["projects"][name]["defined"]),
@@ -671,16 +736,8 @@ def load_snapshot(path: str, now: datetime.datetime) -> tuple[dict | None, str]:
         if document["version"] != SNAPSHOT_VERSION:
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
-        return (
-            None,
-            "The PostHog flag snapshot is unreadable, so this check compared nothing.",
-        )
-    if now - read_at > SNAPSHOT_MAX_AGE:
-        return None, (
-            "The newest PostHog flag snapshot is more than 24 hours old, so this "
-            "check compared nothing."
-        )
-    return projects, ""
+        raise ValueError("not a flag snapshot") from None
+    return read_at, projects
 
 
 def _digests(values) -> frozenset[str]:
@@ -698,13 +755,38 @@ def check(
     out: Callable[[str], None],
 ) -> int:
     code = declared_flags(root)
+    final = env.get("FLAG_CHECK_FINAL") == "1"
+    # What became of the fresh read flag_snapshot_check.sh asked for; a value
+    # this doesn't know says only that a read may not have arrived. Anything
+    # but "own" means this final look follows a first look.
+    read = env.get("FLAG_CHECK_READ", "own")
+    if read not in READ_OUTCOMES:
+        read = "pending"
+    after_first_look = final and read != "own"
+    max_age = SNAPSHOT_MAX_AGE + (
+        FINAL_LOOK_GRACE if after_first_look else datetime.timedelta()
+    )
+    projects, why = load_snapshot(env.get("FLAG_SNAPSHOT_PATH", ""), now, max_age)
+    if not final and not code.errors and projects:
+        # A first look. When a fresh read might settle it, say so and stop
+        # before any annotation, so a check the fresh read settles leaves none
+        # behind. Errors in the code itself stand whatever PostHog says.
+        missing, not_local = _compare(code.flags, projects)
+        if missing or not_local:
+            count = len({flag.key for flag, _ in missing + not_local})
+            noun = "flag" if count == 1 else "flags"
+            out(
+                f"The newest snapshot doesn't hold {count} declared {noun} in a form "
+                "the backend can use, so PostHog is asked for a fresh read before "
+                "this check decides."
+            )
+            return ASK_FOR_A_FRESH_READ
     for path, line, message in code.errors:
         out(_annotation("error", path, line, message))
     if code.unparsed:
         out(
             f"::notice::{code.unparsed} backend files could not be parsed and were not scanned."
         )
-    projects, why = load_snapshot(env.get("FLAG_SNAPSHOT_PATH", ""), now)
     if projects is None:
         out(f"::warning::{why}")
         return 1 if code.errors else 0
@@ -729,8 +811,12 @@ def check(
             )
         )
     if missing:
-        for line in _missing_message(missing):
+        for line in _missing_message(missing, read):
             out(line)
+    elif not_local:
+        # The steps for missing flags hold this line; flags only in the wrong
+        # form need it as much.
+        out(READ_OUTCOMES[read])
     _report_unread(code.flags, projects, out)
     if missing or not_local or code.errors:
         return 1
@@ -761,7 +847,31 @@ def _compare(flags: list[Declared], projects: dict) -> tuple[list, list]:
     return missing, not_local
 
 
-def _missing_message(missing: list) -> list[str]:
+# What the last line of a failure says, by FLAG_CHECK_READ: what became of the
+# fresh read flag_snapshot_check.sh asked for, or "own" for the snapshot
+# workflow's check of the snapshot its own run read. Unset means "own": the
+# check used the snapshot it was given and claims nothing fresher.
+READ_OUTCOMES = {
+    "own": (
+        "This check used the snapshot its own run read. Re-running only this job "
+        "reuses that snapshot; run the whole workflow for a fresh read."
+    ),
+    "fresh": (
+        "PostHog was read again before this check failed, at most once every 10 "
+        "minutes. Created the flag just now? Re-run this check in 10 minutes."
+    ),
+    "pending": (
+        "A fresh read was asked for, but none newer than the snapshot arrived in "
+        "time. Re-run this check in a few minutes."
+    ),
+    "unavailable": (
+        "This check couldn't ask PostHog for a fresh read, so the newest snapshot "
+        f'decided. A maintainer can run "{SNAPSHOT_WORKFLOW}", then re-run this check.'
+    ),
+}
+
+
+def _missing_message(missing: list, read: str = "own") -> list[str]:
     labels = {label for _, absent in missing for label in absent}
     lines = ["Feature flags the code declares but PostHog does not define:"]
     for flag, absent in missing:
@@ -782,8 +892,7 @@ def _missing_message(missing: list) -> list[str]:
         "Default on -> enabled, 100%, saved in one step.",
         "No PostHog access? Ask a maintainer on the PR. Not your flag? It was removed "
         "from PostHog; tell the team.",
-        f'The snapshot refreshes on every push to dev and every 30 minutes; a maintainer can run "{SNAPSHOT_WORKFLOW}". '
-        "Then re-run this check.",
+        READ_OUTCOMES[read],
         "See docs/engineering/feature-flags.md#adding-a-flag",
     ]
     return lines

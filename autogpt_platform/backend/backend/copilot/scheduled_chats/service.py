@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
+from prisma.enums import OwnerType
 from prisma.errors import UniqueViolationError
 from prisma.models import ExpertRoutine, ScheduledChatStreak
 from prisma.types import (
@@ -30,15 +31,18 @@ from backend.copilot.scheduled_chats.failure_notices import (
 from backend.copilot.scheduled_chats.forget import owned_routines, resolve_alert
 from backend.copilot.scheduled_chats.jobs import (
     jobs_paused,
+    may_resume,
     pause_again,
     pause_jobs,
     resume_jobs,
+    team_routine_key,
     unpause,
 )
 from backend.copilot.scheduled_chats.notices import ScheduledChatNotice, post_notice
 from backend.copilot.scheduled_chats.outcomes import RunFailure, RunOutcome
 from backend.copilot.scheduled_chats.streaks import Streak, StreakStep, advance
 from backend.copilot.scheduler_write_lock import scheduler_write_lock
+from backend.data.expert_access import manages_team_experts
 from backend.util.exceptions import ScheduledChatBusyError
 
 logger = logging.getLogger(__name__)
@@ -169,7 +173,7 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
 
     Its jobs are resumed before the streak is cleared, all of them or none:
     a failure keeps the row, so the chat still reads as paused and Resume can
-    be tried again.
+    be tried again. So does one that isn't theirs to resume any more (`may_resume`).
     """
     where = _key(user_id, schedule_key)
     observed = await ScheduledChatStreak.prisma().find_unique(where=where)
@@ -187,6 +191,8 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
             # A concurrent resume ended the pause this request observed.
             return True
         if row is None or row.pausedAt is None:
+            return False
+        if not await may_resume(user_id, row.scheduleIds):
             return False
         await _resume_and_clear(user_id, row)
         await resolve_alert(user_id, schedule_key)
@@ -207,6 +213,40 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
                     exc_info=True,
                 )
         return True
+
+
+async def team_routine_scopes(
+    user_id: str, organization_id: str, team_ids: list[str]
+) -> dict[str, tuple[str | None, str | None]]:
+    """The routines of the experts of these teams that *user_id* is responsible for, by
+    id, with the organization and team each runs in. They have no jobs to be found by.
+    Without those of a team whose experts they no longer manage, which don't run for
+    them.
+    """
+    rows = await ExpertRoutine.prisma().find_many(
+        where={
+            "responsibleUserId": user_id,
+            "Expert": {
+                "is": {
+                    "ownerType": OwnerType.TEAM,
+                    "organizationId": organization_id,
+                    "teamId": {"in": team_ids},
+                    "isArchived": False,
+                }
+            },
+        },
+        include={"Expert": True},
+    )
+    managed = {
+        team_id
+        for team_id in {row.Expert.teamId for row in rows if row.Expert}
+        if team_id and await manages_team_experts(user_id, organization_id, team_id)
+    }
+    return {
+        row.id: (organization_id, row.Expert.teamId)
+        for row in rows
+        if row.Expert is not None and row.Expert.teamId in managed
+    }
 
 
 async def list_paused_scheduled_chats(user_id: str) -> list[PausedScheduledChat]:
@@ -349,9 +389,13 @@ async def _schedule_of(run: ScheduledRun) -> tuple[list[str], str]:
     fallback = [run.schedule_id] if run.schedule_id else []
     if run.routine_id is None:
         return fallback, run.title
-    routine = await ExpertRoutine.prisma().find_unique(where={"id": run.routine_id})
+    routine = await ExpertRoutine.prisma().find_unique(
+        where={"id": run.routine_id}, include={"Expert": True}
+    )
     if routine is None:
         return fallback, run.title
+    if routine.Expert is not None and routine.Expert.ownerType == OwnerType.TEAM:
+        return [team_routine_key(routine.id)], routine.title
     return list(routine.scheduleIds) or fallback, routine.title
 
 

@@ -950,6 +950,8 @@ async def list_user_chats(
             session
             for session in sessions
             if (session.organization_id, session.team_id) == (org_id, team_id)
+            # A chat app can't go on with one.
+            and not session.metadata.team_expert
         ]
         if len(visible_sessions) != len(sessions):
             total = len(visible_sessions)

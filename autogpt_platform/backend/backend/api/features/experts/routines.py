@@ -36,13 +36,14 @@ import prisma
 import prisma.enums
 import prisma.models
 import prisma.types
+from prisma.errors import UniqueViolationError
 from pydantic import ValidationError
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
 from backend.api.features.experts.routine_jobs import (
     create_routine_schedules,
     delete_routine_schedules,
-    spread_cron,
+    spread_crons,
 )
 from backend.api.features.experts.routine_scope import (
     personal_owner_where,
@@ -189,6 +190,9 @@ async def install_routines(
         }
         try:
             await prisma.models.ExpertRoutine.prisma().create(data=data)
+        except UniqueViolationError:
+            # Another setup of the same hire got there first: it is installed.
+            logger.info(f"Expert #{expert_id} has routine {routine.key!r} already")
         except Exception:
             # Honest partial hire, same as a failed preload: the expert is
             # still worth having without one of its offers.
@@ -277,14 +281,7 @@ async def enable_routine(
     # or straight back from the model never gets as far as APScheduler, which
     # has no idea what it means.
     _check_cron_count(source_crons)
-    # Each distinct cron is one scheduler job; a repeated one adds a job, not a run.
-    # Repeats collapse before ``H`` resolves, which picks a minute per position.
-    resolved_crons = list(
-        dict.fromkeys(
-            spread_cron(cron, seed=f"{user_id}:{row.key or row.id}:{index}")
-            for index, cron in enumerate(dict.fromkeys(source_crons))
-        )
-    )
+    resolved_crons = spread_crons(source_crons, seed=f"{user_id}:{row.key or row.id}")
     if bool(resolved_crons) == (resolved_run_at is not None):
         raise ValueError(
             "A routine runs either on a cadence or once at a time, not both "

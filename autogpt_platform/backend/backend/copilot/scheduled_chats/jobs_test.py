@@ -140,3 +140,16 @@ async def test_an_unreadable_scheduler_counts_as_paused(scheduler):
     scheduler.get_execution_schedules.side_effect = RuntimeError("down")
 
     assert await jobs.jobs_paused(_USER, ["a"]) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switched", [True, False])
+async def test_only_a_resumed_team_routine_is_paused_again(mocker, switched: bool):
+    switch = mocker.patch.object(jobs, "_switch_team_routine", return_value=switched)
+    key = jobs.team_routine_key("routine")
+    resumed = await jobs.resume_jobs(_USER, [key])
+    switch.assert_awaited_once_with(_USER, "routine", on=True)
+    assert resumed == ([key] if switched else [])
+    if switched:
+        await jobs.pause_again(_USER, resumed)
+        switch.assert_awaited_with(_USER, "routine", on=False)

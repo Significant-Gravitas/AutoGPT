@@ -132,7 +132,7 @@ async def _assert_refused_before_open(
     with ExitStack() as stack:
         _patch_local_storage(stack, module, video_dir)
         video_file_clip = stack.enter_context(
-            patch("backend.blocks.video._render.VideoFileClip")
+            patch("moviepy.video.io.VideoFileClip.VideoFileClip")
         )
         with pytest.raises(BlockExecutionError, match="over the limit"):
             await _run(block, input_data, exec_ctx, **kwargs)
@@ -192,7 +192,7 @@ async def test_block_refuses_oversized_frame(
 @pytest.mark.parametrize("video", OVERSIZED_VIDEOS)
 async def test_narration_refuses_oversized_frame_before_tts(video_dir, exec_ctx, video):
     block = VideoNarrationBlock()
-    with patch("backend.blocks.video.narration.ElevenLabs") as elevenlabs:
+    with patch("elevenlabs.ElevenLabs") as elevenlabs:
         await _assert_refused_before_open(
             "backend.blocks.video.narration",
             block,
@@ -239,7 +239,7 @@ def test_edit_refuses_oversized_frame_before_opening_it(
         str(video_dir / SMALL), str(video_dir / video), str(tmp_path / "out.mp4")
     )
     with (
-        patch("backend.blocks.video._render.VideoFileClip") as video_file_clip,
+        patch("moviepy.video.io.VideoFileClip.VideoFileClip") as video_file_clip,
         pytest.raises(EditRefused, match="over the limit"),
     ):
         edit(*args)
@@ -304,7 +304,7 @@ async def test_concat_refuses_more_than_max_inputs(video_dir, exec_ctx):
     store_input = AsyncMock(side_effect=lambda _ctx, file: file)
     with (
         patch.object(VideoConcatBlock, "_store_input_video", new=store_input),
-        patch("backend.blocks.video._render.VideoFileClip") as video_file_clip,
+        patch("moviepy.video.io.VideoFileClip.VideoFileClip") as video_file_clip,
         pytest.raises(BlockExecutionError, match=f"At most {MAX_CONCAT_INPUTS}"),
     ):
         await _run(

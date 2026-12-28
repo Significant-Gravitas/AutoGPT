@@ -7,10 +7,17 @@ and tool access.
 
 import logging
 import os
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.api.features.local_executor import organization
+from backend.api.features.orgs.computers import OrgComputers
+from backend.copilot.context import set_execution_context
+
+from . import security_hooks
+from .computer_use_harness_test import ACME, Scene, connected
 from .security_hooks import (
     _validate_tool_access,
     _validate_user_isolation,
@@ -827,6 +834,78 @@ async def test_post_tool_use_injects_followup_additional_context(
     assert injected.get("hookEventName") == "PostToolUse"
     assert "<user_follow_up>" in injected.get("additionalContext", "")
     assert "please also do X" in injected.get("additionalContext", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("says", "joins"),
+    [
+        (OrgComputers(name="Acme"), True),
+        (OrgComputers(name="Acme", screens=False), True),
+        (OrgComputers(name="Acme", computers=False, screens=False), False),
+        (ConnectionError("the database is away"), False),
+    ],
+    ids=["allowed", "screens-off", "computers-off", "unreadable"],
+)
+async def test_a_message_joins_a_turn_on_a_computer_only_while_that_is_allowed(
+    says: OrgComputers | Exception, joins: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn under way keeps the computer to its end. What the person sends
+    meanwhile doesn't use it any more once their organization turned that off:
+    it waits for the next turn, whose set-up says why."""
+    asked = AsyncMock(side_effect=[says])
+    monkeypatch.setattr(
+        organization, "team_org_snapshot", AsyncMock(return_value=MagicMock())
+    )
+    monkeypatch.setattr(
+        organization, "orgs_db", lambda: MagicMock(get_org_computers=asked)
+    )
+    follow_ups = AsyncMock(return_value="<user_follow_up>Now March</user_follow_up>")
+    monkeypatch.setattr(security_hooks, "drain_and_format_for_injection", follow_ups)
+    waiting = AsyncMock(return_value=1)
+    monkeypatch.setattr(security_hooks, "peek_pending_count", waiting)
+
+    result = await _after_a_command_on_the_computer()
+
+    assert follow_ups.await_count == int(joins)
+    assert ("hookSpecificOutput" in result) is joins
+    asked.assert_awaited_once_with(ACME)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "waiting",
+    [AsyncMock(return_value=0), AsyncMock(side_effect=ConnectionError("away"))],
+    ids=["nobody-wrote", "unreadable"],
+)
+async def test_the_organization_is_asked_only_where_a_message_waits(
+    waiting: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not after each of a turn's many tool calls."""
+    asked, follow_ups = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(security_hooks, "organization_rule", asked)
+    monkeypatch.setattr(security_hooks, "drain_and_format_for_injection", follow_ups)
+    monkeypatch.setattr(security_hooks, "peek_pending_count", waiting)
+
+    assert "hookSpecificOutput" not in await _after_a_command_on_the_computer()
+
+    asked.assert_not_awaited()
+    follow_ups.assert_not_awaited()
+
+
+async def _after_a_command_on_the_computer() -> dict[str, Any]:
+    """What the hook adds once a command has run in a chat of Acme's on the person's
+    own computer."""
+    chat = Scene().chat(organization=ACME)
+    set_execution_context(chat.user_id, chat, sandbox=connected(), sdk_cwd=SDK_CWD)
+    hooks = create_security_hooks(
+        user_id=chat.user_id, sdk_cwd=SDK_CWD, max_subtasks=2, allowed_tools=ALLOWED
+    )
+    return await hooks["PostToolUse"][0].hooks[0](
+        {"tool_name": "mcp__copilot__bash_exec", "tool_response": "42 files"},
+        tool_use_id="tu-bash-1",
+        context={},
+    )
 
 
 @pytest.mark.skipif(not _sdk_available(), reason="claude_agent_sdk not installed")

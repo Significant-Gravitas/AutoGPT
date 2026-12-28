@@ -51,6 +51,7 @@ import type { MessagePart } from "../../ChatMessagesContainer/helpers";
 import { ToolChain } from "../ToolChain";
 import { PendingQuestionsContext } from "../../QuestionDock/PendingQuestionsContext";
 import type { PendingQuestions } from "../../QuestionDock/helpers";
+import { reportCredentialPicks } from "../../SetupRequirementsCard/helpers";
 
 // CredentialsProvider only fetches for a signed-in user; the shared setup
 // signs everyone out.
@@ -1037,6 +1038,7 @@ describe("copilot Connect card, already satisfied", () => {
       ]);
       const first = await findAnswer(answer.id);
       const second = await findAnswer(`${SESSION_ID}-answer-2`);
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
 
       try {
         await pickAccount(first, "Choose account", /^Work/);
@@ -1045,12 +1047,20 @@ describe("copilot Connect card, already satisfied", () => {
         // later pick must not go ahead of it.
         await pickAccount(first, "Change account", /^GitHub/);
         await pickAccount(second, "Choose account", /^Work/);
+        // Made last, and free to go: once it's answered, a pick that didn't
+        // wait its turn would have been sent too.
+        await reportCredentialPicks("another-chat", {
+          credentials: { id: "cred-elsewhere", provider: "github" },
+        });
+        expect(pickSavesSent(fetchSpy)).toBe(2);
       } finally {
+        fetchSpy.mockRestore();
         firstSaveHeld.resolve();
       }
 
-      await waitFor(() => expect(pickSaves.answered).toBe(3));
+      await waitFor(() => expect(pickSaves.answered).toBe(4));
       expect(written).toEqual([
+        { github: "cred-elsewhere" },
         { github: "cred-work" },
         { github: "cred-ok" },
         { github: "cred-work" },

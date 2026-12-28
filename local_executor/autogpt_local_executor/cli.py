@@ -747,6 +747,11 @@ def _cmd_status(config, args, taken_from: Path | None = None) -> None:
                 print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
             for line in local_state.on_or_off(state):
                 print(f"  {line}")
+            # The counts are those of the last snapshot: a stopped daemon is
+            # running nothing, whatever it last saw.
+            if state.live:
+                for line in local_state.work_lines(state):
+                    print(f"  {line}")
         if local_state.is_paused(where):
             # Typed with the options this run went by, which may be the
             # entry's (_status_options): a bare `resume` takes away the
