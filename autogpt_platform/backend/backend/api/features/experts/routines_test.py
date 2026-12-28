@@ -546,7 +546,7 @@ async def _refused_at_its_check(*_args):
 async def test_enable_routine_refused_before_its_jobs_makes_none():
     """A caller whose access is already gone is refused before the scheduler
     is asked for any job."""
-    schedules = AsyncMock(return_value=["job-1"])
+    schedules = AsyncMock(return_value=(["job-1"], None))
     refused = AsyncMock(side_effect=ScopedWriteRefused("workspace_access_revoked"))
     with (
         patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
@@ -571,7 +571,7 @@ async def test_enable_routine_refused_at_its_check_drops_the_jobs_it_made():
         patch(f"{_ROUTINES}.refuse_without_access", AsyncMock()),
         patch(
             f"{_ROUTINES}.create_routine_schedules",
-            AsyncMock(return_value=["job-1"]),
+            AsyncMock(return_value=(["job-1"], None)),
         ),
         patch(f"{_ROUTINES}._drop_schedules", dropped),
         patch(f"{_ROUTINES}.checked_writes", _refused_at_its_check),
