@@ -1,0 +1,395 @@
+diff --git a/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt b/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
+index ff5b1001e7bb3443482727cec48c22579465c73b..a9c93b5f4fbe942dbede5cf848503c6653c0e456 100644
+--- a/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
++++ b/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
+@@ -31,7 +31,6 @@ import expo.modules.kotlin.modules.Module
+ import expo.modules.kotlin.modules.ModuleDefinition
+ import java.io.File
+ import java.io.FileOutputStream
+-import java.util.Date
+ 
+ 
+ class ExpoShareIntentModule : Module() {
+@@ -73,6 +72,7 @@ class ExpoShareIntentModule : Module() {
+             queryResult.close()
+ 
+             val mimeType = resolver.getType(uri)!!
++            val filePath = instance?.getAbsolutePath(uri)
+ 
+             var mediaWidth: String? = null;
+             var mediaHeight: String? = null;
+@@ -87,7 +87,7 @@ class ExpoShareIntentModule : Module() {
+             }
+             if (mimeType.startsWith("video/")) {
+                 val retriever = MediaMetadataRetriever()
+-                retriever.setDataSource(instance?.getAbsolutePath(uri))
++                retriever.setDataSource(filePath)
+                 mediaWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt().toString() ?: null
+                 mediaHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt().toString() ?: null
+                 // Check orientation and flip size if required
+@@ -101,7 +101,7 @@ class ExpoShareIntentModule : Module() {
+ 
+             return mapOf(
+                     "contentUri" to uri.toString(),
+-                    "filePath" to instance?.getAbsolutePath(uri),
++                    "filePath" to filePath,
+                     "fileName" to fileName,
+                     "fileSize" to fileSize,
+                     "mimeType" to mimeType,
+@@ -291,47 +291,23 @@ class ExpoShareIntentModule : Module() {
+             return null
+         }
+         if (uri.authority != null) {
+-            var cursor: Cursor? = null
+-            val column = "_display_name"
+-            val projection = arrayOf(column)
+-            var targetFile: File? = null
++            val mimeType = resolver.getType(uri)
++            val suffix = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
++                ?.let { ".$it" }
++            val target = File.createTempFile("shared-", suffix, context.cacheDir)
+             try {
+-                cursor = resolver.query(uri, projection, selection, selectionArgs, null)
+-                if (cursor != null && cursor.moveToFirst()) {
+-                    val columnIndex = cursor.getColumnIndexOrThrow(column)
+-                    val fileName = cursor.getString(columnIndex)
+-                    Log.i("FileDirectory", "File name: $fileName")
+-                    val safeName = fileName?.let { File(it).name }.orEmpty()
+-                    if (safeName.isNotEmpty()) {
+-                        val candidate = File(context.cacheDir, safeName)
+-                        val cacheRoot = context.cacheDir.canonicalPath + File.separator
+-                        if (candidate.canonicalPath.startsWith(cacheRoot)) {
+-                            targetFile = candidate
+-                        }
+-                    }                }
+-            } finally {
+-                cursor?.close()
+-            }
+-
+-            if (targetFile == null) {
+-                val mimeType = resolver.getType(uri)
+-                val prefix = with(mimeType ?: "") {
+-                    when {
+-                        startsWith("image") -> "IMG"
+-                        startsWith("video") -> "VID"
+-                        else -> "FILE"
+-                    }
++                val input = resolver.openInputStream(uri) ?: run {
++                    target.delete()
++                    return null
+                 }
+-                val type = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+-                targetFile = File(context.cacheDir, "${prefix}_${Date().time}.$type")
+-            }
+-
+-            resolver.openInputStream(uri)?.use { input ->
+-                FileOutputStream(targetFile).use { fileOut ->
+-                    input.copyTo(fileOut)
++                input.use { source ->
++                    FileOutputStream(target).use { output -> source.copyTo(output) }
+                 }
++                return target.path
++            } catch (error: Exception) {
++                target.delete()
++                throw error
+             }
+-            return targetFile.path
+         }
+ 
+         var cursor: Cursor? = null
+diff --git a/build/useShareIntent.js b/build/useShareIntent.js
+index 1ab12c4c9e429ef8adfdac61c096acc906063dcf..7e860992a3d97edc52ce63c05a1547406908b489 100644
+--- a/build/useShareIntent.js
++++ b/build/useShareIntent.js
+@@ -17,6 +17,7 @@ export const SHAREINTENT_OPTIONS_DEFAULT = {
+ const isValueAvailable = (shareIntent) => !!(shareIntent?.text || shareIntent?.webUrl || shareIntent?.files);
+ export default function useShareIntent(options = SHAREINTENT_OPTIONS_DEFAULT) {
+     const url = useLinkingURL();
++    const lastDelivery = useRef(null);
+     const appState = useRef(AppState.currentState);
+     const [shareIntent, setSharedIntent] = useState(SHAREINTENT_DEFAULTVALUE);
+     const [error, setError] = useState(null);
+@@ -98,7 +99,11 @@ export default function useShareIntent(options = SHAREINTENT_OPTIONS_DEFAULT) {
+             options.debug &&
+                 console.debug("useShareIntent[onChange]", JSON.stringify(event, null, 2));
+             try {
+-                setSharedIntent(parseShareIntent(event.value, options));
++                if (event.delivery && event.delivery === lastDelivery.current)
++                    return;
++                const parsed = parseShareIntent(event.value, options);
++                lastDelivery.current = event.delivery ?? null;
++                setSharedIntent(parsed);
+             }
+             catch (e) {
+                 options.debug && console.error("useShareIntent[onChange]", e);
+diff --git a/build/utils.js b/build/utils.js
+index 3d343c633b4bb267a1ee994352516997f8e058b3..f88f75dea8d69be42b8d966f1f7ef6bbb2154219 100644
+--- a/build/utils.js
++++ b/build/utils.js
+@@ -98,7 +98,7 @@ export const parseShareIntent = (value, options) => {
+                         ...acc,
+                         {
+                             path: file.path ||
+-                                (file.filePath ? `file://${file.filePath}` : null) ||
++                                (file.filePath ? `file://${file.filePath.split("/").map(encodeURIComponent).join("/")}` : null) ||
+                                 file.contentUri ||
+                                 null,
+                             mimeType: file.mimeType || null,
+diff --git a/ios/ExpoShareIntentModule.swift b/ios/ExpoShareIntentModule.swift
+index e52b6d089f8625d399c371daf14a9fe010d5fede..11efb5b871ac66198662490ea7fc0edf526e0939 100644
+--- a/ios/ExpoShareIntentModule.swift
++++ b/ios/ExpoShareIntentModule.swift
+@@ -29,7 +29,8 @@ public class ExpoShareIntentModule: Module {
+                 self.sendEvent(
+                     "onChange",
+                     [
+-                        "value": json
++                        "value": json,
++                        "delivery": url
+                     ])
+             }
+         }
+diff --git a/plugin/build/ios/ShareExtensionViewController.swift b/plugin/build/ios/ShareExtensionViewController.swift
+index f1f4b726dfe3a7bd9e341e74c6d09b22becddf2f..c9205bd4ac6b3355f44351b949b5816916cad808 100644
+--- a/plugin/build/ios/ShareExtensionViewController.swift
++++ b/plugin/build/ios/ShareExtensionViewController.swift
+@@ -80,21 +80,21 @@ class ShareViewController: UIViewController {
+   }
+ 
+   private func handleVCard(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-    Task.detached {
++    await Task.detached {
+       do {
+         if let url = try? await attachment.loadItem(forTypeIdentifier: self.vcardContentType) as? URL {
+           // ensure a .vcf file extension so mime resolves properly
+           let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".vcf")
+           _ = Self.copyFile(at: url, to: tmp)
+-          Task { @MainActor in
++          await Task { @MainActor in
+             await self.handleFileURL(content: content, url: tmp, index: index)
+-          }
++          }.value
+         } else if let data = try? await attachment.loadItem(forTypeIdentifier: self.vcardContentType) as? Data {
+           let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".vcf")
+           try data.write(to: tmp)
+-          Task { @MainActor in
++          await Task { @MainActor in
+             await self.handleFileURL(content: content, url: tmp, index: index)
+-          }
++          }.value
+         } else {
+           NSLog("[ERROR] Cannot load vcard content !\(String(describing: content))")
+           await self.dismissWithError(message: "Cannot load vCard content \(String(describing: content))")
+@@ -103,15 +103,15 @@ class ShareViewController: UIViewController {
+         NSLog("[ERROR] handleVCard exception: \(error.localizedDescription)")
+         await self.dismissWithError(message: "vCard error: \(error.localizedDescription)")
+       }
+-    }
++    }.value
+   }
+ 
+   private func handleText(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-    Task.detached {
++    await Task.detached {
+       if let item = try! await attachment.loadItem(forTypeIdentifier: self.textContentType)
+         as? String
+       {
+-        Task { @MainActor in
++        await Task { @MainActor in
+ 
+           self.sharedText.append(item)
+           // If this is the last item, save sharedText in userDefaults and redirect to host app
+@@ -122,19 +122,19 @@ class ShareViewController: UIViewController {
+             self.redirectToHostApp(type: .text)
+           }
+ 
+-        }
++        }.value
+       } else {
+         NSLog("[ERROR] Cannot load text content !\(String(describing: content))")
+         await self.dismissWithError(
+           message: "Cannot load text content \(String(describing: content))")
+       }
+-    }
++    }.value
+   }
+ 
+   private func handleUrl(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-    Task.detached {
++    await Task.detached {
+       if let item = try! await attachment.loadItem(forTypeIdentifier: self.urlContentType) as? URL {
+-        Task { @MainActor in
++        await Task { @MainActor in
+ 
+           self.sharedWebUrl.append(WebUrl(url: item.absoluteString, meta: ""))
+           // If this is the last item, save sharedText in userDefaults and redirect to host app
+@@ -145,24 +145,24 @@ class ShareViewController: UIViewController {
+             self.redirectToHostApp(type: .weburl)
+           }
+ 
+-        }
++        }.value
+       } else {
+         NSLog("[ERROR] Cannot load url content !\(String(describing: content))")
+         await self.dismissWithError(
+           message: "Cannot load url content \(String(describing: content))")
+       }
+-    }
++    }.value
+   }
+ 
+   private func handlePrepocessing(content: NSExtensionItem, attachment: NSItemProvider, index: Int)
+     async
+   {
+-    Task.detached {
++    await Task.detached {
+       if let item = try! await attachment.loadItem(
+         forTypeIdentifier: self.propertyListType, options: nil)
+         as? NSDictionary
+       {
+-        Task { @MainActor in
++        await Task { @MainActor in
+ 
+           if let results = item[NSExtensionJavaScriptPreprocessingResultsKey]
+             as? NSDictionary
+@@ -185,17 +185,17 @@ class ShareViewController: UIViewController {
+               message: "Cannot load preprocessing results \(String(describing: content))")
+           }
+ 
+-        }
++        }.value
+       } else {
+         NSLog("[ERROR] Cannot load preprocessing content !\(String(describing: content))")
+         await self.dismissWithError(
+           message: "Cannot load preprocessing content \(String(describing: content))")
+       }
+-    }
++    }.value
+   }
+ 
+   private func handlePkPass(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-      Task.detached {
++      await Task.detached {
+           NSLog("[DEBUG] Attempting to handle pkpass file for item \(index)")
+           NSLog("[DEBUG] Available type identifiers: \(attachment.registeredTypeIdentifiers)")
+   
+@@ -221,28 +221,28 @@ class ShareViewController: UIViewController {
+                   // If it's neither URL nor Data, it's unexpected for pkpassContentType.
+                   NSLog("[ERROR] Cannot load pkpass content: Item was neither URL nor Data for type \(self.pkpassContentType). Attachment: \(attachment)")
+                   // Ensure dismissWithError runs on the main thread if it interacts with UI
+-                  Task { @MainActor in
++                  await Task { @MainActor in
+                       self.dismissWithError(message: "Cannot load pkpass content (unexpected data type).")
+-                  }
++                  }.value
+               }
+           } catch {
+               // Catch errors from loadItem or data.write
+               NSLog("[ERROR] Exception when handling pkpass: \(error.localizedDescription)")
+               // Ensure dismissWithError runs on the main thread if it interacts with UI
+-              Task { @MainActor in
++              await Task { @MainActor in
+                   self.dismissWithError(message: "Error processing pkpass: \(error.localizedDescription)")
+-              }
++              }.value
+           }
+-      }
++      }.value
+   }
+ 
+ 
+   private func handleImages(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-    Task.detached {
++    await Task.detached {
+       do {
+         let item = try await attachment.loadItem(forTypeIdentifier: self.imageContentType)
+         
+-        Task { @MainActor in
++        await Task { @MainActor in
+           var url: URL? = nil
+           
+           if let dataURL = item as? URL {
+@@ -318,12 +318,12 @@ class ShareViewController: UIViewController {
+             userDefaults?.synchronize()
+             self.redirectToHostApp(type: .media)
+           }
+-        }
++        }.value
+       } catch {
+         NSLog("[ERROR] handleImages: Exception loading image item: \(error)")
+         await self.dismissWithError(message: "Cannot load image content: \(error.localizedDescription)")
+       }
+-    }
++    }.value
+   }
+ 
+   private func documentDirectoryPath() -> URL? {
+@@ -370,10 +370,10 @@ class ShareViewController: UIViewController {
+ 
+   private func handleVideos(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async
+   {
+-    Task.detached {
++    await Task.detached {
+       if let url = try? await attachment.loadItem(forTypeIdentifier: self.videoContentType) as? URL
+       {
+-        Task { @MainActor in
++        await Task { @MainActor in
+ 
+           // Always copy
+           let fileName = self.getFileName(from: url, type: .video)
+@@ -404,45 +404,45 @@ class ShareViewController: UIViewController {
+             self.redirectToHostApp(type: .media)
+           }
+ 
+-        }
++        }.value
+       } else {
+         NSLog("[ERROR] Cannot load video content !\(String(describing: content))")
+         await self.dismissWithError(
+           message: "Cannot load video content \(String(describing: content))")
+       }
+-    }
++    }.value
+   }
+ 
+   private func handlePdf(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-    Task.detached {
++    await Task.detached {
+       if let url = try? await attachment.loadItem(forTypeIdentifier: self.pdfContentType) as? URL {
+-        Task { @MainActor in
++        await Task { @MainActor in
+ 
+           await self.handleFileURL(content: content, url: url, index: index)
+ 
+-        }
++        }.value
+       } else {
+         NSLog("[ERROR] Cannot load pdf content !\(String(describing: content))")
+         await self.dismissWithError(
+           message: "Cannot load pdf content \(String(describing: content))")
+       }
+-    }
++    }.value
+   }
+ 
+   private func handleFiles(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-    Task.detached {
++    await Task.detached {
+       if let url = try? await attachment.loadItem(forTypeIdentifier: self.fileURLType) as? URL {
+-        Task { @MainActor in
++        await Task { @MainActor in
+ 
+           await self.handleFileURL(content: content, url: url, index: index)
+ 
+-        }
++        }.value
+       } else {
+         NSLog("[ERROR] Cannot load file content !\(String(describing: content))")
+         await self.dismissWithError(
+           message: "Cannot load file content \(String(describing: content))")
+       }
+-    }
++    }.value
+   }
+ 
+   private func handleFileURL(content: NSExtensionItem, url: URL, index: Int) async {
