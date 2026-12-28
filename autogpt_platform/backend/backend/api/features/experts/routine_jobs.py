@@ -23,7 +23,7 @@ from backend.api.features.experts.routine_scope import (
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.copilot.permissions import CopilotPermissions
 from backend.util.clients import get_scheduler_client, read_schedules
-from backend.util.exceptions import RoutineUnreadableLimitsError
+from backend.util.exceptions import RoutineChangingError, RoutineUnreadableLimitsError
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +121,10 @@ async def record_routine_fired(routine_id: str) -> None:
     )
 
 
+# Tries at dropping a job from a row that keeps changing under it.
+_UNSCHEDULE_ATTEMPTS = 3
+
+
 async def mark_routine_unscheduled(
     routine_id: str,
     schedule_id: str,
@@ -142,21 +146,30 @@ async def mark_routine_unscheduled(
     *job_permissions* is the filter the job ran under. The last job of a
     routine switched on before the row kept one holds the only copy, so it is
     saved here for the next switch-on.
+
+    Written only over the job list it read: a switch-on landing in between
+    names new jobs and saves its own filter, and neither is this job's to undo.
     """
-    row = await prisma.models.ExpertRoutine.prisma().find_unique(
-        where={"id": routine_id}
-    )
-    if row is None or schedule_id not in row.scheduleIds:
-        return
-    remaining = [sid for sid in row.scheduleIds if sid != schedule_id]
-    data: prisma.types.ExpertRoutineUpdateInput = {"scheduleIds": remaining}
-    if not remaining:
-        data["enabledAt"] = None
-        if row.permissions is None:
-            data["permissions"] = stored_filter(job_permissions)
-    await prisma.models.ExpertRoutine.prisma().update(
-        where={"id": routine_id}, data=data
-    )
+    for _ in range(_UNSCHEDULE_ATTEMPTS):
+        row = await prisma.models.ExpertRoutine.prisma().find_unique(
+            where={"id": routine_id}
+        )
+        if row is None or schedule_id not in row.scheduleIds:
+            return
+        remaining = [sid for sid in row.scheduleIds if sid != schedule_id]
+        data: prisma.types.ExpertRoutineUpdateManyMutationInput = {
+            "scheduleIds": remaining
+        }
+        if not remaining:
+            data["enabledAt"] = None
+            if row.permissions is None:
+                data["permissions"] = stored_filter(job_permissions)
+        if await prisma.models.ExpertRoutine.prisma().update_many(
+            where={"id": routine_id, "scheduleIds": {"equals": list(row.scheduleIds)}},
+            data=data,
+        ):
+            return
+    raise RoutineChangingError(routine_id)
 
 
 def spread_cron(cron: str, *, seed: str) -> str:

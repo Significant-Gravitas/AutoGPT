@@ -1276,12 +1276,42 @@ async def test_the_last_job_to_go_leaves_its_filter_on_the_row(
     row = _row()
     row.scheduleIds = schedule_ids
     row.permissions = on_row
-    table = MagicMock(find_unique=AsyncMock(return_value=row), update=AsyncMock())
+    table = MagicMock(
+        find_unique=AsyncMock(return_value=row), update_many=AsyncMock(return_value=1)
+    )
     with patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table):
         await mark_routine_unscheduled("routine-1", "job-1", job_permissions=on_job)
 
-    written = table.update.await_args.kwargs["data"].get("permissions")
+    written = table.update_many.await_args.kwargs["data"].get("permissions")
     assert (written.data if written is not None else None) == kept
+
+
+async def test_a_job_going_leaves_a_switch_on_that_lands_meanwhile_alone():
+    """The routine was switched on again, with limits, between the read and the
+    write. It stays on, on its new job, under those limits."""
+    stored = _stored_row(scheduleIds=["job-1"])
+    limits = _LIMITS.model_dump(mode="json")
+
+    async def read(**_):
+        row = SimpleNamespace(**stored)
+        stored.update(scheduleIds=["job-2"], permissions=limits)
+        return row
+
+    async def write(*, where, data):
+        if stored["scheduleIds"] != where["scheduleIds"]["equals"]:
+            return 0
+        stored.update(data)
+        return 1
+
+    table = MagicMock(
+        find_unique=AsyncMock(side_effect=read),
+        update_many=AsyncMock(side_effect=write),
+    )
+    with patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table):
+        await mark_routine_unscheduled("routine-1", "job-1", job_permissions=None)
+
+    assert stored["scheduleIds"] == ["job-2"]
+    assert stored["permissions"] == limits
 
 
 async def test_get_owned_routine_answers_the_owners_routine():
