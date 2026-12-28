@@ -9,6 +9,7 @@ from prisma.enums import OwnerType, ResourceVisibility
 
 from backend.api.features.experts import scheduling
 from backend.util.exceptions import (
+    ConflictError,
     ExpertRunPausedError,
     NotAuthorizedError,
     ScheduleCreatorAccessRevoked,
@@ -435,6 +436,29 @@ async def test_a_schedule_the_scheduler_refuses_is_logged_as_refused(mocker) -> 
     [message] = [call.args[0] for call in logger.info.call_args_list]
     assert "access refused" in message
     assert "Access to the team was revoked" in message
+
+
+@pytest.mark.asyncio
+async def test_a_create_conflicting_with_the_experts_lease_is_left_for_a_retry(
+    mocker,
+) -> None:
+    """A create refused because the expert's schedules are changing (a
+    removal holds its lease) is transient: logged as such, not as a workflow
+    that needs setup, and nothing is recorded, so the pending pass makes it."""
+    seen = _schedule_steps(
+        mocker,
+        scheduler={
+            "error": ConflictError("Expert schedules are changing. Please retry.")
+        },
+    )
+    logger = mocker.patch.object(scheduling, "logger")
+
+    assert await _create_schedule() is False
+    assert "recorded" not in seen
+    logger.warning.assert_not_called()
+    [message] = [call.args[0] for call in logger.info.call_args_list]
+    assert "will retry" in message
+    assert "needs setup" not in message
 
 
 @pytest.mark.asyncio
