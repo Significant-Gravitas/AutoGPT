@@ -159,6 +159,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "quickbooks",
         "reddit",
         "rmfg",
+        "shipstation",
         "slack",
         "slant3d",
         "smartlead",
