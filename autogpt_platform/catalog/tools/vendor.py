@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -144,40 +145,59 @@ def vendor(entry: dict) -> None:
     if not members:
         raise RuntimeError(f"{slug}: nothing under {path} in {owner}/{repo}")
 
-    target = SKILLS_DIR / slug
-    if target.exists():
-        shutil.rmtree(target)
-    target.mkdir(parents=True)
+    # Fetch and rewrite into a staging folder beside skills/: an upstream file
+    # that cannot be fetched or parsed must not cost the catalogue its copy of
+    # the skill, which check.py and release.py then refuse to publish.
+    staging = Path(tempfile.mkdtemp(prefix=f".{slug}.vendor-", dir=ROOT))
+    try:
+        for blob in members:
+            relative = blob["path"][len(prefix) :]
+            if not _wanted(relative):
+                continue
+            content = _get(f"{RAW}/{owner}/{repo}/{sha}/{blob['path']}")
+            if relative == "SKILL.md":
+                content = _rewrite_skill_md(
+                    content.decode("utf-8"), entry, owner, repo, path, sha
+                ).encode("utf-8")
+            elif relative.endswith(".md"):
+                content = _clean_markdown(
+                    content.decode("utf-8"), f"{slug}/{relative}", drop_sections=False
+                ).encode("utf-8")
+            out = staging / relative
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(content)
+            if blob.get("mode") == "100755":
+                out.chmod(0o755)
 
-    for blob in members:
-        relative = blob["path"][len(prefix) :]
-        if not _wanted(relative):
-            continue
-        content = _get(f"{RAW}/{owner}/{repo}/{sha}/{blob['path']}")
-        if relative == "SKILL.md":
-            content = _rewrite_skill_md(
-                content.decode("utf-8"), entry, owner, repo, path, sha
-            ).encode("utf-8")
-        elif relative.endswith(".md"):
-            content = _clean_markdown(
-                content.decode("utf-8"), f"{slug}/{relative}", drop_sections=False
-            ).encode("utf-8")
-        out = target / relative
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(content)
-        if blob.get("mode") == "100755":
-            out.chmod(0o755)
+        license_path = _find_license(blobs, path)
+        if license_path:
+            (staging / "LICENSE").write_bytes(
+                _get(f"{RAW}/{owner}/{repo}/{sha}/{license_path}")
+            )
+        else:
+            print(f"  warning: {slug}: no LICENSE file found in {owner}/{repo}")
 
-    license_path = _find_license(blobs, path)
-    if license_path:
-        (target / "LICENSE").write_bytes(
-            _get(f"{RAW}/{owner}/{repo}/{sha}/{license_path}")
-        )
-    else:
-        print(f"  warning: {slug}: no LICENSE file found in {owner}/{repo}")
+        _replace(SKILLS_DIR / slug, staging)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
-    count = sum(1 for p in target.rglob("*") if p.is_file())
+    count = sum(1 for p in (SKILLS_DIR / slug).rglob("*") if p.is_file())
     print(f"  {count} files at {sha[:12]}")
+
+
+def _replace(target: Path, staged: Path) -> None:
+    """Move a finished copy into place, keeping the previous one until it lands."""
+    previous = target.with_name(f".{target.name}.previous")
+    shutil.rmtree(previous, ignore_errors=True)
+    if target.exists():
+        target.rename(previous)
+    try:
+        staged.rename(target)
+    except OSError:
+        if previous.exists():
+            previous.rename(target)
+        raise
+    shutil.rmtree(previous, ignore_errors=True)
 
 
 def main(argv: list[str]) -> int:
