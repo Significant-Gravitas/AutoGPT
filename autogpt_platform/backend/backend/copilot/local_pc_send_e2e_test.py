@@ -127,30 +127,45 @@ async def test_a_message_to_a_computer_that_is_not_connected_says_why_after_a_re
 async def test_a_message_to_a_connected_computer_gets_its_reply_and_no_marker(
     server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _require_cli()
-    monkeypatch.setenv("FORCE_FLAG_LOCAL_PC_EXECUTOR", "true")
-    # The stand-in answers as Anthropic does, so the turn names its model as
-    # the direct transport does. A deployment set up for OpenRouter, as CI's
-    # is, would ask it for OpenRouter's slug instead.
-    monkeypatch.setattr(sdk_service.config, "use_openrouter", False)
-    async with FakeProvider() as model:
-        monkeypatch.setenv("CHAT_LOAD_TEST_EMAIL_DOMAIN", _LOAD_TEST_DOMAIN)
-        monkeypatch.setenv("CHAT_LOAD_TEST_MODEL_URL", f"{model.url}/anthropic/v1")
-        email = f"loadtest-scripted-{uuid.uuid4().hex[:8]}@{_LOAD_TEST_DOMAIN}"
-        person = await _signed_up(email)
-        chat = await _local_pc_chat(person)
-
-        async with (
-            _computer_connected(person, chat),
-            _Pod.running(),
-            _browser(person, email) as web,
-        ):
-            errors = await web.send(chat, "Say hello")
-            reloaded = await web.reload(chat)
+    async with (
+        _scripted_model(monkeypatch) as (model, email),
+        _browser_on_a_connected_computer(email) as (web, chat),
+        _Pod.running(),
+    ):
+        errors = await web.send(chat, "Say hello")
+        reloaded = await web.reload(chat)
 
     assert errors == []
     assert model.calls, "the turn never reached the model"
     assert _rows(reloaded) == [("user", "Say hello"), ("assistant", GREETING)]
+    assert (reloaded["chat_status"], reloaded["active_stream"]) == ("idle", None)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_answered_message_delivered_again_is_not_answered_again(
+    server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The broker hands a turn over again when the pod that ran it goes away
+    before its ack arrives, here to a pod that never saw it."""
+    async with (
+        _scripted_model(monkeypatch) as (model, email),
+        _browser_on_a_connected_computer(email) as (web, chat),
+    ):
+        async with _Pod.running() as pod:
+            errors = await web.send(chat, "Say hello")
+        answered = await web.reload(chat)
+        calls = len(model.calls)
+        async with _Pod.running() as next_pod:
+            for message in pod.messages:
+                await next_pod.publish_message("", message, None)
+        reloaded = await web.reload(chat)
+
+    assert errors == []
+    assert calls, "the turn never reached the model"
+    assert _rows(answered) == [("user", "Say hello"), ("assistant", GREETING)]
+    assert _rows(reloaded) == _rows(answered)
+    assert len(model.calls) == calls
+    assert next_pod.acked == [1]
     assert (reloaded["chat_status"], reloaded["active_stream"]) == ("idle", None)
 
 
@@ -182,6 +197,35 @@ class _Web:
         response = await self._client.get(f"/api/chat/sessions/{chat}")
         assert response.status_code == 200, response.text
         return response.json()
+
+
+@asynccontextmanager
+async def _scripted_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[FakeProvider, str]]:
+    """The stand-in model, and an email whose account's turns reach it."""
+    _require_cli()
+    monkeypatch.setenv("FORCE_FLAG_LOCAL_PC_EXECUTOR", "true")
+    # The stand-in answers as Anthropic does, so the turn names its model as
+    # the direct transport does. A deployment set up for OpenRouter, as CI's
+    # is, would ask it for OpenRouter's slug instead.
+    monkeypatch.setattr(sdk_service.config, "use_openrouter", False)
+    async with FakeProvider() as model:
+        monkeypatch.setenv("CHAT_LOAD_TEST_EMAIL_DOMAIN", _LOAD_TEST_DOMAIN)
+        monkeypatch.setenv("CHAT_LOAD_TEST_MODEL_URL", f"{model.url}/anthropic/v1")
+        yield model, f"loadtest-scripted-{uuid.uuid4().hex[:8]}@{_LOAD_TEST_DOMAIN}"
+
+
+@asynccontextmanager
+async def _browser_on_a_connected_computer(
+    email: str,
+) -> AsyncIterator[tuple[_Web, str]]:
+    """The browser of a person who signed up with *email*, and their chat on
+    a computer that is connected."""
+    person = await _signed_up(email)
+    chat = await _local_pc_chat(person)
+    async with _computer_connected(person, chat), _browser(person, email) as web:
+        yield web, chat
 
 
 @asynccontextmanager
@@ -222,7 +266,8 @@ class _Pod:
                 executor_processor._tls, "processor", processor
             ),
         )
-        self._delivered = 0
+        self.messages: list[str] = []
+        self.acked: list[int] = []
         self._turn_ids: list[str] = []
         # Done-callbacks between leaving `after_turn` and starting the thread
         # that runs what their turn deferred (`_dispatch_after_turn`).
@@ -234,7 +279,7 @@ class _Pod:
         self._channel = SimpleNamespace(
             is_open=True,
             connection=SimpleNamespace(add_callback_threadsafe=lambda cb: cb()),
-            basic_ack=lambda _tag: None,
+            basic_ack=self.acked.append,
             basic_nack=lambda _tag, requeue: None,
         )
 
@@ -269,13 +314,13 @@ class _Pod:
     async def publish_message(
         self, routing_key: str, message: str, exchange: Any
     ) -> None:
-        self._delivered += 1
+        self.messages.append(message)
         self._turn_ids.append(
             CoPilotExecutionEntry.model_validate_json(message).turn_id
         )
         self.executor._handle_run_message(
             self._channel,
-            SimpleNamespace(delivery_tag=self._delivered),
+            SimpleNamespace(delivery_tag=len(self.messages)),
             None,
             message.encode(),
         )

@@ -311,6 +311,8 @@ def taint_for_source_platform(
 
 # Thread-local storage for processor instances
 _tls = threading.local()
+# The processor of each turn running in this process, by turn, for ``halt_turn``.
+_running: dict[str, "CoPilotProcessor"] = {}
 
 
 def _pin_local_pc_to_sdk(
@@ -610,7 +612,23 @@ def execute_copilot_turn(
         cluster_lock: Distributed lock for this execution
     """
     processor: CoPilotProcessor = _tls.processor
-    return processor.execute(entry, cancel, cluster_lock)
+    _running[entry.turn_id] = processor
+    try:
+        return processor.execute(entry, cancel, cluster_lock)
+    finally:
+        _running.pop(entry.turn_id, None)
+
+
+def halt_turn(turn_id: str) -> None:
+    """Stop a turn of this process where it stands, for another pod to run again.
+
+    Not by its cancel event: a cancelled turn saves its reply as stopped and
+    ends the turn, which would close or drop the one that runs again. This
+    leaves what the pod's kill leaves, a turn cut off in the middle.
+    """
+    processor = _running.get(turn_id)
+    if processor is not None:
+        processor.halt()
 
 
 def init_worker():
@@ -737,10 +755,13 @@ class CoPilotProcessor:
             error_msg = str(e) or type(e).__name__
             logger.warning(f"Worker {self.tid} cleanup error: {error_msg}")
 
-        # Stop the event loop
+        self.halt()
+        logger.info(f"Worker {self.tid} cleaned up")
+
+    def halt(self) -> None:
+        """Stop the event loop, and with it whatever still runs on it."""
         self.execution_loop.call_soon_threadsafe(self.execution_loop.stop)
         self.execution_thread.join(timeout=5)
-        logger.info(f"Worker {self.tid} cleaned up")
 
     @error_logged(swallow=False)
     def execute(

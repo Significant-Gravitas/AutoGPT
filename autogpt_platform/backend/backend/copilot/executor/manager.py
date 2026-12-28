@@ -13,7 +13,7 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from time import sleep
 
-from pika.adapters.blocking_connection import BlockingChannel
+from pika.adapters.blocking_connection import BlockingChannel, BlockingConnection
 from pika.exceptions import AMQPChannelError, AMQPConnectionError
 from pika.spec import Basic, BasicProperties
 from prometheus_client import Gauge, start_http_server
@@ -31,6 +31,7 @@ from backend.data.rabbitmq import (
     declare_broadcast_queue,
     start_shared_queue_reaper,
 )
+from backend.data.redis_helpers import as_str
 from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import get_codex_transport
 from backend.util.decorator import error_logged
@@ -41,7 +42,7 @@ from backend.util.settings import Settings
 
 from .chat_folder_sweep import start_chat_folder_sweep
 from .cli_warmup import start_cli_warmup
-from .processor import execute_copilot_turn, init_worker
+from .processor import execute_copilot_turn, halt_turn, init_worker
 from .utils import (
     COPILOT_CANCEL_EXCHANGE,
     COPILOT_EXECUTION_QUEUE_NAME,
@@ -128,6 +129,8 @@ class CoPilotExecutor(AppProcess):
         self._run_client = None
 
         self._task_locks: dict[str, ClusterLock] = {}
+        # Set when shutdown stops waiting for turns that outlast its timeout.
+        self._turns_abandoned = False
         self._active_tasks_lock_obj: threading.Lock | None = None
         self._codex_runtime_pool_closed = False
 
@@ -189,15 +192,18 @@ class CoPilotExecutor(AppProcess):
         2. Passively wait for ``active_tasks`` to drain — each turn's
            own ``finally`` publishes its terminal state via
            ``mark_session_completed``. When a turn exits, ``on_run_done``
-           removes it from ``active_tasks`` and releases its cluster lock.
-        3. Stop message consumer threads and disconnect their clients.
-        4. Close the process-local Codex runtime pool after turns and
+           acks it on the run connection, which ``_consume_run`` keeps
+           serving, removes it from ``active_tasks`` and releases its
+           cluster lock.
+        3. Halt the turns that outlasted the wait and release their cluster
+           locks.
+        4. Stop message consumer threads and disconnect their clients.
+           RabbitMQ then delivers those turns again.
+        5. Close the process-local Codex runtime pool after turns and
            consumers have stopped, checkpointing credentials before worker
            teardown.
-        5. Shut down the thread-pool executor (cancels pending, leaves
+        6. Shut down the thread-pool executor (cancels pending, leaves
            running threads alone — process exit handles them).
-        6. Release any cluster locks still held (defensive — on_run_done's
-           finally should have already released them).
 
         The zombie-session bug this PR targets is handled inside each
         turn's own lifecycle by :func:`sync_fail_close_session`, NOT by
@@ -258,8 +264,22 @@ class CoPilotExecutor(AppProcess):
                     f"{GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS}s — process exit will "
                     f"abandon them; RabbitMQ redelivery handles the message."
                 )
+                self._turns_abandoned = True
 
-        # 3. Stop message consumer threads
+        # 3. Release any cluster locks still held. Before the disconnect, which
+        # hands these turns to another pod at once: one that finds the chat
+        # still locked drops the turn. Halted first, so this pod's copy can't
+        # end the turn while the other runs it. They stay in ``_task_locks``:
+        # ``_turns_abandoned`` ends the wait for them.
+        for session_id, lock in list(self._task_locks.items()):
+            try:
+                halt_turn(self._active_turn_ids.get(session_id, ""))
+                lock.release()
+                logger.info(f"{prefix} Released lock for {session_id}")
+            except Exception as e:
+                logger.error(f"{prefix} Failed to release lock for {session_id}: {e}")
+
+        # 4. Stop message consumer threads
         if self._run_thread:
             self._stop_message_consumers(
                 self._run_thread, self.run_client, f"{prefix} [run]"
@@ -269,10 +289,10 @@ class CoPilotExecutor(AppProcess):
                 self._cancel_thread, self.cancel_client, f"{prefix} [cancel]"
             )
 
-        # 4. Checkpoint and close shared Codex runtimes before worker teardown
+        # 5. Checkpoint and close shared Codex runtimes before worker teardown
         self._close_codex_runtime_pool(prefix)
 
-        # 5. Worker cleanup + executor shutdown
+        # 6. Worker cleanup + executor shutdown
         if self._executor:
             from .processor import cleanup_worker
 
@@ -288,14 +308,6 @@ class CoPilotExecutor(AppProcess):
 
             logger.info(f"{prefix} Shutting down executor...")
             self._executor.shutdown(wait=False)
-
-        # 6. Release any cluster locks still held
-        for session_id, lock in list(self._task_locks.items()):
-            try:
-                lock.release()
-                logger.info(f"{prefix} Released lock for {session_id}")
-            except Exception as e:
-                logger.error(f"{prefix} Failed to release lock for {session_id}: {e}")
 
         logger.info(f"{prefix} Graceful shutdown completed")
 
@@ -379,6 +391,19 @@ class CoPilotExecutor(AppProcess):
         if not self.stop_consuming.is_set():
             raise RuntimeError("Run message consumer stopped unexpectedly")
         logger.info("Run message consumer stopped gracefully")
+        self._serve_until_turns_end(run_channel.connection)
+
+    def _serve_until_turns_end(self, connection: BlockingConnection) -> None:
+        """Process the run connection's events until its last turn is acked.
+
+        Nothing else does once the consumer is cancelled, and a turn's ack is a
+        callback on this connection, as its heartbeats are. A turn leaves
+        ``_task_locks`` after its ack is queued (it can leave ``active_tasks``
+        before), so the last pass sends the last ack.
+        """
+        while self._task_locks and not self._turns_abandoned:
+            connection.process_data_events(time_limit=1)
+        connection.process_data_events(time_limit=0)
 
     # ============ Message Handlers ============ #
 
@@ -528,6 +553,17 @@ class CoPilotExecutor(AppProcess):
                 f"Acquired cluster lock for {session_id}, "
                 f"executor_id={self.executor_id}"
             )
+            # Read under the lock: a turn's end is recorded before its lock is
+            # freed, so a turn still running elsewhere can't end in between.
+            if _turn_has_ended(session_id, entry.turn_id):
+                logger.warning(
+                    f"Turn {entry.turn_id} of {session_id} already ended, "
+                    "dropping its redelivery"
+                )
+                cluster_lock.release()
+                ack_message(reject=False, requeue=False)
+                _mark_released(session_id, entry.turn_id)
+                return
 
             self._task_locks[session_id] = cluster_lock
             cancel_event = threading.Event()
@@ -815,12 +851,32 @@ class _TurnIds(BaseModel):
     turn_id: str
 
 
+def _turn_has_ended(session_id: str, turn_id: str) -> bool:
+    """Whether the turn already ended, completed, failed or stopped, on any pod.
+
+    ``mark_session_completed`` writes this record with the status that ends the
+    turn, so a turn cut off in the middle has none and runs again.
+    """
+    if not turn_id:
+        return False
+    record = stream_registry.get_turn_terminal_key(session_id, turn_id)
+    return bool(redis.get_redis().exists(record))
+
+
 def _mark_released(session_id: str, turn_id: str) -> None:
-    """Tell a message waiting out a Stop that this pod no longer holds the chat."""
+    """Tell a message waiting out a Stop that this pod no longer holds the chat.
+
+    Only for the chat's latest turn, the one such a message waits for: a late
+    delivery of an earlier turn must not replace the later one's signal.
+    """
     if not turn_id:
         return
     try:
-        redis.get_redis().set(
+        client = redis.get_redis()
+        meta_key = stream_registry.get_session_meta_key(session_id)
+        if as_str(client.hget(meta_key, "turn_id")) != turn_id:
+            return
+        client.set(
             get_session_released_key(session_id),
             turn_id,
             ex=SESSION_RELEASED_TTL_SECONDS,

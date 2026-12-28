@@ -210,7 +210,8 @@ def _get_turn_stream_key(turn_id: str) -> str:
     return f"{config.turn_stream_prefix}{turn_id}"
 
 
-def _get_turn_terminal_key(session_id: str, turn_id: str) -> str:
+def get_turn_terminal_key(session_id: str, turn_id: str) -> str:
+    """Redis key of the record ``mark_session_completed`` writes as it ends a turn."""
     return terminal_key(_get_session_meta_key(session_id), turn_id)
 
 
@@ -1223,7 +1224,7 @@ async def mark_session_completed(
             "error_code": terminal.error_code,
         },
         record=(
-            _get_turn_terminal_key(session_id, turn_id),
+            get_turn_terminal_key(session_id, turn_id),
             terminal.model_dump_json(),
             config.stream_ttl,
         ),
