@@ -1,5 +1,7 @@
 """AgentGraph rows are created, or given another owner or ID, only by
-backend/data/graph.py, which checks each ID's owner first."""
+backend/data/graph.py, which checks each ID's owner first. An owner is a
+person, a team or an organization (``ownerType``), and who saved a version
+(``createdByUserId``) is part of it."""
 
 import ast
 import re
@@ -14,7 +16,9 @@ from backend.util.architecture_test import (
 _AGENT_GRAPH_MODEL_NAMES = frozenset({"AgentGraph", "agentgraph"})
 _ROW_CREATING_METHODS = frozenset({"create", "create_many", "upsert"})
 _ROW_UPDATING_METHODS = frozenset({"update", "update_many"})
-_OWNERSHIP_FIELDS = frozenset({"id", "userId", "User"})
+_OWNERSHIP_FIELDS = frozenset(
+    {"id", "userId", "User", "ownerType", "createdByUserId", "CreatedBy"}
+)
 _AGENT_GRAPH_RELATIONS = frozenset({"AgentGraph", "AgentGraphs"})
 _NESTED_CREATING_KEYS = frozenset(
     {"create", "create_many", "connect_or_create", "upsert"}

@@ -6,7 +6,13 @@ import pytest
 from prisma.models import OrganizationSubscription
 
 from backend.copilot.rate_limit import SubscriptionTier
-from backend.data.org_plan import OrgPlan, OrgPlanSnapshot, plan_from_row
+from backend.data import org_plan
+from backend.data.org_plan import (
+    OrgPlan,
+    OrgPlanSnapshot,
+    feature_overrides_from_row,
+    plan_from_row,
+)
 
 NOW = datetime.now(timezone.utc)
 
@@ -23,6 +29,13 @@ def _plan(**changes) -> OrgPlan:
     return OrgPlan(**(fields | changes))
 
 
+@pytest.fixture
+def no_grace_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default: a plan stops counting at its end date, whatever grace days
+    (``ORG_PLAN_GRACE_DAYS``) the installation running the tests sets."""
+    monkeypatch.setattr(org_plan.settings.config, "org_plan_grace_days", 0)
+
+
 @pytest.mark.parametrize(
     "plan, counts",
     [
@@ -35,7 +48,9 @@ def _plan(**changes) -> OrgPlan:
     ],
     ids=["open-ended", "ends-later", "ended", "canceled", "trial", "no-tier"],
 )
-def test_a_plan_counts_while_active_and_before_its_end(plan: OrgPlan, counts: bool):
+def test_a_plan_counts_while_active_and_before_its_end(
+    no_grace_days: None, plan: OrgPlan, counts: bool
+):
     assert plan.counts(NOW) is counts
 
 
@@ -60,3 +75,23 @@ def test_a_row_without_a_known_tier_is_no_plan():
         updatedAt=NOW,
     )
     assert plan_from_row(row) is None
+
+
+@pytest.mark.parametrize(
+    "stored, overrides",
+    [
+        ({"advanced_model_tier": True}, {"advanced_model_tier": True}),
+        ({"advanced_model_tier": False}, {"advanced_model_tier": False}),
+        ({"advanced_model_tier": 1, "other": "true", "third": None}, {}),
+        ({}, {}),
+        (["advanced_model_tier"], {}),
+        (None, {}),
+    ],
+)
+def test_only_an_explicit_true_or_false_overrides_the_tier(stored, overrides):
+    row = OrganizationSubscription.model_construct(entitlements=stored)
+    assert feature_overrides_from_row(row) == overrides
+
+
+def test_an_organization_without_a_plan_row_overrides_nothing():
+    assert feature_overrides_from_row(None) == {}

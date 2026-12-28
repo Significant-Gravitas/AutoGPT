@@ -102,6 +102,27 @@ class PlatformLinkingManager(AppService):
         return None
 
     @expose
+    async def is_platform_link_owner(
+        self,
+        platform: Platform,
+        platform_server_id: str | None,
+        platform_user_id: str,
+        expected_owner_user_id: str,
+    ) -> bool:
+        # As `resolve_owner` reads it: a closed account's link counts as
+        # unlinked, so the bot's guard stops what it does for that account.
+        db = platform_linking_db()
+        if platform_server_id is not None:
+            owner = await db.find_server_link_owner(
+                platform.value, platform_server_id, open_only=True
+            )
+        else:
+            owner = await db.find_user_link_owner(
+                platform.value, platform_user_id, open_only=True
+            )
+        return owner == expected_owner_user_id
+
+    @expose
     async def ensure_chat_session(
         self,
         platform: Platform,
@@ -222,6 +243,9 @@ class PlatformLinkingManagerClient(AppServiceClient):
         PlatformLinkingManager.list_user_server_ids
     )
     get_user_dm_id = endpoint_to_async(PlatformLinkingManager.get_user_dm_id)
+    is_platform_link_owner = endpoint_to_async(
+        PlatformLinkingManager.is_platform_link_owner
+    )
     ensure_chat_session = endpoint_to_async(PlatformLinkingManager.ensure_chat_session)
     start_chat_turn = endpoint_to_async(PlatformLinkingManager.start_chat_turn)
     upload_workspace_file = endpoint_to_async(

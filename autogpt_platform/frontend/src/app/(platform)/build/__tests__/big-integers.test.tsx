@@ -5,6 +5,7 @@ import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -64,6 +65,13 @@ vi.mock("@/lib/dexie/db", () => ({
     },
   },
   cleanupExpiredDrafts: async () => 0,
+  deleteDraftIf: async (
+    id: string,
+    condition: (draft: { id: string }) => boolean,
+  ) => {
+    const draft = drafts.get(id);
+    return draft && condition(draft) && drafts.delete(id) ? 1 : 0;
+  },
 }));
 
 // The Agent Number Input block, as backend/blocks/io.py describes it.
@@ -179,6 +187,12 @@ beforeEach(() => {
   drafts.clear();
   saves = [];
   setTabIntroSeen("build", USER_ID);
+  // The builder saves into a loaded organization.
+  useOrgTeamStore.setState({
+    activeOrgID: "org-1",
+    activeTeamID: null,
+    isLoaded: true,
+  });
 });
 
 afterEach(() => {

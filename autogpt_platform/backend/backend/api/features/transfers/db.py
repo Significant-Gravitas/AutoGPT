@@ -1,15 +1,22 @@
 """Database operations for resource transfer management."""
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import NoReturn
+from typing import NoReturn, cast
 
-from prisma import Prisma
+from prisma import Json, Prisma
+from prisma import types as prisma_types
 from prisma.errors import UniqueViolationError
 from prisma.models import TransferRequest
 from prisma.types import TransferRequestWhereInput
 
-from backend.data.db import prisma, transaction
+from backend.blocks.agent import AgentExecutorBlock
+from backend.data import graph as graph_db
+from backend.data.db import TRANSACTION_TIMEOUT, execute_raw_with_schema, prisma
+from backend.data.personal_scope import canonical_personal_scope
+from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.json import SafeJson
 
@@ -24,7 +31,22 @@ _TERMINAL_STATUSES = ["COMPLETED", "REJECTED", "CANCELLED"]
 
 class _SourceNoLongerOwnsResource(Exception):
     """Raised inside the execute transaction to roll it back when the source
-    org no longer owns the resource (e.g. a competing transfer ran first)."""
+    org no longer owns the resource (e.g. it was deleted or moved meanwhile)."""
+
+
+async def _count_incoming_graph_references(db: Prisma, graph_id: str) -> int:
+    return await db.agentnode.count(
+        where={
+            "agentBlockId": AgentExecutorBlock().id,
+            "constantInput": cast(
+                prisma_types.JsonFilter,
+                {
+                    "path": ["graph_id"],
+                    "equals": Json(graph_id),
+                },
+            ),
+        }
+    )
 
 
 async def create_transfer(
@@ -52,24 +74,36 @@ async def create_transfer(
     if source_org_id == target_org_id:
         raise ValueError("Source and target organizations must be different")
 
-    target_org = await prisma.organization.find_unique(where={"id": target_org_id})
-    if target_org is None or target_org.deletedAt is not None:
-        raise NotFoundError(f"Target organization {target_org_id} not found")
+    async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
+        await _lock_live_users(tx, user_id)
+        await _lock_live_organizations(tx, source_org_id, target_org_id)
+        await _assert_live_transfer_admin(tx, user_id, source_org_id)
+        await _lock_transfer_resource(tx, resource_type, resource_id)
+        await _validate_resource_ownership(
+            resource_type, resource_id, source_org_id, client=tx
+        )
+        existing = await tx.transferrequest.find_first(
+            where={
+                "resourceType": resource_type,
+                "resourceId": resource_id,
+                "status": {"in": _OPEN_STATUSES},
+            }
+        )
+        if existing is not None:
+            raise ValueError("This resource already has an open transfer request")
 
-    await _validate_resource_ownership(resource_type, resource_id, source_org_id)
-
-    tr = await prisma.transferrequest.create(
-        data={
-            "resourceType": resource_type,
-            "resourceId": resource_id,
-            "sourceOrganizationId": source_org_id,
-            "targetOrganizationId": target_org_id,
-            "initiatedByUserId": user_id,
-            "status": "PENDING",
-            "reason": reason,
-        }
-    )
-    return TransferResponse.from_db(tr)
+        transfer = await tx.transferrequest.create(
+            data={
+                "resourceType": resource_type,
+                "resourceId": resource_id,
+                "sourceOrganizationId": source_org_id,
+                "targetOrganizationId": target_org_id,
+                "initiatedByUserId": user_id,
+                "status": "PENDING",
+                "reason": reason,
+            }
+        )
+        return TransferResponse.from_db(transfer)
 
 
 async def list_transfers(org_id: str) -> list[TransferResponse]:
@@ -97,53 +131,60 @@ async def approve_transfer(
     - If user's active org is the target org, sets targetApprovedByUserId.
     - Advances the status accordingly.
     """
-    tr = await prisma.transferrequest.find_unique(where={"id": transfer_id})
-    if tr is None:
-        raise NotFoundError(f"Transfer request {transfer_id} not found")
+    async with _locked_transfer(transfer_id) as (tx, tr):
+        if tr.status in _TERMINAL_STATUSES:
+            raise ValueError(f"Cannot approve a transfer with status '{tr.status}'")
 
-    if tr.status in _TERMINAL_STATUSES:
-        raise ValueError(f"Cannot approve a transfer with status '{tr.status}'")
-
-    update_data: dict = {}
-    where: TransferRequestWhereInput = {
-        "id": transfer_id,
-        "status": {"in": _OPEN_STATUSES},
-    }
-
-    if org_id == tr.sourceOrganizationId:
-        if tr.sourceApprovedByUserId is not None:
-            raise ValueError("Source organization has already approved this transfer")
-        update_data["sourceApprovedByUserId"] = user_id
-        where["sourceApprovedByUserId"] = None
-        if tr.targetApprovedByUserId is not None:
-            # Both sides approved — ready for execution (NOT completed yet)
-            update_data["status"] = "TARGET_APPROVED"
+        update_data: dict[str, str] = {}
+        # Conditional, so a stale read can never reopen a closed transfer or
+        # overwrite the other side's approval.
+        where: TransferRequestWhereInput = {
+            "id": transfer_id,
+            "status": {"in": _OPEN_STATUSES},
+        }
+        if org_id == tr.sourceOrganizationId:
+            if tr.sourceApprovedByUserId is not None:
+                raise ValueError(
+                    "Source organization has already approved this transfer"
+                )
+            update_data = {
+                "sourceApprovedByUserId": user_id,
+                "status": (
+                    "TARGET_APPROVED"
+                    if tr.targetApprovedByUserId is not None
+                    else "SOURCE_APPROVED"
+                ),
+            }
+            where["sourceApprovedByUserId"] = None
+        elif org_id == tr.targetOrganizationId:
+            if tr.targetApprovedByUserId is not None:
+                raise ValueError(
+                    "Target organization has already approved this transfer"
+                )
+            update_data = {
+                "targetApprovedByUserId": user_id,
+                "status": (
+                    "SOURCE_APPROVED"
+                    if tr.sourceApprovedByUserId is not None
+                    else "TARGET_APPROVED"
+                ),
+            }
+            where["targetApprovedByUserId"] = None
         else:
-            update_data["status"] = "SOURCE_APPROVED"
+            raise ValueError("Your active organization is not a party to this transfer")
 
-    elif org_id == tr.targetOrganizationId:
-        if tr.targetApprovedByUserId is not None:
-            raise ValueError("Target organization has already approved this transfer")
-        update_data["targetApprovedByUserId"] = user_id
-        where["targetApprovedByUserId"] = None
-        if tr.sourceApprovedByUserId is not None:
-            # Both sides approved — ready for execution (NOT completed yet)
-            update_data["status"] = "SOURCE_APPROVED"
-        else:
-            update_data["status"] = "TARGET_APPROVED"
-
-    else:
-        raise ValueError("Your active organization is not a party to this transfer")
-
-    approved = await prisma.transferrequest.update_many(where=where, data=update_data)
-    if approved == 0:
-        raise ValueError(
-            "Transfer is no longer open or your organization already approved"
+        await _lock_live_users(tx, user_id)
+        await _lock_live_organizations(tx, org_id)
+        await _assert_live_transfer_admin(tx, user_id, org_id)
+        approved = await tx.transferrequest.update_many(where=where, data=update_data)
+        if approved == 0:
+            raise ValueError(
+                "Transfer is no longer open or your organization already approved"
+            )
+        updated = await tx.transferrequest.find_unique_or_raise(
+            where={"id": transfer_id}
         )
-    updated = await prisma.transferrequest.find_unique_or_raise(
-        where={"id": transfer_id}
-    )
-    return TransferResponse.from_db(updated)
+        return TransferResponse.from_db(updated)
 
 
 async def reject_transfer(
@@ -152,28 +193,28 @@ async def reject_transfer(
     org_id: str,
 ) -> TransferResponse:
     """Reject a pending transfer request. Caller must be in source or target org."""
-    tr = await prisma.transferrequest.find_unique(where={"id": transfer_id})
-    if tr is None:
-        raise NotFoundError(f"Transfer request {transfer_id} not found")
+    async with _locked_transfer(transfer_id) as (tx, tr):
+        if tr.status in _TERMINAL_STATUSES:
+            raise ValueError(f"Cannot reject a transfer with status '{tr.status}'")
 
-    if tr.status in _TERMINAL_STATUSES:
-        raise ValueError(f"Cannot reject a transfer with status '{tr.status}'")
+        if org_id not in (tr.sourceOrganizationId, tr.targetOrganizationId):
+            raise ValueError("Your active organization is not a party to this transfer")
 
-    if org_id not in (tr.sourceOrganizationId, tr.targetOrganizationId):
-        raise ValueError("Your active organization is not a party to this transfer")
-
-    # Conditional, so a reject racing an execute can't flip a COMPLETED
-    # transfer (whose resource has already moved) to REJECTED.
-    rejected = await prisma.transferrequest.update_many(
-        where={"id": transfer_id, "status": {"not_in": _TERMINAL_STATUSES}},
-        data={"status": "REJECTED"},
-    )
-    if rejected == 0:
-        raise ValueError("Transfer is no longer open")
-    updated = await prisma.transferrequest.find_unique_or_raise(
-        where={"id": transfer_id}
-    )
-    return TransferResponse.from_db(updated)
+        await _lock_live_users(tx, user_id)
+        await _lock_live_organizations(tx, org_id)
+        await _assert_live_transfer_admin(tx, user_id, org_id)
+        # Conditional, so a reject racing an execute can't flip a COMPLETED
+        # transfer (whose resource has already moved) to REJECTED.
+        rejected = await tx.transferrequest.update_many(
+            where={"id": transfer_id, "status": {"not_in": _TERMINAL_STATUSES}},
+            data={"status": "REJECTED"},
+        )
+        if rejected == 0:
+            raise ValueError("Transfer is no longer open")
+        updated = await tx.transferrequest.find_unique_or_raise(
+            where={"id": transfer_id}
+        )
+        return TransferResponse.from_db(updated)
 
 
 async def execute_transfer(
@@ -183,74 +224,87 @@ async def execute_transfer(
 ) -> TransferResponse:
     """Atomically execute a transfer approved by both organizations.
 
-    The caller's active org must be a party, since TRANSFER_RESOURCES alone
-    is granted to every personal-org owner.
+    Requires both source and target approvals, and the caller's active org
+    must be a party to the transfer — TRANSFER_RESOURCES is granted to every
+    personal-org owner, so without this check any authenticated user could
+    execute an approved transfer between two unrelated orgs.
+
+    The move, the completion and the audit rows commit together. A resource
+    the source org no longer owns rolls all of it back and rejects the
+    transfer.
     """
-    tr = await prisma.transferrequest.find_unique(where={"id": transfer_id})
-    if tr is None:
-        raise NotFoundError(f"Transfer request {transfer_id} not found")
-
-    if org_id not in (tr.sourceOrganizationId, tr.targetOrganizationId):
-        raise ValueError("Your organization is not a party to this transfer request")
-
-    if tr.sourceApprovedByUserId is None or tr.targetApprovedByUserId is None:
-        raise ValueError(
-            "Transfer requires approval from both source and target organizations"
-        )
-
-    if tr.status == "COMPLETED":
-        raise ValueError("Transfer has already been executed")
-
-    if tr.status in _TERMINAL_STATUSES:
-        raise ValueError(f"Cannot execute a transfer with status '{tr.status}'")
-
     try:
-        async with transaction() as tx:
-            await _execute_in_transaction(tx, tr, user_id)
+        completed = await _execute_locked_transfer(transfer_id, user_id, org_id)
     except _SourceNoLongerOwnsResource:
         await _reject_stale_transfer(transfer_id)
-
-    updated = await prisma.transferrequest.find_unique_or_raise(
-        where={"id": transfer_id}
-    )
-    return TransferResponse.from_db(updated)
+    await _reject_competing_transfers(completed)
+    return completed
 
 
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
+async def _execute_locked_transfer(
+    transfer_id: str,
+    user_id: str,
+    org_id: str,
+) -> TransferResponse:
+    async with _locked_transfer(transfer_id) as (tx, tr):
+        if org_id not in (tr.sourceOrganizationId, tr.targetOrganizationId):
+            raise ValueError(
+                "Your organization is not a party to this transfer request"
+            )
 
+        if tr.sourceApprovedByUserId is None or tr.targetApprovedByUserId is None:
+            raise ValueError(
+                "Transfer requires approval from both source and target organizations"
+            )
+        if tr.status == "COMPLETED":
+            raise ValueError("Transfer has already been executed")
+        if tr.status in _TERMINAL_STATUSES:
+            raise ValueError(f"Cannot execute a transfer with status '{tr.status}'")
 
-async def _execute_in_transaction(
-    tx: Prisma, transfer: TransferRequest, user_id: str
-) -> None:
-    """Move, complete, audit and close competing requests in the caller's transaction.
-
-    Lock the resource before any TransferRequest row to serialize competing executes.
-    """
-    try:
-        await _validate_resource_ownership(
-            transfer.resourceType,
-            transfer.resourceId,
-            transfer.sourceOrganizationId,
-            db=tx,
+        source_approver = tr.sourceApprovedByUserId
+        target_approver = tr.targetApprovedByUserId
+        assert source_approver is not None and target_approver is not None
+        try:
+            graph_id = await _transfer_graph_id(tx, tr.resourceType, tr.resourceId)
+        except NotFoundError as e:
+            raise _SourceNoLongerOwnsResource() from e
+        await tx.execute_raw(
+            "SELECT pg_advisory_xact_lock(hashtextextended('agent-graph:' || $1, 0))",
+            graph_id,
         )
-    except ValueError as e:
-        raise _SourceNoLongerOwnsResource() from e
+        await _lock_live_users(tx, user_id, source_approver, target_approver)
+        await _lock_live_organizations(
+            tx,
+            tr.sourceOrganizationId,
+            tr.targetOrganizationId,
+        )
+        await _assert_live_transfer_admin(tx, user_id, org_id)
+        await _assert_live_transfer_admin(tx, source_approver, tr.sourceOrganizationId)
+        await _assert_live_transfer_admin(tx, target_approver, tr.targetOrganizationId)
+        try:
+            await _validate_resource_ownership(
+                tr.resourceType,
+                tr.resourceId,
+                tr.sourceOrganizationId,
+                client=tx,
+            )
+        except ValueError as e:
+            raise _SourceNoLongerOwnsResource() from e
+        await _move_resource(
+            resource_type=tr.resourceType,
+            resource_id=tr.resourceId,
+            source_org_id=tr.sourceOrganizationId,
+            target_org_id=tr.targetOrganizationId,
+            target_owner_user_id=target_approver,
+            client=tx,
+        )
 
-    moved = await _move_resource(
-        resource_type=transfer.resourceType,
-        resource_id=transfer.resourceId,
-        source_org_id=transfer.sourceOrganizationId,
-        target_org_id=transfer.targetOrganizationId,
-        db=tx,
-    )
-    if moved == 0:
-        raise _SourceNoLongerOwnsResource()
-
-    await _claim_completion(tx, transfer.id)
-    await _create_audit_logs(transfer=transfer, actor_user_id=user_id, db=tx)
-    await _reject_competing_transfers(tx, transfer)
+        await _claim_completion(tx, transfer_id)
+        await _create_audit_logs(tr, user_id, client=tx)
+        updated = await tx.transferrequest.find_unique_or_raise(
+            where={"id": transfer_id}
+        )
+        return TransferResponse.from_db(updated)
 
 
 async def _claim_completion(tx: Prisma, transfer_id: str) -> None:
@@ -268,13 +322,20 @@ async def _claim_completion(tx: Prisma, transfer_id: str) -> None:
         raise ValueError("Transfer is no longer open for execution")
 
 
-async def _reject_competing_transfers(tx: Prisma, transfer: TransferRequest) -> None:
-    """Close other open requests whose source can no longer transfer this resource."""
-    await tx.transferrequest.update_many(
+async def _reject_competing_transfers(completed: TransferResponse) -> None:
+    """Close other open requests whose source can no longer transfer this resource.
+
+    New ones are refused at creation, so these predate that check. Run after the
+    execute commits, on its own: inside it, waiting on another request's row
+    while holding the user, org and resource locks could deadlock with that
+    request's own approve or reject. One left open is rejected anyway when it is
+    executed, since its source no longer owns the resource.
+    """
+    await prisma.transferrequest.update_many(
         where={
-            "id": {"not": transfer.id},
-            "resourceType": transfer.resourceType,
-            "resourceId": transfer.resourceId,
+            "id": {"not": completed.id},
+            "resourceType": completed.resource_type,
+            "resourceId": completed.resource_id,
             "status": {"in": _OPEN_STATUSES},
         },
         data={"status": "REJECTED"},
@@ -295,11 +356,106 @@ async def _reject_stale_transfer(transfer_id: str) -> NoReturn:
     )
 
 
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def _locked_transfer(
+    transfer_id: str,
+) -> AsyncIterator[tuple[Prisma, TransferRequest]]:
+    async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
+        await execute_raw_with_schema(
+            'UPDATE {schema_prefix}"TransferRequest" '
+            'SET "updatedAt" = "updatedAt" WHERE "id" = $1',
+            transfer_id,
+            client=tx,
+        )
+        transfer = await tx.transferrequest.find_unique(where={"id": transfer_id})
+        if transfer is None:
+            raise NotFoundError(f"Transfer request {transfer_id} not found")
+        yield tx, transfer
+
+
+async def _lock_live_organizations(
+    tx: Prisma,
+    *organization_ids: str,
+) -> None:
+    for org_id in sorted(set(organization_ids)):
+        locked = await execute_raw_with_schema(
+            'UPDATE {schema_prefix}"Organization" '
+            'SET "updatedAt" = "updatedAt" '
+            'WHERE "id" = $1 AND "deletedAt" IS NULL',
+            org_id,
+            client=tx,
+        )
+        if locked != 1:
+            raise NotFoundError(f"Organization '{org_id}' not found")
+
+
+async def _assert_live_transfer_admin(
+    tx: Prisma,
+    user_id: str,
+    organization_id: str,
+) -> None:
+    member = await tx.orgmember.find_first(
+        where={
+            "userId": user_id,
+            "orgId": organization_id,
+            "status": "ACTIVE",
+            "OR": [{"isOwner": True}, {"isAdmin": True}],
+            "Org": {"is": {"deletedAt": None}},
+        }
+    )
+    if member is None:
+        raise ValueError("Transfer administrator is no longer active")
+
+
+async def _lock_live_users(tx: Prisma, *user_ids: str) -> None:
+    for user_id in sorted(set(user_ids)):
+        locked = await execute_raw_with_schema(
+            'UPDATE {schema_prefix}"User" '
+            'SET "updatedAt" = "updatedAt" WHERE "id" = $1',
+            user_id,
+            client=tx,
+        )
+        if locked != 1:
+            raise ValueError("Transfer administrator is no longer active")
+
+
+async def _lock_transfer_resource(
+    tx: Prisma,
+    resource_type: str,
+    resource_id: str,
+) -> None:
+    # execute_raw, not query_raw: pg_advisory_xact_lock returns void, which
+    # Prisma cannot deserialize as a result column.
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"transfer:{resource_type}:{resource_id}",
+    )
+
+
+async def _transfer_graph_id(tx: Prisma, resource_type: str, resource_id: str) -> str:
+    if resource_type == "AgentGraph":
+        return resource_id
+    if resource_type == "StoreListing":
+        listing = await tx.storelisting.find_unique(where={"id": resource_id})
+        if listing is None or listing.isDeleted:
+            raise NotFoundError(f"StoreListing '{resource_id}' not found")
+        return listing.agentGraphId
+    raise ValueError(f"Unsupported transfer resource type '{resource_type}'")
+
+
 async def _validate_resource_ownership(
-    resource_type: str, resource_id: str, org_id: str, db: Prisma | None = None
+    resource_type: str,
+    resource_id: str,
+    org_id: str,
+    client: Prisma | None = None,
 ) -> None:
     """Verify the resource exists and belongs to the given org."""
-    db = db if db is not None else prisma
+    db = client or prisma
     if resource_type == "AgentGraph":
         graph = await db.agentgraph.find_first(
             where={"id": resource_id, "isActive": True}
@@ -315,6 +471,13 @@ async def _validate_resource_ownership(
             raise NotFoundError(f"StoreListing '{resource_id}' not found")
         if listing.owningOrgId != org_id:
             raise ValueError("StoreListing does not belong to the source organization")
+        graph = await db.agentgraph.find_first(
+            where={"id": listing.agentGraphId, "isActive": True}
+        )
+        if graph is None or graph.organizationId != org_id:
+            raise ValueError(
+                "StoreListing's agent does not belong to the source organization"
+            )
 
 
 async def _move_resource(
@@ -322,50 +485,217 @@ async def _move_resource(
     resource_id: str,
     source_org_id: str,
     target_org_id: str,
-    db: Prisma | None = None,
-) -> int:
-    """Move the resource from the source to the target organization.
-
-    Returns the number of rows moved; 0 means the source org no longer owns it.
-
-    Raises:
-        ConflictError: the target organization already has a listing with the
-            moved listing's slug. Nothing moves, and the transfer stays open.
-    """
-    db = db if db is not None else prisma
+    target_owner_user_id: str,
+    client: Prisma | None = None,
+) -> None:
+    """Move the resource to the target organization."""
+    db = client or prisma
     if resource_type == "AgentGraph":
-        # Move ALL versions, not just the active one, and land the graph at
-        # org-home (teamId=None) — a stale source-org teamId would fail every
-        # clause of the target org's visibility_filter, making the graph
-        # invisible to all target-org members.
-        return await db.agentgraph.update_many(
-            where={"id": resource_id, "organizationId": source_org_id},
-            data={"organizationId": target_org_id, "teamId": None},
+        await _move_agent_graph(
+            resource_id,
+            source_org_id,
+            target_org_id,
+            target_owner_user_id,
+            db,
         )
 
     elif resource_type == "StoreListing":
         listing = await db.storelisting.find_unique(where={"id": resource_id})
+        if listing is None:
+            raise NotFoundError(f"StoreListing '{resource_id}' not found")
+        await _move_agent_graph(
+            listing.agentGraphId,
+            source_org_id,
+            target_org_id,
+            target_owner_user_id,
+            db,
+        )
+
+
+async def _move_agent_graph(
+    graph_id: str,
+    source_org_id: str,
+    target_org_id: str,
+    target_owner_user_id: str,
+    db: Prisma,
+) -> None:
+    await db.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended('agent-graph:' || $1, 0))",
+        graph_id,
+    )
+    graph_versions = await db.agentgraph.find_many(where={"id": graph_id})
+    if not graph_versions or any(
+        graph.organizationId != source_org_id for graph in graph_versions
+    ):
+        raise ValueError(
+            "Every AgentGraph version must belong to the source organization"
+        )
+    active_graph = next((graph for graph in graph_versions if graph.isActive), None)
+    if active_graph is None:
+        raise NotFoundError(f"AgentGraph '{graph_id}' not found")
+    if await db.agentnode.count(
+        where={
+            "agentGraphId": graph_id,
+            "agentBlockId": AgentExecutorBlock().id,
+        }
+    ):
+        raise ValueError("Composed agents cannot be transferred between organizations")
+    if await _count_incoming_graph_references(db, graph_id):
+        raise ValueError(
+            "Agents referenced by another composed agent cannot be transferred "
+            "between organizations"
+        )
+
+    workflow_references = await db.expertworkflow.count(
+        where={
+            "Expert": {"is": {"isArchived": False}},
+            "LibraryAgent": {
+                "is": {
+                    "agentGraphId": graph_id,
+                    "organizationId": source_org_id,
+                }
+            },
+        }
+    )
+    if workflow_references:
+        raise ValueError(
+            "Cannot transfer an agent while it is installed on an active expert"
+        )
+    presets = await db.agentpreset.count(
+        where={
+            "agentGraphId": graph_id,
+            "organizationId": source_org_id,
+            "isDeleted": False,
+        }
+    )
+    node_webhooks = await db.agentnode.count(
+        where={"agentGraphId": graph_id, "webhookId": {"not": None}}
+    )
+    schedules = await get_scheduler_client().get_execution_schedules(
+        graph_id=graph_id,
+        kind="graph",
+        include_paused=True,
+    )
+    if presets or node_webhooks or schedules:
+        raise ValueError(
+            "Remove this agent's schedules, presets, and webhooks before transfer"
+        )
+
+    listing = await db.storelisting.find_first(where={"agentGraphId": graph_id})
+    if listing is not None:
+        profile = await db.profile.find_unique(where={"userId": target_owner_user_id})
+        if profile is None:
+            raise ValueError(
+                "The target approver needs a marketplace profile before this "
+                "listed agent can be transferred"
+            )
+        versions = await db.storelistingversion.find_many(
+            where={"storeListingId": listing.id}
+        )
+        if any(version.organizationId != source_org_id for version in versions):
+            raise ValueError(
+                "Every StoreListingVersion must belong to the source organization"
+            )
+
+    await db.agentgraphgrant.delete_many(
+        where={
+            "agentGraphId": graph_id,
+            "organizationId": source_org_id,
+        }
+    )
+    await db.libraryagent.update_many(
+        where={
+            "agentGraphId": graph_id,
+            "organizationId": source_org_id,
+            "isDeleted": False,
+        },
+        data={
+            "isDeleted": True,
+            "isArchived": True,
+            "folderId": None,
+        },
+    )
+    moved = await graph_db.move_graph_to_organization(
+        graph_id,
+        source_organization_id=source_org_id,
+        target_organization_id=target_org_id,
+        new_owner_id=target_owner_user_id,
+        tx=db,
+    )
+    if moved != len(graph_versions):
+        raise _SourceNoLongerOwnsResource()
+
+    if listing is not None:
         try:
-            return await db.storelisting.update_many(
-                where={"id": resource_id, "owningOrgId": source_org_id},
-                data={"owningOrgId": target_org_id},
+            moved_listing = await db.storelisting.update_many(
+                where={"id": listing.id, "owningOrgId": source_org_id},
+                data={
+                    "owningUserId": target_owner_user_id,
+                    "owningOrgId": target_org_id,
+                },
             )
         except UniqueViolationError as e:
-            # A listing's slug is unique within its organization.
-            slug = listing.slug if listing else resource_id
+            # A listing's slug is unique within its organization. Nothing
+            # moves, and the transfer stays open.
             raise ConflictError(
-                f"The receiving organization already has a marketplace listing "
-                f"with the slug '{slug}', so this one can't move there"
+                f"The receiving organization, or the person receiving it, already "
+                f"has a marketplace listing with the slug '{listing.slug}', so this "
+                f"one can't move there"
             ) from e
+        if moved_listing != 1:
+            raise _SourceNoLongerOwnsResource()
+        await db.storelistingversion.update_many(
+            where={"storeListingId": listing.id},
+            data={"organizationId": target_org_id, "teamId": None},
+        )
 
-    return 0
+    # Where the receiving organization keeps its own entry: its home, or for a
+    # personal organization its default team, where the database puts a row
+    # with no team (a0_normalize_personal_team).
+    _, target_team_id = await canonical_personal_scope(target_org_id, None, db)
+    target_library_agent = await db.libraryagent.find_first(
+        where={
+            "userId": target_owner_user_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": active_graph.version,
+            "organizationId": target_org_id,
+            "teamId": target_team_id,
+        }
+    )
+    library_data = {
+        "isCreatedByUser": True,
+        "useGraphIsActiveVersion": True,
+        "isDeleted": False,
+        "isArchived": False,
+        "isHidden": False,
+        "folderId": None,
+        "visibility": "ORG",
+    }
+    if target_library_agent is None:
+        await db.libraryagent.create(
+            data={
+                "userId": target_owner_user_id,
+                "agentGraphId": graph_id,
+                "agentGraphVersion": active_graph.version,
+                "organizationId": target_org_id,
+                "teamId": target_team_id,
+                **library_data,
+            }
+        )
+    else:
+        await db.libraryagent.update(
+            where={"id": target_library_agent.id},
+            data=library_data,
+        )
 
 
 async def _create_audit_logs(
-    transfer, actor_user_id: str, db: Prisma | None = None
+    transfer: TransferRequest,
+    actor_user_id: str,
+    client: Prisma | None = None,
 ) -> None:
     """Create audit log entries for both source and target organizations."""
-    db = db if db is not None else prisma
+    db = client or prisma
     # Json columns need SafeJson; a bare dict is rejected by prisma (#15267).
     after_json = SafeJson(
         {

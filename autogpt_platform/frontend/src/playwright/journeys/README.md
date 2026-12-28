@@ -572,22 +572,25 @@ trusts its host the way an operator trusts a server on their own network
 (`TRUST_ENDPOINTS_FOR_REQUESTS`), so a workflow or AutoPilot reaches it.
 `mcp-client.ts` has the helpers:
 
-- `fakeMCPServer(era, { secure })` gives a server no other test uses: its
-  URL, plain http for a workflow, https for AutoPilot, which reaches an MCP
-  server only over https. A person types that URL; give the chat's script a
-  `$from_user_text` read for it.
+- `fakeMCPServer(era, { secure, catalog })` gives a server no other test
+  uses: its URL, plain http for a workflow, https for AutoPilot, which
+  reaches an MCP server only over https. A person types that URL; give the
+  chat's script a `$from_user_text` read for it. With `catalog` it lists 275
+  tools, as many and as large as Higgsfield's, `list_projects` among them.
 - `sentToServer(server)` lists what the platform sent it, a request an entry
   (`server/discover`, `tools/call add`); `oneConnection(era, ...requests)` is
   what one connection of the client sends that era's server around them.
-  `fakeMCPCalls(server)` has each request's arguments, session, TLS and how
-  the fake answered.
+  `fakeMCPCalls(server)` has each request's arguments, session, TLS, how
+  the fake answered and the size of its answer.
 - `addMCPTool(page, server, tool)` adds the MCP Tool block in the builder
   through its connect dialog; `runInBuilder` runs the saved workflow and reads
   its steps back; `expectNodeShows` checks a node's status and output.
 
 `mcp-client-journey.spec.ts` runs a tool from a workflow on each era, a tool
-error and a server going down mid-run, and asks AutoPilot to run one, which
-waits for the person's approval first. They skip against a deployed app.
+error and a server going down mid-run, asks AutoPilot to run one, which
+waits for the person's approval first, and has AutoPilot search a 275-tool
+server for a tool past the first 100 and run it. They skip against a
+deployed app.
 
 ### Projects: `hosted` and `selfhost`
 
@@ -635,15 +638,6 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   listings, which stay on that stack. The role is taken back at teardown, but
   tokens already issued keep it until they expire, within an hour
   (`admin-role.ts`). Without the variable, that journey skips.
-- The organizations journey makes its team organizations in the stack's
-  database too, because creating one through the app is refused while
-  organizations are off for the account (`organizations.ts`). It turns them
-  on with an admin's grant, as for a customer, so it also makes a temporary
-  admin. `hosted-flags.json` must never set `SHOW_ORG_SETTINGS`: a forced
-  value, false included, decides for every account before any grant is read.
-  Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` (or `DATABASE_URL`), its
-  switching, members, links and team-organization-while-off tests skip; the
-  test that checks creating one is refused still runs.
 
 ## In CI
 
@@ -716,6 +710,20 @@ allows. Flag values live in `hosted-flags.json`, read by both sides:
   (`services/feature-flags/pw-flag-overrides.ts`). That lets both legs share
   one cached frontend image; build-time `NEXT_PUBLIC_FORCE_FLAG_*` would mean
   a second, uncached Next.js build on every run.
+
+Organizations stay off for every journey user, as in production, and
+`hosted-flags.json` leaves `SHOW_ORG_SETTINGS` out on purpose: any
+`FORCE_FLAG_SHOW_ORG_SETTINGS`, `false` included, decides for every account
+and switches off the admin grants. The organizations journey turns them on
+for its own people with a grant through the admin API, as an admin does for a
+customer, plus a `SHOW_ORG_SETTINGS` flag override for their browsers
+(`organizations.ts`). The same admin then sets an active plan for each team
+organization the journey makes (`setTeamPlan`), as for a customer who bought
+one: without it, saving a workflow there is refused (402) and nobody can be
+invited. Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` it can't make the admin,
+so those tests skip; the test that checks organizations stay off still runs,
+unless the backend already has them on for the account (an existing
+`PLAYWRIGHT_JOURNEY_EMAIL` account's grant), when it skips too.
 
 Differences from hosted that are still open:
 

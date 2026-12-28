@@ -1733,7 +1733,7 @@ class TestSetUserTier:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_abc"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_mismatch"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_mismatch"))]
 
         with (
             patch(
@@ -2792,7 +2792,7 @@ class TestWarnIfStripeSubscriptionDriftsYearly:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_yearly"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_pro_yearly"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_pro_yearly"))]
 
         async def price_lookup(tier, billing_cycle="monthly"):
             if tier == SubscriptionTier.PRO and billing_cycle == "monthly":
@@ -2836,7 +2836,7 @@ class TestWarnIfStripeSubscriptionDriftsYearly:
 
         mock_sub = MagicMock()
         mock_sub.id = "sub_drift"
-        mock_sub["items"].data = [MagicMock(price=MagicMock(id="price_max_yearly"))]
+        mock_sub.items.data = [MagicMock(price=MagicMock(id="price_max_yearly"))]
 
         async def price_lookup(tier, billing_cycle="monthly"):
             if tier == SubscriptionTier.PRO and billing_cycle == "monthly":
@@ -3165,7 +3165,7 @@ class TestGetStripeSweepRevertWarning:
         items = MagicMock()
         items.data = [item]
         sub = MagicMock(id="sub_1")
-        sub.__getitem__.side_effect = lambda key: {"items": items}[key]
+        sub.items = items
         return sub
 
     @pytest.mark.asyncio

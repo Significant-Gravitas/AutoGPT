@@ -5,6 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import type { SessionDetailResponseMessagesItem } from "@/app/api/__generated__/models/sessionDetailResponseMessagesItem";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   copilotStreamErrorHandler,
@@ -218,6 +219,8 @@ beforeEach(() => {
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
   useCopilotUIStore.setState({ initialPrompt: null });
+  // A new chat waits for a loaded organization to start in.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   sentry.spans = [];
 });
 

@@ -3,9 +3,10 @@ import inspect
 import logging
 import time
 import uuid
-from contextlib import ExitStack
-from typing import Sequence, cast
+from contextlib import ExitStack, suppress
+from typing import Awaitable, Callable, Sequence, TypeVar, cast
 
+import httpx
 from autogpt_libs.auth import get_user_id
 
 from backend.api.rest_api import AgentServer
@@ -24,6 +25,7 @@ from backend.data.user import create_default_user
 from backend.executor import ExecutionManager, Scheduler
 from backend.notifications.notifications import NotificationManager
 from backend.util.process import AppProcess
+from backend.util.service_e2e_test_support import START_SECONDS, until
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +57,7 @@ class SpinTestServer:
             await db.connect()
             await initialize_blocks()
             await create_default_user()
-            self._require_running_services()
+            await self._until_services_answer()
         except BaseException as e:
             # A failed __aenter__ gets no __aexit__, and a service left running
             # would hang the session at exit, which joins every child process.
@@ -99,6 +101,26 @@ class SpinTestServer:
 
         if died:
             raise _services_died(died)
+
+    async def _until_services_answer(self) -> None:
+        """Return once the services tests call answer their health checks: a
+        call to one still starting fails, or is tried again for a long time.
+        Fail at once when any service's process exits instead."""
+        async with httpx.AsyncClient(timeout=5) as client:
+
+            async def answer() -> bool:
+                self._require_running_services()
+                with suppress(httpx.TransportError):
+                    for service in (self.db_api, self.scheduler):
+                        url = f"http://localhost:{service.get_port()}/health_check"
+                        if (await client.get(url)).status_code != 200:
+                            return False
+                    return True
+                return False
+
+            await until(answer, "the test server's services up", START_SECONDS)
+        # One may have exited while the others were answering.
+        self._require_running_services()
 
     def _require_running_services(self) -> None:
         """Fail on a service process that has already exited. One that dies at
@@ -313,3 +335,58 @@ async def execute_block_test(block: Block):
         raise ValueError(
             f"{prefix} produced output less than expected. output_index={output_index}, len(block.test_output)={len(block.test_output)}"
         )
+
+
+_T = TypeVar("_T")
+
+
+async def retry_once_on_closed_loop(call: Callable[[], Awaitable[_T]]) -> _T:
+    """Run a test's *first* DB call, retrying once on ``Event loop is closed``.
+
+    Fire-and-forget background tasks (``asyncio.create_task`` in image
+    generation, embeddings, notifications) can outlive the function-scoped
+    loop that spawned them and leave the Prisma connection pool bound to a
+    loop that has since closed. The next DB call made on the session loop
+    then fails with ``RuntimeError: Event loop is closed`` before the pool
+    re-establishes itself, so only the first call of a session-loop test
+    needs this guard — later calls reuse the healthy pool.
+
+    TODO: this is a mitigation, not a fix. The real fix is to track those
+    background tasks and await/cancel them at function-loop teardown so the
+    pool is never left bound to a dead loop; delete this helper (and its two
+    call sites) once that lands.
+    """
+    try:
+        return await call()
+    except Exception as e:
+        if "Event loop is closed" not in str(e):
+            raise
+        return await call()
+
+
+# The organization tests name by a fixed ID where the organization itself
+# doesn't matter.
+TEST_ORG_ID = "org-test"
+
+
+async def join_test_org(user_id: str, org_id: str = TEST_ORG_ID) -> str:
+    """Make *user_id* an active member of the organization *org_id*, made
+    first if it isn't there, and return its ID. The database refuses a
+    workflow, library entry, preset, folder, expert, API key, listing or
+    webhook whose owner isn't an active member of its organization
+    (migration 20261222120202_tenancy_guards)."""
+    await db.prisma.organization.upsert(
+        where={"id": org_id},
+        data={
+            "create": {"id": org_id, "name": "Test organization", "slug": org_id},
+            "update": {},
+        },
+    )
+    await db.prisma.orgmember.upsert(
+        where={"orgId_userId": {"orgId": org_id, "userId": user_id}},
+        data={
+            "create": {"orgId": org_id, "userId": user_id, "status": "ACTIVE"},
+            "update": {"status": "ACTIVE"},
+        },
+    )
+    return org_id

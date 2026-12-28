@@ -1,0 +1,34 @@
+diff --git a/lib/mutation-observer/MutationObserverListener.js b/lib/mutation-observer/MutationObserverListener.js
+index 47d4fe2cb0cf31b6c20da36e2b50a6a4a3396258..8d4e4953391c0cc33de6b9023dca6d215911706a 100644
+--- a/lib/mutation-observer/MutationObserverListener.js
++++ b/lib/mutation-observer/MutationObserverListener.js
+@@ -8,6 +8,7 @@ export default class MutationObserverListener {
+     #window;
+     #observer;
+     #callback;
++    #listenerCallback;
+     #records = [];
+     #destroyed = false;
+     #microtaskQueued = false;
+@@ -24,9 +25,12 @@ export default class MutationObserverListener {
+     constructor(init) {
+         this.options = init.options;
+         this.target = init.target;
++        // Backported from happy-dom 20.11.2: only a WeakRef held this function, so
++        // the first garbage collection silenced the observer.
++        this.#listenerCallback = (record) => this.report(record);
+         this.mutationListener = {
+             options: init.options,
+-            callback: new WeakRef((record) => this.report(record))
++            callback: new WeakRef(this.#listenerCallback)
+         };
+         this.#window = init.window;
+         this.#observer = init.observer;
+@@ -83,6 +87,7 @@ export default class MutationObserverListener {
+         this.#window = null;
+         this.#observer = null;
+         this.#callback = null;
++        this.#listenerCallback = null;
+         this.#records = null;
+     }
+ }

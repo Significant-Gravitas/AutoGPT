@@ -30,6 +30,7 @@ from backend.blocks.desktop._common import expert_volume_name
 from backend.copilot.config import ChatConfig
 from backend.copilot.constants import COPILOT_SESSION_PREFIX
 from backend.copilot.graphiti.erase import erase_scope
+from backend.copilot.graphiti.forget_marker import forgetting
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.model import invalidate_session_cache
 from backend.copilot.scheduled_chats.forget import forget_routine
@@ -39,6 +40,7 @@ from backend.copilot.tools.e2b_sandbox import (
     find_owned_sandbox_id,
     kill_expert_sandbox,
 )
+from backend.data.expert_access import owner_access_where
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
 from backend.util.funnel_analytics import emit_funnel_event
@@ -80,10 +82,8 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         }
     )
     if expert is None:
@@ -94,26 +94,29 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
         raise ExpertBusyError(expert.name)
 
     scope = MemoryScope.for_expert(user_id, expert_id)
-    memory_nodes = await erase_scope(scope)
-    computer_erased = await _erase_computer(expert_id)
-    template = (
-        await prisma.models.Expert.prisma().find_unique(
-            where={"id": expert.sourceTemplateId}
+    # One recorded forget across both erases, so no chat, one started between
+    # them included, keeps a block recalled before the second.
+    async with forgetting(user_id):
+        memory_nodes = await erase_scope(scope, recorded=True)
+        computer_erased = await _erase_computer(expert_id)
+        template = (
+            await prisma.models.Expert.prisma().find_unique(
+                where={"id": expert.sourceTemplateId}
+            )
+            if expert.sourceTemplateId
+            else None
         )
-        if expert.sourceTemplateId
-        else None
-    )
-    routines = 0
-    if template is not None:
-        await _reset_soul(expert_id, template)
-        routines = await _reset_routines(user_id, expert_id, template.id)
-    chats = await _archive_chats(user_id, expert_id)
-    approvals = await _decline_waiting_approvals(user_id, expert_id)
-    # Again, now nothing can reach the archived chats: catches an episode
-    # whose ingestion landed while the steps above ran. One queued before the
-    # reset can still land later; closing that needs a reset generation the
-    # ingestion worker checks (follow-up on SECRT-2692).
-    memory_nodes += await erase_scope(scope)
+        routines = 0
+        if template is not None:
+            await _reset_soul(expert_id, template)
+            routines = await _reset_routines(user_id, expert_id, template.id)
+        chats = await _archive_chats(user_id, expert_id)
+        approvals = await _decline_waiting_approvals(user_id, expert_id)
+        # Again, now nothing can reach the archived chats: catches an episode
+        # whose ingestion landed while the steps above ran. One queued before the
+        # reset can still land later; closing that needs a reset generation the
+        # ingestion worker checks (follow-up on SECRT-2692).
+        memory_nodes += await erase_scope(scope, recorded=True)
     logger.info(
         f"Reset expert #{expert_id}: {memory_nodes} memory nodes, computer "
         f"{'erased' if computer_erased else 'untouched'}, {routines} routines, "
@@ -262,7 +265,9 @@ async def _archive_chats(user_id: str, expert_id: str) -> int:
     for chat in still_shared:
         # The cascade the owner's own "stop sharing" runs: it also revokes
         # runs shared through this chat, and keeps runs shared on their own.
-        await disable_chat_session_share(chat.id, user_id)
+        await disable_chat_session_share(
+            chat.id, user_id, chat.organizationId, chat.teamId
+        )
     for chat in await sessions.find_many(
         where={"userId": user_id, "expertId": expert_id}
     ):

@@ -15,6 +15,10 @@ import prisma.models
 import prisma.types
 from pydantic import ValidationError
 
+from backend.api.features.experts.routine_scope import (
+    personal_routine_scope,
+    saved_personal_org,
+)
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.copilot.permissions import CopilotPermissions
 from backend.util.clients import get_scheduler_client
@@ -181,6 +185,18 @@ def spread_cron(cron: str, *, seed: str) -> str:
     return " ".join(fields)
 
 
+def spread_crons(crons: list[str], *, seed: str) -> list[str]:
+    """`spread_cron` for each of a routine's times. Each distinct cron is one
+    scheduler job; a repeated one adds a job, not a run. Repeats collapse before
+    ``H`` resolves, which picks a minute per position."""
+    return list(
+        dict.fromkeys(
+            spread_cron(cron, seed=f"{seed}:{index}")
+            for index, cron in enumerate(dict.fromkeys(crons))
+        )
+    )
+
+
 async def create_routine_schedules(
     *,
     user_id: str,
@@ -196,6 +212,10 @@ async def create_routine_schedules(
 ) -> tuple[list[str], CopilotPermissions | None]:
     """Create the routine's jobs. Returns their ids and the filter they carry,
     which the caller stores on the row."""
+    organization_id = await saved_personal_org(row)
+    team_id = None
+    if organization_id is not None:
+        _, team_id = await personal_routine_scope(user_id, organization_id, "execute")
     scheduler = get_scheduler_client()
     if permissions is None and replaces:
         permissions = await jobs_permissions(user_id, replaces)
@@ -222,6 +242,8 @@ async def create_routine_schedules(
                 user_timezone=user_timezone,
                 expert_id=expert_id,
                 routine_id=row.id,
+                organization_id=organization_id,
+                team_id=team_id,
                 # Deleted once the row names the new jobs, so both sets
                 # exist for a moment and only one of them counts.
                 replaces_schedule_ids=replaces,

@@ -14,10 +14,15 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import {
+  getTenantRequestInit,
+  getTeamScopedQueryKey,
+} from "@/components/contextual/TeamPicker/helpers";
+import { useQueryClient } from "@tanstack/react-query";
+import { getBuilderHref } from "@/services/org-team/builder";
+import {
   CredentialsActionsContext,
   CredentialsProvidersContext,
 } from "@/providers/agent-credentials/credentials-provider";
-import { useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useRef, useState } from "react";
 import { formatValidationError } from "../../../../modals/RunAgentModal/errorHelpers";
 import {
@@ -86,15 +91,23 @@ export function useSelectedRunActions({
   const canStop = run?.status === "RUNNING" || run?.status === "QUEUED";
 
   const canRunManually = !agent?.trigger_setup_info;
+  const organizationId = agent?.organization_id ?? null;
+  const teamId = agent?.team_id ?? null;
 
   const { mutateAsync: stopRun, isPending: isStopping } =
-    usePostV1StopGraphExecution();
+    usePostV1StopGraphExecution({
+      request: getTenantRequestInit(organizationId, teamId),
+    });
 
   const { mutateAsync: executeRun, isPending: isRunningAgain } =
-    usePostV1ExecuteGraphAgent();
+    usePostV1ExecuteGraphAgent({
+      request: getTenantRequestInit(organizationId, teamId),
+    });
 
   const { mutateAsync: createPreset, isPending: isCreatingTemplate } =
-    usePostV2CreateANewPreset();
+    usePostV2CreateANewPreset({
+      request: getTenantRequestInit(organizationId, teamId),
+    });
 
   async function handleStopRun() {
     try {
@@ -106,7 +119,11 @@ export function useSelectedRunActions({
       toast({ title: "Run stopped" });
 
       await queryClient.invalidateQueries({
-        queryKey: getGetV1ListGraphExecutionsQueryKey(agentGraphId),
+        queryKey: getTeamScopedQueryKey(
+          getGetV1ListGraphExecutionsQueryKey(agentGraphId),
+          organizationId,
+          teamId,
+        ),
       });
     } catch (error: unknown) {
       toast({
@@ -153,7 +170,11 @@ export function useSelectedRunActions({
       const newRunId = okData(res)?.id;
 
       await queryClient.invalidateQueries({
-        queryKey: getGetV1ListGraphExecutionsQueryKey(agentGraphId),
+        queryKey: getTeamScopedQueryKey(
+          getGetV1ListGraphExecutionsQueryKey(agentGraphId),
+          organizationId,
+          teamId,
+        ),
       });
 
       if (newRunId && onSelectRun) onSelectRun(newRunId);
@@ -168,7 +189,7 @@ export function useSelectedRunActions({
   async function confirmDeletedKeys(checkedRun: GraphExecution) {
     const missing = getDeletedKeys(checkedRun.credential_inputs, allProviders);
     if (missing.length === 0) return missing;
-    const saved = await readKeysAgain();
+    const saved = await readKeysAgain(checkedRun);
     if (!saved) return [];
     const deleted = checkDeletedKeys(
       missing,
@@ -189,15 +210,20 @@ export function useSelectedRunActions({
     const savedKeys = getSavedKeys(latestProviders.current);
     if (savedKeys) return getRefusedKeys(error, credentials, savedKeys);
     if (!refusesRunKeys(error, credentials)) return [];
-    return getRefusedKeys(error, credentials, await readKeysAgain());
+    return getRefusedKeys(error, credentials, await readKeysAgain(failedRun));
   }
 
   // The user's keys as the server has them now, with Rerun busy meanwhile;
   // none when the read fails
-  async function readKeysAgain() {
+  async function readKeysAgain(source: GraphExecution) {
     setIsConfirmingDeletedKeys(true);
     try {
-      return await readSavedKeys();
+      return await readSavedKeys(
+        getTenantRequestInit(
+          source.organization_id ?? null,
+          source.team_id ?? null,
+        ),
+      );
     } finally {
       setIsConfirmingDeletedKeys(false);
     }
@@ -226,7 +252,12 @@ export function useSelectedRunActions({
       title: "Failed to start run",
       description:
         error instanceof Error
-          ? formatValidationError(error, { graph_id: failedRun.graph_id })
+          ? formatValidationError(error, {
+              graph_id: failedRun.graph_id,
+              graph_version: failedRun.graph_version,
+              organization_id: failedRun.organization_id ?? null,
+              team_id: failedRun.team_id ?? null,
+            })
           : "An unexpected error occurred.",
       variant: "destructive",
       duration: 10000,
@@ -289,7 +320,13 @@ export function useSelectedRunActions({
 
   // Open in builder URL helper
   const openInBuilderHref = run
-    ? `/build?flowID=${run.graph_id}&flowVersion=${run.graph_version}&flowExecutionID=${run.id}`
+    ? getBuilderHref({
+        graphId: run.graph_id,
+        graphVersion: run.graph_version,
+        executionId: run.id,
+        organizationId: run.organization_id ?? null,
+        teamId: run.team_id ?? null,
+      })
     : undefined;
 
   return {
@@ -304,7 +341,14 @@ export function useSelectedRunActions({
     handleRunAgain,
     rerunForm,
     // The workflow at the run's version, once it's known
-    rerunAgent: rerunForm ? runVersion.versionAgent : undefined,
+    rerunAgent:
+      rerunForm && runVersion.versionAgent
+        ? {
+            ...runVersion.versionAgent,
+            organization_id: run?.organization_id ?? null,
+            team_id: run?.team_id ?? null,
+          }
+        : undefined,
     isOpeningRerunForm:
       isConfirmingDeletedKeys || (rerunForm !== null && runVersion.isLoading),
     hasRerunVersionError: rerunForm !== null && runVersion.hasError,

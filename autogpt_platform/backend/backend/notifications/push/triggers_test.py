@@ -1,5 +1,4 @@
 import asyncio
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from operator import attrgetter
 from typing import Literal
@@ -69,7 +68,6 @@ def alerts(mocker):
         raise_alert_condition=AsyncMock(),
     )
     mocker.patch.object(review_alerts, "alerts_db", db)
-    mocker.patch.object(review_alerts, "transaction", _snapshot)
     claimed: set[str] = set()
 
     async def _claim_once(key: str, _ttl_seconds: int) -> bool:
@@ -87,43 +85,39 @@ def _seed_waiting(mocker, count: int, *, first: int = 0) -> None:
 
 
 def _seed_reviews(mocker, numbers: list[int]) -> None:
-    """The queue as the sync reads it: a count and either end, never whole rows."""
-    rows = [_review(i) for i in numbers]
+    seed_waiting_reviews(mocker, [_review(i) for i in numbers])
 
-    async def count(*, where):
-        return len(rows)
 
-    async def find_first(*, where, order):
-        return _first_by(rows, order)
+def seed_waiting_reviews(mocker, rows: list) -> AsyncMock:
+    """The queue as the sync reads it: one query, in the order it asks for."""
 
+    async def find_many(*, where, order):
+        return _sorted_by(rows, order)
+
+    query = AsyncMock(side_effect=find_many)
     mocker.patch.object(
-        review_alerts.PendingHumanReview,
+        review_alerts._WaitingReview,
         "prisma",
-        return_value=MagicMock(spec_set=["count"], count=count),
+        return_value=MagicMock(spec_set=["find_many"], find_many=query),
     )
-    mocker.patch.object(
-        review_alerts._QueueEnd,
-        "prisma",
-        return_value=MagicMock(spec_set=["find_first"], find_first=find_first),
-    )
+    return query
 
 
 def _review(number: int):
-    return review_alerts._QueueEnd(nodeExecId=f"review-{number}", createdAt=NOW)
+    return review_alerts._WaitingReview(
+        nodeExecId=f"review-{number}",
+        createdAt=NOW,
+        organizationId="org-1",
+        teamId="team-1",
+    )
 
 
-def _first_by(rows: list, order):
-    """The row Postgres returns first for a Prisma `order`."""
-    for key in reversed(order if isinstance(order, list) else [order]):
+def _sorted_by(rows: list, order: list) -> list:
+    """The rows in the order Postgres returns them for a Prisma `order`."""
+    for key in reversed(order):
         ((field, direction),) = key.items()
         rows = sorted(rows, key=attrgetter(field), reverse=direction == "desc")
-    return rows[0] if rows else None
-
-
-@asynccontextmanager
-async def _snapshot():
-    """The sync's read transaction; each test's doubles answer its reads."""
-    yield MagicMock(spec_set=["execute_raw"], execute_raw=AsyncMock())
+    return rows
 
 
 @pytest.mark.asyncio
@@ -138,7 +132,9 @@ async def test_a_waiting_approval_reaches_the_phone_once(mocker, alerts, sent):
     assert user_id == USER
     assert message.kind == "approval" and message.category == "needs_you"
     assert message.title == "Otto is waiting on your review"
-    assert message.href == f"/copilot?sessionId={SESSION}"
+    assert message.href == (
+        f"/copilot?organizationId=org-1&teamId=team-1&sessionId={SESSION}"
+    )
     assert message.collapse_id == f"awaiting_review:chat:{SESSION}"
     assert message.badge == 1
 

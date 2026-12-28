@@ -344,6 +344,7 @@ class AgentDB:
         output: Optional[str] = None,
         additional_input: Optional[Dict[str, Any]] = None,
         additional_output: Optional[Dict[str, Any]] = None,
+        is_last: Optional[bool] = None,
     ) -> Step:
         if self.debug_enabled:
             logger.debug(
@@ -364,6 +365,8 @@ class AgentDB:
                         step.output = output
                     if additional_output is not None:
                         step.additional_output = additional_output
+                    if is_last is not None:
+                        step.is_last = is_last
                     session.commit()
                     return await self.get_step(task_id, step_id)
                 else:

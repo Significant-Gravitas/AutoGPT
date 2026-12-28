@@ -28,6 +28,7 @@ from backend.copilot.trial_cost_context import (
 from backend.data.db_accessors import platform_cost_db
 from backend.data.expert_spend import add_weekly_spend
 from backend.data.platform_cost import PlatformCostEntry, usd_to_microdollars
+from backend.integrations.credential_scope import acting_team_expert
 
 from .context import get_current_envelope
 from .model import ChatSession, Usage
@@ -188,10 +189,9 @@ async def persist_and_record_usage(
         provider: Cost provider name (e.g. "anthropic", "open_router").
         expert_id: The expert the spend is attributed to on the cost log
             row (``PlatformCostLog.expertId``); ``None`` for the account's own.
-        org_id: The organization the cost was spent in, read only by work
-            with no usage attribution of its own: in a team organization the
-            usage counts in the person's counters there; in any other, or
-            with none, in their own.
+        org_id: The organization the cost was spent in, when there is no
+            chat session to read it from. Only work with no usage attribution
+            of its own reads it (or the session's).
         charge_plan: ``False`` for spend the platform pays for, such as the
             onboarding voice interview: the cost log row is still written,
             and the user's plan windows, credit balance and turn tree are
@@ -277,11 +277,14 @@ async def persist_and_record_usage(
     if (
         charge_plan
         and expert_id
+        and not _for_a_teams_expert(session)
         and cost_microdollars is not None
         and cost_microdollars > 0
     ):
         # The expert's spend counters track what its work costs, not what the
-        # user's plan allows: they are fed whether the global limits are
+        # user's plan allows, except a team's expert's: its limits are in the
+        # organization's credits, and thinking costs none of those, only its
+        # member's usage there. They are fed whether the global limits are
         # on, off (-1) or the install has no credits at all. add_weekly_spend
         # never raises.
         await add_weekly_spend(expert_id, cost_microdollars / MICRODOLLARS_PER_CREDIT)
@@ -293,7 +296,9 @@ async def persist_and_record_usage(
             # record_cost_usage() owns its fail-open handling for Redis/network
             # errors. Don't wrap with a broad except here — unexpected accounting
             # bugs should surface instead of being silently logged as warnings.
-            async with _counted_in_org(user_id, org_id):
+            async with _counted_in_org(
+                user_id, org_id or (session.organization_id if session else None)
+            ):
                 await record_cost_usage(
                     user_id=user_id,
                     cost_microdollars=cost_microdollars,
@@ -379,6 +384,12 @@ async def persist_and_record_usage(
         )
 
     return total_tokens
+
+
+def _for_a_teams_expert(session: ChatSession | None) -> bool:
+    return acting_team_expert() is not None or (
+        session is not None and session.metadata.team_expert
+    )
 
 
 @asynccontextmanager

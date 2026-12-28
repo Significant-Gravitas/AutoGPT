@@ -218,6 +218,36 @@ class TestSonnet5_5Rates:
         assert cost == expected_cost
 
 
+class TestClaude5_6Rates:
+    """A missing entry would bill Opus/Sonnet 5.6 at the Opus 4.1 fallback."""
+
+    @pytest.mark.parametrize(
+        ("model", "in_out", "cache_5m", "cache_1h"),
+        [("claude-opus-5-6", 24.0, 5.2, 8.2), ("claude-sonnet-5-6", 12.0, 2.6, 4.1)],
+    )
+    def test_billed_at_published_rates_without_fallback(
+        self, caplog, model: str, in_out: float, cache_5m: float, cache_1h: float
+    ):
+        assert get_max_output_tokens(model) == 128000
+        assert (
+            compute_anthropic_cost_usd(
+                model=model, prompt_tokens=1_000_000, completion_tokens=1_000_000
+            )
+            == in_out
+        )
+        for cache_ttl, expected in (("5m", cache_5m), ("1h", cache_1h)):
+            cost = compute_anthropic_cost_usd(
+                model=model,
+                prompt_tokens=2_000_000,
+                completion_tokens=0,
+                cache_read_tokens=1_000_000,
+                cache_creation_tokens=1_000_000,
+                cache_ttl=cache_ttl,
+            )
+            assert cost == pytest.approx(expected)
+        assert "falling back" not in caplog.text
+
+
 class TestOpus5Rates:
     """Opus 5 direct-mode costs must use published rates, not the 3x fallback."""
 

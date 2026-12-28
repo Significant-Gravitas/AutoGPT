@@ -31,6 +31,7 @@ from backend.blocks.discord.bot_blocks import (
 from backend.copilot.constants import COPILOT_SESSION_PREFIX
 from backend.data import db
 from backend.data.execution import ExecutionContext
+from backend.data.org_migration import personal_org_tenancy
 from backend.util import file as file_module
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import LocalWorkspaceStorage
@@ -231,15 +232,26 @@ def send(mocker) -> SendFile:
     return run
 
 
-@pytest.fixture
-def chat(workspace: UserWorkspace, local_files: AsyncMock) -> ExecutionContext:
-    """The context AutoPilot's run_block gives a block in one of its chats."""
-    session_id = str(uuid.uuid4())
+@pytest_asyncio.fixture(loop_scope="session")
+async def chat(workspace: UserWorkspace, local_files: AsyncMock) -> ExecutionContext:
+    """The context AutoPilot's run_block gives a block in one of its chats. The
+    chat is a real one of the owner's: a file kept in a chat's folder must
+    belong to the chat's own scope."""
+    organization_id, team_id = await personal_org_tenancy(workspace.userId)
+    session = await db.prisma.chatsession.create(
+        data={
+            "userId": workspace.userId,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
+    )
     return ExecutionContext(
         user_id=workspace.userId,
-        graph_exec_id=f"{COPILOT_SESSION_PREFIX}{session_id}",
+        graph_exec_id=f"{COPILOT_SESSION_PREFIX}{session.id}",
         workspace_id=workspace.id,
-        session_id=session_id,
+        session_id=session.id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -309,9 +321,7 @@ def local_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Asy
         ),
         patch("backend.util.workspace.scan_content_safe", AsyncMock()),
         patch("backend.util.file.scan_content_safe", AsyncMock()) as scan,
-        patch(
-            "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding"
-        ),
+        patch("backend.blocks.discord.bot_blocks.scan_content_safe", AsyncMock()),
     ):
         yield scan
 
@@ -323,7 +333,11 @@ async def _write_file(
     when it has a chat, as AutoPilot would, and returns its file id."""
     assert context.user_id and context.workspace_id
     manager = WorkspaceManager(
-        context.user_id, context.workspace_id, context.session_id
+        context.user_id,
+        context.workspace_id,
+        context.session_id,
+        organization_id=context.organization_id,
+        team_id=context.team_id,
     )
     file = await manager.write_file(
         content=content, filename=posixpath.basename(path), path=path
