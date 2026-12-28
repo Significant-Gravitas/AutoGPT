@@ -1145,3 +1145,167 @@ async def test_oversized_list_output_trims_without_breaking_item_schema(
     assert len(result.structured_content["agents"]) < len(agents)
     assert all(isinstance(a, dict) for a in result.structured_content["agents"])
     assert "omitted" in result.structured_content["message"]
+
+
+async def test_oversized_nested_dict_trims_dict_without_emptying_parent_list(
+    mocker: pytest_mock.MockerFixture,
+    admitted_mcp: None,
+) -> None:
+    """An oversized freeform dict inside a 1-element list trims the dict's
+    entries instead of emptying the outer list or breaking structuredContent."""
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
+    wide_dict = {f"metric_{i}": i for i in range(6_000)}
+    mocker.patch.object(
+        type(TOOL_REGISTRY["view_agent_output"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=AgentOutputResponse(
+            message="Run completed.",
+            agent_name="Digest",
+            agent_id="graph-1",
+            execution=ExecutionOutputInfo(
+                execution_id="exec-1",
+                status="COMPLETED",
+                started_at=now,
+                ended_at=now,
+                outputs={"result": [wide_dict]},
+                inputs_summary={"batch": {f"k_{i}": i for i in range(4_000)}},
+            ),
+            session_id="s-1",
+        ),
+    )
+
+    async with Client(create_mcp_server()) as client:
+        result = await client.call_tool("view_agent_output", {"execution_id": "exec-1"})
+
+    assert not result.is_error
+    text = _text(result)
+    assert len(text) <= 100_000
+    assert result.structured_content == json.loads(text)
+    _validate("view_agent_output", result.structured_content)
+    outputs = result.structured_content["execution"]["outputs"]
+    assert len(outputs["result"]) == 1
+    assert 0 < len(outputs["result"][0]) < len(wide_dict)
+    assert "omitted" in result.structured_content["message"]
+
+
+async def test_oversized_enum_options_are_never_shortened_into_invalid_values(
+    mocker: pytest_mock.MockerFixture,
+    admitted_mcp: None,
+) -> None:
+    """Dropdown enum values stay verbatim when trimming oversized schemas; tail
+    options are dropped instead of mutating option strings."""
+    options = [f"option-{i:04d}-" + ("x" * 500) for i in range(400)]
+    single_option = "only-option-" + ("y" * 200)
+    mocker.patch.object(
+        type(TOOL_REGISTRY["run_agent"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=AgentDetailsResponse(
+            message="Provide required inputs.",
+            agent=AgentDetails(
+                id="la-1",
+                name="Dropdown Workflow",
+                description="Needs a choice.",
+                inputs={
+                    "type": "object",
+                    "properties": {
+                        "choice": {"type": "string", "enum": options},
+                        "fixed": {"type": "string", "enum": [single_option]},
+                    },
+                },
+            ),
+            session_id="s-1",
+        ),
+    )
+
+    async with Client(create_mcp_server()) as client:
+        result = await client.call_tool("run_agent", {"library_agent_id": "la-1"})
+
+    assert not result.is_error
+    text = _text(result)
+    assert len(text) <= 100_000
+    assert result.structured_content == json.loads(text)
+    _validate("run_agent", result.structured_content)
+    props = result.structured_content["agent"]["inputs"]["properties"]
+    retained = props["choice"]["enum"]
+    assert 0 < len(retained) < len(options)
+    assert set(retained).issubset(set(options))
+    assert props["fixed"]["enum"] == [single_option]
+
+
+async def test_oversized_unfittable_response_returns_bounded_error_not_broken_success(
+    mocker: pytest_mock.MockerFixture,
+    admitted_mcp: None,
+) -> None:
+    """When a response still cannot fit under the 100 KB cap (e.g. a huge
+    protected URL or deeply nested fixed maps), the server returns a bounded
+    isError=True reply instead of a non-error reply missing structuredContent."""
+    mocker.patch.object(
+        type(TOOL_REGISTRY["share_run"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=RunShareResponse(
+            message="Shared run.",
+            run_id="run-1",
+            shared=True,
+            share_url="https://platform.agpt.co/share/" + ("a" * 110_000),
+            session_id="s-1",
+        ),
+    )
+
+    async with Client(create_mcp_server()) as client:
+        result = await client.call_tool("share_run", {"run_id": "run-1"})
+
+    assert result.is_error
+    assert result.structured_content is None
+    err = json.loads(_text(result))
+    assert err["type"] == "error"
+    assert "size" in err["message"].lower()
+
+
+async def test_protected_urls_preserved_while_freeform_text_shrinks(
+    mocker: pytest_mock.MockerFixture,
+    admitted_mcp: None,
+) -> None:
+    """Long freeform message text shrinks while protected URLs stay verbatim."""
+    long_url = "https://platform.agpt.co/share/" + ("u" * 180)
+    mocker.patch.object(
+        type(TOOL_REGISTRY["share_run"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=RunShareResponse(
+            message="Shared: " + ("detail " * 20_000),
+            run_id="run-1",
+            shared=True,
+            share_url=long_url,
+            session_id="s-1",
+        ),
+    )
+
+    async with Client(create_mcp_server()) as client:
+        result = await client.call_tool("share_run", {"run_id": "run-1"})
+
+    assert not result.is_error
+    assert result.structured_content is not None
+    assert result.structured_content["share_url"] == long_url
+    assert len(_text(result)) <= 100_000
+
+
+def test_truncate_external_json_handles_deep_recursion_and_non_json() -> None:
+    from backend.api.external.v2.mcp_idempotency import ToolReply
+    from backend.api.external.v2.mcp_server import _success_result
+    from backend.copilot.tools.base import _truncate_external_json
+
+    assert _truncate_external_json("not json", 100) is None
+    assert _truncate_external_json("[1,2,3]", 100) is None
+
+    # Defense-in-depth: _success_result converts non-JSON on a schema tool into isError=True.
+    res = _success_result(
+        ToolReply(text='{"truncated": "mid-json...', is_error=False),
+        tool_name="get_doc_page",
+        has_output_schema=True,
+    )
+    assert res.is_error
+    assert res.structured_content is None
+    assert json.loads(_text(res))["type"] == "error"

@@ -73,7 +73,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sdk.tool_adapter import _execute_tool_sync
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import BaseTool
-from backend.copilot.tools.models import answering_external_caller
+from backend.copilot.tools.models import ErrorResponse, answering_external_caller
 from backend.data.auth.api_key import validate_api_key
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import (
@@ -569,17 +569,36 @@ def _create_tool_handler(
             return CallToolResult(
                 content=[TextContent(type="text", text=reply.text)], is_error=True
             )
-        return _success_result(reply)
+        return _success_result(
+            reply,
+            tool_name=tool.name,
+            has_output_schema=output_schema(tool.name) is not None,
+        )
 
     return handler
 
 
-def _success_result(reply: ToolReply) -> CallToolResult:
+def _success_result(
+    reply: ToolReply,
+    *,
+    tool_name: str,
+    has_output_schema: bool,
+) -> CallToolResult:
     """Build a non-error CallToolResult carrying both text JSON and structuredContent."""
     if (structured := parse_structured_content(reply.text)) is not None:
         return CallToolResult(
             content=[TextContent(type="text", text=reply.text)],
             structured_content=structured,
+        )
+    if has_output_schema:
+        logger.warning(
+            "MCP tool %s returned non-JSON output despite outputSchema", tool_name
+        )
+        error_text = ErrorResponse(
+            message=f"{tool_name} returned an oversized or unreadable response."
+        ).model_dump_json(exclude_none=True)
+        return CallToolResult(
+            content=[TextContent(type="text", text=error_text)], is_error=True
         )
     return CallToolResult(content=[TextContent(type="text", text=reply.text)])
 
