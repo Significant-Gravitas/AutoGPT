@@ -68,6 +68,56 @@ def test_a_create_gives_up_once_the_wait_is_over(lease):
     assert not held.released
 
 
+class _Clock:
+    """A monotonic clock that only moves when the code under test sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    fake = _Clock()
+    monkeypatch.setattr(expert_workflow_lock, "monotonic", fake.monotonic)
+    monkeypatch.setattr(expert_workflow_lock, "sleep", fake.sleep)
+    return fake
+
+
+def test_a_create_waits_only_its_own_short_wait_on_a_scheduler_thread(lease, clock):
+    """A create holds one of the Scheduler's shared threads while it waits,
+    so it gives up well before a resume would, with a retryable conflict."""
+    held = lease(busy=10**9)
+    assert expert_workflow_lock.CREATE_LEASE_WAIT_SECONDS <= 3
+    assert (
+        expert_workflow_lock.CREATE_LEASE_WAIT_SECONDS
+        < expert_workflow_lock.LEASE_WAIT_SECONDS
+    )
+
+    with pytest.raises(ConflictError, match="Please retry"):
+        with expert_workflow_lock.workflow_creation_lock("user", "expert"):
+            pytest.fail("the create must not go ahead")
+
+    assert clock.now == pytest.approx(expert_workflow_lock.CREATE_LEASE_WAIT_SECONDS)
+    assert held.tries > 1
+    assert not held.released
+
+
+def test_a_create_still_gets_a_lease_freed_within_its_wait(lease, clock):
+    held = lease(busy=4)
+
+    with expert_workflow_lock.workflow_creation_lock("user", "expert"):
+        pass
+
+    assert clock.now < expert_workflow_lock.CREATE_LEASE_WAIT_SECONDS
+    assert held.released
+
+
 def test_a_create_gives_up_at_once_while_a_removal_holds_the_lease(lease):
     """A removal can hold the lease for minutes, and a create waits on a
     Scheduler thread, so it does not wait for one."""

@@ -3,8 +3,8 @@
 import asyncio
 import contextlib
 import functools
-import time
 from collections.abc import AsyncIterator, Callable, Iterator
+from time import monotonic, sleep
 from uuid import uuid4
 
 from sqlalchemy import column, create_engine, select, table
@@ -17,10 +17,13 @@ from backend.executor.cluster_lock import AsyncClusterLock, ClusterLock
 from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import ConflictError
 
-# How long a create or resume waits for another holder of the expert's lease.
+# How long a resume or re-hire waits for another holder of the expert's lease.
 # Creates and resumes hold it briefly, so overlapping ones queue up instead of
 # failing. Removal can hold it for minutes; a caller gives up after this.
 LEASE_WAIT_SECONDS = 15.0
+# How long a create waits. It waits on one of the Scheduler's shared threads,
+# so it gives up sooner and its caller retries the ConflictError (a 409).
+CREATE_LEASE_WAIT_SECONDS = 2.5
 _FIRST_BACKOFF_SECONDS = 0.05
 _MAX_BACKOFF_SECONDS = 1.0
 # How often a long holder renews its 300 s lease.
@@ -47,13 +50,11 @@ def _backoffs() -> Iterator[float]:
         delay = min(delay * 2, _MAX_BACKOFF_SECONDS)
 
 
-def _deadline(wait: float | None) -> float:
-    return time.monotonic() + (LEASE_WAIT_SECONDS if wait is None else wait)
+def _deadline(wait: float) -> float:
+    return monotonic() + wait
 
 
-def _acquire(
-    lock: ClusterLock, wait: float | None, *, yield_to_removal: bool = False
-) -> bool:
+def _acquire(lock: ClusterLock, wait: float, *, yield_to_removal: bool = False) -> bool:
     deadline = _deadline(wait)
     for delay in _backoffs():
         holder = lock.try_acquire()
@@ -61,19 +62,19 @@ def _acquire(
             return True
         if yield_to_removal and _is_removal(holder):
             return False
-        left = deadline - time.monotonic()
+        left = deadline - monotonic()
         if left <= 0:
             return False
-        time.sleep(min(delay, left))
+        sleep(min(delay, left))
     return False  # pragma: no cover - the backoff never ends
 
 
-async def _acquire_async(lock: AsyncClusterLock, wait: float | None) -> bool:
+async def _acquire_async(lock: AsyncClusterLock, wait: float) -> bool:
     deadline = _deadline(wait)
     for delay in _backoffs():
         if await lock.try_acquire() == lock.owner_id:
             return True
-        left = deadline - time.monotonic()
+        left = deadline - monotonic()
         if left <= 0:
             return False
         await asyncio.sleep(min(delay, left))
@@ -103,15 +104,19 @@ def workflow_creation_lock(
 ) -> Iterator[ClusterLock]:
     """Keep a new job from appearing after removal has listed its triggers.
 
-    Waits, with backoff, for a create, resume or re-hire holding the lease.
-    A removal can hold it for minutes, so a create that finds one gives up
-    at once rather than block the Scheduler thread it runs on."""
+    Waits, with backoff, up to *wait* seconds (``CREATE_LEASE_WAIT_SECONDS``
+    by default) for a create, resume or re-hire holding the lease, then
+    raises a retryable ``ConflictError``. A removal
+    can hold it for minutes, so a create that finds one gives up at once
+    rather than block the Scheduler thread it runs on."""
     lock = ClusterLock(
         redis=get_redis(),
         key=_trigger_key(user_id, expert_id),
         owner_id=uuid4().hex,
         timeout=300,
     )
+    if wait is None:
+        wait = CREATE_LEASE_WAIT_SECONDS
     if not _acquire(lock, wait, yield_to_removal=True):
         raise ConflictError("Expert schedules are changing. Please retry.")
     try:
@@ -122,7 +127,11 @@ def workflow_creation_lock(
 
 @contextlib.asynccontextmanager
 async def workflow_trigger_lock(
-    user_id: str, expert_id: str, wait: float | None = None, *, removal: bool = False
+    user_id: str,
+    expert_id: str,
+    wait: float | None = None,
+    *,
+    removal: bool = False,
 ) -> AsyncIterator[AsyncClusterLock]:
     # An expert can have two installations of one graph. Removal sweeps
     # both, so locking one installation ID would not cover every restart.
@@ -138,7 +147,7 @@ async def workflow_trigger_lock(
         owner_id=f"{_REMOVAL_OWNER_PREFIX}{owner_id}" if removal else owner_id,
         timeout=300,
     )
-    if not await _acquire_async(lock, wait):
+    if not await _acquire_async(lock, LEASE_WAIT_SECONDS if wait is None else wait):
         raise ConflictError("Could not lock this workflow. Please retry.")
 
     async def renew() -> None:
