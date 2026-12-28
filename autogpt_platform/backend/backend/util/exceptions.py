@@ -142,7 +142,7 @@ class RoutineNotFoundError(NotFoundError):
 
 
 class RoutineChangingError(Exception):
-    """A delete kept finding the routine's jobs rewritten under it; trying
+    """A change to the routine kept finding it rewritten underneath; trying
     again finishes it."""
 
 

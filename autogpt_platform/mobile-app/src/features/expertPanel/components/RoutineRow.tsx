@@ -1,4 +1,5 @@
 import { Delete02Icon } from "@hugeicons/core-free-icons";
+import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import Swipeable from "react-native-gesture-handler/ReanimatedSwipeable";
 
@@ -8,6 +9,9 @@ import type { Routine } from "@/lib/api/routines";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
 
 import type { RoutineRow as Row } from "../routineHelpers";
+
+// Below the 5 points at which the panel takes a drag right, so the row is first.
+const PUT_BACK_OFFSET = 2;
 
 interface Props {
   row: Row;
@@ -21,6 +25,15 @@ export function RoutineRow({ row, onOpen, onSetEnabled, onRemove }: Props) {
   const styles = useStyles();
   const colors = useColors();
   const { routine } = row;
+  const [isDeleteShown, setIsDeleteShown] = useState(false);
+
+  function handleShowDelete() {
+    setIsDeleteShown(true);
+  }
+
+  function handleHideDelete() {
+    setIsDeleteShown(false);
+  }
 
   function handleOpen() {
     onOpen(routine.id);
@@ -52,6 +65,10 @@ export function RoutineRow({ row, onOpen, onSetEnabled, onRemove }: Props) {
     <Swipeable
       friction={2}
       rightThreshold={40}
+      // With nothing to put back, a drag right is the panel's, to close it.
+      dragOffsetFromLeft={isDeleteShown ? PUT_BACK_OFFSET : Number.MAX_SAFE_INTEGER}
+      onSwipeableWillOpen={handleShowDelete}
+      onSwipeableWillClose={handleHideDelete}
       overshootRight={false}
       renderRightActions={renderDelete}
     >
