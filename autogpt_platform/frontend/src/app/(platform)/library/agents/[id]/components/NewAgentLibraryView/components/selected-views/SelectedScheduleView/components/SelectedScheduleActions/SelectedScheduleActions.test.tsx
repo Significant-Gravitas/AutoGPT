@@ -91,6 +91,9 @@ describe("SelectedScheduleActions", () => {
     fireEvent.change(await screen.findByLabelText("Name"), {
       target: { value: "Draft for the morning" },
     });
+    fireEvent.change(screen.getByLabelText("At"), {
+      target: { value: "07:30" },
+    });
 
     rerender(
       <SelectedScheduleActions
@@ -101,6 +104,7 @@ describe("SelectedScheduleActions", () => {
       />,
     );
     expect(screen.queryByDisplayValue("Draft for the morning")).toBeNull();
+    expect(screen.queryByDisplayValue("07:30")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Edit schedule" }));
     expect(await screen.findByDisplayValue("Evening digest")).toBeDefined();
