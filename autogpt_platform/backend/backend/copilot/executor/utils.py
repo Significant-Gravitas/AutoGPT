@@ -116,6 +116,8 @@ COPILOT_EXECUTION_ROUTING_KEY = "copilot.run"
 # Turns that found their chat locked; see ``lock_wait``. Nothing consumes it.
 COPILOT_LOCK_WAIT_QUEUE_NAME = "copilot_execution_lock_wait_v1"
 COPILOT_LOCK_WAIT_ROUTING_KEY = "copilot.run.lock_wait"
+# The queue's TTL. A new value needs a new queue name: the broker refuses to
+# declare an existing queue with another one.
 LOCK_WAIT_SECONDS = 10
 
 COPILOT_CANCEL_EXCHANGE = Exchange(
