@@ -1049,10 +1049,6 @@ async def test_recent_work_leaves_schedules_from_other_workspaces(
     scheduler.execution_schedules_exist.assert_not_awaited()
 
 
-def _raise(error: Exception):
-    raise error
-
-
 @pytest.mark.asyncio
 async def test_home_names_a_scheduled_workflow_from_the_library(
     mocker: MockerFixture, home_dependencies
