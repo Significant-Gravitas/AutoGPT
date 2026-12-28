@@ -23,6 +23,32 @@ describe("humanizeCronExpression", () => {
     expect(humanizeCronExpression(`${minute} * * * *`)).toBe(label);
   });
 
+  it.each([
+    ["0 */6 * * *", "Every 6 hours"],
+    ["0 */8 * * *", "Every 8 hours"],
+    ["0 */12 * * *", "Every 12 hours"],
+  ])("labels hour steps that divide the day evenly: %s", (cron, label) => {
+    expect(humanizeCronExpression(cron)).toBe(label);
+  });
+
+  it.each(["0 */5 * * *", "0 0-23/5 * * *"])(
+    "shows hour steps with a short gap at midnight as written: %s",
+    (cron) => {
+      expect(humanizeCronExpression(cron)).toBe(`Cron Expression: ${cron}`);
+    },
+  );
+
+  it.each(["0 9 */5 * *", "15 9 */2 * *"])(
+    "shows day steps that restart each month as written: %s",
+    (cron) => {
+      expect(humanizeCronExpression(cron)).toBe(`Cron Expression: ${cron}`);
+    },
+  );
+
+  it("keeps the label for a one-day step", () => {
+    expect(humanizeCronExpression("0 9 */1 * *")).toBe("Every 1 days at 09:00");
+  });
+
   it("renders comma-separated weekdays", () => {
     expect(humanizeCronExpression("0 9 * * 1,3,5")).toBe(
       "Every Monday, Wednesday, Friday at 09:00",

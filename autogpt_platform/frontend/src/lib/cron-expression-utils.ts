@@ -177,8 +177,10 @@ export function humanizeCronExpression(cronExpression: string): string {
     month === "*" &&
     dayOfWeek === "*"
   ) {
-    const interval = hour.substring(2);
-    return `Every ${interval} hours`;
+    const interval = Number(hour.substring(2));
+    // Cron starts counting at hour zero again each day, so only steps that
+    // divide 24 keep an even gap overnight.
+    if (24 % interval === 0) return `Every ${interval} hours`;
   }
 
   // Handle daily (e.g., 30 14 * * *)
@@ -200,19 +202,19 @@ export function humanizeCronExpression(cronExpression: string): string {
     month === "*" &&
     dayOfWeek === "*"
   ) {
-    const interval = hour.split("/")[1];
-    return `Every ${interval} hours`;
+    const interval = Number(hour.split("/")[1]);
+    if (24 % interval === 0) return `Every ${interval} hours`;
   }
 
   // Handle specific days with custom intervals (e.g., every N days)
   // This must come BEFORE the monthly check to avoid misinterpreting */N as monthly days
-  if (
-    dayOfMonth.startsWith("*/") &&
-    month === "*" &&
-    dayOfWeek === "*" &&
-    hasFewTimes
-  ) {
-    const interval = dayOfMonth.substring(2);
+  if (dayOfMonth.startsWith("*/") && month === "*" && dayOfWeek === "*") {
+    const interval = Number(dayOfMonth.substring(2));
+    // Day steps start again on the 1st of each month, so a gap of more than
+    // one day is uneven across month ends and is shown as written.
+    if (interval > 1 || !hasFewTimes) {
+      return `Cron Expression: ${cronExpression}`;
+    }
     return `Every ${interval} days at ${formatTimes(hours, minutes)}`;
   }
 
