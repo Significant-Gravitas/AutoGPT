@@ -520,6 +520,11 @@ class CompactionTracker:
         return bool(self._pending_transcript_paths) and not self._start_emitted
 
     @property
+    def has_open_row(self) -> bool:
+        """An SDK compaction tool row is open and has not settled or retired."""
+        return self._start_emitted
+
+    @property
     def pending_transcript_path(self) -> str | None:
         """Session file of the compaction the next SDK message will close.
 

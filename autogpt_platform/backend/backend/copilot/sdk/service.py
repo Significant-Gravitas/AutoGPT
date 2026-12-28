@@ -1069,7 +1069,7 @@ async def _consume_sdk_until_done(
         if not isinstance(sdk_msg, StreamEvent):
             loop_state.msgs_since_flush += 1
         now = time.monotonic()
-        if not _intermediate_flush_blocked(acc, state.adapter) and (
+        if not _intermediate_flush_blocked(acc, state.adapter, ctx.compaction) and (
             loop_state.msgs_since_flush >= _FLUSH_MESSAGE_THRESHOLD
             or (now - loop_state.last_flush_time) >= _FLUSH_INTERVAL_SECONDS
         ):
@@ -1153,7 +1153,9 @@ _FLUSH_MESSAGE_THRESHOLD = 10
 
 
 def _intermediate_flush_blocked(
-    acc: "_StreamAccumulator", adapter: SDKResponseAdapter
+    acc: "_StreamAccumulator",
+    adapter: SDKResponseAdapter,
+    compaction: CompactionTracker | None = None,
 ) -> bool:
     """Whether the periodic mid-turn session flush must be held off.
 
@@ -1172,6 +1174,9 @@ def _intermediate_flush_blocked(
       row without ``tool_calls``; the later attach could never reach the DB,
       orphaning the ``tool`` result (no call row → the tool card vanishes on
       reload).
+    - ``has_open_compaction`` — a synthetic SDK compaction row is open on the
+      stream but has neither persisted nor retired, so a checkpoint here would
+      make a resuming client miss the opening call's identity.
     - ``has_open_block`` — text/reasoning is still streaming, so the row would
       be locked at a truncated length.
 
@@ -1186,7 +1191,13 @@ def _intermediate_flush_blocked(
     has_unsealed_assistant = (
         acc.has_appended_assistant and not acc.accumulated_tool_calls
     )
-    return has_pending_tools or has_unsealed_assistant or _has_open_block(adapter)
+    has_open_compaction = compaction is not None and compaction.has_open_row
+    return (
+        has_pending_tools
+        or has_unsealed_assistant
+        or has_open_compaction
+        or _has_open_block(adapter)
+    )
 
 
 def _has_open_block(adapter: SDKResponseAdapter) -> bool:
