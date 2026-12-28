@@ -1051,7 +1051,7 @@ async def test_the_kickoff_carries_what_the_company_says_about_itself(
     opened = await open_onboarding_interview(session)
 
     assert "> We sell lab scales." in (opened.messages[0].content or "")
-    read.assert_awaited_once_with("org-acme", session.user_id)
+    read.assert_awaited_once_with("org-acme", session.user_id, None)
 
 
 @pytest.mark.asyncio

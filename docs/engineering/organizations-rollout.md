@@ -362,6 +362,38 @@ and converting a personal organization, drop the cached copy at once.
 Every plan change and credit grant writes an `AuditLog` row (`entityType`
 `OrganizationSubscription` or `OrgCreditGrant`, actor = the admin).
 
+## Routines of a team's expert
+
+A routine of an expert that a team owns runs at its times, on the chat allowance of the
+manager who is responsible for it. Nobody is there to ask, so a run only reads, and does
+its reading in this order:
+
+1. **The web.** It opens the addresses its instructions name, and those that a search or a
+   page it opened gave it, exactly as they stood there. An account that itself searches,
+   opens pages, looks things up or asks a model counts as the web, the platform's own
+   included.
+2. **The team's accounts,** those picked for the routine, and what the expert stored. From
+   the first read on, the web is closed for the rest of the run, and with it the accounts
+   that count as the web. The others can still be read, as often as the run likes.
+3. **The last result.** The run asks for it, which closes the web as well. A result of a
+   run that read no account is shown from the start.
+
+Which side a service is on is one list, `backend/integrations/web_accounts.py`. A test
+fails for a new one until it is on it. One that searches the web and also keeps things, such
+as Exa, is on both: using it closes the web, and it closes with it.
+
+They have no switch of their own. A routine can be switched on where organizations are on
+and approvals are enforced for the manager.
+
+**Order of deployment.** The database manager first, then the chat executors, the workflow
+executors and the credential swap service, and the scheduler last: it starts the runs, and
+an executor from before them doesn't know what a run may do. To go back, take the
+scheduler first, and wait until the runs it queued and the workflows they started are done.
+
+**What a team's expert needs from its managers** is on their Home page. The threshold after
+which it waits for approval is a column of `Expert`, and the executors ask it through the
+database manager, so that goes first here too. An older one goes by the platform's default.
+
 ## What a company says about itself
 
 **Settings → Organization → About \<name\>** is one text of up to 2,000
@@ -387,10 +419,14 @@ organization, as a `<company_context>` block (`backend/copilot/company_context.p
   hire's getting-started card doesn't get it, and the person's first own message
   after it does. It is read only for an active member of the chat's own
   organization.
-- **An open chat** goes on with the text it began with, since its first message
-  is stored and sent again with every turn. It gets the text of the moment when a
-  compaction or a rebuilt history drops the message that has it. So a change reaches new
-  chats at once and long ones when they are compacted.
+- **An open chat** learns of a changed, removed or newly written text with the
+  person's next message. Once an `ORGANIZATION_ABOUT_CHANGED` row is later than
+  the chat's start (less a minute, for a save that was under way), the current text goes with each of its messages, or that there is none
+  any more, also when it is the first text again. It isn't stored. Every new way
+  to write the text has to write that row (`log_company_text`). Removing a text
+  tells open chats not to use it; what they were told stays in their history. A
+  chat that saw no change gets its text again when a compaction or a rebuilt
+  history drops the message that has it.
 - **The person's own answers.** Where there is a company text, the company name,
   industry and size the person gave are left out of `<user_context>`: they may be
   an earlier job's. Everything else they said still goes along. A team's expert

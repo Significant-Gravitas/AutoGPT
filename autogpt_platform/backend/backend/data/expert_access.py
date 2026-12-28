@@ -53,6 +53,7 @@ class ExpertAccess(str, Enum):
 ROUTINES_WHEN_ARCHIVED: ExpertRoutineUpdateManyMutationInput = {
     "enabledAt": None,
     "nextRunAt": None,
+    "connectionIds": [],
     "responsibleUserId": None,
 }
 
@@ -124,6 +125,13 @@ async def team_expert_standing(
         may_manage=may_manage,
         may_stop=may_manage or roles.org.is_org_owner or roles.org.is_org_admin,
     )
+
+
+async def manages_team_experts(
+    user_id: str, organization_id: str, team_id: str
+) -> bool:
+    standing = await team_expert_standing(user_id, organization_id, team_id)
+    return standing is not None and standing.may_manage
 
 
 def team_experts_where(standing: TeamExpertStanding) -> ExpertWhereInput:

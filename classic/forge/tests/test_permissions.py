@@ -4,9 +4,13 @@ import importlib
 import ntpath
 import pkgutil
 import re
+import subprocess
+import time
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
-from typing import Iterator, cast
+from typing import Any, Iterator, cast
 from unittest.mock import Mock
 
 import pytest
@@ -23,6 +27,7 @@ from forge.permissions import (
     ApprovalScope,
     CommandPermissionManager,
     OwnData,
+    _matches_glob,
 )
 
 
@@ -236,6 +241,11 @@ class TestPatternMatches:
         assert permission_manager._pattern_matches(
             "execute_shell(rm:-rf **)", "execute_shell", "rm:-rf /tmp/foo"
         )
+        # A line break at the end doesn't change what it does
+        for args, fits in (("git:push\n", True), ("git:push\nls", False)):
+            assert fits == permission_manager._pattern_matches(
+                "execute_shell(git:push)", "execute_shell", args
+            )
 
     def test_pattern_matches_shell_sudo(
         self, permission_manager: CommandPermissionManager
@@ -1201,6 +1211,17 @@ def test_all_paths_are_checked():
     assert {parameter for _, parameter in PATH_PARAMETERS} == PATH_ARGUMENTS
 
 
+@contextmanager
+def less_memory_than(limit: int) -> Iterator[None]:
+    tracemalloc.start()
+    try:
+        yield
+        _, peak = tracemalloc.get_traced_memory()
+        assert peak < limit
+    finally:
+        tracemalloc.stop()
+
+
 class TestOwnData:
     """The agent can't change what it may do, or look up what has happened before."""
 
@@ -1329,6 +1350,33 @@ class TestOwnData:
             assert not manager.is_allowed("write_file", arguments), name
         assert manager.is_allowed("write_file", {"filename": "a.txt", "contents": "x"})
 
+    def test_git_folders_with_other_names(
+        self, manager: CommandPermissionManager, workspace: Path
+    ):
+        """A .git file says where they are. There can also be one without a worktree."""
+        (workspace / "data").mkdir()
+        for options in (
+            ["--separate-git-dir", "data/git", "module"],
+            ["--bare", "bare"],
+            ["--bare", "old"],
+        ):
+            subprocess.run(["git", "init", "-q", *options], cwd=workspace, check=True)
+        assert (workspace / "module/.git").is_file()
+        # Old versions made a link, here to a branch without any commits
+        (workspace / "old/HEAD").unlink()
+        (workspace / "old/HEAD").symlink_to("refs/heads/master")
+        for name, allowed in (
+            ("module/a.txt", True),
+            ("data/a.txt", True),
+            ("data/git/config", False),
+            ("data/git/hooks/pre-commit", False),
+            ("bare/config", False),
+            ("old/config", False),
+        ):
+            arguments = {"filename": name, "contents": "x"}
+            assert manager.is_allowed("write_file", arguments) == allowed, name
+            assert manager.is_allowed("read_file", arguments), name
+
     def test_skills_that_are_in_the_workspace(
         self, workspace: Path, agent_dir: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -1352,14 +1400,158 @@ class TestOwnData:
         assert own_data.includes(home / "acp/folder/.autogpt/autogpt.yaml")
         assert not own_data.includes(home / "skills/a/SKILL.md")
 
-    def test_a_pattern_for_git(
+    @pytest.mark.parametrize("scope", [ApprovalScope.AGENT, ApprovalScope.WORKSPACE])
+    @pytest.mark.parametrize(
+        "command, arguments, pattern",
+        [
+            (
+                "write_file",
+                {"filename": "a/.git/hooks/update"},
+                "write_file({workspace}/a/.git/hooks/*)",
+            ),
+            # The patterns for these don't say that they are about Git
+            ("write_file", {"filename": "a/.git"}, None),
+            ("write_file", {"filename": "a(.git)/.git"}, None),
+            ("write_file", {"filename": "bare/config"}, None),
+            ("copy_file", {"source": "a", "destination": ".git/config"}, None),
+            ("delete_file", {"filename": "link/update"}, None),
+        ],
+    )
+    def test_always_allowing_a_change_to_git(
+        self,
+        manager: CommandPermissionManager,
+        workspace: Path,
+        scope: ApprovalScope,
+        command: str,
+        arguments: dict[str, str],
+        pattern: str | None,
+    ):
+        """This only gets saved if it has an effect. Otherwise, it is for once."""
+        git_init = ["git", "init", "-q", "--bare", "bare"]
+        subprocess.run(git_init, cwd=workspace, check=True)
+        (workspace / "link").symlink_to("bare/hooks")
+        manager.prompt_fn = lambda *_: (scope, None)
+        saved = (
+            manager.agent_permissions
+            if scope == ApprovalScope.AGENT
+            else manager.workspace_settings
+        ).permissions.allow
+        before = saved.copy()
+        assert manager.get_pattern(command, arguments) == pattern
+        assert manager.check_command(command, arguments).allowed
+        assert saved == before + ([pattern] if pattern else [])
+        assert manager.is_allowed(command, arguments) == bool(pattern)
+
+    def test_a_link_that_changes_during_the_question(
         self, manager: CommandPermissionManager, workspace: Path
     ):
-        hook = {"filename": "module/.git/hooks/pre-commit", "contents": "x"}
-        manager.prompt_fn = lambda *_: (ApprovalScope.WORKSPACE, None)
-        assert manager.check_command("write_file", hook).allowed
-        assert manager.is_allowed("write_file", hook)
-        assert not manager.is_allowed("write_file", {"filename": ".git/hooks/other"})
+        """What gets saved is what the user has seen."""
+        link = workspace / "link"
+        link.symlink_to(".git/hooks")
+
+        def answer(*_: Any) -> tuple[ApprovalScope, None]:
+            link.unlink()
+            link.symlink_to(".git/info")
+            return ApprovalScope.WORKSPACE, None
+
+        manager.prompt_fn = answer
+        manager.check_command("write_file", {"filename": "link/update"})
+        saved = manager.workspace_settings.permissions.allow[-1]
+        assert saved == "write_file({workspace}/.git/hooks/*)"
+
+    @pytest.mark.parametrize(
+        "pattern, allowed",
+        [
+            ("copy_file(a:.git/**)", True),
+            ("copy_file(**:.git/config)", True),
+            # These could also be about files like .gitignore
+            ("copy_file(**.git**)", False),
+            ("copy_file(a:.git**)", False),
+            ("copy_file(a:**)", False),
+            ("copy_file(**.github**)", False),
+            ("move_file(**:.git/**)", False),
+        ],
+    )
+    def test_a_pattern_for_git(
+        self, manager: CommandPermissionManager, pattern: str, allowed: bool
+    ):
+        manager.workspace_settings.permissions.allow.append(pattern)
+        arguments = {"source": "a", "destination": ".git/config"}
+        assert manager.is_allowed("copy_file", arguments) == allowed
+
+    def test_a_pattern_for_one_file(
+        self, manager: CommandPermissionManager, workspace: Path
+    ):
+        """This way, somebody can allow a change to a repository without a worktree."""
+        git_init = ["git", "init", "-q", "--bare", "bare"]
+        subprocess.run(git_init, cwd=workspace, check=True)
+        manager.workspace_settings.permissions.allow += [
+            "write_file({workspace}/bare/a[*]b)",
+            "copy_file(a:bare/config)",
+        ]
+        assert manager.is_allowed("write_file", {"filename": "bare/a*b"})
+        for other in ("bare/a-b", "bare/a*b\n"):
+            assert not manager.is_allowed("write_file", {"filename": other})
+        # This could also be about the other direction
+        copy = {"source": "a", "destination": "bare/config"}
+        assert not manager.is_allowed("copy_file", copy)
+
+    @pytest.mark.parametrize(
+        "value", [None, 5, True, "", " ", "a\0b", "\ud800", ["a", None], {"a": 1}]
+    )
+    def test_odd_arguments(self, manager: CommandPermissionManager, value: Any):
+        """Not all strategies check them. The command says best what is wrong."""
+        manager.prompt_fn = lambda *_: (ApprovalScope.ONCE, None)
+        for name, command in COMMANDS.items():
+            for parameter in command.parameters:
+                assert manager.check_command(name, {parameter.name: value}).allowed
+
+    def test_a_very_long_path(self, manager: CommandPermissionManager):
+        """The folders that it is in would need a lot of memory at once."""
+        with less_memory_than(5_000_000):
+            assert manager.is_allowed("write_file", {"filename": "a/" * 2000 + "b"})
+
+
+@pytest.mark.parametrize(
+    "pattern, text, fits",
+    [
+        ("a.txt", "a.txt", True),
+        ("a.txt", "a.txt\n", False),
+        ("a.txt", "a-txt", False),
+        ("a[*].txt", "a*.txt", True),
+        ("a[*].txt", "a[b].txt", False),
+        ("a[b].txt", "a[b].txt", True),
+        ("*/*.txt", "a/b.txt", True),
+        ("*/*.txt", "a/b/c.txt", False),
+        ("**/*.txt", "a/b/c.txt", True),
+        ("**", "", True),
+        ("a**b*c", "a/b/b-c", True),
+        ("a**b*c", "a/b/b/c", False),
+    ],
+)
+def test_patterns(pattern: str, text: str, fits: bool):
+    assert _matches_glob(pattern, text) == fits
+
+
+def test_no_pattern_takes_long():
+    """Anybody can have written it into the settings of a folder."""
+    start = time.monotonic()
+    for wildcard in ("*", "**"):
+        assert not _matches_glob(f"{wildcard}a" * 3000 + "b", "a" * 100_000)
+    assert time.monotonic() - start < 10  # It takes about 0.1
+
+    many_characters = "".join(map(chr, range(0x4E00, 0x4E00 + 1000)))
+    with less_memory_than(5_000_000):
+        assert _matches_glob(f"**{many_characters}", "a" * 100_000 + many_characters)
+
+
+def test_a_star_in_the_name_of_the_workspace(tmp_path: Path, agent_dir: Path):
+    manager = CommandPermissionManager(
+        tmp_path / "a*b", agent_dir, WorkspaceSettings(), AgentPermissions()
+    )
+    assert manager.is_allowed("read_file", {"filename": "notes.txt"})
+    other = {"filename": f"{tmp_path}/a-other-b/notes.txt"}
+    assert not manager.is_allowed("read_file", other)
 
 
 def test_several_agents_add_permissions(workspace: Path):
