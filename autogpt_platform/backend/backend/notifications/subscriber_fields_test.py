@@ -104,6 +104,8 @@ def _prisma(existing):
         email=EMAIL,
         createdAt=datetime(2026, 9, 29, tzinfo=UTC),
         name=None,
+        # NULL keeps the old rule: the call that made the row reports the sign-up.
+        signupReported=None,
     )
     return (
         MagicMock(

@@ -1,7 +1,14 @@
 "use client";
 
-import { useGetV1GetCreditHistory } from "@/app/api/__generated__/endpoints/credits/credits";
+import {
+  getGetV1GetCreditHistoryQueryKey,
+  useGetV1GetCreditHistory,
+} from "@/app/api/__generated__/endpoints/credits/credits";
 import type { TransactionHistory } from "@/app/api/__generated__/models/transactionHistory";
+import { getOrgWalletQueryOptions } from "@/services/org-team/org-wallet";
+import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { subDays } from "date-fns";
+import { usageHeading } from "./helpers";
 
 export interface DailyUsageRow {
   day: string;
@@ -10,7 +17,6 @@ export interface DailyUsageRow {
   runs: number;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_DAYS = 30;
 
 // Build a YYYY-MM-DD key from local date components so we don't shift dates
@@ -23,15 +29,21 @@ function toLocalDateKey(date: Date) {
   return `${year}-${month}-${day}`;
 }
 
+const USAGE_HISTORY_PARAMS = { transaction_count_limit: 200 };
+
 export function useUsageCard() {
-  const { data, isLoading } = useGetV1GetCreditHistory(
-    { transaction_count_limit: 200 },
-    {
-      query: {
-        select: (res) => res.data as TransactionHistory | undefined,
-      },
-    },
+  const wallet = useActiveOrgWallet();
+  const scoped = getOrgWalletQueryOptions(
+    getGetV1GetCreditHistoryQueryKey(USAGE_HISTORY_PARAMS),
+    wallet,
   );
+  const { data, isLoading } = useGetV1GetCreditHistory(USAGE_HISTORY_PARAMS, {
+    request: scoped.request,
+    query: {
+      ...scoped.query,
+      select: (res) => res.data as TransactionHistory | undefined,
+    },
+  });
 
   const transactions = data?.transactions ?? [];
   const today = new Date();
@@ -43,7 +55,7 @@ export function useUsageCard() {
   >();
 
   for (let i = WINDOW_DAYS - 1; i >= 0; i--) {
-    const d = new Date(today.getTime() - i * DAY_MS);
+    const d = subDays(today, i);
     buckets.set(toLocalDateKey(d), {
       day: d.toLocaleDateString(undefined, { weekday: "short" }),
       date: d.toLocaleDateString(undefined, {
@@ -76,5 +88,5 @@ export function useUsageCard() {
 
   const hasUsage = usage.some((u) => u.amount > 0 || u.runs > 0);
 
-  return { usage, hasUsage, isLoading };
+  return { usage, hasUsage, isLoading, heading: usageHeading(data?.view) };
 }

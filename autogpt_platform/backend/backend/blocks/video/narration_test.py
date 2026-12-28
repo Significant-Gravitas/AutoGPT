@@ -39,7 +39,7 @@ async def test_a_video_with_chapters_gets_its_narration(
             "_store_output_video",
             new=AsyncMock(side_effect=lambda _ctx, file: file),
         ),
-        patch("backend.blocks.video.narration.ElevenLabs") as elevenlabs,
+        patch("elevenlabs.ElevenLabs") as elevenlabs,
     ):
         elevenlabs.return_value.text_to_speech.convert.return_value = [
             _spoken_script(tmp_path)
@@ -69,6 +69,7 @@ async def test_a_video_with_chapters_gets_its_narration(
 
 RACHEL = "21m00Tcm4TlvDq8ikWAM"
 SARAH, TALIA = "EXAVITQu4vr4xnSDxMaL", "OZ0L6eISlOejga3XjDFt"
+CALLUM, LIBRARY_CALLUM = "N2lVS1w4EtoT3dr4eOWO", "5OSluWlAJntR1KG2pWaB"
 
 
 @pytest.mark.parametrize(
@@ -77,6 +78,9 @@ SARAH, TALIA = "EXAVITQu4vr4xnSDxMaL", "OZ0L6eISlOejga3XjDFt"
         pytest.param(date(2026, 12, 30), SARAH, SARAH, id="a day before it expires"),
         pytest.param(date(2026, 12, 31), SARAH, TALIA, id="the day it expires"),
         pytest.param(date(2027, 6, 1), SARAH, TALIA, id="after it expires"),
+        pytest.param(
+            date(2026, 12, 31), CALLUM, LIBRARY_CALLUM, id="Callum, the day it expires"
+        ),
         pytest.param(date(2027, 6, 1), RACHEL, RACHEL, id="the default voice"),
         pytest.param(
             date(2027, 6, 1), "my-clone", "my-clone", id="a voice of one's own"
@@ -88,7 +92,7 @@ def test_an_expired_default_voice_is_sent_as_its_replacement(
 ):
     monkeypatch.setattr(_voices, "_today", lambda: today)
 
-    with patch("backend.blocks.video.narration.ElevenLabs") as elevenlabs:
+    with patch("elevenlabs.ElevenLabs") as elevenlabs:
         convert = elevenlabs.return_value.text_to_speech.convert
         convert.return_value = [b"mp3"]
         VideoNarrationBlock()._generate_narration_audio(

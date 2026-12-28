@@ -88,7 +88,7 @@ This file contains settings for individual [Components](README.md) that AutoGPT 
 To specify the file use `--component-config-file` CLI option, for example to use `config.json`:
 
 ```shell
-poetry run autogpt run --component-config-file config.json
+uv run autogpt run --component-config-file config.json
 ```
 
 {% hint style="info" %}
@@ -120,20 +120,20 @@ You can set sensitive variables in the `.json` file as well but it's recommended
         "github_username": null
     },
     "ActionHistoryConfiguration": {
-        "llm_name": "gpt-3.5-turbo",
+        "llm_name": "gpt-6-luna",
         "max_tokens": 1024,
         "spacy_language_model": "en_core_web_sm"
     },
     "ImageGeneratorConfiguration": {
         "image_provider": "dalle",
-        "huggingface_image_model": "CompVis/stable-diffusion-v1-4",
+        "huggingface_image_model": "stabilityai/stable-diffusion-3-medium-diffusers",
         "sd_webui_url": "http://localhost:7860"
     },
     "WebSearchConfiguration": {
         "duckduckgo_max_attempts": 3
     },
     "WebPlaywrightConfiguration": {
-        "llm_name": "gpt-3.5-turbo",
+        "llm_name": "gpt-6-luna",
         "browser_type": "chromium",
         "headless": true,
         "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",

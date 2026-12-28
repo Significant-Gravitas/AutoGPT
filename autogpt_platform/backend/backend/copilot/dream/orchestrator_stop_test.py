@@ -93,7 +93,7 @@ def budget(mocker) -> AsyncMock:
     mocker.patch.object(
         orchestrator_mod,
         "record_phase_cost",
-        AsyncMock(side_effect=lambda ctx, usage: usage),
+        AsyncMock(side_effect=lambda ctx, usage, **_: usage),
     )
     return mocker.patch.object(
         orchestrator_mod, "check_dream_budget", AsyncMock(return_value=(True, None))

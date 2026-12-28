@@ -28,7 +28,11 @@ def _validate_request(request: PublishRequest) -> PublishOutcome | None:
             )
         )
         validate_skill_content(
-            parsed.description, parsed.body, parsed.triggers, name=parsed.name
+            parsed.description,
+            parsed.body,
+            parsed.triggers,
+            name=parsed.name,
+            user_id=request.user_id,
         )
         validate_package(
             SkillPackage(

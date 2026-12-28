@@ -19,7 +19,8 @@ type TextField = HTMLInputElement | HTMLTextAreaElement;
  * its value.
  *
  * A number input has no caret and no IME, so only its text is checked, after
- * every keystroke.
+ * every keystroke. Other input types without a caret, such as email, have
+ * their text checked but not their caret.
  */
 export async function expectTypingKept(
   field: TextField,
@@ -40,7 +41,17 @@ export async function expectTypingKept(
   });
   fireEvent.compositionEnd(field);
   expect(field.value).toBe(expected);
-  expect(field.selectionStart).toBe(at + text.length);
+  if (hasCaret(field)) expect(field.selectionStart).toBe(at + text.length);
+}
+
+// The HTML spec gives a caret (selectionStart) only to textareas and these
+// input types; on any other type, such as email, it reads null.
+const CARET_INPUT_TYPES = new Set(["text", "search", "url", "tel", "password"]);
+
+function hasCaret(field: TextField) {
+  return (
+    field instanceof HTMLTextAreaElement || CARET_INPUT_TYPES.has(field.type)
+  );
 }
 
 // user-event writes a number input's text as `String(Number(text))`, which

@@ -1,11 +1,15 @@
+import re
+from datetime import datetime
+
+from backend.data.spend_view import SpendView
+
 _HISTORY_QUERY = """
 WITH wallet AS (
     SELECT "transactionKey", "createdAt", amount, type::text AS transaction_type,
-           metadata
+           metadata, __PEOPLE__
     FROM {schema_prefix}__LEDGER__
-    WHERE __OWNER__ = $1 AND "isActive" = TRUE
-      AND "createdAt" <= ($2::timestamptz AT TIME ZONE 'UTC')
-      AND ($3::text IS NULL OR type::text = $3::text)
+    WHERE __OWNER__ = :owner::text AND "isActive" = TRUE
+      AND "createdAt" <= (:snapshot::timestamptz AT TIME ZONE 'UTC')__TYPE____READER__
 ), scoped AS (
     -- Chat usage names its session; rows written before that carried it as a
     -- "copilot-session-<id>" graph execution id.
@@ -31,17 +35,15 @@ WITH wallet AS (
              ELSE 'usage' END AS charge_type
     FROM scoped
 ), heads AS (
-    SELECT group_id AS id, MAX("createdAt") AS transaction_time
+    SELECT group_id AS id, __PAGE_KEY__ AS page_key,
+        MAX("createdAt") AS transaction_time
     FROM classified
     GROUP BY group_id
 ), page AS (
     SELECT * FROM heads
-    WHERE ($4::timestamptz IS NULL
-           OR (transaction_time, id) < (($4::timestamptz AT TIME ZONE 'UTC'), $5::text))
-      AND ($6::timestamptz IS NULL
-           OR transaction_time < ($6::timestamptz AT TIME ZONE 'UTC'))
-    ORDER BY transaction_time DESC, id DESC
-    LIMIT $7::int
+    WHERE TRUE__AFTER____BEFORE__
+    ORDER BY transaction_time DESC, page_key DESC
+    LIMIT :limit::int
 ), selected AS MATERIALIZED (
     SELECT classified.*
     FROM classified INNER JOIN page ON page.id = classified.group_id
@@ -72,7 +74,10 @@ WITH wallet AS (
             AS usage_fee_amount,
         COALESCE(SUM(amount) FILTER (WHERE charge_type = 'adjustment'), 0)::bigint
             AS usage_adjustment_amount,
-        COUNT(*)::int AS charges_total_count
+        COUNT(*)::int AS charges_total_count,
+        MAX(initiated_by) AS initiated_by_user_id,
+        MAX(team_id) AS team_id,
+        BOOL_AND(detailed) AS has_details
     FROM selected
     GROUP BY group_id
 ), selected_entries AS (
@@ -92,16 +97,117 @@ WITH wallet AS (
     FROM selected_entries WHERE entry_number <= 100
     GROUP BY group_id
 )
-SELECT page.*, COALESCE(details.charges, '[]'::jsonb) AS charges
-FROM grouped AS page LEFT JOIN details ON details.group_id = page.id
-ORDER BY page.transaction_time DESC, page.id DESC
+SELECT grouped.*, page.page_key, COALESCE(details.charges, '[]'::jsonb) AS charges
+FROM grouped
+INNER JOIN page ON page.id = grouped.id
+LEFT JOIN details ON details.group_id = grouped.id
+ORDER BY grouped.transaction_time DESC, page.page_key DESC
 """
 
+# A personal wallet's rows are all its owner's, in no team.
+_PERSONAL = {
+    "__LEDGER__": '"CreditTransaction"',
+    "__OWNER__": '"userId"',
+    "__PEOPLE__": "NULL::text AS initiated_by, NULL::text AS team_id, TRUE AS detailed",
+    "__READER__": "",
+    "__PAGE_KEY__": "group_id",
+}
 
-def credit_history_query(*, organization: bool) -> str:
-    ledger, owner = (
-        ('"OrgCreditTransaction"', '"orgId"')
-        if organization
-        else ('"CreditTransaction"', '"userId"')
-    )
-    return _HISTORY_QUERY.replace("__LEDGER__", ledger).replace("__OWNER__", owner)
+# An organization's wallet holds every member's charges, so its reader's view
+# (`backend.data.spend_view.SpendView`) picks the rows they see, and which of
+# those they see in detail: their own always. Its arguments are named, as all
+# the query's are (`:reader` and the rest), and bound by `history_query`.
+# Rows that aren't charges hold nothing to withhold.
+# Pages are keyed by a hash of each group's id, since a usage group's id names
+# its run or chat, which a reader without its details doesn't get.
+_ORGANIZATION = {
+    "__LEDGER__": '"OrgCreditTransaction"',
+    "__OWNER__": '"orgId"',
+    "__PEOPLE__": """"initiatedByUserId" AS initiated_by, "teamId" AS team_id,
+           COALESCE(type::text <> 'USAGE' OR :details_everywhere::boolean
+                    OR "initiatedByUserId" = :reader::text
+                    OR "teamId" = ANY(:detail_teams::text[]), FALSE) AS detailed""",
+    "__PAGE_KEY__": "md5(group_id)",
+}
+
+# Which of the organization's rows the reader sees: every one, with no filter;
+# or their own charges and their teams', found by the ledger's indexes on
+# those columns within the organization. The two are separate queries rather
+# than one filter that also asks "or every charge?", which a plan made for any
+# reader would have to answer by reading the whole ledger.
+_EVERY_CHARGE = ""
+_THEIR_CHARGES = """
+      AND type::text = 'USAGE'
+      AND ("initiatedByUserId" = :reader::text OR "teamId" = ANY(:teams::text[]))"""
+
+# The filters a read asks for, each only when it asks for it: a filter left
+# in to be switched off by an argument ("is it null, or ...?") would have a
+# plan made for any read guess wrong how many rows it keeps, and join them as
+# if there were next to none.
+_TYPE = """
+      AND type::text = :transaction_type::text"""
+_AFTER = """
+      AND (transaction_time, page_key)
+          < ((:after_time::timestamptz AT TIME ZONE 'UTC'), :after_key::text)"""
+_BEFORE = """
+      AND transaction_time < (:before::timestamptz AT TIME ZONE 'UTC')"""
+
+# A name in the query (`:reader`), never the second colon of a cast (`::text`).
+_NAME = re.compile(r"(?<!:):([a-z_]+)\b")
+
+
+def history_query(
+    view: SpendView | None,
+    *,
+    owner: str,
+    snapshot: datetime,
+    limit: int,
+    transaction_type: str | None = None,
+    after: tuple[datetime, str] | None = None,
+    before: datetime | None = None,
+) -> tuple[str, list[object]]:
+    """The history query of *owner*'s wallet, a personal one (no *view*) or an
+    organization's read through *view*, as of *snapshot*: *limit* groups of
+    *transaction_type* only if given, after the page position *after* and
+    before the time *before* if given. With the arguments it binds, each in
+    the place its name holds, in the order the names first appear, and only
+    those it names."""
+    values: dict[str, object] = {
+        "owner": owner,
+        "snapshot": snapshot,
+        "limit": limit,
+        "transaction_type": transaction_type,
+        "after_time": after[0] if after else None,
+        "after_key": after[1] if after else None,
+        "before": before,
+    }
+    parts = dict(_PERSONAL)
+    if view is not None:
+        values |= {
+            "reader": view.user_id,
+            "teams": view.team_ids,
+            "details_everywhere": view.details_everywhere,
+            "detail_teams": view.detail_team_ids,
+        }
+        parts = _ORGANIZATION | {
+            "__READER__": _EVERY_CHARGE if view.every_charge else _THEIR_CHARGES
+        }
+    parts |= {
+        "__TYPE__": _TYPE if transaction_type is not None else "",
+        "__AFTER__": _AFTER if after else "",
+        "__BEFORE__": _BEFORE if before is not None else "",
+    }
+    places: dict[str, str] = {}
+
+    def place(name: re.Match[str]) -> str:
+        return places.setdefault(name.group(1), f"${1 + len(places)}")
+
+    query = _NAME.sub(place, _with(parts))
+    return query, [values[name] for name in places]
+
+
+def _with(parts: dict[str, str]) -> str:
+    query = _HISTORY_QUERY
+    for placeholder, text in parts.items():
+        query = query.replace(placeholder, text)
+    return query

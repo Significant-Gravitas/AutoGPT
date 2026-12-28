@@ -10,7 +10,7 @@ from backend.copilot.swap_credentials import NoLiveBox, SwapCredential
 from backend.copilot.swap_service import SwapCredentialService
 from backend.data.db_manager import DatabaseManager
 from backend.util import service_auth
-from backend.util.service import EXPOSED_FLAG, UnhealthyServiceError
+from backend.util.service import EXPOSED_FLAG, AppService, UnhealthyServiceError
 from backend.util.settings import Settings
 
 _SWAP_METHODS = {"get_swap_bindings", "resolve_swap_credential"}
@@ -49,6 +49,18 @@ def test_the_only_rpc_routes_are_the_two_swap_methods():
     assert posts == _SWAP_METHODS | {"health_check", "health_check_async"}
 
 
+def test_it_starts_no_flag_client_and_closes_one_a_swap_built():
+    """Most swaps never read a flag, so none of them waits for PostHog."""
+    assert SwapCredentialService.reads_feature_flags is False
+    with (
+        patch("backend.copilot.swap_service.shutdown_feature_flags") as closed,
+        patch.object(AppService, "cleanup") as cleaned_up,
+    ):
+        SwapCredentialService().cleanup()
+    closed.assert_called_once_with()
+    cleaned_up.assert_called_once_with()
+
+
 def test_the_swap_methods_are_no_longer_on_database_manager():
     assert _SWAP_METHODS.isdisjoint(_database_manager_methods())
 
@@ -67,7 +79,11 @@ def test_every_database_manager_method_is_refused(client):
 
 def test_resolve_swap_credential_answers(client):
     credential = SwapCredential(
-        name="github", values={"access_token": "ghp_x"}, allowed_hosts=["github.com"]
+        name="github",
+        values={"cred-a": "ghp_a"},
+        allowed_hosts=["github.com"],
+        scrub_only={"cred-b": "ghp_b"},
+        incomplete=True,
     )
     with patch(
         "backend.copilot.swap_service.resolve_swap_credential",
@@ -83,7 +99,14 @@ def test_resolve_swap_credential_answers(client):
             },
         )
     assert response.status_code == 200
-    assert response.json() == credential.model_dump()
+    # As ``swap_proxy/swap_proxy/source_test.py`` has it.
+    assert response.json() == {
+        "name": "github",
+        "values": {"cred-a": "ghp_a"},
+        "allowed_hosts": ["github.com"],
+        "scrub_only": {"cred-b": "ghp_b"},
+        "incomplete": True,
+    }
     resolve.assert_awaited_once_with("user-1", "github", "github.com", "box-1")
 
 

@@ -11,10 +11,9 @@ from backend.copilot.sdk.launch_env import inherited_env
 
 logger = logging.getLogger(__name__)
 
-# First CLI release that honours ``client_composed`` on a user message, which
-# ``ClaudeAgentOptions.verbatim_prompts`` sets. Older releases ignore the field
-# without an error, so the version is checked here instead.
-MIN_CLI_VERSION = (2, 1, 248)
+# 2.1.248 first honours ``client_composed`` (``verbatim_prompts``; older ignore it);
+# 2.1.284 is the oldest known to take ``--system-prompt-snapshot`` (older exit).
+MIN_CLI_VERSION = (2, 1, 284)
 
 _VERSION_PROBE_TIMEOUT_SECONDS = 10
 # The whole first line of ``claude -v``: a release version, optionally followed
@@ -50,8 +49,8 @@ def require_verbatim_prompts_cli(cli_path: str | Path | None) -> str:
     )
     raise RuntimeError(
         f"The Claude Code CLI ({os.path.basename(path)} {_dotted(version)}) is "
-        f"older than {_dotted(MIN_CLI_VERSION)}, the first release that hands "
-        "chat text to the model exactly as written. Install a newer one."
+        f"older than {_dotted(MIN_CLI_VERSION)}, the oldest release known to take "
+        "the options the copilot starts it with. Install a newer one."
     )
 
 

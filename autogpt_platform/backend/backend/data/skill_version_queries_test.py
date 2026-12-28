@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 
 from backend.data import skill_versions as versions
-from backend.data.skill_learning_test import _cleanup, _create_user
+from backend.data.skill_learning_test import _cleanup, _create_user, _owner_key
 from backend.data.skill_version_files import SkillVersionFile
 
 
@@ -27,21 +27,20 @@ async def test_history_queries_omit_snapshots_but_exact_lookup_preserves_them(se
     await _create_user(user)
     await _create_user(foreign)
     try:
+        owner = await _owner_key(user)
         first = await _version(user)
         decision = await _version(user, state="needs_decision")
         pending = await _version(user, state="pending_write")
         await _version(user, skill_name="other-skill")
         await _version(foreign)
-        history = await versions.list_versions(
-            user, "personal", "projection-check", limit=2
-        )
+        history = await versions.list_versions(user, owner, "projection-check", limit=2)
         assert [v.id for v in history] == [pending.id, decision.id]
         assert (
             await versions.list_versions(user, "another-owner", "projection-check")
             == []
         )
         recent = await versions.list_recent_versions(
-            user, owner_key="personal", origin="saved_overnight", state="ready"
+            user, owner_key=owner, origin="saved_overnight", state="ready"
         )
         assert len(recent) == 2 and all(v.user_id == user for v in recent)
         decisions = await versions.list_open_decisions(user)

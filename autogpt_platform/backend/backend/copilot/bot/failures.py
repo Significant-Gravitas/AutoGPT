@@ -13,7 +13,7 @@ from autogpt_libs.auth.dependencies import ACCOUNT_BANNED_DETAIL
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotFoundError, PlatformLinkUnconfirmedError
 from backend.util.llm.provider_billing import PROVIDER_UNAVAILABLE_CODE
 
 from .bot_backend import BotStreamError
@@ -130,10 +130,13 @@ _BY_CODE: dict[str, FailureCategory] = {
 _BY_KIND: dict[str, FailureCategory] = {
     "stream_timeout": TOO_LONG,
     "subscribe_failed": START_FAILED,
+    "link_check_unanswered": LINK_CHECK_FAILED,
 }
 
 
 def categorize(exc: BaseException) -> FailureCategory:
+    if isinstance(exc, PlatformLinkUnconfirmedError):
+        return LINK_CHECK_FAILED
     if isinstance(exc, NotFoundError):
         return START_FAILED
     if not isinstance(exc, BotStreamError):

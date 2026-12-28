@@ -12,6 +12,7 @@ from backend.data.stripe_client import (
     api_base_override,
     stripe_call,
     stripe_call_timeout,
+    stripe_dict,
     stripe_list_items,
 )
 
@@ -145,3 +146,26 @@ def test_api_base_is_applied_only_with_a_test_key(
 
 def test_a_blank_api_base_keeps_stripes_own():
     assert api_base_override("", "sk_live_fake") is None
+
+
+def test_a_stripe_object_becomes_the_plain_dict_stripe_sent():
+    sent = {
+        "id": "sub_1",
+        "object": "subscription",
+        "metadata": {},
+        "items": {
+            "object": "list",
+            "data": [{"price": {"object": "price", "unit_amount_decimal": "12.5"}}],
+        },
+    }
+    subscription = stripe.Subscription.construct_from(sent, "sk_test_not_in_the_dict")
+
+    plain = stripe_dict(subscription)
+
+    assert plain == sent
+    assert type(plain["items"]) is type(plain["items"]["data"][0]) is dict
+
+
+@pytest.mark.parametrize("value,expected", [(None, {}), ({"a": 1}, {"a": 1})])
+def test_stripe_dict_takes_a_missing_field_or_a_dict(value, expected):
+    assert stripe_dict(value) == expected

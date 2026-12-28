@@ -201,6 +201,124 @@ class TestMCPClient:
         assert tools == []
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_list_tools_follows_next_cursor(self):
+        client = MCPClient("https://mcp.example.com")
+        pages = {
+            None: {"tools": [{"name": "a"}, {"name": "b"}], "nextCursor": "p2"},
+            "p2": {"tools": [{"name": "c"}], "nextCursor": "p3"},
+            "p3": {"tools": [{"name": "d"}]},
+        }
+        calls = []
+
+        async def mock_send(method, params=None, **_):
+            calls.append((method, params))
+            return pages[(params or {}).get("cursor")]
+
+        with patch.object(client, "_send_request", side_effect=mock_send):
+            tools = await client.list_tools()
+
+        assert [t.name for t in tools] == ["a", "b", "c", "d"]
+        assert calls == [
+            ("tools/list", None),
+            ("tools/list", {"cursor": "p2"}),
+            ("tools/list", {"cursor": "p3"}),
+        ]
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_list_tools_keeps_the_tools_of_a_server_that_ignores_the_cursor(self):
+        client = MCPClient("https://mcp.example.com")
+        page = {"tools": [{"name": "a"}, {"name": "b"}], "nextCursor": "same"}
+
+        with patch.object(client, "_send_request", return_value=page) as send:
+            tools = await client.list_tools()
+
+        assert [t.name for t in tools] == ["a", "b"]
+        assert send.await_count == 2
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            "a tool",
+            None,
+            ["b"],
+            {},
+            {"name": None},
+            {"name": ["b"]},
+        ],
+    )
+    async def test_what_is_not_a_tool_on_a_later_page_costs_no_other_tool(self, broken):
+        client = MCPClient("https://mcp.example.com")
+        pages = [
+            {"tools": [{"name": "a"}], "nextCursor": "p2"},
+            {"tools": [broken, {"name": "c"}]},
+        ]
+
+        with patch.object(client, "_send_request", side_effect=pages):
+            tools = await client.list_tools()
+
+        assert [t.name for t in tools] == ["a", "c"]
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("era", MCPProtocolEra)
+    @pytest.mark.parametrize("on_a_later_page", [False, True])
+    @pytest.mark.parametrize(
+        "field, value, read",
+        [
+            ("inputSchema", None, ("Bee.", {})),
+            ("inputSchema", "none", ("Bee.", {})),
+            ("description", None, ("", {"type": "object"})),
+            ("description", {"en": "Bee."}, ("", {"type": "object"})),
+        ],
+    )
+    async def test_a_field_that_cannot_be_read_counts_as_not_sent(
+        self, era, on_a_later_page, field, value, read
+    ):
+        client = MCPClient("https://mcp.example.com")
+        client.era = era
+        tool = {"name": "b", "description": "Bee.", "inputSchema": {"type": "object"}}
+        first: dict[str, object] = {"tools": [], "nextCursor": "p2"}
+        pages: list[dict[str, object]] = [
+            {"tools": [tool | {field: value}, {"name": "c"}]}
+        ]
+        if on_a_later_page:
+            pages = [first, *pages]
+
+        with patch.object(client, "_send_request", side_effect=pages):
+            tools = await client.list_tools()
+
+        assert [t.name for t in tools] == ["b", "c"]
+        assert (tools[0].description, tools[0].input_schema) == read
+        assert not client.tools_list_partial
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_warning_about_a_server_names_only_its_host(self, caplog):
+        """An address can carry a secret, in its path as well as its query."""
+        client = MCPClient("https://mcp.example.com/s3cret/mcp?key=s3cret")
+        client.era = MCPProtocolEra.MODERN
+        bad = {"properties": {"n": {"type": "number", "x-mcp-header": "N"}}}
+        pages = [
+            {"tools": [{"name": "good"}], "nextCursor": "p2"},
+            {"tools": [{"name": "bad", "inputSchema": bad}], "nextCursor": "p2"},
+        ]
+
+        with patch.object(client, "_send_request", side_effect=pages):
+            tools = await client.list_tools()
+        with patch.object(client, "_send_request", return_value={"content": ["hi"]}):
+            await client.call_tool("good", {})
+
+        assert [t.name for t in tools] == ["good"]
+        assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+            "MCP tool list of mcp.example.com cut short: a cursor came twice",
+            "Dropping MCP tool 'bad' from mcp.example.com: invalid x-mcp-header "
+            "(n: x-mcp-header is only allowed on string/integer/boolean parameters, "
+            "got 'number')",
+            "MCP server mcp.example.com returned a str content item, not an object; "
+            "treating it as text",
+        ]
+        assert "s3cret" not in caplog.text
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_call_tool_success(self):
         client = MCPClient("https://mcp.example.com")
 

@@ -16,15 +16,20 @@ into a tombstone but keeps all three (the provenance in its own property,
 since the envelope went with the text), so its session stays excluded.
 """
 
+from __future__ import annotations
+
 import logging
 import re
+from typing import TYPE_CHECKING
 
-from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver
 from backend.copilot.graphiti.memory_model import envelope_provenance
 from backend.copilot.graphiti.recall import (
     forgotten_facts_clause,
     recallable_episode_predicate,
 )
+
+if TYPE_CHECKING:
+    from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver
 
 logger = logging.getLogger(__name__)
 

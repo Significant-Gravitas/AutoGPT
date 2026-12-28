@@ -1,6 +1,7 @@
 "use client";
 
 import { useRateLimitRefresh } from "./useRateLimitRefresh";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import type { ProviderFailure } from "../../providerFailure";
 import { useProviderLimitDialog } from "../ProviderLimitDialog/useProviderLimitDialog";
 import { RateLimitResetDialog } from "./RateLimitResetDialog";
@@ -28,7 +29,7 @@ export function RateLimitGate({
   refreshState,
   onSendNow,
 }: Props) {
-  const state = useUsageActions();
+  const state = useUsageActions(useChatUsageOrganization());
   const localRefresh = useRateLimitRefresh(
     refreshState ? null : rateLimitMessage,
     state.retry,
@@ -66,6 +67,7 @@ export function RateLimitGate({
       checking={refresh.checking || state.isLoading}
       failureWindow={failureWindow}
       unavailable={state.isError || refresh.failed || !state.experience.blocked}
+      lostOrganizationMessage={state.lostOrganizationMessage}
       onRetry={() => void refresh.refresh()}
       isBillingEnabled={state.isBillingEnabled}
       alternative={alternative}

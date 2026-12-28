@@ -1,16 +1,23 @@
 """Tests for the per-turn streaming helpers, focused on live draft previews."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.copilot.prompting import NO_REPLY
 from backend.platform_linking.models import ChannelCard
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 from .adapters.base import ChannelType, MessageContext, StreamDraftOutcome
 from .options import TurnOptions
 from .prompt import PendingMessage
-from .turn_stream import DraftStreamer, TurnStreamer, _send_clarification
+from .turn_stream import (
+    DraftStreamer,
+    TurnStreamer,
+    _keep_typing,
+    _send_clarification,
+)
 
 _MODULE = "backend.copilot.bot.turn_stream"
 
@@ -52,6 +59,7 @@ def _api(chunks: list[str]) -> MagicMock:
     async def _stream(*args, **kwargs):
         for chunk in chunks:
             yield chunk
+        await kwargs["on_finish"]()
 
     api.stream_chat = _stream
     return api
@@ -180,6 +188,75 @@ class TestStreamBatchDrafts:
         adapter.send_stream_draft.assert_not_awaited()
         adapter.send_message.assert_awaited_once()
         assert adapter.send_message.await_args.args[1] == "Hello world"
+
+
+class TestTypingIndicator:
+    @pytest.mark.asyncio
+    async def test_a_turn_ends_when_its_typing_call_drops_the_cancel(self):
+        """Once the reply is out, the turn stops the typing loop and waits
+        for it. A typing call that drops that cancel, as an httpx request
+        opening a connection does (Telegram's and Teams' clients), mustn't
+        keep the loop, and so the turn, going."""
+        adapter = _adapter()
+        adapter.typing_refresh_interval = 0.01
+        typing = DroppedCancel(armed=False)
+        adapter.start_typing = typing.call
+        api = MagicMock()
+
+        async def _stream(*args, **kwargs):
+            typing.armed = True
+            await typing.in_flight.wait()
+            yield "Hello"
+            await kwargs["on_finish"]()
+
+        api.stream_chat = _stream
+        with _patch_redis():
+            turn = asyncio.create_task(
+                TurnStreamer(api).stream_batch(
+                    [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                    _ctx(),
+                    adapter,
+                    "42",
+                )
+            )
+            try:
+                done, _ = await asyncio.wait([turn], timeout=10)
+            finally:
+                await cancel_left_running(turn)
+
+        assert turn in done
+        turn.result()
+        assert typing.dropped
+        adapter.send_message.assert_awaited_once()
+        adapter.stop_typing.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_typing_call_that_drops_the_cancel_ends_the_loop_unslept(self):
+        """A cancel the typing call drops ends the loop as soon as that call
+        returns. Going on to sleep a typing interval first (up to 8 s) would
+        hold up the end of the turn, which waits for the loop."""
+        adapter = _adapter()
+        typing = DroppedCancel()
+        adapter.start_typing = typing.call
+        slept: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            slept.append(seconds)
+            await asyncio.sleep(0)
+
+        with patch(f"{_MODULE}.sleep", new=_sleep):
+            loop = asyncio.create_task(_keep_typing(adapter, "42"))
+            try:
+                await asyncio.wait_for(typing.in_flight.wait(), 10)
+                loop.cancel()
+                done, _ = await asyncio.wait([loop], timeout=10)
+            finally:
+                await cancel_left_running(loop)
+
+        assert loop in done
+        assert loop.cancelled()
+        assert typing.dropped
+        assert slept == []
 
 
 class TestNoReply:

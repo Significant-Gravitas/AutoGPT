@@ -2,6 +2,8 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { cn } from "@/lib/utils";
 import { useRef } from "react";
@@ -27,6 +29,7 @@ export function BuilderChatPanel({ className }: Props) {
     error,
     stop,
     onSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling,
     isBootstrapping,
@@ -37,6 +40,7 @@ export function BuilderChatPanel({ className }: Props) {
     bootstrapError,
     retryBind,
     retryBootstrap,
+    tenantScope,
     transportCheckError,
     retryTransportCheck,
   } = useBuilderChatPanel({ panelRef });
@@ -64,7 +68,11 @@ export function BuilderChatPanel({ className }: Props) {
       )}
     >
       {isOpen && (
-        <CopilotChatActionsProvider onSend={onSend} chatSurface="builder">
+        <CopilotChatActionsProvider
+          onSend={onSend}
+          onBackendTurn={followBackendTurn}
+          chatSurface="builder"
+        >
           <div
             ref={panelRef}
             role="complementary"
@@ -125,32 +133,39 @@ export function BuilderChatPanel({ className }: Props) {
                   </Text>
                 </div>
               ) : sessionId ? (
-                <>
-                  <div className="flex min-h-0 flex-1 flex-col">
-                    <ChatMessagesContainer
-                      messages={messages}
-                      status={status}
-                      error={error}
-                      isLoading={false}
-                      sessionID={sessionId}
-                      queuedMessages={queuedMessages}
-                      isTurnSettling={isTurnSettling}
-                    />
-                  </div>
-                  <div className="relative shrink-0 border-t border-separator bg-surface px-3 pt-2 pb-2">
-                    <ChatInput
-                      inputId="builder-chat-input"
-                      onSend={onSend}
-                      disabled={false}
-                      isStreaming={isStreaming}
-                      isTurnStarting={status === "submitted"}
-                      onStop={stop}
-                      onEnqueue={onSend}
-                      placeholder="Ask the builder to edit or run this workflow…"
-                      hasSession={true}
-                    />
-                  </div>
-                </>
+                <ChatUsageOrganizationContext
+                  value={tenantScope.organizationId}
+                >
+                  <CopilotTenantScopeProvider
+                    organizationId={tenantScope.organizationId}
+                    teamId={tenantScope.teamId}
+                  >
+                    <div className="flex min-h-0 flex-1 flex-col">
+                      <ChatMessagesContainer
+                        messages={messages}
+                        status={status}
+                        error={error}
+                        isLoading={false}
+                        sessionID={sessionId}
+                        queuedMessages={queuedMessages}
+                        isTurnSettling={isTurnSettling}
+                      />
+                    </div>
+                    <div className="relative shrink-0 border-t border-separator bg-surface px-3 pt-2 pb-2">
+                      <ChatInput
+                        inputId="builder-chat-input"
+                        onSend={onSend}
+                        disabled={false}
+                        isStreaming={isStreaming}
+                        isTurnStarting={status === "submitted"}
+                        onStop={stop}
+                        onEnqueue={onSend}
+                        placeholder="Ask the builder to edit or run this workflow…"
+                        hasSession={true}
+                      />
+                    </div>
+                  </CopilotTenantScopeProvider>
+                </ChatUsageOrganizationContext>
               ) : (
                 <div className="flex flex-1 items-center justify-center px-4 py-6">
                   <Text variant="body" leading="5" tone="muted" as="div">
