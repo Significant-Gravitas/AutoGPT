@@ -95,12 +95,12 @@ def compose_recent_work(
         and as_utc(event.created_at) >= since
     ]
     for event in displayable:
-        key = _event_key(event, exec_by_id, organization_id)
+        key, scheduled = _event_key(event, exec_by_id, organization_id)
         actor = (
             _scheduled_workflow_actor(
                 key[1], event.organization_id or organization_id, agent_by_graph
             )
-            if key[0] == "workflow" and _is_schedule_key(event, organization_id)
+            if scheduled
             else None
         )
         target = bucket(key, actor)
@@ -155,21 +155,24 @@ def _event_key(
     event: ActivityEvent,
     exec_by_id: dict[str, GraphExecutionMeta],
     organization_id: str | None,
-) -> ActorKey:
+) -> tuple[ActorKey, bool]:
+    """The group a row joins, and whether it joins its workflow as a
+    schedule rather than through a run."""
     if event.expert_id:
-        return ("expert", event.expert_id)
+        return ("expert", event.expert_id), False
     if event.graph_exec_id:
         # The executor stamps the run, not the expert, so an expert's
         # scheduled workflow lands with the expert only via its execution.
         execution = exec_by_id.get(event.graph_exec_id)
         if execution and execution.expert_id:
-            return ("expert", execution.expert_id)
+            return ("expert", execution.expert_id), False
         # A run past the fetch limit still keys by its own execution, so two
         # unknown runs never collapse into one unnamed workflow.
-        return ("workflow", execution.graph_id if execution else event.graph_exec_id)
+        graph_id = execution.graph_id if execution else event.graph_exec_id
+        return ("workflow", graph_id), False
     if graph_id := scheduled_graph_id(event, organization_id):
-        return ("workflow", graph_id)
-    return ("autopilot", "")
+        return ("workflow", graph_id), True
+    return ("autopilot", ""), False
 
 
 def scheduled_graph_id(event: ActivityEvent, organization_id: str | None) -> str | None:
@@ -182,7 +185,7 @@ def scheduled_graph_id(event: ActivityEvent, organization_id: str | None) -> str
     Only a row from the dashboard's organization is credited to its workflow:
     Home links a workflow to its installation there, which need not be the
     one another organization's schedule was made for. A row from elsewhere
-    stays Otto's, as it was before schedules had workflows. Activity rows
+    stays Otto's. Activity rows
     record no team, so a schedule from another team of the same organization
     is still credited here, but it links to an installation only when the
     organization has one for that graph (see ``_scheduled_workflow_actor``).
@@ -199,15 +202,6 @@ def scheduled_graph_id(event: ActivityEvent, organization_id: str | None) -> str
     ):
         return None
     return event.object_id or None
-
-
-def _is_schedule_key(event: ActivityEvent, organization_id: str | None) -> bool:
-    """Whether ``_event_key`` credited this row to its workflow as a schedule."""
-    return (
-        not event.expert_id
-        and not event.graph_exec_id
-        and scheduled_graph_id(event, organization_id) is not None
-    )
 
 
 def _scheduled_workflow_actor(
