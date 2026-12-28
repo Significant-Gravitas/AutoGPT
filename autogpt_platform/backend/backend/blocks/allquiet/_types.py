@@ -5,9 +5,21 @@ validated straight off the wire.
 """
 
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
+
+from pydantic import field_validator
 
 from backend.sdk import BaseModel, Field
+
+
+def _null_to_empty_str(value: Any) -> Any:
+    """All Quiet documents some string fields as nullable; keep ``""`` downstream."""
+    return "" if value is None else value
+
+
+def _null_to_empty_list(value: Any) -> Any:
+    """All Quiet documents some list fields as nullable; keep ``[]`` downstream."""
+    return [] if value is None else value
 
 
 class AllQuietRegion(str, Enum):
@@ -69,6 +81,10 @@ class AllQuietEntity(BaseModel):
     id: str = ""
     display_name: str = Field(default="", alias="displayName")
 
+    _nullable_display_name = field_validator("display_name", mode="before")(
+        _null_to_empty_str
+    )
+
     model_config = {"populate_by_name": True}
 
 
@@ -77,6 +93,10 @@ class AllQuietUser(BaseModel):
     display_name: str = Field(default="", alias="displayName")
     email: str = ""
     avatar_url: str = Field(default="", alias="avatarUrl")
+
+    _nullable_strings = field_validator(
+        "display_name", "email", "avatar_url", mode="before"
+    )(_null_to_empty_str)
 
     model_config = {"populate_by_name": True}
 
@@ -89,6 +109,10 @@ class IncidentAttribute(BaseModel):
     is_image: bool = Field(default=False, alias="isImage")
     is_grouping_key: bool = Field(default=False, alias="isGroupingKey")
     hide_in_previews: bool = Field(default=False, alias="hideInPreviews")
+
+    _nullable_strings = field_validator("name", "value", mode="before")(
+        _null_to_empty_str
+    )
 
     model_config = {"populate_by_name": True}
 
@@ -114,6 +138,18 @@ class Incident(BaseModel):
     allowed_intents: list[str] = Field(default_factory=list, alias="allowedIntents")
     unattended: bool = False
     is_archived: bool = Field(default=False, alias="isArchived")
+
+    _nullable_strings = field_validator("title", "created_at", mode="before")(
+        _null_to_empty_str
+    )
+    _nullable_lists = field_validator(
+        "attributes",
+        "services",
+        "on_call_users",
+        "teams",
+        "allowed_intents",
+        mode="before",
+    )(_null_to_empty_list)
 
     model_config = {"populate_by_name": True}
 
