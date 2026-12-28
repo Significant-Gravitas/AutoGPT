@@ -271,7 +271,15 @@ async def test_a_removal_that_does_not_commit_undoes_its_pauses(
         # The installation changed between the sweep and the unlink.
         removal.current_rows = [[{"id": 1}], []]
     elif failure == "lost-before-unlink":
-        removal.lock.refresh.side_effect = [True, True, True, False, False]
+
+        def held_until_the_sweep_is_done() -> bool:
+            # The lease lapses once the sweep has listed and paused the
+            # schedules and the unlink transaction has begun, however many
+            # refreshes it took to get there.
+            events = removal.events
+            return not ("list" in events and "begin" in events[events.index("list") :])
+
+        removal.lock.refresh.side_effect = held_until_the_sweep_is_done
     elif failure == "cancel-unlink":
         original_lock = experts_db._lock_installation
 
@@ -319,7 +327,9 @@ async def test_a_removal_that_does_not_commit_undoes_its_pauses(
     assert not removal.unlinked
     removal.scheduler.delete_schedule.assert_not_awaited()
     if failure == "lost-before-unlink":
-        # A successor could already have removed the workflow.
+        # Lost after the whole sweep, in the unlink: a successor could
+        # already have removed the workflow.
+        assert removal.stopped_ids == ["install", "self-made"]
         removal.scheduler.resume_schedule.assert_not_awaited()
         assert "rollback" in removal.events
         return
