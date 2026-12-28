@@ -33,6 +33,7 @@ const running = { ...morning, next_run_time: "2099-01-01T09:00:00Z" };
 const weekly = { ...morning, id: "weekly", name: "Weekly digest" };
 const expert = getGetExpertResponseMock({
   id: "expert-1",
+  name: "Ada",
   schedules_paused_at: null,
   workflows: [
     {
@@ -86,12 +87,39 @@ test("identical labels and cadences are numbered, never shown by id", () => {
   expect(screen.queryByText(/second/)).toBeNull();
 });
 
-test("the banner says why the schedules are paused and what resuming costs", () => {
+test("the panel says why the schedules are paused and what resuming costs", () => {
   render(<PausedSchedules expert={expert} schedules={[morning]} />);
-  const note = screen.getByText(/Otto won't run these workflows/);
-  expect(note.textContent).toMatch(/paused by you/);
+  const note = screen.getByText(/These workflows won't run until you resume/);
+  // The expert's page names the expert, never Otto.
+  expect(note.textContent).not.toMatch(/Otto/);
+  expect(note.textContent).toContain(`when ${expert.name} was fired`);
+  expect(note.textContent).toMatch(/You paused them/);
   expect(note.textContent).toMatch(/spends credits/);
   expect(note.textContent).not.toMatch(/\b(agent|graph)s?\b/i);
+  // Short sentences, not one run-on line.
+  for (const sentence of note.textContent!.split(/(?<=\.)\s+/)) {
+    expect(sentence.split(" ").length).toBeLessThanOrEqual(16);
+  }
+});
+
+test("the panel falls back to this expert when the expert has no name", () => {
+  render(
+    <PausedSchedules
+      expert={{ ...expert, name: "  " }}
+      schedules={[morning]}
+    />,
+  );
+  const note = screen.getByText(/These workflows won't run until you resume/);
+  expect(note.textContent).toContain("when this expert was fired");
+  expect(note.textContent).not.toMatch(/Otto/);
+});
+
+test("deliberately paused schedules are listed calmly, not as a warning", () => {
+  render(<PausedSchedules expert={expert} schedules={[morning]} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(
+    screen.getByRole("heading", { name: "Paused schedules" }),
+  ).toBeDefined();
 });
 
 test("a typed name cannot shadow a generated schedule label", () => {
@@ -147,16 +175,17 @@ test("only paused recurring workflows get a resume action", () => {
 
 test("resuming a named schedule refreshes the list and leaves the other one paused", async () => {
   const user = userEvent.setup();
-  const requests: string[] = [];
+  const requests: { path: string; query: string; body: unknown }[] = [];
   server.use(
     getGetV1ListExecutionSchedulesForAUserMockHandler([morning, weekly]),
     http.post(resumePath, async ({ params, request }) => {
-      expect(new URL(request.url).searchParams.get("workflow_id")).toBe(
-        "workflow-1",
-      );
-      // Only the fingerprint it was shown, never the configuration.
-      expect(await request.json()).toEqual({ fingerprint: "morning-as-shown" });
-      requests.push(`${params.expertId}/${params.scheduleId}`);
+      // Recorded here and checked after the click: a failed expect in a
+      // handler only surfaces as a 500 and a timed-out wait.
+      requests.push({
+        path: `${params.expertId}/${params.scheduleId}`,
+        query: new URL(request.url).search,
+        body: await request.json(),
+      });
       server.use(
         getGetV1ListExecutionSchedulesForAUserMockHandler([running, weekly]),
       );
@@ -171,7 +200,15 @@ test("resuming a named schedule refreshes the list and leaves the other one paus
   expect(requests).toEqual([]);
   await user.click(button);
   await waitFor(() => expect(screen.queryByText("Morning report")).toBeNull());
-  expect(requests).toEqual(["expert-1/morning"]);
+  expect(requests).toEqual([
+    {
+      path: "expert-1/morning",
+      query: "",
+      // The installation and the fingerprint it was shown, never the
+      // configuration.
+      body: { workflow_id: "workflow-1", fingerprint: "morning-as-shown" },
+    },
+  ]);
   expect(
     await screen.findByRole("button", { name: "Resume Weekly digest" }),
   ).toBeDefined();
@@ -183,10 +220,12 @@ test("a schedule resumes through the installation that records it", async () => 
     { ...expert.workflows[0], id: "workflow-0", schedule_id: "elsewhere" },
     ...expert.workflows,
   ];
-  const sent: (string | null)[] = [];
+  const sent: unknown[] = [];
   server.use(
-    http.post(resumePath, ({ request }) => {
-      sent.push(new URL(request.url).searchParams.get("workflow_id"));
+    http.post(resumePath, async ({ request }) => {
+      sent.push(
+        ((await request.json()) as { workflow_id: string }).workflow_id,
+      );
       return new HttpResponse(null, { status: 204 });
     }),
   );

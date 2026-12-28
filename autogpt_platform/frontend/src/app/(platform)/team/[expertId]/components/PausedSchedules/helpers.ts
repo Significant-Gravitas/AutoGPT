@@ -26,10 +26,13 @@ export function resumeErrorMessage(error: unknown) {
   }
 }
 
-export function pausedSchedules(
-  expert: Expert,
-  schedules: GraphExecutionJobInfo[],
-) {
+export interface ResumableSchedule {
+  schedule: GraphExecutionJobInfo;
+  // The installation to resume it through.
+  workflowID: string;
+}
+
+function installationsByGraph(expert: Expert) {
   const installations = new Map<string, Expert["workflows"]>();
   for (const workflow of expert.workflows) {
     if (!workflow.graph_id) continue;
@@ -37,7 +40,17 @@ export function pausedSchedules(
     graph.push(workflow);
     installations.set(workflow.graph_id, graph);
   }
-  const paused = schedules.flatMap((schedule) => {
+  return installations;
+}
+
+// The expert's paused recurring schedules the owner can resume, each with
+// the installation to resume it through.
+export function resumableSchedules(
+  expert: Expert,
+  schedules: GraphExecutionJobInfo[],
+): ResumableSchedule[] {
+  const installations = installationsByGraph(expert);
+  return schedules.flatMap((schedule) => {
     const graph = installations.get(schedule.graph_id) ?? [];
     // The installation recording this job as its install-time schedule is
     // the one to resume it through. A job a removal stopped resumes only
@@ -58,27 +71,35 @@ export function pausedSchedules(
       return [];
     return [{ schedule, workflowID }];
   });
+}
+
+// Names that tell the schedules apart: a shared name gets its cadence and
+// timezone, and schedules alike in all three are numbered in list order.
+function distinguishingLabels(schedules: GraphExecutionJobInfo[]) {
   const names = new Set<string>();
   const duplicates = new Set<string>();
-  for (const { schedule } of paused) {
+  for (const schedule of schedules) {
     const name = scheduleName(schedule);
     if (names.has(name)) duplicates.add(name);
     names.add(name);
   }
-  const labels = paused.map(({ schedule }) => {
+  return schedules.map((schedule) => {
     const name = scheduleName(schedule);
     return duplicates.has(name)
       ? `${name} (${scheduleDetails(schedule)})`
       : name;
   });
+}
+
+// One label per schedule, in order, no two alike.
+export function uniqueScheduleLabels(schedules: GraphExecutionJobInfo[]) {
+  const labels = distinguishingLabels(schedules);
   const counts = new Map<string, number>();
   for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
-  // Schedules alike in name, cadence and timezone are numbered in list order.
   const ordinals = new Map<string, number>();
   // An owner can also type the entire generated label as a name.
   const used = new Set<string>();
-  return paused.map(({ schedule, workflowID }, index) => {
-    const label = labels[index];
+  return labels.map((label) => {
     let base = label;
     if (counts.get(label) !== 1) {
       const ordinal = (ordinals.get(label) ?? 0) + 1;
@@ -88,6 +109,6 @@ export function pausedSchedules(
     let unique = base;
     for (let n = 2; used.has(unique); n++) unique = `${base} (${n})`;
     used.add(unique);
-    return { schedule, workflowID, label: unique };
+    return unique;
   });
 }
