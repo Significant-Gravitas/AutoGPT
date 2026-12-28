@@ -374,6 +374,26 @@
     }
   },
   {
+    "name": "mcp_atomic_mail",
+    "display_name": "Atomic Mail",
+    "description": "Search an email inbox, read messages, send replies, and manage meeting invitations.",
+    "mcp_server": {
+      "server_url": "https://mcp.atomicmail.ai/mcp",
+      "documentation_url": "https://docs.atomicmail.ai/mcp-remote",
+      "setup_instructions": "Sign in to Atomic Mail and select the inboxes to connect. For a single inbox, you can instead use its API key from the dashboard. Link the inbox to your account first.",
+      "connection_mode": "hosted",
+      "icon_id": "atomic_mail",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "oauth_scopes": [
+        "mail.read",
+        "mail.send"
+      ]
+    }
+  },
+  {
     "name": "mcp_attio",
     "display_name": "Attio",
     "description": "Search and update your Attio CRM: find records, create contacts and companies, add notes and tasks, and review meetings and emails.",
