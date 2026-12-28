@@ -114,6 +114,20 @@ describe("the pointer card in the chat that handed the work over", () => {
     expect(link.getAttribute("data-scroll")).toBe("false");
     expect(screen.queryByTestId("expert-task-card")).toBeNull();
   });
+  test("a pointer to a chat in another team opens it in that team", async () => {
+    serveChat({
+      tasks: chatTasks(
+        [],
+        [pointer({ organization_id: "org-acme", team_id: "team-ops" })],
+      ),
+    });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const card = await findPointer();
+    const link = within(card).getByRole("link", { name: "Open Max's chat" });
+    expect(link.getAttribute("href")).toBe(
+      "/home?sessionId=chat-max&organizationId=org-acme&teamId=team-ops#task-task-max",
+    );
+  });
   test("Otto's pointer showing a finished result marks it seen", async () => {
     const seen: string[] = [];
     vi.stubGlobal("IntersectionObserver", ShownAtOnce);

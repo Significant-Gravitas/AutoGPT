@@ -44303,6 +44303,16 @@
             "description": "Who does it; null is Otto."
           },
           "session_id": { "type": "string", "title": "Session Id" },
+          "organization_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Id",
+            "description": "The organization the task's chat is in, which its links open; null when the chat did not load."
+          },
+          "team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Id",
+            "description": "The team the task's chat is in; null for the organization's own space, or when the chat did not load."
+          },
           "from_session_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "From Session Id"
@@ -45889,6 +45899,16 @@
             "description": "Who does it; null is Otto."
           },
           "session_id": { "type": "string", "title": "Session Id" },
+          "organization_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Id",
+            "description": "The organization the task's chat is in, which its links open; null when the chat did not load."
+          },
+          "team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Id",
+            "description": "The team the task's chat is in; null for the organization's own space, or when the chat did not load."
+          },
           "from_session_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "From Session Id"
@@ -48981,6 +49001,16 @@
             "description": "Who does it; null is Otto."
           },
           "session_id": { "type": "string", "title": "Session Id" },
+          "organization_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Id",
+            "description": "The organization the task's chat is in, which its links open; null when the chat did not load."
+          },
+          "team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Id",
+            "description": "The team the task's chat is in; null for the organization's own space, or when the chat did not load."
+          },
           "from_session_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "From Session Id"
@@ -49208,6 +49238,16 @@
             "title": "Session Id",
             "description": "The chat it runs in now."
           },
+          "organization_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Id",
+            "description": "The organization that chat is in, which its link opens; null when the chat did not load."
+          },
+          "team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Id",
+            "description": "The team that chat is in; null for the organization's own space, or when the chat did not load."
+          },
           "expert_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Id",
@@ -49248,6 +49288,16 @@
             "description": "Who does it; null is Otto."
           },
           "session_id": { "type": "string", "title": "Session Id" },
+          "organization_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Id",
+            "description": "The organization the task's chat is in, which its links open; null when the chat did not load."
+          },
+          "team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Id",
+            "description": "The team the task's chat is in; null for the organization's own space, or when the chat did not load."
+          },
           "from_session_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "From Session Id"
@@ -50166,6 +50216,16 @@
           "id": { "type": "string", "title": "Id" },
           "title": { "type": "string", "title": "Title" },
           "session_id": { "type": "string", "title": "Session Id" },
+          "organization_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Id",
+            "description": "The organization its chat is in."
+          },
+          "team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Id",
+            "description": "The team its chat is in; null for the organization's own space."
+          },
           "line": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Line",

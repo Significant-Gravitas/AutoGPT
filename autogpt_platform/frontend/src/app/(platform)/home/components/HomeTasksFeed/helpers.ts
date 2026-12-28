@@ -207,6 +207,8 @@ function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
       title: task.title,
       line: task.line ?? null,
       sessionId: task.session_id,
+      organizationId: task.organization_id,
+      teamId: task.team_id,
     })),
   };
 }

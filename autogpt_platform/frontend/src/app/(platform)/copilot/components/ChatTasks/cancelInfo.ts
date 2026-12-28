@@ -31,6 +31,8 @@ export function cancelInfo(
     const chatHref = taskChatHref({
       id: moved.task_id,
       session_id: moved.session_id,
+      organization_id: moved.organization_id,
+      team_id: moved.team_id,
     });
     return { reason: "reassigned", movedTo: { name, chatHref } };
   }

@@ -26,6 +26,8 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
     kind: card.kind,
     taskId: task.id,
     sessionId: task.session_id,
+    organizationId: task.organization_id,
+    teamId: task.team_id,
     label: shortLabel(card.kind, expert.name),
     title: task.title,
     expert,

@@ -30,6 +30,8 @@ export function motionRows(
       line: line || `${firstName(card.expert.name)} is working on it.`,
       progress: null,
       sessionId: card.sessionId,
+      organizationId: card.organizationId,
+      teamId: card.teamId,
     });
   }
   return [...carried, ...listed];

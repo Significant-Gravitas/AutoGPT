@@ -48,7 +48,9 @@ export function useFeedCallbacks({
   // The task's chat, opened at the task's card. The chat lands on the card
   // itself; Next's own scroll to the link's `#task-` would scroll the card
   // into view first, and every box around it with it.
-  function openChat(task: Pick<TaskView, "id" | "session_id">) {
+  function openChat(
+    task: Pick<TaskView, "id" | "session_id" | "organization_id" | "team_id">,
+  ) {
     router.push(taskChatHref(task), { scroll: false });
   }
 
@@ -146,7 +148,13 @@ export function useFeedCallbacks({
       if (repeat) openChat(repeat);
     },
     onOpenWorkingTask(task) {
-      if (task.sessionId) openChat({ id: task.id, session_id: task.sessionId });
+      if (task.sessionId)
+        openChat({
+          id: task.id,
+          session_id: task.sessionId,
+          organization_id: task.organizationId,
+          team_id: task.teamId,
+        });
     },
   } satisfies HomeTasksCallbacks;
 }

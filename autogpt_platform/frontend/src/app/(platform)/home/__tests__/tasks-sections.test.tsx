@@ -225,6 +225,33 @@ describe("In motion", () => {
     );
   });
 
+  test("a task in motion opens its chat in the chat's own team", async () => {
+    serveFeeds(
+      homeFeed({
+        in_motion: [
+          taskView("t-funnel", {
+            title: "Trial-to-paid funnel",
+            status: "WORKING",
+            live_status: "WORKING",
+            organization_id: "org-acme",
+            team_id: "team-ops",
+          }),
+        ],
+      }),
+    );
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const motion = await screen.findByRole("region", { name: "In motion" });
+    await user.click(
+      within(motion).getByRole("button", { name: /^Trial-to-paid funnel/ }),
+    );
+    expect(push).toHaveBeenCalledWith(
+      "/home?sessionId=chat-t-funnel&organizationId=org-acme&teamId=team-ops#task-t-funnel",
+      { scroll: false },
+    );
+  });
+
   test("the meter's fill does not slide for someone who asked for reduced motion", async () => {
     serveFeeds(
       homeFeed({

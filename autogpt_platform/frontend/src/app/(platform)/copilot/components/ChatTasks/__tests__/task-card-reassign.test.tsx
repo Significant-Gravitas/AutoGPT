@@ -183,4 +183,22 @@ describe("giving the task to someone else from its own chat", () => {
     // The list says where it went: no card reads its task again.
     expect(taskReads.filter((id) => id !== "home")).toEqual([]);
   });
+
+  test("a task given to an Expert of another team links to that team", async () => {
+    const closed = {
+      ...CANCELLED,
+      finished_at: moved,
+      cancel_reason: "reassigned",
+      moved_to: { ...TO_SAM, organization_id: "org-acme", team_id: null },
+    } as const;
+    serveChat({ tasks: chatTasks([taskView(closed)]) });
+    renderChat(ROWS);
+    const card = await findCard();
+    const link = await within(card).findByRole("link", {
+      name: "Open Sam's chat",
+    });
+    expect(link.getAttribute("href")).toBe(
+      "/home?sessionId=chat-sam&organizationId=org-acme&teamId=__org_home__#task-task-sam",
+    );
+  });
 });

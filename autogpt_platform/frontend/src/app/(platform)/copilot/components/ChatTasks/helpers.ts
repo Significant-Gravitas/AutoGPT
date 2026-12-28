@@ -3,6 +3,7 @@ import type { ExpertTaskStep as ApiStep } from "@/app/api/__generated__/models/e
 import type { TaskExpert } from "@/app/api/__generated__/models/taskExpert";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { getHomeSessionHref } from "@/services/org-team/builder";
 import type { ExpertIdentity, ExpertIdentityMap } from "../../useExpertMap";
 import {
   MAX_RESULT_POINTS,
@@ -235,11 +236,23 @@ export function nextStepOf(view: TaskView): ExpertTaskNextStep | null {
   return { ask: step.ask, button: step.button, state: step.state };
 }
 
-/** The Expert's chat, opened at the task's card. Straight to Home, where
- *  the chat lives: /copilot sends there with a redirect that drops the
- *  `#task-` mark when the app moves there itself. */
-export function taskChatHref(task: Pick<TaskView, "id" | "session_id">) {
-  return `/home?sessionId=${encodeURIComponent(task.session_id)}#${taskCardId(task.id)}`;
+/** The Expert's chat, opened at the task's card, in the organization and
+ *  team the chat is in (which may not be the ones in view: work handed to
+ *  an Expert of another team runs there), so opening it switches to them.
+ *  A view whose chat did not load names no place and opens it from here.
+ *  Straight to Home, where the chat lives: /copilot sends there with a
+ *  redirect that drops the `#task-` mark when the app moves there itself. */
+export function taskChatHref(
+  task: Pick<TaskView, "id" | "session_id" | "organization_id" | "team_id">,
+) {
+  const chat = task.organization_id
+    ? getHomeSessionHref(
+        task.session_id,
+        task.organization_id,
+        task.team_id ?? null,
+      )
+    : `/home?sessionId=${encodeURIComponent(task.session_id)}`;
+  return `${chat}#${taskCardId(task.id)}`;
 }
 
 export function taskCardId(taskId: string) {

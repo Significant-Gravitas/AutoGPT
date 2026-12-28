@@ -168,6 +168,33 @@ describe("Needs you, one decision at a time", () => {
     );
   });
 
+  test("a card opens its chat in the chat's own team", async () => {
+    const elsewhere = taskView("t-ops", {
+      title: "Quote follow-ups",
+      organization_id: "org-acme",
+      team_id: "team-ops",
+    });
+    serveFeeds(
+      homeFeed({
+        cards: [
+          approvalsCard(elsewhere, [emailPart("e1", "priya@example.com")]),
+        ],
+        team: [member(max, "needs_you", { needs_you: 1 })],
+      }),
+    );
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const first = await card("OK to send this email?");
+    await user.click(
+      within(first).getByRole("button", { name: "Open in chat" }),
+    );
+    expect(push).toHaveBeenCalledWith(
+      "/home?sessionId=chat-t-ops&organizationId=org-acme&teamId=team-ops#task-t-ops",
+      { scroll: false },
+    );
+  });
+
   test("reads the feed again every minute", async () => {
     vi.useFakeTimers({
       toFake: [

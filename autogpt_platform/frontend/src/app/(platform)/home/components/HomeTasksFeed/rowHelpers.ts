@@ -77,6 +77,8 @@ export function toMotionView(task: TaskView): HomeMotionTaskView {
     progress:
       total > 0 ? { done: Math.min(task.steps_done ?? 0, total), total } : null,
     sessionId: task.session_id,
+    organizationId: task.organization_id,
+    teamId: task.team_id,
   };
 }
 

@@ -112,6 +112,10 @@ export interface HomeTaskCardView {
   /** The task the card is from, and the chat it lives in, when known. */
   taskId?: string;
   sessionId?: string;
+  /** The organization and team that chat is in, which opening it switches
+   *  to; absent when not known. */
+  organizationId?: string | null;
+  teamId?: string | null;
   /** Short label for the card stepper: "10 emails", "Refund". */
   label: string;
   /** The task the card is for, named in full where the label is short. */
@@ -171,8 +175,11 @@ export interface HomeWorkingTaskView {
   id: string;
   title: string;
   line: string | null;
-  /** The chat it lives in, when known, so its row opens it. */
+  /** The chat it lives in, when known, so its row opens it, and that chat's
+   *  organization and team. */
   sessionId?: string;
+  organizationId?: string | null;
+  teamId?: string | null;
 }
 
 export interface HomeScheduledTaskView {
@@ -199,8 +206,11 @@ export interface HomeMotionTaskView {
   line: string;
   /** Its steps, when it has any: none means no meter. */
   progress: { done: number; total: number } | null;
-  /** The chat it lives in, so its row opens it at the task's card. */
+  /** The chat it lives in, so its row opens it at the task's card, and
+   *  that chat's organization and team. */
   sessionId?: string;
+  organizationId?: string | null;
+  teamId?: string | null;
 }
 
 export interface HomeFinishedTaskView {
