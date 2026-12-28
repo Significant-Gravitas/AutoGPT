@@ -831,10 +831,20 @@ async def _switch(
         )
         return SimpleNamespace(**stored)
 
+    def matches(where) -> bool:
+        return all(
+            (
+                any(map(matches, value))
+                if field == "OR"
+                else stored[field]
+                == (value["equals"] if isinstance(value, dict) else value)
+            )
+            for field, value in where.items()
+        )
+
     async def update_many(*, where, data):
-        for field, value in where.items():
-            if stored[field] != (value["equals"] if isinstance(value, dict) else value):
-                return 0
+        if not matches(where):
+            return 0
         await update(where=where, data=data)
         return 1
 

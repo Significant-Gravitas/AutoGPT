@@ -121,6 +121,21 @@ async def record_routine_fired(routine_id: str) -> None:
     )
 
 
+def names_same_jobs(
+    row: prisma.models.ExpertRoutine,
+) -> prisma.types.ExpertRoutineWhereInput:
+    """*row*, while it still names the jobs it was read with.
+
+    A routine never switched on holds NULL there, which reads as an empty list
+    but doesn't equal one."""
+    if row.scheduleIds:
+        return {"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}}
+    return {
+        "id": row.id,
+        "OR": [{"scheduleIds": {"equals": []}}, {"scheduleIds": {"equals": None}}],
+    }
+
+
 # Tries at dropping a job from a row that keeps changing under it.
 _UNSCHEDULE_ATTEMPTS = 3
 
@@ -165,8 +180,7 @@ async def mark_routine_unscheduled(
             if row.permissions is None:
                 data["permissions"] = stored_filter(job_permissions)
         if await prisma.models.ExpertRoutine.prisma().update_many(
-            where={"id": routine_id, "scheduleIds": {"equals": list(row.scheduleIds)}},
-            data=data,
+            where=names_same_jobs(row), data=data
         ):
             return
     raise RoutineChangingError(routine_id)

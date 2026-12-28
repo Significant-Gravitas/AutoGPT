@@ -45,6 +45,7 @@ from backend.api.features.experts.routine_jobs import (
     create_routine_schedules,
     delete_routine_schedules,
     listed_jobs_permissions,
+    names_same_jobs,
     spread_crons,
     stored_filter,
 )
@@ -418,8 +419,7 @@ async def _enable_as_read(
             # ``customizedAt``, and a first run saves its chat.
             written = await prisma.models.ExpertRoutine.prisma().update_many(
                 where={
-                    "id": row.id,
-                    "scheduleIds": {"equals": list(row.scheduleIds)},
+                    **names_same_jobs(row),
                     "customizedAt": row.customizedAt,
                     "sessionId": row.sessionId,
                 },
@@ -738,7 +738,7 @@ async def _save_filter_if_unchanged(
     read.
     """
     saved = await prisma.models.ExpertRoutine.prisma().update_many(
-        where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}},
+        where=names_same_jobs(row),
         data={"permissions": permissions},
     )
     return saved > 0
@@ -786,7 +786,7 @@ async def delete_routine(
         # Checked again where the row goes: access can end while its jobs do.
         async with checked_writes(user_id, saved_org, team_id, "delete"):
             removed = await prisma.models.ExpertRoutine.prisma().delete_many(
-                where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}}
+                where=names_same_jobs(row)
             )
         if removed:
             break

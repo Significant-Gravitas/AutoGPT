@@ -8465,6 +8465,20 @@ async def test_an_unknown_schedule_id_leaves_the_routine_alone(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_never_switched_on_can_be_deleted(
+    server: SpinTestServer, test_user
+):
+    """Its job list is NULL in the database, not empty."""
+    created = await experts_db.create_routine(
+        test_user.id, None, title="Unused", prompt="Read it.", crons=["H 8 * * 1"]
+    )
+    with patch.object(routines, "get_scheduler_client", return_value=_fake_scheduler()):
+        await routines.delete_routine(test_user.id, None, created.id)
+
+    assert await experts_db.list_routines(test_user.id) == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_changing_a_running_routines_cadence_retires_the_old_jobs(
     server: SpinTestServer, test_user
 ):
