@@ -39,7 +39,7 @@ from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .compose import compose_home_dashboard
 from .models import HomeDashboardResponse
-from .recent_work import scheduled_graph_id
+from .recent_work import RECENT_WORK_WINDOW, scheduled_graph_id
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -50,10 +50,9 @@ _WORK_EVENT_LIMIT = 200
 # Schedules missing from the active list that one Home load checks, all in
 # one scheduler call.
 _MAX_SCHEDULE_LOOKUPS = 20
-# Two process-local, best-effort records of the schedule checks, both keyed
+# Three process-local, best-effort records of the schedule checks, all keyed
 # by ``(user_id, schedule_id, graph_id)`` and touched from the event loop
-# alone; another replica or an evicted entry only costs a row its turn or one
-# more lookup, never a wrong answer for longer than the TTL.
+# alone.
 #
 # ``_SCHEDULE_CHECKS`` orders the lookups: when each row was last checked and
 # answered, whatever the answer (stored, paused or not, unreadable, or
@@ -63,16 +62,33 @@ _MAX_SCHEDULE_LOOKUPS = 20
 # newest twenty such rows would take every lookup on every load, and an older
 # deleted row would never be checked. Rows never checked go first, then the
 # longest-unchecked, so the lookups rotate through every row whatever the
-# answers were.
+# answers were, rows already answered deleted included. Losing an entry only
+# costs a row its turn.
 #
-# ``_SCHEDULE_DELETIONS`` is the evidence: the rows a check answered deleted.
-# They stay hidden on later loads without needing a lookup slot, and only
-# take one left over after every other row, so a deleted row hidden once
-# doesn't reappear when the rotation spends its slot elsewhere. The evidence
-# is dropped when the schedule is back in the active list or a later check
-# answers that it is stored or unreadable; a failed call records nothing.
+# ``_SCHEDULE_DELETIONS`` is the evidence: the rows a check answered deleted,
+# each with when that lookup was asked. They stay hidden on later loads
+# whether or not the rotation gives them a lookup, and while the schedule read
+# fails, but only rows created by then: a replacement created under the same
+# id afterwards shows. The evidence lasts as long as the activity rows it
+# hides are read, and is dropped when the schedule is back in the active list
+# or a later check answers that it is stored or unreadable; a failed call
+# records nothing. It is still best-effort: an entry evicted at ``maxsize``, a
+# process restart, or a load served by another replica has none, so there a
+# deleted row may reappear until the scheduler answers for it again.
+#
+# ``_SCHEDULE_OBSERVATIONS`` keeps the order of what each row was last seen
+# to be: the sequence number taken before the newest observation that applied
+# to it (a lookup's answer, or the row in the active list). Overlapping Home
+# loads can finish out of order, so a lookup answered after a newer
+# observation is ignored rather than restoring or clearing evidence that
+# observation already settled.
 _SCHEDULE_CHECKS = TTLCache[tuple[str, str, str], int](maxsize=10_000, ttl=60 * 60)
-_SCHEDULE_DELETIONS = TTLCache[tuple[str, str, str], bool](maxsize=10_000, ttl=60 * 60)
+_SCHEDULE_DELETIONS = TTLCache[tuple[str, str, str], datetime](
+    maxsize=10_000, ttl=RECENT_WORK_WINDOW.total_seconds()
+)
+_SCHEDULE_OBSERVATIONS = TTLCache[tuple[str, str, str], int](
+    maxsize=10_000, ttl=RECENT_WORK_WINDOW.total_seconds()
+)
 _SCHEDULE_CHECK_SEQUENCE = itertools.count()
 # Enough of a user id to correlate log lines for one user without writing the
 # whole identifier into logs that are retained and widely readable.
@@ -410,11 +426,10 @@ async def _without_deleted_schedules(
     vacant one; a call that fails or times out, or a job the scheduler can't
     read, keeps it: a deleted schedule listed a while longer beats a live one
     hidden. A row answered deleted on an earlier load stays hidden without
-    another lookup (``_SCHEDULE_DELETIONS``) until its schedule is active
-    again or a later check finds it stored or unreadable.
+    another lookup (``_SCHEDULE_DELETIONS``), even while the schedule read
+    fails, until its schedule is active again or a later check finds it
+    stored or unreadable. A schedule read that fails starts no lookup.
     """
-    if schedules is None:
-        return events
 
     def event_key(event: activity_db.ActivityEvent) -> tuple[str, str] | None:
         # Another organization's row is Otto's on this Home and missing from
@@ -426,6 +441,22 @@ async def _without_deleted_schedules(
         # schedule's graph, unlike its name or timing, never changes in place.
         return event.schedule_id, graph_id
 
+    def without_confirmed_deletions() -> list[activity_db.ActivityEvent]:
+        return [
+            event
+            for event in events
+            if (key := event_key(event)) is None
+            or not _confirmed_deleted(user_id, key, event)
+        ]
+
+    if schedules is None:
+        # The active list is unknown, so nothing is checked or recorded, but
+        # what earlier checks confirmed still holds.
+        return without_confirmed_deletions()
+
+    # Taken before anything is awaited: an observation made by a load that
+    # started later carries a larger number and wins over this one.
+    observed = next(_SCHEDULE_CHECK_SEQUENCE)
     known = _graph_schedule_ids(schedules)
     keys = list(
         dict.fromkeys(key for event in events if (key := event_key(event)) is not None)
@@ -434,7 +465,9 @@ async def _without_deleted_schedules(
     # whatever an earlier check said about it no longer holds.
     for key in keys:
         if key in known:
-            _SCHEDULE_DELETIONS.pop((user_id, *key), None)
+            entry = (user_id, *key)
+            _SCHEDULE_DELETIONS.pop(entry, None)
+            _SCHEDULE_OBSERVATIONS[entry] = observed
     # Events arrive newest-first; keep that order so the checks go to the
     # rows nearest the top of the feed.
     missing = [key for key in keys if key not in known]
@@ -443,6 +476,7 @@ async def _without_deleted_schedules(
     # Rows past the cap stay, unchecked, rather than cost each Home load more;
     # they go first on a later load (``_SCHEDULE_CHECKS``).
     checked = _schedules_to_check(user_id, missing)[:_MAX_SCHEDULE_LOOKUPS]
+    asked_at = datetime.now(timezone.utc)
     found = await _schedules_exist(schedules=checked, user_id=user_id)
     if found is None or None in found:
         logger.warning(
@@ -450,20 +484,31 @@ async def _without_deleted_schedules(
             user_id[:_LOG_ID_CHARS],
         )
     if found is not None:
-        # Every answered row has had its turn, a deleted one included: its
-        # activity row comes back on the next load, and forgetting the check
-        # would put it first again ahead of the rows still waiting.
         for (schedule_id, graph_id), exists in zip(checked, found):
             entry = (user_id, schedule_id, graph_id)
+            # Every answered row has had its turn, a deleted one included: its
+            # activity row comes back on the next load, and forgetting the
+            # check would put it first again ahead of the rows still waiting.
             _SCHEDULE_CHECKS[entry] = next(_SCHEDULE_CHECK_SEQUENCE)
+            if _SCHEDULE_OBSERVATIONS.get(entry, -1) > observed:
+                # A load that started later already saw this row.
+                continue
+            _SCHEDULE_OBSERVATIONS[entry] = observed
             if exists is False:
-                _SCHEDULE_DELETIONS[entry] = True
+                _SCHEDULE_DELETIONS[entry] = asked_at
             else:
                 _SCHEDULE_DELETIONS.pop(entry, None)
-    deleted = {key for key in missing if (user_id, *key) in _SCHEDULE_DELETIONS}
-    if not deleted:
-        return events
-    return [event for event in events if event_key(event) not in deleted]
+    return without_confirmed_deletions()
+
+
+def _confirmed_deleted(
+    user_id: str, key: tuple[str, str], event: activity_db.ActivityEvent
+) -> bool:
+    """Whether a check answered *key* deleted after *event* was written. A
+    lookup asked before the row existed can't speak for it: that row is a
+    replacement created under the same id since."""
+    confirmed_at = _SCHEDULE_DELETIONS.get((user_id, *key))
+    return confirmed_at is not None and event.created_at <= confirmed_at
 
 
 def _schedules_to_check(
@@ -471,21 +516,15 @@ def _schedules_to_check(
 ) -> list[tuple[str, str]]:
     """*missing*, newest first, reordered so the rows never checked lead,
     in feed order, and the rows checked before follow, longest-unchecked
-    first. Rows already answered deleted come last, in the same order: they
-    stay hidden without a lookup, so they only take a slot no other row
-    needs."""
-
-    def by_turn(keys: list[tuple[str, str]]) -> list[tuple[str, str]]:
-        unchecked = [key for key in keys if (user_id, *key) not in _SCHEDULE_CHECKS]
-        checked_before = sorted(
-            (key for key in keys if (user_id, *key) in _SCHEDULE_CHECKS),
-            key=lambda key: _SCHEDULE_CHECKS.get((user_id, *key), -1),
-        )
-        return unchecked + checked_before
-
-    deleted = [key for key in missing if (user_id, *key) in _SCHEDULE_DELETIONS]
-    others = [key for key in missing if (user_id, *key) not in _SCHEDULE_DELETIONS]
-    return by_turn(others) + by_turn(deleted)
+    first. Rows already answered deleted take their turn like the rest: they
+    stay hidden whether or not they are checked, and a check lets one whose
+    id was reused for a paused schedule show again."""
+    unchecked = [key for key in missing if (user_id, *key) not in _SCHEDULE_CHECKS]
+    checked_before = sorted(
+        (key for key in missing if (user_id, *key) in _SCHEDULE_CHECKS),
+        key=lambda key: _SCHEDULE_CHECKS.get((user_id, *key), -1),
+    )
+    return unchecked + checked_before
 
 
 async def _schedules_exist(

@@ -30,7 +30,8 @@ from .models import (
     HomeWorkActor,
 )
 
-_WINDOW = timedelta(days=7)
+# How far back Recent work reads activity rows.
+RECENT_WORK_WINDOW = timedelta(days=7)
 _MAX_GROUPS = 6
 _MAX_RUNS_PER_GROUP = 3
 _MAX_ITEMS_PER_GROUP = 4
@@ -69,7 +70,7 @@ def compose_recent_work(
     session_titles: dict[str, str | None],
     organization_id: str | None = None,
 ) -> HomeRecentWork:
-    since = now - _WINDOW
+    since = now - RECENT_WORK_WINDOW
     exec_by_id = {execution.id: execution for execution in executions}
     buckets: dict[ActorKey, _Bucket] = {}
 
