@@ -1178,6 +1178,29 @@ async def test_personal_home_credits_only_its_own_workspaces_schedules(
 
 
 @pytest.mark.asyncio
+async def test_home_drops_a_deleted_schedule_from_recent_work(
+    mocker: MockerFixture, home_dependencies
+):
+    """#17360 end to end: a schedule deleted since it was made leaves Recent
+    work, while a paused one, missing from the active list too, stays."""
+    mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(return_value=[_schedule_event("paused"), _schedule_event("deleted")]),
+    )
+    scheduler = _scheduler(mocker, return_value=[])
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: schedule_id != "deleted"
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1")
+
+    items = [item.id for group in dashboard.recent_work.groups for item in group.items]
+    assert "event-paused" in items
+    assert "event-deleted" not in items
+    assert sorted(_checked(scheduler)) == ["deleted", "paused"]
+
+
+@pytest.mark.asyncio
 async def test_home_checks_schedules_without_waiting_on_other_cards(
     mocker: MockerFixture, home_dependencies
 ):
