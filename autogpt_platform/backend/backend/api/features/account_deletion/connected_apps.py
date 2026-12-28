@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 # Per credential: the provider calls have no timeout of their own, and the
 # deletion request must answer before the frontend proxy gives up on it.
 REVOKE_TIMEOUT_SECONDS = 10.0
+# Of those, for the login's webhooks: revoking the login matters more than a
+# webhook that is left and starts nothing.
+WEBHOOK_SECONDS = 4.0
 MAX_CONCURRENT_REVOKES = 10
 
 
@@ -78,9 +81,9 @@ def _is_user_connected(creds: Credentials) -> bool:
 async def _revoke_one(user_id: str, creds: Credentials) -> None:
     provider = ProviderName(canonical_provider(creds.provider))
     try:
-        revoked = await asyncio.wait_for(
+        done = await asyncio.wait_for(
             delete_and_revoke_credentials(
-                user_id, creds, provider, force=True, skip_failed_prunes=True
+                user_id, creds, provider, force=True, webhook_seconds=WEBHOOK_SECONDS
             ),
             timeout=REVOKE_TIMEOUT_SECONDS,
         )
@@ -94,7 +97,7 @@ async def _revoke_one(user_id: str, creds: Credentials) -> None:
         return
     # None means there was nothing to revoke (an API key); False means the
     # provider refused or has no revoke endpoint, so the grant may be live.
-    if revoked is False:
+    if done.revoked is False:
         logger.warning(
             f"Account deletion deleted credential #{creds.id} but provider "
             f"{provider.value} did not revoke it"

@@ -3,6 +3,7 @@ answer alike, and refuse everything but a person's own PRIVATE hire and a team's
 own expert, to someone with a standing in that team."""
 
 import itertools
+from typing import Any
 
 import pytest
 from prisma.enums import OwnerType, ResourceVisibility
@@ -94,3 +95,10 @@ def test_only_a_teams_own_expert_is_reached_by_a_standing_in_it(
 
 def test_a_persons_rows_are_found_whatever_their_visibility():
     assert owned_rows_where("me") == {"ownerUserId": "me"}
+
+
+@pytest.mark.parametrize("own", [owned_rows_where, owner_access_where])
+def test_nobodys_own_rows_are_not_the_teams(own: Any):
+    """A team's rows have no owner, so "no person" would find them."""
+    with pytest.raises(ValueError):
+        own(None)

@@ -104,6 +104,8 @@ def test_only_the_folders_of_chats_that_are_gone_go(
         projects / no_chats,
         projects / f"{no_chats}.cleared-out",
         projects / f"{longer_prefix}.cleared-{uuid.uuid4().hex}",
+        projects / f"{no_chats}.kept-back",
+        projects / f"{longer_prefix}.kept-{uuid.uuid4().hex}",
         # Another backend's chat, one with its own COPILOT_WORKSPACE_PREFIX.
         projects / encode_cwd_for_cli(f"/tmp/worktree2/copilot-{uuid.uuid4()}"),
         projects / f"-home-me-{uuid.uuid4()}",
@@ -244,14 +246,44 @@ def test_a_folder_that_cant_be_put_back_stays_and_the_sweep_goes_on(
     with monkeypatch.context() as racing:
         racing.setattr(chat_folder_sweep, "clear_project_dir", renamed_in_between)
         assert remove_folders_of_gone_chats(_nobody) == len(gone)
-    assert (folders[reused] / "second").exists()
-    assert not any(folders[chat_id].exists() for chat_id in gone)
 
-    # With the chat gone too, only the name keeps the folder that was set aside.
-    assert remove_folders_of_gone_chats(_nobody) == 1
-    (kept,) = projects.iterdir()
-    assert kept.name.startswith(f"{folders[reused].name}.kept-")
-    assert (kept / "first").exists()
+    service.chats = {reused}
+    assert remove_folders_of_gone_chats(_nobody) == 0
+    assert (folders[reused] / "second").exists()
+    (aside,) = set(projects.iterdir()) - {folders[reused]}
+    assert (aside / "first").exists()
+
+    # Once the chat is gone too, both go.
+    service.chats = set()
+    assert remove_folders_of_gone_chats(_nobody) == 2
+    assert list(projects.iterdir()) == []
+
+
+@pytest.mark.parametrize("why", ["chat exists", "turn running", "no answer"])
+def test_a_folder_set_aside_stays_like_any_other(
+    projects: Path,
+    service: DatabaseService,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    """Also when it is all that is left of its chat here."""
+    chat_id = str(uuid.uuid4())
+    aside = _set_aside(_folder(projects, chat_id))
+    if why == "chat exists":
+        service.chats = {chat_id}
+    if why == "no answer":
+        service.answer = _failing
+
+    running = [chat_id] if why == "turn running" else []
+
+    _sweep_times(1, monkeypatch, lambda: running)
+
+    assert service.questions == [[chat_id]]
+    assert (aside / f"{chat_id}.jsonl").exists()
+
+
+def _set_aside(folder: Path) -> Path:
+    return folder.rename(f"{folder}.kept-{uuid.uuid4().hex}")
 
 
 def test_a_folder_that_cant_be_deleted_isnt_counted(
@@ -299,7 +331,11 @@ class _Enough(BaseException):
     pass
 
 
-def _sweep_times(times: int, monkeypatch: pytest.MonkeyPatch) -> list[object]:
+def _sweep_times(
+    times: int,
+    monkeypatch: pytest.MonkeyPatch,
+    running_chats: Callable[[], list[str]] = _nobody,
+) -> list[object]:
     """Runs the loop for *times* sweeps. Returns what it waited for."""
     waits: list[object] = []
 
@@ -310,5 +346,5 @@ def _sweep_times(times: int, monkeypatch: pytest.MonkeyPatch) -> list[object]:
 
     monkeypatch.setattr(chat_folder_sweep, "sleep", wait)
     with pytest.raises(_Enough):
-        chat_folder_sweep._sweep_regularly(_nobody)
+        chat_folder_sweep._sweep_regularly(running_chats)
     return waits

@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import openai
 import pytest
 from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EpisodeType, EpisodicNode
@@ -165,6 +167,105 @@ async def test_scope_filter_drops_other_scopes_even_for_long_envelopes() -> None
 
     assert isinstance(result, MemorySearchResponse)
     assert result.recent_episodes == ["[2025-01-01 00:00:00+00:00] plain conversation"]
+
+
+@pytest.fixture(autouse=True)
+def _memory_is_set_up():
+    """The keys memory needs are present unless a test says otherwise."""
+    with (
+        patch(
+            "backend.copilot.graphiti.health.embedder_setup_problem", return_value=None
+        ),
+        patch("backend.copilot.graphiti.health.llm_setup_problem", return_value=None),
+    ):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_search_with_a_rejected_key_names_the_key() -> None:
+    session = ChatSession.new("user-1", dry_run=False)
+    rejected = openai.AuthenticationError(
+        "bad key",
+        response=httpx.Response(401, request=httpx.Request("POST", "http://x")),
+        body=None,
+    )
+    with (
+        patch(f"{_MODULE}.search_facts", AsyncMock(side_effect=rejected)),
+        patch(f"{_MODULE}.recent_episodes", AsyncMock(return_value=[])),
+    ):
+        result = await MemorySearchTool()._execute("user-1", session, query="x")
+
+    assert "Ask whoever runs this instance" in result.message
+    assert "OPENAI_API_KEY" not in result.message
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_key_is_kept_when_another_tier_also_fails() -> None:
+    rejected = openai.AuthenticationError(
+        "bad key",
+        response=httpx.Response(401, request=httpx.Request("POST", "http://x")),
+        body=None,
+    )
+    targets = [
+        TierTarget(group_id="user_user-1", tier=MemoryTier.personal, label=None),
+        TierTarget(group_id="org_org-1", tier=MemoryTier.org, label="org memory"),
+    ]
+
+    async def fail_client(_group_id: str):
+        raise ConnectionError("org graph down")
+
+    with (
+        patch(f"{_MODULE}.search_facts", AsyncMock(side_effect=rejected)),
+        patch(f"{_MODULE}.recent_episodes", AsyncMock(return_value=[])),
+        patch.object(
+            search_mod,
+            "resolve_search_targets",
+            new_callable=AsyncMock,
+            return_value=targets,
+        ),
+        patch.object(search_mod, "get_graphiti_client", side_effect=fail_client),
+    ):
+        result = await MemorySearchTool()._execute(
+            user_id="user-1", session=_org_session(), query="x", tier="all"
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert "Ask whoever runs this instance" in result.message
+
+
+@pytest.mark.asyncio
+async def test_search_without_a_key_says_it_is_not_set_up() -> None:
+    session = ChatSession.new("user-1", dry_run=False)
+    with (
+        patch(
+            "backend.copilot.graphiti.health.embedder_setup_problem",
+            return_value="Memory is not set up: no key.",
+        ),
+        patch(f"{_MODULE}.search_facts", AsyncMock(side_effect=RuntimeError("401"))),
+        patch(f"{_MODULE}.recent_episodes", AsyncMock(return_value=[])),
+    ):
+        result = await MemorySearchTool()._execute("user-1", session, query="x")
+
+    assert result.message == (
+        "Memory isn't set up. Ask whoever runs this instance to finish setup."
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_does_not_blame_a_missing_extraction_key() -> None:
+    """Search needs only the embeddings key, so a failure has another cause."""
+    session = ChatSession.new("user-1", dry_run=False)
+    with (
+        patch(
+            "backend.copilot.graphiti.health.llm_setup_problem",
+            return_value="Memory is not set up: no key.",
+        ),
+        patch(f"{_MODULE}.search_facts", AsyncMock(side_effect=RuntimeError("down"))),
+        patch(f"{_MODULE}.recent_episodes", AsyncMock(return_value=[])),
+    ):
+        result = await MemorySearchTool()._execute("user-1", session, query="x")
+
+    assert result.message == "Memory is temporarily unavailable."
 
 
 @pytest.mark.asyncio

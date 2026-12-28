@@ -74,6 +74,8 @@ class BackgroundChildResult(BaseModel):
     # answer, if any. The files the sub wrote in it are the result's.
     written_from: datetime | None = None
     written_until: datetime | None = None
+    # The chat whose completion follow-up this record wakes.
+    parent_session_id: str | None = None
 
 
 class BackgroundSessionState(BaseModel):

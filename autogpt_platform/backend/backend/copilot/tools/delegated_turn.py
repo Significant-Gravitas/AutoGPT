@@ -20,9 +20,9 @@ from backend.copilot.gate.held import (
     is_result_row,
     late_output,
 )
-from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
+from backend.copilot.turn_ending import has_no_answer, how_it_ended, last_said
 from backend.copilot.turn_queue import is_refusal_note
 from backend.util import json
 
@@ -50,29 +50,53 @@ class DelegatedTurn(BaseModel):
         )
 
 
-def delegated_turn(thread: ChatSession, delegator_id: str) -> DelegatedTurn | None:
-    """The delegator's task in *thread*, or None when all that follows is its own.
-    Without messages, and not ended, when its task is not among those loaded."""
+def delegated_turn(
+    thread: ChatSession, delegator_id: str, task_id: str | None = None
+) -> DelegatedTurn | None:
+    """The delegator's task in *thread*, or None when all that follows is its own: the
+    one *task_id* names, else the last one. Without messages, and not ended, when it
+    is not among those loaded."""
     rows = thread.messages
     if not rows:
         return None
-    start = _asked_at(rows, delegator_id)
+    start = _asked_at(rows, delegator_id, task_id)
     if start is None:
         return DelegatedTurn(messages=[], ended=False, went_on=None)
     task = _Task(tree=(rows[start].metadata or {}).get(TREE_KEY))
     for index in range(start + 1, len(rows)):
         row = rows[index]
-        if _is_from(row, delegator_id) or task.goes_on_with(row):
+        if _is_from(row, delegator_id):
+            is_own = not _is_task(row, delegator_id)
+        else:
+            is_own = task.goes_on_with(row)
+        if is_own:
             continue
-        last = rows[index - 1]
+        ending = how_it_ended(rows[start:index])
         return DelegatedTurn(
             messages=rows[start:index],
-            ended=is_refusal_note(last)
-            or is_failure_marker(last)
-            or (_is_an_ending(last) and not task.waits_for_something),
+            ended=ending == "refused"
+            or has_no_answer(ending)
+            or (
+                _is_an_ending(last_said(rows[start:index]))
+                and not task.waits_for_something
+            ),
             went_on=row,
         )
     return None
+
+
+def task_message(
+    thread: ChatSession, delegator_id: str, task_id: str | None = None
+) -> ChatMessage | None:
+    """The message that gave the task ``delegated_turn`` is about."""
+    start = _asked_at(thread.messages, delegator_id, task_id)
+    return thread.messages[start] if start is not None else None
+
+
+def task_name(message: ChatMessage | None) -> str | None:
+    """What names the task *message* gave. Older ones have no name."""
+    name = (message.metadata or {}).get(DELEGATED_TASK_KEY) if message else None
+    return name if isinstance(name, str) else None
 
 
 class _Task(BaseModel):
@@ -152,11 +176,20 @@ def _is_launch(call: dict[str, Any]) -> bool:
     return (dispatched.name if dispatched else name) == _LAUNCHER
 
 
-def _asked_at(rows: list[ChatMessage], delegator_id: str) -> int | None:
-    """Where the delegator's last task is. Before messages named their sender, it
-    is the message that opened the thread."""
+def _asked_at(
+    rows: list[ChatMessage], delegator_id: str, task_id: str | None
+) -> int | None:
+    """Where the delegator's task is. Before messages named their sender, it is the
+    message that opened the thread."""
     asked = [index for index, row in enumerate(rows) if row.role == "user"]
     tasks = [index for index in asked if _is_task(rows[index], delegator_id)]
+    if task_id is not None:
+        named = [
+            index
+            for index in tasks
+            if (rows[index].metadata or {}).get(DELEGATED_TASK_KEY) == task_id
+        ]
+        return named[0] if named else None
     if tasks:
         return tasks[-1]
     return asked[0] if asked and rows[asked[0]].sequence == 0 else None

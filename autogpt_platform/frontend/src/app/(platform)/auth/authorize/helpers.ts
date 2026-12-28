@@ -1,5 +1,15 @@
 import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
 
+// offline_access asks for a refresh token, which every sign-in gets anyway,
+// so it is no permission to check, show or send; the backend ignores it too.
+const IGNORED_SCOPES = new Set(["offline_access"]);
+
+export function requestedScopesOf(scope: string | null) {
+  return (scope ?? "")
+    .split(" ")
+    .filter((s) => s !== "" && !IGNORED_SCOPES.has(s));
+}
+
 // The backend accepts https anywhere, http only on this computer, and an
 // app's own link scheme, so the scheme says where the user ends up, as does
 // https to the loopback interface.

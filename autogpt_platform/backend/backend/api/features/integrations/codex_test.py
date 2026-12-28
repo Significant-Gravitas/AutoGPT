@@ -34,6 +34,7 @@ from backend.integrations.oauth.refresh_failure import (
     CredentialsNeedReconnectError,
     ReconnectRequired,
 )
+from backend.util.request import BlockedHostError
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -673,7 +674,7 @@ def test_codex_delete_logs_out_then_deletes_even_if_logout_fails():
         ),
         patch(
             "backend.api.features.integrations.router.remove_all_webhooks_for_credentials",
-            new=AsyncMock(),
+            new=AsyncMock(return_value=False),
         ),
         patch(
             "backend.api.features.integrations.router.revoke_codex_credentials",
@@ -690,7 +691,11 @@ def test_codex_delete_logs_out_then_deletes_even_if_logout_fails():
         response = client.delete("/codex/credentials/codex-credential?force=true")
 
     assert response.status_code == 200
-    assert response.json() == {"deleted": True, "revoked": False}
+    assert response.json() == {
+        "deleted": True,
+        "revoked": False,
+        "webhooks_left": False,
+    }
     manager.acquire_lease.assert_awaited_once_with(
         TEST_USER_ID, "codex-credential", refresh=False
     )
@@ -813,7 +818,7 @@ def _manager_with_stored_row(
     [
         CodexAuthError("ChatGPT refused to refresh the credential (HTTP 401)"),
         _reconnect_error(),
-        ValueError("Access to blocked or private IP address"),
+        BlockedHostError(),
         OSError("network unreachable"),
     ],
 )
@@ -883,7 +888,7 @@ def test_codex_delete_removes_expired_credential_whose_refresh_fails(
         patch("backend.api.features.integrations.router.creds_manager", manager),
         patch(
             "backend.api.features.integrations.router.remove_all_webhooks_for_credentials",
-            new=AsyncMock(),
+            new=AsyncMock(return_value=False),
         ),
         patch(
             "backend.api.features.integrations.codex._get_codex_transport"
@@ -894,7 +899,11 @@ def test_codex_delete_removes_expired_credential_whose_refresh_fails(
         response = client.delete(f"/codex/credentials/{credentials.id}?force=true")
 
     assert response.status_code == 200
-    assert response.json() == {"deleted": True, "revoked": False}
+    assert response.json() == {
+        "deleted": True,
+        "revoked": False,
+        "webhooks_left": False,
+    }
     assert credentials.id not in rows
 
 
@@ -913,7 +922,7 @@ def test_codex_delete_never_reports_deleted_when_row_remains(error, expected_sta
         patch("backend.api.features.integrations.router.creds_manager") as manager,
         patch(
             "backend.api.features.integrations.router.remove_all_webhooks_for_credentials",
-            new=AsyncMock(),
+            new=AsyncMock(return_value=False),
         ),
         patch(
             "backend.api.features.integrations.router.revoke_codex_credentials",
@@ -1070,9 +1079,9 @@ def test_codex_status_routes_hide_url_guard_refresh_failure(mocker, route):
         manager,
         "refresh_if_needed",
         AsyncMock(
-            side_effect=ValueError(
-                "Access to blocked or private IP address 198.18.0.1 "
-                "for hostname auth.openai.com is not allowed."
+            side_effect=BlockedHostError(
+                "auth.openai.com could not be found, or is on a private network, "
+                "which is not allowed."
             )
         ),
     )

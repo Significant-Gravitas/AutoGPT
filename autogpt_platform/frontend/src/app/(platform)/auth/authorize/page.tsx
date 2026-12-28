@@ -24,10 +24,12 @@ import { ClientIdentity } from "./components/ClientIdentity";
 import { ConnectThisComputer } from "./components/ConnectThisComputer";
 import { LocalAppNotice } from "./components/LocalAppNotice";
 import { SignedInAccount } from "./components/SignedInAccount";
+import { StartedHereNotice } from "./components/StartedHereNotice";
 import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
 import {
   appInfoErrorTitle,
   connectsThisComputer,
+  requestedScopesOf,
   staysOnThisDevice,
 } from "./helpers";
 import { useLogOutOfApproval } from "./useLogOutOfApproval";
@@ -45,8 +47,7 @@ export default function AuthorizePage() {
     searchParams.get("code_challenge_method") || "S256";
   const responseType = searchParams.get("response_type") || "code";
 
-  // Parse requested scopes
-  const requestedScopes = scope?.split(" ").filter(Boolean) || [];
+  const requestedScopes = requestedScopesOf(scope);
 
   // Fetch application info using generated hook
   const {
@@ -77,7 +78,7 @@ export default function AuthorizePage() {
   const missingParams: string[] = [];
   if (!clientID) missingParams.push("client_id");
   if (!redirectURI) missingParams.push("redirect_uri");
-  if (!scope) missingParams.push("scope");
+  if (requestedScopes.length === 0) missingParams.push("scope");
   if (!state) missingParams.push("state");
   if (!codeChallenge) missingParams.push("code_challenge");
 
@@ -244,6 +245,10 @@ export default function AuthorizePage() {
     );
   }
 
+  // A verified app's page asks the person to have started the sign-in: by
+  // its own notice when it comes back to this device, else by one line.
+  const onThisDevice = staysOnThisDevice(redirectURI!);
+
   if (connectsThisComputer(appInfo, requestedScopes, redirectURI!)) {
     return (
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
@@ -274,6 +279,13 @@ export default function AuthorizePage() {
                 verified={!!appInfo.verified}
               />
             )}
+            {appInfo.verified && appInfo.client_host && !onThisDevice && (
+              <StartedHereNotice
+                appName={appInfo.name}
+                host={appInfo.client_host}
+                refuseLabel="Deny"
+              />
+            )}
             {appInfo.description && (
               <Text variant="body" tone="secondary">
                 {appInfo.description}
@@ -284,7 +296,7 @@ export default function AuthorizePage() {
           {appInfo.self_registered && !appInfo.verified && (
             <UnreviewedAppNotice redirectURI={redirectURI!} />
           )}
-          {appInfo.verified && staysOnThisDevice(redirectURI!) && (
+          {appInfo.verified && onThisDevice && (
             <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
           )}
 

@@ -55,7 +55,7 @@ export function ExpertWorkflowsSection({
   const [filter, setFilter] = useState<WorkflowFilter>("all");
   const { view, setView } = useExpertWorkflowsView();
   const visible = filterExpertWorkflows(workflows, query, filter);
-  const agentsByID = useExpertWorkflowAgents(workflows);
+  const { agentsByID, isLoaded } = useExpertWorkflowAgents(workflows);
 
   return (
     <section>
@@ -135,6 +135,7 @@ export function ExpertWorkflowsSection({
               key={workflow.id}
               workflow={workflow}
               libraryAgent={agentsByID.get(workflow.library_agent_id ?? "")}
+              isLibraryLoaded={isLoaded}
               expertId={expertId}
               onAsk={onAskWorkflow}
             />
@@ -147,6 +148,7 @@ export function ExpertWorkflowsSection({
               key={workflow.id}
               workflow={workflow}
               libraryAgent={agentsByID.get(workflow.library_agent_id ?? "")}
+              isLibraryLoaded={isLoaded}
               expertId={expertId}
               coverColor={coverColor}
               onAsk={onAskWorkflow}

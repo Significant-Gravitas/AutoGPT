@@ -3,13 +3,10 @@ the chat routes, the database and the database service it asks are real."""
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
 import pytest
-import pytest_asyncio
-import uvicorn
 
 from backend.api.request_path.conftest import Accounts
 from backend.copilot import transports
@@ -17,38 +14,11 @@ from backend.copilot.context import encode_cwd_for_cli
 from backend.copilot.executor.chat_folder_sweep import remove_folders_of_gone_chats
 from backend.copilot.tools.sandbox import make_session_path
 from backend.data.db import prisma
-from backend.data.db_manager import DatabaseManager
 from backend.util import clients
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SESSIONS = "/api/chat/sessions"
-
-
-@pytest_asyncio.fixture(loop_scope="session")
-async def database_service(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
-    """The database service's own app on a port of its own, in this process."""
-    server = uvicorn.Server(
-        uvicorn.Config(
-            DatabaseManager().build_fastapi_app(),
-            host="127.0.0.1",
-            port=0,
-            lifespan="off",
-            log_config=None,
-        )
-    )
-    serving = asyncio.create_task(server.serve())
-    try:
-        async with asyncio.timeout(30):
-            while not server.started:
-                await asyncio.sleep(0.01)
-        port = server.servers[0].sockets[0].getsockname()[1]
-        monkeypatch.setattr(DatabaseManager, "get_host", lambda: "127.0.0.1")
-        monkeypatch.setattr(DatabaseManager, "get_port", lambda: port)
-        yield
-    finally:
-        server.should_exit = True
-        await asyncio.wait({serving}, timeout=30)
 
 
 async def test_a_chats_folder_goes_with_it(

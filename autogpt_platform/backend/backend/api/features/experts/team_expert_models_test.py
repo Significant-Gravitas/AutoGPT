@@ -25,10 +25,11 @@ _LEFT_OUT = {
     "five_hour_budget",
     # Named `paused_at`.
     "schedules_paused_at",
-    # What a team's expert can't do yet.
-    "skills",
+    # In `connected_providers`, and one at a time from its own route.
     "credential_count",
     "credential_providers",
+    # What a team's expert can't do yet.
+    "skills",
     "last_run_at",
     "last_run_status",
     "weekly_spend",
@@ -37,11 +38,16 @@ _LEFT_OUT = {
     "five_hour_spend",
     "five_hour_resets_at",
     "learning_paused_at",
-    "autopilot_mode",
     # A person's own grouping.
     "pod_id",
 }
-_ITS_OWN = {"budgets", "created_at", "created_by_user_id", "paused_at"}
+_ITS_OWN = {
+    "budgets",
+    "connected_providers",
+    "created_at",
+    "created_by_user_id",
+    "paused_at",
+}
 
 
 def test_a_field_of_a_private_expert_is_a_teams_too_or_left_out_on_purpose():
