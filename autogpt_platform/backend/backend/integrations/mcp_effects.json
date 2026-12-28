@@ -276,7 +276,7 @@
   },
   "mcp_atomic_mail": {
     "source": "https://docs.atomicmail.ai/mcp-remote",
-    "read": [
+    "external": [
       "fetch",
       "help",
       "list_agents",

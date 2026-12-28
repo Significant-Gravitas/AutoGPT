@@ -26,7 +26,11 @@ def test_atomic_mail_inbox_connection_and_send_review():
     assert entry.name == "mcp_atomic_mail"
     assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
     assert entry.mcp_server.oauth_scopes == ["mail.read", "mail.send"]
-    assert mcp_tool_effect(url, "search_messages") == "read"
+
+    # READ bypasses saved chat rules. Keep the same approval boundary as a
+    # custom connection, including when someone already declined a lookup.
+    for lookup in ("search_messages", "read_message", "read_inbox", "search", "fetch"):
+        assert mcp_tool_effect(url, lookup) == "external"
 
     # A preset or raw JMAP batch can submit mail just like send_email.
     for tool in (
