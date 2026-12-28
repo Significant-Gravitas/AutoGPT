@@ -45,8 +45,8 @@ class CallRailFindCallsBlock(Block):
     class Input(CallFilterInput, PageInput):
         answer_status: Literal["any", "answered", "missed", "voicemail"] = SchemaField(
             default="any",
-            description="voicemail is separate from missed: check both for every "
-            "call nobody picked up",
+            description="missed is every call nobody picked up, with the ones that "
+            "left a voicemail; voicemail is only those",
         )
         source: str = SchemaField(
             default="",
@@ -59,7 +59,11 @@ class CallRailFindCallsBlock(Block):
             "the note, the source and the phone numbers",
         )
         lead_status: Literal["any", "good_lead", "not_a_lead", "not_scored"] = (
-            SchemaField(default="any", description="How the caller was scored")
+            SchemaField(
+                default="any",
+                description="How the caller was scored; good_lead also finds later "
+                "calls from a caller already marked as one",
+            )
         )
         tags: list[str] = SchemaField(
             default_factory=list, description="Only calls with any of these tags"
@@ -167,8 +171,8 @@ class CallRailGetCallBlock(Block):
         )
         include_recording: bool = SchemaField(
             default=False,
-            description="Also get a link to the recording. Anyone with the link may "
-            "be able to listen",
+            description="Also get a link to the recording. Anyone with the link can "
+            "listen, without signing in",
         )
 
     class Output(BlockSchemaOutput):

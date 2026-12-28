@@ -57,7 +57,9 @@ class CallRailUpdateCallBlock(Block):
         lead_status: Literal["unchanged", "good_lead", "not_a_lead", "not_scored"] = (
             SchemaField(
                 default="unchanged",
-                description="How to score the call; not_scored clears the score",
+                description="How to score the call; not_scored clears the score. "
+                "A caller already marked as a good lead on another call shows "
+                "previously_marked_good_lead on this one",
             )
         )
         value: float | None = SchemaField(

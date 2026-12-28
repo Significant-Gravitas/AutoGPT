@@ -5,7 +5,7 @@ layout:
     visible: false
 ---
 
-# CallRail Companies
+# Callrail Companies
 <!-- MANUAL: file_description -->
 Look up the companies and tracking numbers in a CallRail account, with the IDs the other CallRail blocks take.
 <!-- END MANUAL -->

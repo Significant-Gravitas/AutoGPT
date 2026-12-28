@@ -5,7 +5,7 @@ layout:
     visible: false
 ---
 
-# CallRail Calls
+# Callrail Calls
 <!-- MANUAL: file_description -->
 Find the calls CallRail tracked, with the marketing behind each. The CallRail blocks need an API key, made in CallRail under Integrations > Data Access > API Keys. The key sees what the person who made it can see, and needs Allow Writes turned on before it can change anything.
 <!-- END MANUAL -->
@@ -17,7 +17,7 @@ Find the calls a business got or made in a period, by company, tracker, marketin
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Lists a period's calls, newest first, with the caller, length, source, campaign, tags, lead status and value. They can be narrowed by company, tracker, source, lead status or tag, and to answered, missed or voicemail. Days follow the time zone set in CallRail for the person who made the key, unless another is given, and the last day counts whole.
+Lists a period's calls, newest first, with the caller, length, source, campaign, tags, lead status and value. They can be narrowed by company, tracker, source, lead status or tag, and to answered, missed or voicemail; missed includes the calls that left a voicemail. Days follow the time zone set in CallRail for the person who made the key, unless another is given, and the last day counts whole.
 
 CallRail can't filter by source itself, so for that the block looks through up to 2,500 calls per run. `has_more` says when there is more. If the key reaches several CallRail accounts, the run stops and lists them, so the right one can be put in `account`.
 <!-- END MANUAL -->
@@ -37,10 +37,10 @@ CallRail can't filter by source itself, so for that the block looks through up t
 | min_duration_seconds | Only calls at least this long | int | No |
 | company_id | Only this company's calls, by ID from Find CallRail Companies | str | No |
 | tracker_id | Only calls to this tracker, by ID from Find CallRail Trackers | str | No |
-| answer_status | voicemail is separate from missed: check both for every call nobody picked up | "any" \| "answered" \| "missed" \| "voicemail" | No |
+| answer_status | missed is every call nobody picked up, with the ones that left a voicemail; voicemail is only those | "any" \| "answered" \| "missed" \| "voicemail" | No |
 | source | Only calls whose marketing source has these words in it, e.g. Google Ads | str | No |
 | search | Words CallRail looks for in the caller's name and number, the note, the source and the phone numbers | str | No |
-| lead_status | How the caller was scored | "any" \| "good_lead" \| "not_a_lead" \| "not_scored" | No |
+| lead_status | How the caller was scored; good_lead also finds later calls from a caller already marked as one | "any" \| "good_lead" \| "not_a_lead" \| "not_scored" | No |
 | tags | Only calls with any of these tags | List[str] | No |
 
 ### Outputs
@@ -68,7 +68,7 @@ Get one CallRail call: who called, what marketing brought them, how it was score
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Reads one call by ID with all its details. The transcript and the recording link are left out unless asked for. Transcripts need CallRail's Premium Conversation Intelligence plan. A recording link may stop working after a while, and anyone who has it may be able to listen, so share it with care.
+Reads one call by ID with all its details. The transcript and the recording link are left out unless asked for. Transcripts need CallRail's Premium Conversation Intelligence plan. A recording link may stop working after a while, and anyone who has it can listen without signing in, so share it with care.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -78,7 +78,7 @@ Reads one call by ID with all its details. The transcript and the recording link
 | account | Name or ID of the CallRail account. Only needed when the API key reaches several; the ID saves a request on every run | str | No |
 | call_id | The call's ID, from Find CallRail Calls | str | Yes |
 | include_transcript | Also get what was said. Needs CallRail's Premium Conversation Intelligence plan | bool | No |
-| include_recording | Also get a link to the recording. Anyone with the link may be able to listen | bool | No |
+| include_recording | Also get a link to the recording. Anyone with the link can listen, without signing in | bool | No |
 
 ### Outputs
 

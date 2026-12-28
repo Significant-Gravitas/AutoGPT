@@ -41,7 +41,9 @@ class CallRailCall(Lead):
         default=None, description="Whether the call ended with a voicemail"
     )
     call_type: str = Field(
-        default="", description="e.g. answered, missed, voicemail or outbound"
+        default="",
+        description="e.g. answered, abandoned when the caller hung up first, "
+        "voicemail_transcription or outbound",
     )
     duration_seconds: int | None = Field(
         default=None, validation_alias=AliasChoices("duration_seconds", "duration")

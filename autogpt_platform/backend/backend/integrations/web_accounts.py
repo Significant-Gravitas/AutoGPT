@@ -138,6 +138,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "asana",
         "ayrshare",
         "baas",
+        "callrail",
         "clover",
         "compass",
         "conductor",

@@ -5,7 +5,7 @@ layout:
     visible: false
 ---
 
-# CallRail Call Updates
+# Callrail Call Updates
 <!-- MANUAL: file_description -->
 Change what CallRail keeps about a call. The API key needs Allow Writes turned on.
 <!-- END MANUAL -->
@@ -48,7 +48,7 @@ Add a note or tags to a CallRail call, or set its lead status or value. Existing
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Adds a note or tags to a call, or sets its lead status or value. What is already there is kept, unless you choose to replace it. A note already on the call isn't added again, so a repeated run is safe. CallRail keeps one note per call, so if someone else, or another run, changes it at the same moment, one of the changes can be lost. A tag name CallRail doesn't know becomes a new tag in that company.
+Adds a note or tags to a call, or sets its lead status or value. What is already there is kept, unless you choose to replace it. A note already on the call isn't added again, so a repeated run is safe. A tag name CallRail doesn't know becomes a new tag in that company.
 
 The change is sent once: if CallRail's reply is lost, the error says to check the call before trying again.
 <!-- END MANUAL -->
@@ -63,7 +63,7 @@ The change is sent once: if CallRail's reply is lost, the error says to check th
 | replace_note | Put the note in place of the one already there | bool | No |
 | tags | Tags to add. A name CallRail doesn't know yet becomes a new tag in that company | List[str] | No |
 | replace_tags | Put the tags in place of the ones already there | bool | No |
-| lead_status | How to score the call; not_scored clears the score | "unchanged" \| "good_lead" \| "not_a_lead" \| "not_scored" | No |
+| lead_status | How to score the call; not_scored clears the score. A caller already marked as a good lead on another call shows previously_marked_good_lead on this one | "unchanged" \| "good_lead" \| "not_a_lead" \| "not_scored" | No |
 | value | What the call is worth, e.g. 250. Empty leaves it unchanged | float | No |
 
 ### Outputs
