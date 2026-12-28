@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppState, Text, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -18,6 +17,7 @@ import {
 import type { SessionDetail } from "@/lib/api/chat";
 import { expertKeys, type Expert } from "@/lib/api/experts";
 import { tapSend, tapStop } from "@/lib/haptics";
+import { queryClient } from "@/lib/session";
 import { createStyles, spacing, type } from "@/lib/theme";
 
 import { composerPlaceholder } from "../composerPlaceholder";
@@ -54,7 +54,6 @@ export function ChatThread({
   onDraftSent,
 }: Props) {
   const primer = usePushPrimer();
-  const queryClient = useQueryClient();
   const {
     messages,
     status,
