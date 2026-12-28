@@ -88,6 +88,7 @@ _BY_TEAM = {
     "api/features/experts/team_expert_routines.py",
     "api/features/experts/team_expert_writes.py",
     "api/features/experts/team_experts.py",
+    "api/features/experts/team_routine_reading.py",
     # Archives them as it deletes the team.
     "api/features/orgs/team_db.py",
 }

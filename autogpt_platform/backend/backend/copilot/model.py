@@ -304,7 +304,7 @@ class ChatSessionMetadata(BaseModel):
 
     @property
     def run_connection_ids(self) -> list[str] | None:
-        """The same, or None for a chat that isn't such a run."""
+        """Those connections, or None for a chat that isn't such a run."""
         return self.team_routine_connection_ids if self.team_routine_id else None
 
     # Session kind — distinguishes regular chats from dream-pass and
@@ -363,6 +363,11 @@ class ChatSessionMetadata(BaseModel):
     onboarding_interview_first_task: str | None = None
 
 
+def is_routine_run(metadata: ChatSessionMetadata) -> bool:
+    """Whether the chat is a run of a team expert's routine."""
+    return bool(metadata.team_expert and metadata.team_routine_id)
+
+
 def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
     """Origin for a fresh session a tool opens on *parent*'s behalf.
 
@@ -412,6 +417,9 @@ class PublicChatSessionMetadata(BaseModel):
     autopilot_mode: AutopilotMode | None = None
     # The chat's expert is one a team owns, not the person's own.
     team_expert: bool = False
+    # It is a run of a routine of that expert's, which nobody writes in. Left out of
+    # the answer about any other chat.
+    team_routine_run: bool = Field(default=False, exclude_if=lambda run: not run)
     kind: str = "normal"
     dream_pass_id: str | None = None
     delegated_by_expert_id: str | None = None
@@ -453,6 +461,7 @@ class PublicChatSessionMetadata(BaseModel):
             origin=metadata.origin,
             autopilot_mode=metadata.autopilot_mode,
             team_expert=metadata.team_expert,
+            team_routine_run=is_routine_run(metadata),
             kind=metadata.kind,
             dream_pass_id=metadata.dream_pass_id,
             delegated_by_expert_id=metadata.delegated_by_expert_id,

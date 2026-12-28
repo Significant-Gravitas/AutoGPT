@@ -19627,6 +19627,179 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "List the runs of a team expert's routines",
+        "description": "What it did on its own, newest first, and what it found. For the team.",
+        "operationId": "list_team_expert_runs",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "Only the runs of this routine.",
+              "title": "Routine Id"
+            },
+            "description": "Only the runs of this routine."
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "Only runs older than the one with this id.",
+              "title": "Before"
+            },
+            "description": "Only runs older than the one with this id."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRunList" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Read a run of a team expert's routine",
+        "description": "What was said and done in it. For the team, and to read only: nobody writes in a\nrun.",
+        "operationId": "read_team_expert_run",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before_sequence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "description": "Only messages before this one.",
+              "title": "Before Sequence"
+            },
+            "description": "Only messages before this one."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedChatMessagesPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/spending/approve": {
       "post": {
         "tags": ["v2", "orgs", "experts"],
@@ -42447,6 +42620,11 @@
             "title": "Team Expert",
             "default": false
           },
+          "team_routine_run": {
+            "type": "boolean",
+            "title": "Team Routine Run",
+            "default": false
+          },
           "kind": { "type": "string", "title": "Kind", "default": "normal" },
           "dream_pass_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -47756,6 +47934,86 @@
         "type": "object",
         "required": ["routine", "notice"],
         "title": "TeamExpertRoutineSwitchedOn"
+      },
+      "TeamExpertRun": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "routine_id": { "type": "string", "title": "Routine Id" },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "The routine's, as it is called now."
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "succeeded", "failed"],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Reason",
+            "description": "Why it failed or didn't run, or what it went ahead without."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ended At"
+          },
+          "responsible_user_id": {
+            "type": "string",
+            "title": "Responsible User Id",
+            "description": "Whose usage it ran on."
+          },
+          "result": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Result",
+            "description": "What the expert found, in Markdown: its first 2,000 characters."
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id",
+            "description": "What to read its messages by. Null for one that didn't run, and once its chat is deleted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "routine_id",
+          "title",
+          "status",
+          "reason",
+          "started_at",
+          "ended_at",
+          "responsible_user_id",
+          "result",
+          "session_id"
+        ],
+        "title": "TeamExpertRun",
+        "description": "One time a team's expert did a routine, or should have."
+      },
+      "TeamExpertRunList": {
+        "properties": {
+          "runs": {
+            "items": { "$ref": "#/components/schemas/TeamExpertRun" },
+            "type": "array",
+            "title": "Runs"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "description": "Whether there are older ones: ask with the last one's id as 'before'."
+          }
+        },
+        "type": "object",
+        "required": ["runs", "has_more"],
+        "title": "TeamExpertRunList"
       },
       "TeamMemberResponse": {
         "properties": {
