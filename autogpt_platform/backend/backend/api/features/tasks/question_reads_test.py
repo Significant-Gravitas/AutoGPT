@@ -23,7 +23,7 @@ class _Reads:
         self.asked: list[list[str]] = []
 
     async def __call__(
-        self, user_id: str, session_ids: Sequence[str]
+        self, user_id: str, session_ids: Sequence[str], scope: object = None
     ) -> dict[str, list[str]]:
         self.asked.append(list(session_ids))
         return {sid: self.found[sid] for sid in session_ids if sid in self.found}

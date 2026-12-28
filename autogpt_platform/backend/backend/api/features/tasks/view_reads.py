@@ -17,6 +17,7 @@ from backend.data import expert_task_reads
 from backend.data import human_review as review_db
 from backend.data.expert_task_models import ExpertTask, ExpertTaskEvent, ExpertTaskLink
 from backend.data.expert_task_reads import AskingText, GateAnswerRow, TaskChat
+from backend.data.expert_task_scope import TaskScope
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 settings = Settings()
 
 _LOG_ID_CHARS = 12
+_Reviews = dict[str, PendingHumanReviewModel]
 
 
 async def load_inputs(
@@ -40,15 +42,21 @@ async def load_inputs(
     experts: dict[str, TaskExpert],
     *,
     home: bool = False,
+    scope: TaskScope | None = None,
 ) -> ViewInputs:
     """Links, chats, why closed ones closed, waiting approval cards (and the
     answers no keeper run has read yet), next runs and cadences for *tasks*;
     for the chat, the messages they started from; for *home*, what each
     question with choices is about, the questions a chat's stored ask cannot
-    say, and when each repeat's runs delivered."""
+    say, and when each repeat's runs delivered. With *scope* (Home's
+    workspace), what is read about a chat is read only for chats in it."""
     links, chats, close_events, start_texts = await asyncio.gather(
-        expert_task_reads.list_links_for_tasks([task.id for task in tasks], user_id),
-        expert_task_reads.get_task_chats(user_id, [task.session_id for task in tasks]),
+        expert_task_reads.list_links_for_tasks(
+            [task.id for task in tasks], user_id, scope
+        ),
+        expert_task_reads.get_task_chats(
+            user_id, [task.session_id for task in tasks], scope
+        ),
         _close_events(user_id, tasks),
         _no_texts() if home else _start_texts(user_id, tasks),
     )
@@ -66,10 +74,10 @@ async def load_inputs(
     cards, (next_runs, cadences), asking_texts, deliveries, chats = (
         await asyncio.gather(
             _linked_reviews(user_id, review_ids),
-            _schedules(user_id, scheduled, links),
-            _asking_texts(user_id, chats) if home else _not_asking(),
-            _deliveries(user_id, scheduled) if home else _no_deliveries(),
-            with_asked_questions(user_id, tasks if home else [], chats),
+            _schedules(user_id, scheduled, links, scope),
+            _asking_texts(user_id, chats, scope) if home else _not_asking(),
+            _deliveries(user_id, scheduled, scope) if home else _no_deliveries(),
+            with_asked_questions(user_id, tasks if home else [], chats, scope),
         )
     )
     reviews, answered = cards or ({}, {})
@@ -88,7 +96,9 @@ async def load_inputs(
     if cards is None:
         # Unread, any card could still wait: no answer reads as carried.
         return inputs
-    gate_rows = await _gate_answer_rows(user_id, tasks, links, reviews, answered)
+    gate_rows = await _gate_answer_rows(
+        user_id, tasks, links, (reviews, answered), scope
+    )
     in_flight = answers_by_task(tasks, inputs, answered, datetime.now(UTC), gate_rows)
     return inputs.model_copy(update={"answered": in_flight})
 
@@ -97,14 +107,16 @@ async def _gate_answer_rows(
     user_id: str,
     tasks: Sequence[ExpertTask],
     links: dict[str, list[ExpertTaskLink]],
-    waiting: dict[str, PendingHumanReviewModel],
-    answered: dict[str, PendingHumanReviewModel],
+    cards: tuple[_Reviews, _Reviews],
+    scope: TaskScope | None,
 ) -> dict[str, list[GateAnswerRow]]:
     """The rows the gate wrote for answers after the keeper's read point, in
     the chats of the tasks that wait on approvals whose cards are gone: the
     turn an answer started spends the card when it runs the call. Read only
     for those, each chat from the earliest read point of its tasks; a failed
-    read costs the answers in flight."""
+    read costs the answers in flight. *cards* are those waiting and those
+    answered."""
+    waiting, answered = cards
     spent = [
         task
         for task in tasks
@@ -124,7 +136,7 @@ async def _gate_answer_rows(
     if not after:
         return {}
     try:
-        return await expert_task_reads.get_gate_answer_rows(user_id, after)
+        return await expert_task_reads.get_gate_answer_rows(user_id, after, scope)
     except Exception:
         logger.warning(f"Tasks could not load the chats' answers for {_log(user_id)}")
         return {}
@@ -134,13 +146,15 @@ async def _schedules(
     user_id: str,
     scheduled: Sequence[ExpertTask],
     links: dict[str, list[ExpertTaskLink]],
+    scope: TaskScope | None,
 ) -> tuple[dict[str, datetime], dict[str, TaskCadence]]:
     """Each scheduled task's next run and how often it runs, from its jobs.
     With the scheduler unread, a routine's own row still says how often it
     runs; its next run is the scheduler's alone."""
-    jobs = await _turn_jobs(user_id, scheduled, links)
+    jobs = await _turn_jobs(user_id, scheduled, links, scope)
     if jobs is None:
-        return {}, await routine_cadences(user_id, scheduled, links)
+        organization_id = scope.organization_id if scope else None
+        return {}, await routine_cadences(user_id, scheduled, links, organization_id)
     next_runs = {
         task_id: run
         for task_id, task_jobs in jobs.items()
@@ -180,7 +194,7 @@ async def _start_texts(user_id: str, tasks: Sequence[ExpertTask]) -> dict[str, s
 
 
 async def _asking_texts(
-    user_id: str, chats: dict[str, TaskChat]
+    user_id: str, chats: dict[str, TaskChat], scope: TaskScope | None
 ) -> dict[str, AskingText] | None:
     """What each chat asking a question one pick answers wrote when it asked;
     None when it could not be read, so no card offers a pick blind."""
@@ -192,7 +206,7 @@ async def _asking_texts(
     if not asking:
         return {}
     try:
-        return await expert_task_reads.get_asking_texts(user_id, asking)
+        return await expert_task_reads.get_asking_texts(user_id, asking, scope)
     except Exception:
         logger.warning(
             f"Tasks could not load what questions are about for {_log(user_id)}"
@@ -201,7 +215,7 @@ async def _asking_texts(
 
 
 async def _deliveries(
-    user_id: str, scheduled: Sequence[ExpertTask]
+    user_id: str, scheduled: Sequence[ExpertTask], scope: TaskScope | None
 ) -> dict[str, list[datetime]]:
     """When each repeat's runs delivered, over the weeks Home counts; a
     failed read costs only the weeks in a row."""
@@ -210,7 +224,7 @@ async def _deliveries(
     since = datetime.now(UTC) - timedelta(weeks=DELIVERIES_WEEKS)
     try:
         return await expert_task_reads.list_deliveries(
-            user_id, [task.id for task in scheduled], since
+            user_id, [task.id for task in scheduled], since, scope
         )
     except Exception:
         logger.warning(f"Tasks could not load delivered runs for {_log(user_id)}")
@@ -231,9 +245,6 @@ async def _not_asking() -> dict[str, AskingText]:
 
 def _log(user_id: str) -> str:
     return user_id[:_LOG_ID_CHARS]
-
-
-_Reviews = dict[str, PendingHumanReviewModel]
 
 
 async def _linked_reviews(
@@ -266,15 +277,20 @@ async def _turn_jobs(
     user_id: str,
     scheduled: Sequence[ExpertTask],
     links: dict[str, list[ExpertTaskLink]],
+    scope: TaskScope | None,
 ) -> dict[str, list[CopilotTurnJobInfo]] | None:
-    """Each scheduled task's jobs: those of its routine or follow-up. Asks
-    the scheduler only when a task is scheduled; None when it cannot be
-    read."""
+    """Each scheduled task's jobs: those of its routine or follow-up, of the
+    workspace in *scope* when given, as Home reads schedules. Asks the
+    scheduler only when a task is scheduled; None when it cannot be read."""
     if not scheduled:
         return {}
     try:
         jobs = await asyncio.wait_for(
-            get_scheduler_client().get_execution_schedules(user_id=user_id),
+            get_scheduler_client().get_execution_schedules(
+                user_id=user_id,
+                organization_id=scope.organization_id if scope else None,
+                team_ids=scope.team_ids if scope else None,
+            ),
             timeout=settings.config.schedule_read_timeout_seconds,
         )
     except Exception:

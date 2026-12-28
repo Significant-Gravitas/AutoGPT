@@ -23,6 +23,7 @@ from backend.copilot.tasks.keeper import keep_tasks_after_turn
 from backend.copilot.tasks.keeper_db_test import _ended, _turn
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_user
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -49,8 +50,11 @@ async def _park(user_id: str, chat_id: str, sequence: int, name: str) -> list:
         subject=Subject(key="gmail:send", name="Gmail", effect="send"),
         headline=Headline(ask="Send an email", object=name),
     ).model_dump() | {HELD_GENERATION: f"gen-{name}"}
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     await PendingHumanReview.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "nodeExecId": review_id,
             "userId": user_id,
             "chatSessionId": chat_id,

@@ -8,8 +8,8 @@ processor relays, are the places every signal shows up. A signal is a tool
 call with an answer proving it went through:
 
 1. ``TodoWrite`` (its items become the steps);
-2. ``schedule_routine`` switching a routine on, or ``schedule_followup``
-   creating a schedule;
+2. ``schedule_routine`` switching a routine on (never a team expert's: that
+   routine is the team's), or ``schedule_followup`` creating a schedule;
 3. a wait on the customer: an approval card, an open question, a sign-in,
    a new hire's opening question card (``expert_onboarding``);
 4. ``handoff_to_expert`` (the work moves to the child chat for good) or
@@ -96,13 +96,16 @@ class TaskSignal(BaseModel):
 
 
 def detect_signals(
-    rows: Sequence[ChatMessage], *, question_open: bool
+    rows: Sequence[ChatMessage], *, question_open: bool, team_expert: bool = False
 ) -> list[TaskSignal]:
-    """Every signal in *rows*, in the order the calls were made."""
+    """Every signal in *rows*, in the order the calls were made; *team_expert*
+    as ``signal_of`` takes it."""
     return [
         signal
         for call in tool_calls(rows)
-        if call.went_through and (signal := signal_of(call, question_open)) is not None
+        if call.went_through
+        and (signal := signal_of(call, question_open, team_expert=team_expert))
+        is not None
     ]
 
 
@@ -191,8 +194,13 @@ def turn_ref(turn_id: str) -> str:
     return f"turn:{turn_id}"
 
 
-def signal_of(call: ToolCall, question_open: bool) -> TaskSignal | None:
-    """What *call*, which went through, starts or ties, if anything."""
+def signal_of(
+    call: ToolCall, question_open: bool, *, team_expert: bool = False
+) -> TaskSignal | None:
+    """What *call*, which went through, starts or ties, if anything. In a chat
+    with a team's expert (*team_expert*) a routine switched on is the team's,
+    run in a new chat each time on whoever is responsible, so it is no repeat
+    of the person's."""
     if call.name == TODO_TOOL:
         return TaskSignal(
             origin=ExpertTaskOrigin.TODO_LIST,
@@ -204,7 +212,7 @@ def signal_of(call: ToolCall, question_open: bool) -> TaskSignal | None:
         return _handoff_signal(call)
     kind = call.result_type
     result = call.result or {}
-    scheduled = _schedule_link(call)
+    scheduled = _schedule_link(call, team_expert=team_expert)
     if scheduled is not None:
         return _signal(ExpertTaskOrigin.SCHEDULE, call, scheduled)
     approval = _approval_link(call, kind, result)
@@ -256,9 +264,9 @@ def _continues_a_thread(call: ToolCall) -> bool:
     return isinstance(resumed, str) and bool(resumed.strip())
 
 
-def _schedule_link(call: ToolCall) -> ExpertTaskLinkDraft | None:
+def _schedule_link(call: ToolCall, *, team_expert: bool) -> ExpertTaskLinkDraft | None:
     result = call.result or {}
-    if call.answered(ROUTINE_TOOL, "routine"):
+    if not team_expert and call.answered(ROUTINE_TOOL, "routine"):
         routine = result.get("routine")
         if isinstance(routine, Mapping) and routine.get("enabled") is True:
             routine_id = routine.get("id")

@@ -118,7 +118,14 @@ def _item(
     if summary == fallback_result(task.result):
         # "Finished: report.md" says nothing the files line does not.
         summary = ""
-    path = task_card_path(task.session_id, task.task_id, email_id=email_id, link=link)
+    path = task_card_path(
+        task.session_id,
+        task.task_id,
+        organization_id=task.organization_id,
+        team_id=task.team_id,
+        email_id=email_id,
+        link=link,
+    )
     return TaskUpdateItem(
         kind=_kind(task),
         title=trim_words(task.title, TITLE_MAX_CHARS) or task.title,

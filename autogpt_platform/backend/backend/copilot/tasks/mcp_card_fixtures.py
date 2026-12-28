@@ -22,6 +22,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     tool_row,
 )
 from backend.copilot.tasks.signals import APPROVAL_TYPE
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 TOOL = "post_update"
@@ -42,8 +43,11 @@ async def propose(
     if not await PendingHumanReview.prisma().find_unique(
         where={"nodeExecId": review_id}
     ):
+        organization_id, team_id = await tenancy_for_new_row(user_id, None)
         await PendingHumanReview.prisma().create(
             data={
+                "organizationId": organization_id,
+                "teamId": team_id,
                 "nodeExecId": review_id,
                 "userId": user_id,
                 "chatSessionId": chat_id,

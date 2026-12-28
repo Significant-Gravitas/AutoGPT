@@ -28,7 +28,12 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     user_row,
 )
 from backend.copilot.tasks.keeper_asks_fixtures import emailed, turn_ends
-from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    personal_ctx,
+    task_user,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -148,4 +153,8 @@ async def _expect_closed_quietly(user_id: str, expert_id: str, chat_id: str) -> 
     [row] = [row for row in feed.team if row.expert and row.expert.id == expert_id]
     assert row.state != "needs_you"
     assert await emailed(user_id) == []
-    assert (await routes.list_chat_tasks(chat_id, user_id=user_id)).tasks == []
+    assert (
+        await routes.list_chat_tasks(
+            chat_id, user_id=user_id, ctx=await personal_ctx(user_id)
+        )
+    ).tasks == []

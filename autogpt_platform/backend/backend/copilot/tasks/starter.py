@@ -16,6 +16,7 @@ from prisma.enums import ExpertTaskOrigin
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tasks.opening import first_typed_row
 from backend.copilot.tasks.signals import ask_text, is_typed_by_customer
+from backend.copilot.tasks.whose import keeps_tasks
 from backend.copilot.tasks.words import TITLE_MAX_CHARS, fallback_title, trim_words
 from backend.data.db_accessors import chat_db, expert_tasks_db
 from backend.data.expert_task_models import (
@@ -88,8 +89,9 @@ async def track_chat(
     twice before anything new is said starts one task; asking again after
     tracking stopped starts a new one. *from_session_id* is the chat that
     handed the work out (the caller checks it is the user's), where the
-    task shows as a pointer; an open task handed out from no chat takes it. None while tasks are off, or when the chat is
-    not the user's.
+    task shows as a pointer; an open task handed out from no chat takes it.
+    None while tasks are off, or when the chat is not the user's or is a
+    team's chat.
     """
     if not await tasks_enabled(user_id):
         return None
@@ -101,7 +103,8 @@ async def track_chat(
     page = await chat_db().get_chat_messages_paginated(
         session_id, limit=_TRACKED_TAIL_ROWS, user_id=user_id
     )
-    if page is None:
+    # A team's chat keeps no task of the person's (``whose.py``).
+    if page is None or not keeps_tasks(page.session, user_id):
         return None
     rows = page.messages
     last = max((row.sequence or 0 for row in rows), default=0)

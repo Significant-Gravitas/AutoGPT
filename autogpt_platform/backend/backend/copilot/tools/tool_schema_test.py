@@ -403,8 +403,12 @@ from ._test_data import make_session
 # Re-measured with both on one tree, dev 12b45fcae8 plus the two tools:
 #     merged tree                                 88,206
 #     + headroom                       +300       88,506
+# Re-measured on Tasks and the new Home (SECRT-4424) merged with dev
+# e963f84ec9, which carries offer_next_step and list_team_tasks:
+#     merged tree                                 90,474 (99 tools)
+#     + headroom                       +300       90,774
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 88_506
+_CHAR_BUDGET = 90_774
 
 
 @pytest.fixture(scope="module")
@@ -679,8 +683,12 @@ def test_total_schema_char_budget() -> None:
 # Re-measured with both on one tree, dev 12b45fcae8 plus the two tools:
 #     merged tree                                 78,320
 #     + headroom                         +300     78,620
+# Re-measured on Tasks and the new Home (SECRT-4424) merged with dev
+# e963f84ec9:
+#     merged tree                                 78,583
+#     + headroom                         +300     78,883
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 78_620
+_SESSION_WIRE_BUDGET = 78_883
 
 
 def test_largest_declared_session_wire_budget() -> None:

@@ -10,6 +10,7 @@ from prisma.enums import ReviewStatus
 from backend.blocks.airtable.schema import AirtableCreateTableBlock
 from backend.blocks.github.repo import GithubCreateRepositoryBlock
 from backend.blocks.google.gmail import GmailSendBlock
+from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.headline import CARD_SHOWS, gated_tools, headline_for
 from backend.copilot.gate.policy import (
     PARKABLE,
@@ -216,7 +217,12 @@ def test_a_supervisor_card_keeps_whether_it_doubts_the_scope_or_the_risk(doubt):
         {},
         reason="I found 12 more studios that fit. Want me to include them?",
         reason_kind="supervisor",
-        doubt=doubt,
+        judgement=Judgement(
+            allowed=False,
+            reason="I found 12 more studios that fit. Want me to include them?",
+            decided_by="jev+llm",
+            doubt=doubt,
+        ),
     )
     assert payload["doubt"] == doubt
     assert GateReviewPayload.model_validate(payload).doubt == doubt

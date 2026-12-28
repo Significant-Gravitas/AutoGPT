@@ -47,6 +47,7 @@ from backend.data.expert_task_fixtures import (
     task_user,
 )
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskStep
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -704,9 +705,12 @@ async def test_a_chat_with_an_open_task_starts_nothing_new(user_id, spawned):
 
 async def test_a_subtask_thread_starts_nothing(user_id, spawned):
     parent_id = await new_chat(user_id)
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     row = await PrismaChatSession.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "metadata": SafeJson({"delegated_by_session_id": parent_id}),
         }
     )
@@ -724,9 +728,12 @@ async def test_a_handoff_in_the_reply_starts_the_task_in_the_experts_chat(
 ):
     expert_id = await new_expert(user_id)
     parent_id = await new_chat(user_id)
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     child = await PrismaChatSession.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "expertId": expert_id,
             "metadata": SafeJson(
                 {

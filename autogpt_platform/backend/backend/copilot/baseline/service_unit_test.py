@@ -3568,10 +3568,11 @@ class _StopAfterExpertsGate(Exception):
 
 
 async def _run_baseline_until_experts_gate(
-    *, user_id: str | None, tasks_on: bool = False
+    *, user_id: str | None, tasks_on: bool = False, creator: str = "user-1"
 ) -> tuple[MagicMock, MagicMock, AsyncMock]:
-    """Capture expert authorization before the generator can make a provider call."""
-    session = ChatSession.new("owner-1", dry_run=False)
+    """Capture expert authorization before the generator can make a provider call.
+    The chat is *creator*'s; the turn is *user_id*'s."""
+    session = ChatSession.new(creator, dry_run=False)
     session.title = "already titled"  # skip the async title-generation task
 
     with (
@@ -3731,6 +3732,16 @@ class TestBaselineExpertsAuthorization:
         )
         task_rules.assert_called_once_with(tasks_on, otto=True)
         assert identity.await_args.kwargs["tasks_on"] is tasks_on
+
+    @pytest.mark.asyncio
+    async def test_another_participants_turn_gets_tasks_off(self):
+        """A task is its creator's own: in a chat others take part in, their
+        turns get no task notes, even with tasks on for them."""
+        _, task_rules, identity = await _run_baseline_until_experts_gate(
+            user_id="guest-1", tasks_on=True, creator="user-1"
+        )
+        task_rules.assert_called_once_with(False, otto=True)
+        assert identity.await_args.kwargs["tasks_on"] is False
 
 
 class TestBaselineToolExecutorForwardsDisabledGroups:

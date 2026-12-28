@@ -83,6 +83,7 @@ from backend.copilot.tasks.signals import (
     start_message,
 )
 from backend.copilot.tasks.start import ChatRead, signal_task, start_for_signal
+from backend.copilot.tasks.whose import keeps_tasks
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import ExpertTask, ExpertTaskStep
 from backend.util.background import spawn_background_task
@@ -144,9 +145,13 @@ class EarlyTaskStart:
     ) -> "EarlyTaskStart | None":
         """The watch for *entry*'s turn in *session* as loaded at its start,
         with the flag read started in the background. None when the turn has
-        no user, the chat is archived or an onboarding interview (whose
-        questions are never a task), or tasks cannot be on for anyone."""
+        no user, the chat keeps no tasks for it (``whose.keeps_tasks``: a
+        team's chat, or a turn someone other than its creator sent), the chat
+        is archived or an onboarding interview (whose questions are never a
+        task), or tasks cannot be on for anyone."""
         if not entry.user_id or session.archived_at is not None:
+            return None
+        if not keeps_tasks(session, entry.user_id):
             return None
         if is_onboarding_interview(session):
             return None

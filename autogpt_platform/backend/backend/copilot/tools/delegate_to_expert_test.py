@@ -2687,6 +2687,30 @@ class TestTheThreadsTask:
         assert isinstance(r, SubSessionStatusResponse)
         assert mock_turn.await_count == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("breaks", ["_caller_name", "sent_from_metadata"])
+    async def test_work_that_could_not_be_prepared_starts_no_task(
+        self, breaks, monkeypatch, roster, mock_turn, mock_sessions, given
+    ):
+        """The thread is dropped when its work never reached it, so its task
+        must never have started: the start waits for the work to be ready."""
+        monkeypatch.setattr(
+            delegate_to_expert, breaks, Mock(side_effect=RuntimeError("db down"))
+        )
+        monkeypatch.setattr(delegate_to_expert, "delete_chat_session", AsyncMock())
+
+        with pytest.raises(TurnNotDispatched):
+            await DelegateToExpertTool()._execute(
+                user_id="alice",
+                session=_session(session_id="s1"),
+                expert_id="expert-b",
+                prompt="hi",
+                wait_for_result=0,
+            )
+
+        assert given["calls"] == []
+        mock_turn.assert_not_awaited()
+
 
 class TestHandoffReentry:
     @pytest.mark.asyncio

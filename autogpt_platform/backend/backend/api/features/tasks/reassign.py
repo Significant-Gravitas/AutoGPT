@@ -7,7 +7,9 @@ customer's. The new chat keeps the old chat's approval mode, tightened by the
 new owner's own default, as a handoff does. The task continues there as a new
 task with the same title and done steps; the old one is cancelled and says
 where it went. A task mid-step, or one that repeats on a schedule, stays: the
-old owner would go on doing it next to the new one.
+old owner would go on doing it next to the new one. A task moves only within
+its chat's organization, and never out of a chat with a team's expert, which
+works for the team, not for the person.
 """
 
 import logging
@@ -45,6 +47,10 @@ logger = logging.getLogger(__name__)
 _MESSAGE_IDS = uuid.UUID("0b8e6c4e-2f1d-4b7a-9c39-3e5d7f6a1b20")
 _BUSY = frozenset({"running", "queued"})
 _REPEATS = frozenset({"routine", "followup"})
+TEAM_EXPERTS_WORK = (
+    "This task belongs to your team's Expert, so it stays with them. "
+    "To have someone else do it, ask them in a new chat."
+)
 
 
 async def reassign_task(
@@ -54,8 +60,8 @@ async def reassign_task(
     task = await own_task(user_id, task_id)
     if not task.is_open:
         raise HTTPException(status_code=409, detail="Only an open task can move.")
-    target = await _target(user_id, expert_id, task)
     old_chat = await _movable_chat(user_id, task)
+    target = await _target(user_id, expert_id, task, old_chat.organization_id)
     owner = await _owner_name(user_id, task.expert_id)
     from_session_id = task.from_session_id or task.session_id
     chat_id = await _new_chat(user_id, task, target, from_session_id, old_chat)
@@ -107,8 +113,16 @@ def handover_message(task: ExpertTask, owner: str) -> str:
     return "\n\n".join(paragraphs)
 
 
-async def _target(user_id: str, expert_id: str, task: ExpertTask) -> Expert:
-    target = await experts_db.get_expert(user_id, expert_id, include_workflows=False)
+async def _target(
+    user_id: str, expert_id: str, task: ExpertTask, organization_id: str | None
+) -> Expert:
+    """The person's own Expert in *organization_id*, the task chat's: one
+    elsewhere reads as missing."""
+    if organization_id is None:
+        raise HTTPException(status_code=404, detail="Expert not found")
+    target = await experts_db.get_expert(
+        user_id, expert_id, include_workflows=False, organization_id=organization_id
+    )
     if target is None or target.is_archived:
         raise HTTPException(status_code=404, detail="Expert not found")
     if target.id == task.expert_id:
@@ -132,10 +146,13 @@ async def _owner_name(user_id: str, expert_id: str | None) -> str:
 
 async def _movable_chat(user_id: str, task: ExpertTask) -> ChatSession:
     """The task's chat, when nothing there would keep doing the work: no step
-    running now and no repeat set up for the old owner."""
+    running now and no repeat set up for the old owner, and it is not a chat
+    with a team's expert."""
     old = await chat_db.get_chat_session_metadata(task.session_id)
     if old is None or old.user_id != user_id:
         raise HTTPException(status_code=404, detail="Task not found")
+    if old.metadata.team_expert:
+        raise HTTPException(status_code=409, detail=TEAM_EXPERTS_WORK)
     if old.chat_status in _BUSY:
         raise HTTPException(
             status_code=409,

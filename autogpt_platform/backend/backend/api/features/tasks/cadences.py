@@ -43,10 +43,12 @@ async def routine_cadences(
     user_id: str,
     scheduled: Sequence[ExpertTask],
     links: dict[str, list[ExpertTaskLink]],
+    organization_id: str | None = None,
 ) -> dict[str, TaskCadence]:
     """Each scheduled task's cadence from the switched-on routines it links
     to, by task id. Routines are read through their owner, never by an id
-    from a chat row alone. Empty when the read fails."""
+    from a chat row alone, in *organization_id* when given (Home's in view).
+    Empty when the read fails."""
     wanted = {
         task.id: _routine_refs(task, links.get(task.id, [])) for task in scheduled
     }
@@ -57,7 +59,12 @@ async def routine_cadences(
         user, routines = await asyncio.gather(
             get_user_by_id(user_id),
             asyncio.gather(
-                *(experts_db.list_routines(user_id, owner) for owner in owners)
+                *(
+                    experts_db.list_routines(
+                        user_id, owner, organization_id=organization_id
+                    )
+                    for owner in owners
+                )
             ),
         )
     except Exception:

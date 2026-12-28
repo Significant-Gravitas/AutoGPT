@@ -419,7 +419,7 @@ async def test_a_supervisor_ask_carries_its_doubt_onto_the_card(
     ):
         decision = await check_action("delete_folder", {"id": "f"}, "u", _session())
     assert not decision.allowed
-    assert row.await_args.kwargs["doubt"] == doubt
+    assert row.await_args.kwargs["judgement"].doubt == doubt
 
 
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])

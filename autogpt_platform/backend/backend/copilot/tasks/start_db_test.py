@@ -26,6 +26,7 @@ from backend.data.expert_task_models import (
     ExpertTaskChanges,
     ExpertTaskEventDraft,
 )
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -296,9 +297,12 @@ async def test_a_subtask_thread_leaves_the_task_to_the_chat_that_asked(
     chat keeps the task, and the thread starts none."""
     expert_id = await new_expert(user_id) if own_expert else None
     parent_id = await new_chat(user_id, expert_id)
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     row = await PrismaChatSession.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             **({"expertId": expert_id} if expert_id else {}),
             "metadata": SafeJson(
                 {
@@ -318,9 +322,12 @@ async def test_a_subtask_thread_leaves_the_task_to_the_chat_that_asked(
 
 
 async def _handed_over_chat(user_id: str, expert_id: str, parent_id: str) -> str:
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     row = await PrismaChatSession.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "expertId": expert_id,
             "metadata": SafeJson(
                 {

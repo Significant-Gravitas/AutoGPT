@@ -665,3 +665,24 @@ async def test_a_given_works_start_that_fails_is_logged_and_never_raised(
         await _give_work()
 
     assert "db down" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "entry, metadata",
+    [
+        ({"user_id": "guest-1"}, {}),
+        ({}, {"team_expert": True}),
+        ({}, {"team_expert": True, "team_routine_id": "routine-1"}),
+    ],
+    ids=["another participant's turn", "a team's expert's chat", "its routine's run"],
+)
+async def test_a_turn_that_keeps_no_tasks_is_never_watched(
+    spawned, flag, entry, metadata
+):
+    """A task is its creator's own, and a team's chat keeps none."""
+    chat = _session()
+    chat.metadata = chat.metadata.model_copy(update=metadata)
+
+    assert EarlyTaskStart.for_turn(_entry(**entry), chat) is None
+    assert spawned == []
+    flag.assert_not_called()

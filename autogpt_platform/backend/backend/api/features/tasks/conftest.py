@@ -14,6 +14,7 @@ from autogpt_libs.auth.models import RequestContext
 
 from backend.copilot.tasks import starter
 from backend.data.expert_task_fixtures import task_user
+from backend.data.tenancy import tenancy_for_new_row
 
 from . import routes
 
@@ -43,10 +44,15 @@ def tasks_off(mocker):
 
 @pytest.fixture
 def client_for():
-    """``async with client_for(user_id) as client``: calls as that user."""
+    """``async with client_for(user_id) as client``: calls as that user, in
+    their personal organization, or in the one (and team) named after it."""
 
     @asynccontextmanager
-    async def open_client(user_id: str) -> AsyncIterator[httpx.AsyncClient]:
+    async def open_client(
+        user_id: str, org_id: str | None = None, team_id: str | None = None
+    ) -> AsyncIterator[httpx.AsyncClient]:
+        if org_id is None:
+            org_id, _ = await tenancy_for_new_row(user_id, None)
         app = fastapi.FastAPI()
         app.include_router(routes.router, prefix="/api")
         app.dependency_overrides[get_jwt_payload] = lambda: {
@@ -56,8 +62,8 @@ def client_for():
         }
         app.dependency_overrides[get_request_context] = lambda: RequestContext(
             user_id=user_id,
-            org_id="org-test",
-            team_id=None,
+            org_id=org_id,
+            team_id=team_id,
             is_org_owner=True,
             is_org_admin=True,
             is_org_billing_manager=False,

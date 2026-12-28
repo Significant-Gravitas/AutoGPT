@@ -80,7 +80,7 @@ async def build_home_dashboard(
 ) -> HomeDashboardResponse:
     now = datetime.now(timezone.utc)
     week_start = now - timedelta(days=7)
-    personal_workspace = await _is_personal_workspace(user_id, organization_id)
+    personal_workspace = await is_personal_workspace(user_id, organization_id)
     data = await _load_home_source_data(
         user_id=user_id,
         organization_id=organization_id,
@@ -142,21 +142,18 @@ async def build_attention_items(
     user_id: str,
     ctx: RequestContext | None,
     now: datetime,
-    organization_id: str | None = None,
-    team_id: str | None = None,
+    organization_id: str,
+    team_id: str | None,
+    team_ids: list[str],
+    personal_workspace: bool,
 ) -> list[HomeAttentionItem]:
     """The dashboard's "Needs you" rows alone, for the new Home, which shows
     them beside its task cards, read for the same organization and teams as
-    the dashboard, managers' team expert needs included. Every read is
-    fail-soft: one that breaks costs its rows, never the page. Schedules feed
-    only the out-of-credits row, so they are read only when credits are out."""
-    personal_workspace, team_ids = await asyncio.gather(
-        _is_personal_workspace(user_id, organization_id),
-        _or_none(_home_team_ids(user_id, organization_id, team_id), "teams", user_id),
-    )
-    if team_ids is None:
-        # Without the teams in view no read can be scoped to them.
-        return []
+    the dashboard (*team_ids* from ``home_team_ids``, *personal_workspace*
+    from ``is_personal_workspace``), managers' team expert needs included.
+    Every read is fail-soft: one that breaks costs its rows, never the page.
+    Schedules feed only the out-of-credits row, so they are read only when
+    credits are out."""
     (
         experts,
         reviews,
@@ -229,7 +226,7 @@ async def _or_none(read: Awaitable[T], what: str, user_id: str) -> T | None:
         return None
 
 
-async def _is_personal_workspace(user_id: str, organization_id: str | None) -> bool:
+async def is_personal_workspace(user_id: str, organization_id: str | None) -> bool:
     """Whether this Home is the caller's own: no org, or their own personal org.
 
     The stored briefing and the activity log belong to the user, untagged by
@@ -248,11 +245,12 @@ async def _is_personal_workspace(user_id: str, organization_id: str | None) -> b
         return False
 
 
-async def _home_team_ids(
+async def home_team_ids(
     user_id: str, organization_id: str | None, team_id: str | None
 ) -> list[str]:
     """The teams a Home shows: the one in view, or with none, every team the
-    user is in within the organization."""
+    user is in within the organization. The tasks Home reads by the same
+    rule."""
     if team_id is not None:
         return [team_id]
     if organization_id is None:
@@ -320,7 +318,7 @@ async def _load_home_source_data(
     now: datetime,
     week_start: datetime,
 ) -> HomeSourceData:
-    team_ids = await _home_team_ids(user_id, organization_id, team_id)
+    team_ids = await home_team_ids(user_id, organization_id, team_id)
     experts_task = asyncio.create_task(
         experts_db.list_experts(
             user_id,

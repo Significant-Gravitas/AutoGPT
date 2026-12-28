@@ -30,6 +30,10 @@ It never raises and never blocks a turn: tasks off returns before any task
 query, anything that fails is logged, and the whole run gives up at
 ``task_keeper_timeout_s``. A missed run is picked up by the next one.
 
+Only the chat's creator's own turns keep tasks, and never in a team's chat
+(``whose.py``): a run of a team's routine returns before anything is read,
+and any other turn in such a chat as soon as its chat is read.
+
 Levels 2 and 3 never cost level 1's write. They stop
 ``task_keeper_level1_reserve_s`` before the run's limit, so every open task
 gets its level 1 write in the time kept; a write their words make fail is
@@ -66,6 +70,7 @@ from backend.copilot.tasks.levels import (
 )
 from backend.copilot.tasks.reply_step import offer_from_reply
 from backend.copilot.tasks.start import ChatRead, open_chat_tasks, signal_task
+from backend.copilot.tasks.whose import keeps_tasks
 from backend.data.db_accessors import chat_db, expert_tasks_db, review_db
 from backend.data.expert_task_cards import WaitingCard
 from backend.data.expert_task_models import ExpertTask
@@ -100,17 +105,24 @@ class TurnEnd(BaseModel):
     schedule_id: str | None = None
     """The schedule whose run this is (a routine's job or a follow-up); None
     for any other turn, a turn put off to a budget reset included."""
+    team_expert_id: str | None = None
+    """The team's expert whose routine this run is; None for any other turn."""
 
 
 async def keep_tasks_after_turn(turn: TurnEnd) -> None:
-    """Bring the chat's task records up to date after *turn*. Never raises."""
+    """Bring the chat's task records up to date after *turn*. Never raises.
+    A run of a team's routine keeps nothing, nor does a turn in a chat that
+    keeps no tasks (``whose.keeps_tasks``)."""
+    if turn.team_expert_id is not None:
+        return
     limit = config.task_keeper_timeout_s
     deadline = asyncio.get_running_loop().time() + limit
     try:
         async with asyncio.timeout_at(deadline):
             if not await tasks_enabled(turn.user_id):
                 return
-            await _keep(turn, deadline - config.task_keeper_level1_reserve_s)
+            if not await _keep(turn, deadline - config.task_keeper_level1_reserve_s):
+                return
             if turn.scheduled and turn.outcome == "completed":
                 await log_delivered(
                     turn.user_id,
@@ -195,7 +207,10 @@ async def keep_task(
     logger.info(f"Task {task.id[:8]}: lost its write twice; leaving it as it is")
 
 
-async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
+async def _keep(turn: TurnEnd, levels_deadline: float) -> bool:
+    """Keep the chat's tasks after *turn*; False when the chat keeps none for
+    it: a team's chat (one with its expert, or a run of its routine) or a
+    turn someone other than its creator sent."""
     db = expert_tasks_db()
     open_tasks = await db.list_chat_tasks(turn.session_id, turn.user_id, open_only=True)
     watermark = await db.chat_task_watermark(turn.session_id, turn.user_id)
@@ -207,10 +222,12 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
         read_from=min((task.last_sequence for task in open_tasks), default=None),
     )
     if read is None:
-        return
+        return True
+    if not keeps_tasks(read.session, turn.user_id):
+        return False
     # The onboarding interview asks with ask_question, yet is never a task.
     if is_onboarding_interview(read.session):
-        return
+        return True
     parks = None
     if read.session.archived_at is None:
         parks = await park_context(
@@ -233,7 +250,7 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
             await offer_from_reply(
                 read, after_sequence=_turn_from(read, turn) - 1, turn_id=turn.turn_id
             )
-        return
+        return True
     waiting = await review_db().get_pending_reviews_for_chat_session(
         turn.session_id, turn.user_id
     )
@@ -265,6 +282,7 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
     await settle_review_alert(
         turn.user_id, turn.session_id, parks, cards_waiting=bool(cards)
     )
+    return True
 
 
 async def _decide(

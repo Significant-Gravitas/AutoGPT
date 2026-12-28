@@ -1,4 +1,5 @@
-"""Where a task lives in the app: its chat, opened at the task's card.
+"""Where a task lives in the app: its chat, opened at the task's card, in the
+chat's own organization and team (``tenancy_urls.copilot_path``).
 
 The chat card uses ``task_card_anchor(task_id)`` as its element id, so a link
 ending in that fragment scrolls the chat to the card. A link in Otto's task
@@ -10,6 +11,8 @@ drops them.
 
 from typing import Literal
 from urllib.parse import quote, urlencode
+
+from backend.util.tenancy_urls import copilot_path
 
 TASK_CARD_ANCHOR_PREFIX = "task-"
 TASK_EMAIL_SOURCE = "task_email"
@@ -26,16 +29,19 @@ def task_card_anchor(task_id: str) -> str:
 def task_card_path(
     session_id: str,
     task_id: str,
+    organization_id: str | None,
+    team_id: str | None,
     *,
     email_id: str | None = None,
     link: TaskEmailLink = "button",
 ) -> str:
-    """The app path that opens the task's chat at its card; with *email_id*,
-    from that task email's *link*."""
-    query = f"sessionId={quote(session_id, safe='')}"
+    """The app path that opens the task's chat, in the chat's *organization_id*
+    and *team_id*, at its card; with *email_id*, from that task email's
+    *link*."""
+    path = copilot_path(session_id, organization_id, team_id)
     if email_id:
-        query += f"&{_from_email(email_id, link, task_id)}"
-    return f"/copilot?{query}#{quote(task_card_anchor(task_id), safe='')}"
+        path += f"&{_from_email(email_id, link, task_id)}"
+    return f"{path}#{quote(task_card_anchor(task_id), safe='')}"
 
 
 def task_email_home_path(email_id: str) -> str:

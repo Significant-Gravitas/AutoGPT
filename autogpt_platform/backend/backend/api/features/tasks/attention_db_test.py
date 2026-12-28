@@ -15,10 +15,14 @@ _ASKED = "2026-12-04T08:00:00+00:00"
 
 
 async def _waiting_card(user_id: str, chat: str, review_id: str) -> None:
+    tenancy = await ChatSession.prisma().find_unique(where={"id": chat})
+    assert tenancy is not None
     await PendingHumanReview.prisma().create(
         data={
             "nodeExecId": review_id,
             "userId": user_id,
+            "organizationId": tenancy.organizationId,
+            "teamId": tenancy.teamId,
             "chatSessionId": chat,
             "payload": SafeJson(
                 {

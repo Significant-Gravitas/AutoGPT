@@ -349,8 +349,6 @@ async def run_delegated_turn(
     Expert's task from the moment it is sent (``_start_the_threads_task``).
     """
     task_id = task_id or str(uuid.uuid4())
-    if opened_here:
-        _start_the_threads_task(user_id, session, inner_session_id, prompt)
     started_at = time.monotonic()
     try:
         try:
@@ -369,6 +367,10 @@ async def run_delegated_turn(
             }
         except Exception as e:
             raise TurnNotDispatched(f"The task could not be prepared: {e}") from e
+        # Once the work is ready to send: a thread whose work never reached
+        # it is dropped, and must leave no task behind.
+        if opened_here:
+            _start_the_threads_task(user_id, session, inner_session_id, prompt)
         outcome, result = await run_copilot_turn_via_queue(
             session_id=inner_session_id,
             user_id=user_id,

@@ -6,7 +6,8 @@ holds a set of items: each approval card that still waits, the question or
 the ask in words its latest entry names (while the chat still asks the
 question), or the finish (``expert_task_email_sql`` says how each is known).
 Each ``email_sent`` event records the items it told. A task is a candidate,
-in a chat that is not archived, while it holds an item no ``email_sent`` of
+in a chat that is not archived and is in an organization the person is still
+an active member of, while it holds an item no ``email_sent`` of
 it recorded, that first appeared after its latest Home skip and within the
 lookback; it is a candidate as of when its newest such item appeared. So a
 new card, a new question or a new finish is told once, and a card answered,
@@ -79,6 +80,9 @@ class TaskEmailDue(BaseModel):
     task_id: str
     user_id: str
     session_id: str
+    organization_id: str | None = None
+    team_id: str | None = None
+    """The chat's workspace, where a link to the task opens it."""
     title: str
     status: ExpertTaskStatus
     expert_name: str | None
@@ -231,6 +235,8 @@ class _DueRow(BaseModel):
     task_id: str
     user_id: str
     session_id: str
+    organization_id: str | None
+    team_id: str | None
     title: str
     status: ExpertTaskStatus
     expert_name: str | None

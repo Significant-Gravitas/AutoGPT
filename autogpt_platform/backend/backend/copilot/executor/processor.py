@@ -633,6 +633,9 @@ async def _keep_tasks_after(
                 "scheduled": entry.scheduled is not None,
                 "routine_id": run.routine_id if run else None,
                 "schedule_id": run.schedule_id if run else None,
+                "team_expert_id": (
+                    entry.scheduled.team_expert_id if entry.scheduled else None
+                ),
             }
         )
         await after_turn.run_after_turn(

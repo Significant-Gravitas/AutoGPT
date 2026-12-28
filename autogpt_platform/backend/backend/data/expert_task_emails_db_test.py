@@ -8,7 +8,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ChatSession, ExpertTask, ExpertTaskLink, PendingHumanReview
+from prisma.models import (
+    ChatSession,
+    ExpertTask,
+    ExpertTaskLink,
+    OrgMember,
+    PendingHumanReview,
+)
 
 from backend.data import expert_task_emails, expert_tasks
 from backend.data.expert_task_email_fixtures import (
@@ -19,7 +25,12 @@ from backend.data.expert_task_email_fixtures import (
     task_in,
     window,
 )
-from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    new_team_org,
+    task_user,
+)
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskResult
 from backend.util.json import SafeJson
 
@@ -372,3 +383,35 @@ async def test_a_result_is_read_with_the_next_step_still_offered(user_id):
 
 async def _links(task_id: str) -> list[ExpertTaskLink]:
     return await ExpertTaskLink.prisma().find_many(where={"taskId": task_id})
+
+
+async def _team_org_chat(user_id: str, member_status: str) -> tuple[str, str, str]:
+    """A chat of *user_id*'s in a team organization of theirs, where their
+    membership is now *member_status*: the organization, its team, the chat."""
+    org_id, team_id = await new_team_org(user_id)
+    chat_id = await new_chat(user_id, organization_id=org_id, team_id=team_id)
+    await OrgMember.prisma().update_many(
+        where={"orgId": org_id, "userId": user_id}, data={"status": member_status}
+    )
+    return org_id, team_id, chat_id
+
+
+async def test_a_task_carries_its_chats_organization_and_team(user_id):
+    """So the email opens the chat in its own organization."""
+    org_id, team_id, chat_id = await _team_org_chat(user_id, "ACTIVE")
+    await _task(user_id, S.NEEDS_YOU, session_id=chat_id)
+
+    [due] = await _due(user_id)
+
+    assert (due.organization_id, due.team_id) == (org_id, team_id)
+
+
+@pytest.mark.parametrize("status", ["REMOVED", "SUSPENDED", "INVITED"])
+async def test_a_task_in_an_organization_the_person_left_is_not_due(user_id, status):
+    """The person is no longer told about work in an organization they are
+    not an active member of; their other tasks still are."""
+    *_, left_chat = await _team_org_chat(user_id, status)
+    await _task(user_id, S.NEEDS_YOU, session_id=left_chat)
+    mine = await _task(user_id, S.NEEDS_YOU, origin_ref="call-2")
+
+    assert [d.task_id for d in await _due(user_id)] == [mine]

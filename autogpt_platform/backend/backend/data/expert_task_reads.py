@@ -2,8 +2,9 @@
 they live in, why closed ones closed, when repeats delivered, the messages
 they started from, the finished and scheduled lists and the receipt's
 counts. One query each, whatever the number of tasks, and only ever the
-named user's rows. The REST server reads these directly; nothing in the
-executor needs them."""
+named user's rows. Home's reads also keep only the tasks of the workspace in
+view (``expert_task_scope``). The REST server reads these directly; nothing
+in the executor needs them."""
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -12,7 +13,11 @@ from typing import Any
 
 import prisma.models
 from prisma.enums import ExpertTaskStatus
-from prisma.types import ExpertTaskWhereInput
+from prisma.types import (
+    ChatSessionWhereInput,
+    ExpertTaskEventWhereInput,
+    ExpertTaskWhereInput,
+)
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.copilot.model import PendingQuestion
@@ -23,6 +28,13 @@ from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskEvent,
     ExpertTaskLink,
+)
+from backend.data.expert_task_scope import (
+    TaskScope,
+    chat_in_scope,
+    scope_params,
+    scope_sql,
+    task_in_scope,
 )
 
 CLOSE_EVENT_KINDS = ("cancelled", "reassigned")
@@ -43,7 +55,8 @@ ASKING_TEXT_ROW_CHARS = 4_000
 cannot show all of it anyway. One more is read to tell whether it was cut."""
 # The text the Expert wrote since the person last wrote in each chat: the
 # turn that asked the chat's question (a question stays open until the
-# person writes). $1 chats, $2 user, $3 characters per row, $4 rows.
+# person writes). $1 chats, $2 user, $3 characters per row, $4 rows, and
+# the workspace: $5 to $7 (``scope_sql``).
 _ASKING_TEXTS = f"""
 SELECT s.id AS session_id, a.content
 FROM {{schema_prefix}}"ChatSession" s
@@ -58,28 +71,29 @@ CROSS JOIN LATERAL (
   ORDER BY r.sequence DESC
   LIMIT $4::int
 ) a
-WHERE s.id = ANY($1::text[]) AND s."userId" = $2
+WHERE s.id = ANY($1::text[]) AND s."userId" = $2 AND {scope_sql("s", 5)}
 ORDER BY s.id, a.sequence"""
 # The rows the approval gate wrote into the chats for answered cards after a
 # row of each chat: the wake that started a turn to carry them, and each held
 # call's result (copilot/gate/held.py). A range of the (sessionId, sequence)
-# index per chat. $1 chats, $2 user, $3 the sequence after which each is read.
-_GATE_ANSWER_ROWS = """
+# index per chat. $1 chats, $2 user, $3 the sequence after which each is read,
+# and the workspace: $4 to $6 (``scope_sql``).
+_GATE_ANSWER_ROWS = f"""
 SELECT c.session_id, m.sequence, m."createdAt" AS created_at,
   m.metadata->'held_call'->>'review_id' AS review_id,
   m.metadata->'held_call'->>'tool_call_id' AS tool_call_id,
   m.metadata->'held_call'->>'outcome' AS outcome
 FROM unnest($1::text[], $3::int[]) AS c(session_id, after_sequence)
-JOIN {schema_prefix}"ChatSession" s ON s.id = c.session_id
+JOIN {{schema_prefix}}"ChatSession" s ON s.id = c.session_id
 CROSS JOIN LATERAL (
   SELECT r.sequence, r."createdAt", r.metadata
-  FROM {schema_prefix}"ChatMessage" r
+  FROM {{schema_prefix}}"ChatMessage" r
   WHERE r."sessionId" = c.session_id AND r.sequence > c.after_sequence
     AND r.role = 'user'
     AND (r.metadata->'held_call' IS NOT NULL
       OR r.metadata->'held_calls_answered' IS NOT NULL)
 ) m
-WHERE s."userId" = $2
+WHERE s."userId" = $2 AND {scope_sql("s", 4)}
 ORDER BY c.session_id, m.sequence"""
 
 
@@ -139,14 +153,17 @@ class TaskChat(BaseModel):
 
 
 async def list_links_for_tasks(
-    task_ids: Sequence[str], user_id: str
+    task_ids: Sequence[str], user_id: str, scope: TaskScope | None = None
 ) -> dict[str, list[ExpertTaskLink]]:
     """Each task's links, oldest first, keyed by task id. Tasks that are not
-    the user's, or have no links, are absent."""
+    the user's, are outside *scope*, or have no links, are absent."""
     if not task_ids:
         return {}
+    task: ExpertTaskWhereInput = {"userId": user_id}
+    if scope is not None:
+        task.update(task_in_scope(scope))
     rows = await prisma.models.ExpertTaskLink.prisma().find_many(
-        where={"taskId": {"in": list(task_ids)}, "Task": {"is": {"userId": user_id}}},
+        where={"taskId": {"in": list(task_ids)}, "Task": {"is": task}},
         order={"createdAt": "asc"},
     )
     links: defaultdict[str, list[ExpertTaskLink]] = defaultdict(list)
@@ -156,11 +173,11 @@ async def list_links_for_tasks(
 
 
 async def get_gate_answer_rows(
-    user_id: str, after: Mapping[str, int]
+    user_id: str, after: Mapping[str, int], scope: TaskScope | None = None
 ) -> dict[str, list[GateAnswerRow]]:
     """The rows the approval gate wrote for answered cards in the user's chats
-    named in *after*, each chat's from the row after the sequence it maps to,
-    in the chat's order, keyed by session id."""
+    named in *after* (those in *scope*, when given), each chat's from the row
+    after the sequence it maps to, in the chat's order, keyed by session id."""
     if not after:
         return {}
     session_ids = sorted(after)
@@ -169,6 +186,7 @@ async def get_gate_answer_rows(
         session_ids,
         user_id,
         [after[session_id] for session_id in session_ids],
+        *scope_params(scope),
         model=_GateAnswerRead,
     )
     found: defaultdict[str, list[GateAnswerRow]] = defaultdict(list)
@@ -200,13 +218,17 @@ class _GateAnswerRead(BaseModel):
 
 
 async def get_task_chats(
-    user_id: str, session_ids: Sequence[str]
+    user_id: str, session_ids: Sequence[str], scope: TaskScope | None = None
 ) -> dict[str, TaskChat]:
-    """The user's chats among *session_ids*, keyed by id; others are absent."""
+    """The user's chats among *session_ids* (those in *scope*, when given),
+    keyed by id; others are absent."""
     if not session_ids:
         return {}
+    where: ChatSessionWhereInput = {"id": {"in": list(set(session_ids))}}
+    if scope is not None:
+        where.update(chat_in_scope(scope))
     rows = await prisma.models.ChatSession.prisma().find_many(
-        where={"id": {"in": list(set(session_ids))}, "userId": user_id}
+        where={**where, "userId": user_id}
     )
     return {row.id: _task_chat(row) for row in rows}
 
@@ -256,22 +278,27 @@ async def list_status_reasons(user_id: str, task_ids: Sequence[str]) -> dict[str
 
 
 async def list_deliveries(
-    user_id: str, task_ids: Sequence[str], since: datetime
+    user_id: str,
+    task_ids: Sequence[str],
+    since: datetime,
+    scope: TaskScope | None = None,
 ) -> dict[str, list[datetime]]:
     """When each task's scheduled runs delivered (its ``delivered`` events)
     since *since*, oldest first, keyed by task id: one read of the tasks'
-    ranges of the ``(taskId, seq)`` index. Tasks that are not the user's, or
-    have none, are absent."""
+    ranges of the ``(taskId, seq)`` index. Tasks that are not the user's, are
+    outside *scope* when it is given, or have none, are absent."""
     if not task_ids:
         return {}
+    where: ExpertTaskEventWhereInput = {
+        "taskId": {"in": list(set(task_ids))},
+        "userId": user_id,
+        "kind": "delivered",
+        "createdAt": {"gte": since},
+    }
+    if scope is not None:
+        where["Task"] = {"is": task_in_scope(scope)}
     rows = await prisma.models.ExpertTaskEvent.prisma().find_many(
-        where={
-            "taskId": {"in": list(set(task_ids))},
-            "userId": user_id,
-            "kind": "delivered",
-            "createdAt": {"gte": since},
-        },
-        order={"seq": "asc"},
+        where=where, order={"seq": "asc"}
     )
     delivered: defaultdict[str, list[datetime]] = defaultdict(list)
     for row in rows:
@@ -295,14 +322,14 @@ async def get_start_texts(user_id: str, message_ids: Sequence[str]) -> dict[str,
 
 
 async def get_asking_texts(
-    user_id: str, session_ids: Sequence[str]
+    user_id: str, session_ids: Sequence[str], scope: TaskScope | None = None
 ) -> dict[str, AskingText]:
     """What the Expert wrote in each of the user's chats among *session_ids*
     since the person last wrote there, oldest first, blank-line separated,
     keyed by session id; chats where it wrote nothing are absent. Each row
     is cut past ``ASKING_TEXT_ROW_CHARS``, and only the newest
     ``ASKING_TEXT_ROWS`` are read; a text missing some of what was written
-    is not ``whole``."""
+    is not ``whole``. With *scope*, chats outside it are absent too."""
     if not session_ids:
         return {}
     rows = await query_raw_with_schema(
@@ -311,6 +338,7 @@ async def get_asking_texts(
         user_id,
         ASKING_TEXT_ROW_CHARS + 1,
         ASKING_TEXT_ROWS + 1,
+        *scope_params(scope),
     )
     contents: defaultdict[str, list[str]] = defaultdict(list)
     for row in rows:
@@ -318,13 +346,16 @@ async def get_asking_texts(
     return {session_id: _asking_text(parts) for session_id, parts in contents.items()}
 
 
-async def list_waiting_tasks(user_id: str, *, limit: int = 500) -> list[ExpertTask]:
-    """The user's tasks that wait on them (needs you, stuck), the longest
-    waiting first, so a cap drops the newest, never the oldest ask."""
+async def list_waiting_tasks(
+    user_id: str, *, scope: TaskScope, limit: int = 500
+) -> list[ExpertTask]:
+    """The user's tasks in *scope* that wait on them (needs you, stuck), the
+    longest waiting first, so a cap drops the newest, never the oldest ask."""
     rows = await prisma.models.ExpertTask.prisma().find_many(
         where={
             "userId": user_id,
             "status": {"in": [ExpertTaskStatus.NEEDS_YOU, ExpertTaskStatus.STUCK]},
+            **task_in_scope(scope),
         },
         order=[{"lastTurnAt": "asc"}, {"createdAt": "asc"}],
         take=limit,
@@ -332,65 +363,83 @@ async def list_waiting_tasks(user_id: str, *, limit: int = 500) -> list[ExpertTa
     return [ExpertTask.from_db(row) for row in rows]
 
 
-async def list_finished_tasks(user_id: str, *, limit: int = 20) -> list[ExpertTask]:
-    """The user's done tasks, the most recently finished first."""
+async def list_finished_tasks(
+    user_id: str, *, scope: TaskScope, limit: int = 20
+) -> list[ExpertTask]:
+    """The user's done tasks in *scope*, the most recently finished first."""
     rows = await prisma.models.ExpertTask.prisma().find_many(
-        where={"userId": user_id, "status": ExpertTaskStatus.DONE},
+        where={
+            "userId": user_id,
+            "status": ExpertTaskStatus.DONE,
+            **task_in_scope(scope),
+        },
         order=[{"finishedAt": "desc"}, {"updatedAt": "desc"}],
         take=limit,
     )
     return [ExpertTask.from_db(row) for row in rows]
 
 
-async def count_finished_tasks(user_id: str, since: datetime) -> int:
-    """How many of the user's tasks finished done since *since*."""
+async def count_finished_tasks(
+    user_id: str, since: datetime, *, scope: TaskScope
+) -> int:
+    """How many of the user's tasks in *scope* finished done since *since*."""
     return await prisma.models.ExpertTask.prisma().count(
         where={
             "userId": user_id,
             "status": ExpertTaskStatus.DONE,
             "finishedAt": {"gte": since},
+            **task_in_scope(scope),
         }
     )
 
 
-async def count_tasks_started(user_id: str, since: datetime) -> int:
-    """How many tasks the user's team started since *since*, in any status,
-    leaving out an opening question that closed quietly."""
+async def count_tasks_started(
+    user_id: str, since: datetime, *, scope: TaskScope
+) -> int:
+    """How many tasks the user's team started in *scope* since *since*, in any
+    status, leaving out an opening question that closed quietly."""
     return await prisma.models.ExpertTask.prisma().count(
         where={
             "userId": user_id,
             "createdAt": {"gte": since},
             "NOT": [_CLOSED_PLACEHOLDER],
+            **task_in_scope(scope),
         }
     )
 
 
-async def has_tasks(user_id: str) -> bool:
-    """Whether the user's team has ever had a task, of any age or status,
-    leaving out an opening question that closed quietly."""
+async def has_tasks(user_id: str, *, scope: TaskScope) -> bool:
+    """Whether the user's team has ever had a task in *scope*, of any age or
+    status, leaving out an opening question that closed quietly."""
     row = await prisma.models.ExpertTask.prisma().find_first(
-        where={"userId": user_id, "NOT": [_CLOSED_PLACEHOLDER]}
+        where={
+            "userId": user_id,
+            "NOT": [_CLOSED_PLACEHOLDER],
+            **task_in_scope(scope),
+        }
     )
     return row is not None
 
 
-async def count_scheduled_tasks(user_id: str) -> int:
-    """How many of the user's tasks run on a schedule now. A task in an
-    archived chat runs no more, whatever its row still says."""
+async def count_scheduled_tasks(user_id: str, *, scope: TaskScope) -> int:
+    """How many of the user's tasks in *scope* run on a schedule now. A task
+    in an archived chat runs no more, whatever its row still says."""
     return await prisma.models.ExpertTask.prisma().count(
-        where=_scheduled_where(user_id)
+        where=_scheduled_where(user_id, scope)
     )
 
 
 async def list_finished_since(
-    user_id: str, since: datetime, *, limit: int
+    user_id: str, since: datetime, *, scope: TaskScope, limit: int
 ) -> list[ExpertTask]:
-    """The user's tasks that finished done since *since*, newest first."""
+    """The user's tasks in *scope* that finished done since *since*, newest
+    first."""
     rows = await prisma.models.ExpertTask.prisma().find_many(
         where={
             "userId": user_id,
             "status": ExpertTaskStatus.DONE,
             "finishedAt": {"gte": since},
+            **task_in_scope(scope),
         },
         order=[{"finishedAt": "desc"}, {"id": "asc"}],
         take=limit,
@@ -398,21 +447,24 @@ async def list_finished_since(
     return [ExpertTask.from_db(row) for row in rows]
 
 
-async def list_scheduled_tasks(user_id: str, *, limit: int) -> list[ExpertTask]:
-    """The user's tasks that run on a schedule now, the first set up first."""
+async def list_scheduled_tasks(
+    user_id: str, *, scope: TaskScope, limit: int
+) -> list[ExpertTask]:
+    """The user's tasks in *scope* that run on a schedule now, the first set
+    up first."""
     rows = await prisma.models.ExpertTask.prisma().find_many(
-        where=_scheduled_where(user_id),
+        where=_scheduled_where(user_id, scope),
         order=[{"createdAt": "asc"}, {"id": "asc"}],
         take=limit,
     )
     return [ExpertTask.from_db(row) for row in rows]
 
 
-def _scheduled_where(user_id: str) -> ExpertTaskWhereInput:
+def _scheduled_where(user_id: str, scope: TaskScope) -> ExpertTaskWhereInput:
     return {
         "userId": user_id,
         "status": ExpertTaskStatus.SCHEDULED,
-        "Session": {"is": {"archivedAt": None}},
+        "Session": {"is": {"archivedAt": None, **chat_in_scope(scope)}},
     }
 
 

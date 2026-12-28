@@ -69,11 +69,12 @@ and off leaves chat, Home, prompts and tools exactly as they are today.
   first page load is where most accounts join the test group.
 - **Locally:** `FORCE_FLAG_EXPERT_TASKS=true` in `backend/.env` and
   `NEXT_PUBLIC_FORCE_FLAG_EXPERT_TASKS=true` in `frontend/.env`.
-- **For one account on a test stack with no PostHog key** (the journeys
-  stack): `TEST_ACCOUNT_FLAGS='["expert-tasks"]'` lets an account turn tasks
-  on for itself with a stored `expert-tasks-test` arm of `on`; nobody is
-  enrolled. The setting is ignored wherever PostHog is configured
-  (`backend/util/feature_flag/account_arms.py`, and the journeys README).
+- **For one account on the journeys stack:** its fake PostHog
+  (`scripted_model/scripted_model/fake_posthog.py`) serves the flags a
+  journey sets for its own account through
+  `PUT /__posthog__/flags?distinct_id=<user id>`, so `expert-tasks: true`
+  turns tasks on for that account through the flag (tasks group `flag`);
+  see the journeys README's "Tasks" section.
 - **For one account on dev:** create the boolean flag `expert-tasks` in the
   Dev PostHog project, off for everyone, with one release condition on the
   person property `email` equal to that account's email (signed-in reads send

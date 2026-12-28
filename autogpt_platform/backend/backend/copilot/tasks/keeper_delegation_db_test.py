@@ -41,16 +41,23 @@ from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tasks.keeper_asks_fixtures import turn_ends
 from backend.copilot.tasks.keeper_fixtures import words_reply
 from backend.copilot.tools import offer_next_step
+from backend.copilot.tools.expert_delegation import DELEGATED_TASK_KEY
 from backend.copilot.tools.models import NextStepOfferedResponse
 from backend.copilot.tools.offer_next_step import OfferNextStepTool
 from backend.data import expert_tasks
-from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    personal_ctx,
+    task_user,
+)
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskChanges,
     ExpertTaskEventDraft,
     ExpertTaskNextStep,
 )
+from backend.data.tenancy import tenancy_for_new_row
 from backend.notifications import review_alerts
 from backend.util.json import SafeJson
 
@@ -71,9 +78,12 @@ def tasks_on(mocker):
 
 
 async def _teammate_thread(user_id: str, expert_id: str, from_id: str) -> str:
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     row = await PrismaChatSession.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "expertId": expert_id,
             "metadata": SafeJson(
                 {"delegated_by_session_id": from_id, "delegated_by_expert_id": None}
@@ -113,6 +123,7 @@ def _teammate_reports(otto_chat: str) -> list[ChatMessage]:
             "the user.]\n\nWrite the weekly report",
             from_session_id=otto_chat,
             from_expert_id=None,
+            **{DELEGATED_TASK_KEY: "task-1"},
         ),
         call_row(
             1,
@@ -165,7 +176,9 @@ async def test_work_given_to_a_teammate_is_their_task_until_it_comes_back_done(
     [decided] = [e for e in events if e.kind == "keeper_decision"][-1:]
     assert decided.data == {"status": "DONE", "reason": "delegation_answered"}
 
-    chat = await routes.list_chat_tasks(otto_chat, user_id=user_id)
+    chat = await routes.list_chat_tasks(
+        otto_chat, user_id=user_id, ctx=await personal_ctx(user_id)
+    )
     assert chat.tasks == []
     [pointer] = chat.pointers
     assert (pointer.id, pointer.status) == (task.id, S.DONE)
@@ -279,7 +292,9 @@ async def test_otto_s_text_repeat_lands_on_the_task_it_handed_out(user_id):
 
     kept = await expert_tasks.get_expert_task(task.id, user_id)
     assert _repeat_of(kept) == (OTTO_REPEAT, FRIDAY_BUTTON, "0 8 * * 5", "offered")
-    chat = await routes.list_chat_tasks(otto_chat, user_id=user_id)
+    chat = await routes.list_chat_tasks(
+        otto_chat, user_id=user_id, ctx=await personal_ctx(user_id)
+    )
     assert chat.tasks == []
     [pointer] = chat.pointers
     assert pointer.next_step is not None and pointer.next_step.cron == "0 8 * * 5"

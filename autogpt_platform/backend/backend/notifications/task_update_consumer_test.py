@@ -30,9 +30,10 @@ DATA = TaskUpdateData(
     ],
     task_ids=["t1"],
 )
-MESSAGE = NotificationEventModel[TaskUpdateData](
+EVENT = NotificationEventModel[TaskUpdateData](
     user_id="user-1", type=NotificationType.TASK_UPDATE, data=DATA
-).model_dump_json()
+)
+MESSAGE = EVENT.model_dump_json()
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +76,7 @@ async def _consume(
 async def test_a_task_email_takes_a_slot_of_the_daily_limit_then_reports_its_send():
     outcome = await _consume()
 
-    outcome.cap.assert_awaited_once_with("user-1", 3, date(2026, 12, 4))
+    outcome.cap.assert_awaited_once_with("user-1", 3, date(2026, 12, 4), EVENT.id)
     outcome.send.assert_awaited_once()
     assert outcome.send.await_args.kwargs["notification_type"] is (
         NotificationType.TASK_UPDATE

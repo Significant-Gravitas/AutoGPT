@@ -20,6 +20,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
 )
 from backend.copilot.tasks.given import start_given_work
 from backend.copilot.tasks.start import ChatRead, open_chat_tasks
+from backend.copilot.tools.expert_delegation import DELEGATED_TASK_KEY
 from backend.data import expert_tasks
 from backend.data.db_accessors import chat_db
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
@@ -28,6 +29,7 @@ from backend.data.expert_task_models import (
     ExpertTaskChanges,
     ExpertTaskEventDraft,
 )
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -80,6 +82,19 @@ def _sent(sequence: int, from_id: str, work: str = "Check the numbers") -> ChatM
         from_session_id=from_id,
         from_expert_id=None,
         from_expert_name="Otto",
+        **{DELEGATED_TASK_KEY: f"task-{sequence}"},
+    )
+
+
+def _noted(sequence: int, from_id: str) -> ChatMessage:
+    """A note ``message_session`` sends between the chats: the same sender,
+    and no delegated task."""
+    return user_row(
+        sequence,
+        "[Message from Otto]\n\nThe numbers are in the shared sheet.",
+        from_session_id=from_id,
+        from_expert_id=None,
+        from_expert_name="Otto",
     )
 
 
@@ -88,9 +103,12 @@ async def _teammate_thread(
 ) -> str:
     """A thread *from_id* (Otto's chat) delegated to *expert_id*, with the
     work it sent as its first row unless *sent* is False."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     row = await PrismaChatSession.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "expertId": expert_id,
             "metadata": SafeJson(
                 {"delegated_by_session_id": from_id, "delegated_by_expert_id": None}
@@ -327,3 +345,27 @@ async def test_rows_sent_from_a_chat_that_did_not_open_the_thread_start_nothing(
     rows = [_sent(4, await new_chat(user_id)), assistant_row(5, "Noted.")]
 
     assert await open_chat_tasks(await _read(thread, rows), [], turn_id="c") == []
+
+
+async def test_a_note_sent_between_the_chats_starts_no_task(user_id):
+    """Only a delegation hands work over; a note from the chat that opened the
+    thread is something to know, not a task of the teammate's."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat, sent=False)
+    rows = [_noted(4, otto_chat), assistant_row(5, "Noted.")]
+
+    assert await open_chat_tasks(await _read(thread, rows), [], turn_id="c") == []
+    assert await expert_tasks.list_chat_tasks(thread, user_id) == []
+
+
+async def test_a_to_do_list_after_a_note_is_a_task_of_its_own(user_id):
+    """The list is the teammate's own work, not work the note gave."""
+    expert_id = await new_expert(user_id)
+    otto_chat = await new_chat(user_id)
+    thread = await _teammate_thread(user_id, expert_id, otto_chat, sent=False)
+    rows = [_noted(4, otto_chat), *todo_call(5, "t", ("Read the sheet", "doing"))]
+
+    [task] = await open_chat_tasks(await _read(thread, rows), [], turn_id="c")
+
+    assert (task.origin, task.from_session_id) == (ExpertTaskOrigin.TODO_LIST, None)

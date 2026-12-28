@@ -13,6 +13,8 @@ from backend.notifications import task_updates
 
 _T0 = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
 _BASE = "https://platform.example"
+# How a link names the person's own organization.
+_PERSONAL = "organizationId=__personal__&teamId=__org_home__"
 
 
 def _due(
@@ -23,11 +25,15 @@ def _due(
     expert: str | None = "Max",
     waiting_on: str | None = None,
     result: ExpertTaskResult | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> TaskEmailDue:
     return TaskEmailDue(
         task_id=task_id,
         user_id="u1",
         session_id=f"chat-{task_id}",
+        organization_id=organization_id,
+        team_id=team_id,
         title=f"Task {task_id}",
         status=status,
         expert_name=expert,
@@ -94,7 +100,8 @@ def test_each_task_links_to_its_card_and_names_who_has_it():
     first, second = data.tasks
 
     assert first.url == (
-        f"{_BASE}{task_card_path('chat-a', 'a', email_id=data.email_id, link='task')}"
+        f"{_BASE}"
+        f"{task_card_path('chat-a', 'a', None, None, email_id=data.email_id, link='task')}"
     )
     assert first.url.endswith("#task-a")
     assert (first.expert, first.waiting_on, first.summary) == (
@@ -275,8 +282,8 @@ def test_a_one_task_emails_button_opens_its_card_saying_it_came_from_it():
 
     assert data.email_id == "email-1"
     assert data.tasks[0].url == (
-        f"{_BASE}/copilot?sessionId=chat-a&task=a&from=task_email&email=email-1"
-        "&link=button#task-a"
+        f"{_BASE}/copilot?{_PERSONAL}&sessionId=chat-a&task=a&from=task_email"
+        "&email=email-1&link=button#task-a"
     )
 
 
@@ -289,11 +296,35 @@ def test_each_task_and_the_home_button_of_a_longer_email_say_where_they_came_fro
     )
 
     assert [t.url for t in data.tasks] == [
-        f"{_BASE}/copilot?sessionId=chat-{n}&task={n}&from=task_email&email=email-2"
-        f"&link=task#task-{n}"
+        f"{_BASE}/copilot?{_PERSONAL}&sessionId=chat-{n}&task={n}&from=task_email"
+        f"&email=email-2&link=task#task-{n}"
         for n in "ab"
     ]
     assert data.home_url == f"{_BASE}/copilot?from=task_email&email=email-2&link=button"
+
+
+def test_a_task_in_a_team_organization_opens_its_chat_there():
+    """The chat opens in its own organization and team, whichever one the
+    app showed last."""
+    data = task_updates.build_task_update(
+        [
+            _due(
+                "a",
+                ExpertTaskStatus.NEEDS_YOU,
+                0,
+                organization_id="org-1",
+                team_id="team-1",
+            )
+        ],
+        base_url=_BASE,
+        max_tasks=5,
+        email_id="email-1",
+    )
+
+    assert data.tasks[0].url == (
+        f"{_BASE}/copilot?organizationId=org-1&teamId=team-1&sessionId=chat-a"
+        "&task=a&from=task_email&email=email-1&link=button#task-a"
+    )
 
 
 def test_every_email_has_its_own_id():

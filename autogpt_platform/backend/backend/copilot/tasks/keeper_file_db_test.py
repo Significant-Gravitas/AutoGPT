@@ -26,6 +26,7 @@ from backend.copilot.tasks.facts import TurnOutcome
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tasks.keeper_asks_fixtures import turn_ends
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -105,9 +106,12 @@ async def test_a_second_reply_with_a_file_after_a_finished_one_is_a_task_too(
 async def test_a_subtask_thread_saving_a_file_starts_nothing(user_id):
     """The chat that started the subtask keeps its task."""
     parent_id = await new_chat(user_id)
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     thread = await PrismaChatSession.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "metadata": SafeJson(
                 {"delegated_by_session_id": parent_id, "delegated_by_expert_id": None}
             ),

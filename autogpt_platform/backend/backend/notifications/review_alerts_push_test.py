@@ -13,7 +13,7 @@ import pytest
 from prisma.enums import ExpertTaskStatus
 
 from backend.notifications import review_alerts
-from backend.notifications.review_push_fixtures import first_by, read_transaction
+from backend.notifications.push.triggers_test import seed_waiting_reviews
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -36,30 +36,21 @@ def push(mocker) -> AsyncMock:
 
 def _queue(mocker, *, tasks_on: bool, asked_for: Iterable[str] = ()) -> AsyncMock:
     """Cards A then B wait; a task that needs the person holds *asked_for*.
-    The queue is counted and its ends read; only a chat with tasks on loads
-    the rows themselves."""
+    The queue is read without payloads; only a chat with tasks on loads the
+    rows themselves."""
     cards = [
-        MagicMock(createdAt=T0 + timedelta(minutes=n), nodeExecId=card)
+        review_alerts._WaitingReview(
+            nodeExecId=card, createdAt=T0 + timedelta(minutes=n)
+        )
         for n, card in enumerate("AB")
     ]
-    mocker.patch.object(review_alerts, "transaction", read_transaction)
+    seed_waiting_reviews(mocker, cards)
     mocker.patch.object(
         review_alerts.PendingHumanReview,
         "prisma",
         return_value=MagicMock(
-            spec_set=["count", "find_many"],
-            count=AsyncMock(return_value=len(cards)),
-            find_many=AsyncMock(return_value=cards),
+            spec_set=["find_many"], find_many=AsyncMock(return_value=cards)
         ),
-    )
-
-    async def find_first(*, where, order):
-        return first_by(cards, order)
-
-    mocker.patch.object(
-        review_alerts._QueueEnd,
-        "prisma",
-        return_value=MagicMock(spec_set=["find_first"], find_first=find_first),
     )
     mocker.patch.object(
         review_alerts, "tasks_enabled", AsyncMock(return_value=tasks_on)
@@ -129,6 +120,11 @@ async def test_a_workflows_alert_rings_as_before_with_tasks_on(mocker, alerts, p
     find = _queue(mocker, tasks_on=True, asked_for={"A", "B"})
     mocker.patch.object(
         review_alerts, "get_graph_metadata", AsyncMock(return_value=None)
+    )
+    mocker.patch.object(
+        review_alerts,
+        "get_library_agent_id_by_graph_id",
+        AsyncMock(return_value=None),
     )
 
     await review_alerts.sync_awaiting_review("u1", graph_id="graph-1234")

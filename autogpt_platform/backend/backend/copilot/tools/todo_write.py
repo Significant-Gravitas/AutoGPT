@@ -21,6 +21,7 @@ from typing import Any
 
 from backend.copilot.model import ChatSession
 from backend.copilot.tasks.todo_note import todo_list_note
+from backend.copilot.tasks.whose import keeps_tasks
 
 from .base import BaseTool
 from .models import ErrorResponse, TodoItem, TodoWriteResponse, ToolResponseBase
@@ -115,8 +116,13 @@ class TodoWriteTool(BaseTool):
             )
 
         # With tasks on, a step named with a short form such as PM is
-        # pointed out now, so a task finished this turn shows it written out.
-        note = await todo_list_note(user_id, kwargs)
+        # pointed out now, so a task finished this turn shows it written out;
+        # only in a turn that keeps tasks (the creator's, not a team's chat).
+        note = (
+            await todo_list_note(user_id, kwargs)
+            if keeps_tasks(session, user_id)
+            else ""
+        )
         return TodoWriteResponse(
             message=f"Task list updated. {note}" if note else "Task list updated.",
             session_id=session.session_id,

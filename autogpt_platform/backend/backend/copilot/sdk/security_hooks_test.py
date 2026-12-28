@@ -1020,28 +1020,70 @@ async def test_post_tool_use_points_out_a_short_form_in_a_todo_step(
     """The CLI's own TodoWrite: with tasks on, a step named with a short
     form such as PM is pointed out in the same turn, so a task finished in
     it shows the name written out; with tasks off nothing is added."""
-    from unittest.mock import MagicMock
-
-    from backend.copilot import context as ctx_mod
     from backend.copilot.tasks import todo_note
 
-    session = MagicMock()
-    session.session_id = "sess-post-todo"
+    monkeypatch.setattr(todo_note, "tasks_enabled", AsyncMock(return_value=tasks_on))
+
+    result = await _todo_written(monkeypatch, _todo_chat("u1"), "u1")
+
+    if tasks_on:
+        injected = result.get("hookSpecificOutput", {})
+        assert injected.get("hookEventName") == "PostToolUse"
+        assert 'step 1 ("Draft the PM brief") uses PM' in injected.get(
+            "additionalContext", ""
+        )
+    else:
+        assert "hookSpecificOutput" not in result
+
+
+@pytest.mark.skipif(not _sdk_available(), reason="claude_agent_sdk not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "turn_user, metadata",
+    [("guest-1", {}), ("u1", {"team_expert": True})],
+    ids=["another participant's turn", "a team's expert's chat"],
+)
+async def test_post_tool_use_asks_for_no_todo_note_in_a_turn_that_keeps_no_tasks(
+    monkeypatch, turn_user, metadata
+):
+    """A task is its creator's own, and a team's chat keeps none: the note is
+    not asked for, so the switch is not even read."""
+    from backend.copilot.tasks import todo_note
+
+    switch = AsyncMock(return_value=True)
+    monkeypatch.setattr(todo_note, "tasks_enabled", switch)
+
+    result = await _todo_written(monkeypatch, _todo_chat("u1", **metadata), turn_user)
+
+    assert "hookSpecificOutput" not in result
+    switch.assert_not_awaited()
+
+
+def _todo_chat(creator: str, **metadata: object):
+    from backend.copilot.model import ChatSession
+
+    session = ChatSession.new(creator, dry_run=False, session_id="sess-post-todo")
+    session.metadata = session.metadata.model_copy(update=metadata)
+    return session
+
+
+async def _todo_written(monkeypatch, session, user_id: str) -> dict:
+    """The PostToolUse hook's answer to a TodoWrite in *session*'s turn sent
+    by *user_id*, whose one step uses PM."""
+    from backend.copilot import context as ctx_mod
+
     ctx_mod.set_execution_context(
-        user_id="u1", session=session, sandbox=None, sdk_cwd=SDK_CWD
+        user_id=user_id, session=session, sandbox=None, sdk_cwd=SDK_CWD
     )
     monkeypatch.setattr(
         "backend.copilot.pending_messages.drain_pending_messages",
         AsyncMock(return_value=[]),
     )
-    monkeypatch.setattr(todo_note, "tasks_enabled", AsyncMock(return_value=tasks_on))
-
     hooks = create_security_hooks(
-        user_id="u1", sdk_cwd=SDK_CWD, max_subtasks=2, allowed_tools=ALLOWED
+        user_id=user_id, sdk_cwd=SDK_CWD, max_subtasks=2, allowed_tools=ALLOWED
     )
     post = hooks["PostToolUse"][0].hooks[0]
-
-    result = await post(
+    return await post(
         {
             "tool_name": "TodoWrite",
             "tool_input": {
@@ -1058,15 +1100,6 @@ async def test_post_tool_use_points_out_a_short_form_in_a_todo_step(
         tool_use_id="tu-todo-1",
         context={},
     )
-
-    if tasks_on:
-        injected = result.get("hookSpecificOutput", {})
-        assert injected.get("hookEventName") == "PostToolUse"
-        assert 'step 1 ("Draft the PM brief") uses PM' in injected.get(
-            "additionalContext", ""
-        )
-    else:
-        assert "hookSpecificOutput" not in result
 
 
 # -- PostHog spans for the CLI's built-in tools -------------------------------

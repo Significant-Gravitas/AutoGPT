@@ -9,11 +9,13 @@ import httpx
 import pytest
 import pytest_asyncio
 import pytest_mock
+from autogpt_libs.auth import get_request_context
 from prisma.enums import ReviewStatus
 
 from backend.api.rest_api import app
 
 from .model import PendingHumanReviewModel, ReviewItem
+from .routes import _live_review_action_dependency
 from .service import ReviewOutcome, process_reviews
 
 _SERVICE = "backend.api.features.graph_executions.review.service"
@@ -26,14 +28,23 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def client(server, mock_jwt_user) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """The route with the caller's reviews found in the scope it checks live:
+    only what the route hands on is under test."""
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
+    async def reviews_in_scope():
+        yield {_REVIEW: _review(mock_jwt_user["user_id"], ReviewStatus.WAITING)}
+
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
+    app.dependency_overrides[_live_review_action_dependency] = reviews_in_scope
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as http_client:
         yield http_client
     app.dependency_overrides.pop(get_jwt_payload, None)
+    app.dependency_overrides.pop(get_request_context, None)
+    app.dependency_overrides.pop(_live_review_action_dependency, None)
 
 
 _PARKED_AT = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)

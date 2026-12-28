@@ -22,6 +22,7 @@ from backend.copilot.tasks.signals import (
     is_typed_by_customer,
     latest_todo,
     merge_steps,
+    signal_of,
     start_message,
 )
 from backend.data.expert_task_models import ExpertTaskStep
@@ -108,6 +109,27 @@ def test_a_routine_switched_on_starts_a_scheduled_task_linked_to_it():
     assert signal.link is not None
     assert (signal.link.kind, signal.link.ref_id) == ("routine", "routine-1")
     assert signal.link.data == {"expert_id": "expert-1"}
+
+
+def test_a_routine_a_teams_expert_switched_on_is_no_repeat():
+    """A team's routine runs in a new chat for each run, on whoever is
+    responsible at the time: no task of the person's can follow it."""
+    rows = [
+        call_row(1, "call-r", "schedule_routine", {"title": "Weekly report"}),
+        tool_row(
+            2,
+            "call-r",
+            {
+                "type": "routine",
+                "expert_id": "team-expert-1",
+                "routine": {"id": "routine-1", "enabled": True},
+            },
+        ),
+    ]
+
+    assert detect_signals(rows, question_open=False, team_expert=True) == []
+    [call] = tool_calls(rows)
+    assert signal_of(call, False, team_expert=True) is None
 
 
 @pytest.mark.parametrize(

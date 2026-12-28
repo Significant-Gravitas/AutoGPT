@@ -12,6 +12,7 @@ from backend.copilot.tasks.level1 import QUESTION
 from backend.data import expert_task_questions
 from backend.data.expert_task_models import ExpertTask
 from backend.data.expert_task_reads import TaskChat
+from backend.data.expert_task_scope import TaskScope
 
 logger = logging.getLogger(__name__)
 
@@ -21,10 +22,14 @@ _JOINED = "; "
 
 
 async def with_asked_questions(
-    user_id: str, tasks: Sequence[ExpertTask], chats: dict[str, TaskChat]
+    user_id: str,
+    tasks: Sequence[ExpertTask],
+    chats: dict[str, TaskChat],
+    scope: TaskScope | None = None,
 ) -> dict[str, TaskChat]:
     """*chats*, with the questions each asked filled in where a task waits
-    on its answer and the stored ask cannot say them; the others as read."""
+    on its answer and the stored ask cannot say them (read only in *scope*,
+    when given); the others as read."""
     unclear = sorted(
         {
             task.session_id
@@ -38,7 +43,7 @@ async def with_asked_questions(
     if not unclear:
         return chats
     try:
-        asked = await expert_task_questions.get_asked_questions(user_id, unclear)
+        asked = await expert_task_questions.get_asked_questions(user_id, unclear, scope)
     except Exception:
         logger.warning(
             f"Tasks could not load the questions asked for {user_id[:_LOG_ID_CHARS]}"

@@ -26,6 +26,7 @@ from backend.copilot.tasks.signals import APPROVAL_TYPE
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, new_task, task_draft, task_user
 from backend.data.expert_task_models import ExpertTask, ExpertTaskLinkDraft
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -151,8 +152,11 @@ async def test_a_card_waits_only_for_the_task_it_is_linked_to(user_id):
     older = await new_task(task_draft(user_id, chat, origin_ref="todo-old"))
     await _link(user_id, older, review, "call-old", "approved")
     newer = await new_task(task_draft(user_id, chat, origin_ref="todo-new"))
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     await PendingHumanReview.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "nodeExecId": review,
             "userId": user_id,
             "chatSessionId": chat,

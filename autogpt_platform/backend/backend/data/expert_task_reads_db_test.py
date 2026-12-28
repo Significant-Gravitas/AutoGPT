@@ -21,6 +21,7 @@ from backend.data import expert_task_questions, expert_task_reads, expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
     new_expert,
+    new_team_org,
     task_draft,
     task_user,
 )
@@ -30,6 +31,8 @@ from backend.data.expert_task_models import (
     ExpertTaskLinkDraft,
 )
 from backend.data.expert_task_reads import AskingText
+from backend.data.expert_task_scope import TaskScope
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -148,17 +151,20 @@ async def test_finished_tasks_newest_first_and_counted_since(user_id, other_user
         ids[ref] = task.id
     await expert_tasks.create_expert_task(task_draft(user_id, chat, origin_ref="open"))
 
-    finished = await expert_task_reads.list_finished_tasks(user_id, limit=2)
+    mine, theirs = await _personal(user_id), await _personal(other_user_id)
+    finished = await expert_task_reads.list_finished_tasks(user_id, scope=mine, limit=2)
     week = await expert_task_reads.count_finished_tasks(
-        user_id, now - timedelta(days=7)
+        user_id, now - timedelta(days=7), scope=mine
     )
 
     assert [task.id for task in finished] == [ids["call-new"], ids["call-mid"]]
     assert week == 2
-    assert await expert_task_reads.list_finished_tasks(other_user_id) == []
+    assert (
+        await expert_task_reads.list_finished_tasks(other_user_id, scope=theirs) == []
+    )
     assert (
         await expert_task_reads.count_finished_tasks(
-            other_user_id, now - timedelta(days=30)
+            other_user_id, now - timedelta(days=30), scope=theirs
         )
         == 0
     )
@@ -463,3 +469,65 @@ async def test_the_questions_each_chat_last_asked_come_back_in_order(
         asked_later: ["Which folder first?", "Which name?"],
     }
     assert await expert_task_questions.get_asked_questions(user_id, []) == {}
+
+
+async def _personal(user_id: str) -> TaskScope:
+    """The user's personal Home: their personal organization and its team."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
+    assert team_id is not None
+    return TaskScope(organization_id=organization_id, team_ids=[team_id])
+
+
+async def _in_two_orgs(user_id: str) -> tuple[TaskScope, TaskScope, str, str]:
+    """A chat with a task in the user's personal organization and one in a
+    team organization of theirs, and a Home's scope for each."""
+    org_id, team_id = await new_team_org(user_id)
+    mine = await new_chat(user_id)
+    acme = await new_chat(user_id, organization_id=org_id, team_id=team_id)
+    for chat in (mine, acme):
+        task = await expert_tasks.create_expert_task(task_draft(user_id, chat))
+        await ExpertTask.prisma().update(
+            where={"id": task.id}, data={"status": ExpertTaskStatus.NEEDS_YOU}
+        )
+    team = TaskScope(organization_id=org_id, team_ids=[team_id])
+    return await _personal(user_id), team, mine, acme
+
+
+async def test_a_homes_task_reads_keep_its_organizations_tasks(user_id):
+    personal, team, mine, acme = await _in_two_orgs(user_id)
+    no_teams = team.model_copy(update={"team_ids": []})
+
+    waiting = {
+        name: {
+            task.session_id
+            for task in await expert_task_reads.list_waiting_tasks(user_id, scope=scope)
+        }
+        for name, scope in (("personal", personal), ("team", team), ("none", no_teams))
+    }
+    open_in_team = await expert_tasks.list_expert_tasks(user_id, scope=team)
+
+    assert waiting == {"personal": {mine}, "team": {acme}, "none": set()}
+    assert {task.session_id for task in open_in_team} == {acme}
+
+
+async def test_a_homes_chat_reads_keep_its_organizations_chats(user_id):
+    """Each read of what a card shows about its chat, raw SQL included,
+    leaves out a chat outside the Home's organization and teams; with no
+    scope it reads every chat of the user's, as the chat page does."""
+    personal, team, mine, acme = await _in_two_orgs(user_id)
+    for chat in (mine, acme):
+        await _row(chat, 0, "user", "Answers came in", held_calls_answered=True)
+        await _row(chat, 1, "assistant", "Which list?")
+        await _row(chat, 2, "tool", _asked("Which list?"))
+    both = [mine, acme]
+
+    chats = await expert_task_reads.get_task_chats(user_id, both, team)
+    texts = await expert_task_reads.get_asking_texts(user_id, both, personal)
+    gate = await expert_task_reads.get_gate_answer_rows(
+        user_id, {mine: -1, acme: -1}, team
+    )
+    asked = await expert_task_questions.get_asked_questions(user_id, both, personal)
+    unscoped = await expert_task_questions.get_asked_questions(user_id, both)
+
+    assert (set(chats), set(texts), set(gate)) == ({acme}, {mine}, {acme})
+    assert (set(asked), set(unscoped)) == ({mine}, {mine, acme})

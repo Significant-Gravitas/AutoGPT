@@ -146,14 +146,11 @@ async def test_yes_with_a_cadence_schedules_a_routine_and_a_task(
 async def test_a_repeat_from_a_builder_chat_keeps_the_builders_filter(
     user_id, client_for, tasks_on, mocker
 ):
-    chat = (
-        await ChatSession.prisma().create(
-            data={
-                "userId": user_id,
-                "metadata": SafeJson({"builder_graph_id": "graph-1"}),
-            }
-        )
-    ).id
+    chat = await new_chat(user_id)
+    await ChatSession.prisma().update(
+        where={"id": chat},
+        data={"metadata": SafeJson({"builder_graph_id": "graph-1"})},
+    )
     task_id = await _task(user_id, chat, ExpertTaskStatus.DONE)
     await _offer(user_id, task_id, cron="0 9 * * 1-5")
     routine = SimpleNamespace(id="routine-1")

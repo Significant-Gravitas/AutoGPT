@@ -24,6 +24,7 @@ from backend.data import alerts as alerts_data
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskLinkDraft
+from backend.data.tenancy import tenancy_for_new_row
 from backend.notifications import alerts, review_alerts, task_review_alerts
 from backend.notifications.alert_causes import AuthExpiredCause
 from backend.notifications.alerts import BuiltAlert
@@ -41,8 +42,11 @@ async def user_id() -> AsyncIterator[str]:
 
 async def _waiting_review(user_id: str, chat: str, call_id: str) -> str:
     review_id = f"copilot-node-gate-send_email-{uuid4().hex[:16]}"
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     await PendingHumanReview.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "nodeExecId": review_id,
             "userId": user_id,
             "chatSessionId": chat,
@@ -350,13 +354,21 @@ async def _chat_starting_no_task(user_id: str, kind: str) -> str:
     """A chat whose keeper gives no card to a task: a subtask thread, which
     works for the chat that started it (that chat keeps the task), or an
     archived chat."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     if kind == "archived":
         row = await ChatSession.prisma().create(
-            data={"userId": user_id, "archivedAt": datetime.now(UTC)}
+            data={
+                "organizationId": organization_id,
+                "teamId": team_id,
+                "userId": user_id,
+                "archivedAt": datetime.now(UTC),
+            }
         )
     else:
         row = await ChatSession.prisma().create(
             data={
+                "organizationId": organization_id,
+                "teamId": team_id,
                 "userId": user_id,
                 "metadata": SafeJson(
                     {"delegated_by_session_id": await new_chat(user_id)}
@@ -403,8 +415,11 @@ async def test_a_card_in_a_teammates_thread_waits_for_the_keeper(user_id):
     """Work another chat gave a teammate is the teammate's own task, so a
     card in its thread waits for the keeper to give it to that task, as in
     any Expert chat, and Otto's task email tells it."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     expert = await Expert.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "ownerUserId": user_id,
             "name": "Scout",
             "role": "Research",
@@ -413,6 +428,8 @@ async def test_a_card_in_a_teammates_thread_waits_for_the_keeper(user_id):
     )
     row = await ChatSession.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "userId": user_id,
             "expertId": expert.id,
             "metadata": SafeJson(

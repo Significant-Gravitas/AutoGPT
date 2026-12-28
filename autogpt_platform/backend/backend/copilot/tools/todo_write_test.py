@@ -140,7 +140,7 @@ async def test_a_step_named_with_a_short_form_is_pointed_out_only_with_tasks_on(
     mocker.patch.object(todo_note, "tasks_enabled", AsyncMock(return_value=tasks_on))
 
     result = await tool._execute(
-        user_id="user-1",
+        user_id=session.user_id,
         session=session,
         todos=[
             {
@@ -157,3 +157,40 @@ async def test_a_step_named_with_a_short_form_is_pointed_out_only_with_tasks_on(
         assert 'step 1 ("Draft the PM brief") uses PM' in result.message
     else:
         assert result.message == "Task list updated."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "turn_user, metadata",
+    [("guest-1", {}), ("test-user", {"team_expert": True})],
+    ids=["another participant's turn", "a team's expert's chat"],
+)
+async def test_no_note_is_asked_for_in_a_turn_that_keeps_no_tasks(
+    tool: TodoWriteTool, session: ChatSession, mocker, turn_user, metadata
+):
+    """A task is its creator's own, and a team's chat keeps none: the answer
+    is as it was, and the switch is not even read."""
+    from unittest.mock import AsyncMock
+
+    from backend.copilot.tasks import todo_note
+
+    switch = mocker.patch.object(
+        todo_note, "tasks_enabled", AsyncMock(return_value=True)
+    )
+    session.metadata = session.metadata.model_copy(update=metadata)
+
+    result = await tool._execute(
+        user_id=turn_user,
+        session=session,
+        todos=[
+            {
+                "content": "Draft the PM brief",
+                "activeForm": "Drafting the PM brief",
+                "status": "in_progress",
+            }
+        ],
+    )
+
+    assert isinstance(result, TodoWriteResponse)
+    assert result.message == "Task list updated."
+    switch.assert_not_awaited()

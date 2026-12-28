@@ -15,6 +15,7 @@ from backend.data.expert_task_fixtures import (
     new_chat,
     new_expert,
     new_task,
+    new_team_org,
     task_draft,
 )
 from backend.data.expert_task_models import ExpertTaskLinkDraft
@@ -163,3 +164,52 @@ async def test_a_repeating_task_does_not_move(
 ):
     detail = await _refused_move(user_id, client_for, mocker, link=kind)
     assert "repeat" in detail
+
+
+async def test_an_expert_of_another_organization_does_not_take_the_task(
+    user_id, client_for, tasks_on, mocker
+):
+    """A task moves only within its organization: the person's Expert in
+    their team organization is not found for a task in their personal one."""
+    max_id = await new_expert(user_id)
+    max_chat = await new_chat(user_id, max_id)
+    task_id = await _task(user_id, max_chat, ExpertTaskStatus.STUCK, expert_id=max_id)
+    org_id, team_id = await new_team_org(user_id)
+    elsewhere = await new_expert(user_id, org_id, team_id)
+    send = mocker.patch.object(reassign, "send_to_chat", new=AsyncMock())
+    chats_before = await ChatSession.prisma().count(where={"userId": user_id})
+
+    async with client_for(user_id) as client:
+        response = await client.post(
+            f"/api/tasks/{task_id}/reassign", json={"expert_id": elsewhere}
+        )
+
+    assert response.status_code == 404, response.text
+    send.assert_not_awaited()
+    assert await ChatSession.prisma().count(where={"userId": user_id}) == chats_before
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None and task.status == ExpertTaskStatus.STUCK
+
+
+async def test_a_task_in_a_chat_with_a_teams_expert_does_not_move(
+    user_id, client_for, tasks_on, mocker
+):
+    """Work in a chat with a team's expert never moves to a private one."""
+    remy_id = await new_expert(user_id)
+    chat = await new_chat(user_id)
+    await ChatSession.prisma().update(
+        where={"id": chat}, data={"metadata": SafeJson({"team_expert": True})}
+    )
+    task_id = await _task(user_id, chat, ExpertTaskStatus.NEEDS_YOU)
+    send = mocker.patch.object(reassign, "send_to_chat", new=AsyncMock())
+    chats_before = await ChatSession.prisma().count(where={"userId": user_id})
+
+    async with client_for(user_id) as client:
+        response = await client.post(
+            f"/api/tasks/{task_id}/reassign", json={"expert_id": remy_id}
+        )
+
+    assert response.status_code == 409, response.text
+    assert "team" in response.json()["detail"]
+    send.assert_not_awaited()
+    assert await ChatSession.prisma().count(where={"userId": user_id}) == chats_before

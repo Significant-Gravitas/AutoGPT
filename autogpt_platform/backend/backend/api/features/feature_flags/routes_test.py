@@ -11,6 +11,7 @@ from autogpt_libs.auth import get_optional_user_id
 from posthog import Posthog
 from posthog.types import FeatureFlag
 
+from backend.api.features.orgs import rollout as org_rollout
 from backend.copilot.tasks import gating
 from backend.data.experiments import Experiment
 from backend.util.feature_flag import (
@@ -65,6 +66,15 @@ def posthog_flags(mocker, monkeypatch: pytest.MonkeyPatch):
     _defined_flags.cache_clear()
     app.dependency_overrides.clear()
     client.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def no_org_grant(mocker):
+    """No signed-in caller holds an admin's grant for organizations, so the
+    flags are the flag reads' answers and no test reads the grant's table."""
+    mocker.patch.object(
+        org_rollout, "org_access_granted", AsyncMock(return_value=False)
+    )
 
 
 @pytest.fixture(autouse=True)

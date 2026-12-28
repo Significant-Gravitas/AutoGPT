@@ -15,6 +15,7 @@ import pytest
 from prisma.enums import AlertCause, AlertConditionStatus
 
 from backend.data.alerts import ALERT_DEDUPE_WINDOW, AlertConditionDTO
+from backend.data.notifications import NotificationScope
 from backend.notifications.alert_causes import (
     AuthExpiredCause,
     LowBalanceCause,
@@ -351,6 +352,33 @@ async def test_an_alert_whose_approvals_a_task_holds_or_may_hold_is_not_emailed(
     assert kwargs["matured_before"] <= datetime.now(tz=timezone.utc) - ALERT_DEBOUNCE
     assert client.get_pending_alert_conditions.await_count == 2
     client.mark_alert_conditions_deferred.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_conditions_read_again_are_those_of_the_email_s_own_scopes():
+    """After the chat alerts are re-derived, the email is built from the
+    scopes the person may still be told about, never from every scope."""
+    scopes = [NotificationScope(organization_id="org-1", team_id="team-1")]
+    pending = [_condition(AlertCause.AUTH_EXPIRED, AUTH)]
+    client = make_db_client(
+        get_pending_alert_conditions=AsyncMock(side_effect=[pending, []])
+    )
+
+    async def rederived(user_id, conditions, read_again, *, matured_before):
+        return await read_again()
+
+    with patch("backend.notifications.alerts._db", return_value=client), patch(
+        "backend.notifications.alerts.without_task_held_reviews",
+        AsyncMock(side_effect=rederived),
+    ):
+        await build_alert_email(USER, alerts_enabled=True, authorization_scopes=scopes)
+
+    assert [
+        call.args for call in client.get_pending_alert_conditions.await_args_list
+    ] == [
+        (USER, scopes),
+        (USER, scopes),
+    ]
 
 
 @pytest.mark.asyncio

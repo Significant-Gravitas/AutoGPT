@@ -93,7 +93,11 @@ async def open_chat_tasks(
     as its start here (``with_start_message``). *completed* says the turn
     completed: only then does a file it saved start a task."""
     open_tasks = [await with_start_message(task) for task in open_tasks]
-    signals = detect_signals(read.fresh_rows, question_open=read.question_open)
+    signals = detect_signals(
+        read.fresh_rows,
+        question_open=read.question_open,
+        team_expert=read.session.metadata.team_expert,
+    )
     if parks is not None:
         signals = [parks.tie(signal) for signal in signals]
     started = await start_for_signal(

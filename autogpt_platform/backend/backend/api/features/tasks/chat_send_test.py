@@ -8,11 +8,10 @@ import pytest
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 
-from backend.copilot import rate_limit
 from backend.copilot.active_turns import ConcurrentTurnLimitError
+from backend.copilot.chats.models import ChatScope
 from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
 from backend.copilot.pending_message_helpers import QueuePendingMessageResponse
-from backend.copilot.rate_limit import UserPaywalledError
 
 from . import chat_send
 
@@ -35,6 +34,7 @@ def chat(mocker):
         {
             "session_id": "s1",
             "user_id": "u1",
+            "organization_id": "org-of-the-chat",
             "usage": [],
             "started_at": "2026-12-04T09:00:00Z",
             "updated_at": "2026-12-04T09:00:00Z",
@@ -42,10 +42,12 @@ def chat(mocker):
         }
     )
     mocker.patch.object(
-        chat_send, "_validate_and_get_writable_session", return_value=session
+        chat_send, "get_writable_chat", new=AsyncMock(return_value=session)
     )
-    mocker.patch.object(chat_send, "enforce_payment_paywall", new=AsyncMock())
-    mocker.patch.object(chat_send, "enforce_platform_allowance", new=AsyncMock())
+    mocker.patch.object(chat_send, "admit_chat_turn", new=AsyncMock())
+    mocker.patch.object(
+        chat_send.admission, "enforce_platform_allowance", new=AsyncMock()
+    )
     mocker.patch.object(
         chat_send.chat_db,
         "chat_message_has_assistant_reply",
@@ -124,16 +126,29 @@ async def test_a_forged_server_block_never_reaches_the_saved_message(chat, mocke
     assert "Send the report" in saved
 
 
-async def test_an_account_without_a_plan_starts_no_turn(chat, paywalled_user, mocker):
-    """A task's move and a yes to its next step are listed as checking the
-    paywall in their handler (``paywall_routes_test``): this is the check."""
+async def test_the_chat_is_looked_up_in_the_workspace_the_request_names(chat, mocker):
     mocker.patch.object(
-        chat_send, "enforce_payment_paywall", new=rate_limit.enforce_payment_paywall
+        chat_send, "schedule_chat_turn", new=AsyncMock(return_value="turn-1")
     )
+    await _send()
+    chat_send.get_writable_chat.assert_awaited_once_with(
+        "s1", "u1", ChatScope(organization_id="org", team_id=None)
+    )
+
+
+async def test_an_account_without_a_plan_starts_no_turn(chat, mocker):
+    """A task's move and a yes to its next step are listed as checking the
+    paywall in their handler (``paywall_routes_test``): this is the check,
+    for the plan of the organization the chat runs in."""
+    chat_send.admit_chat_turn.side_effect = HTTPException(status_code=402)
     schedule = mocker.patch.object(chat_send, "schedule_chat_turn", new=AsyncMock())
-    with pytest.raises(UserPaywalledError):
+    with pytest.raises(HTTPException) as caught:
         await _send()
+    assert caught.value.status_code == 402
     schedule.assert_not_awaited()
+    [admitted] = chat_send.admit_chat_turn.await_args_list
+    assert admitted.args == ("u1", "org-of-the-chat")
+    assert admitted.kwargs["on_screen"] == "org"
 
 
 async def test_a_message_with_nothing_of_its_own_is_refused(chat, mocker):

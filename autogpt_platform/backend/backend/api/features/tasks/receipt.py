@@ -7,7 +7,9 @@ up to ``LISTED`` of each: the card shows a few, "See all" the rest). Every
 number is counted from the task records on the
 server, never from a list the page happens to hold. The trial, its end and
 the plan that starts then come from the billing state the billing page reads
-(``get_subscription_trial``); nothing here knows a price.
+(``get_subscription_trial``); nothing here knows a price. The trial is the
+person's own, so only their personal Home shows it, counted from the tasks
+of that Home.
 
 Left out on purpose: "decisions you made" (a question answered in the chat
 leaves no task record, so a count would miss some) and "apps connected"
@@ -23,6 +25,7 @@ from pydantic import BaseModel
 
 from backend.data import expert_task_reads
 from backend.data.expert_task_models import ExpertTask
+from backend.data.expert_task_scope import TaskScope
 from backend.data.subscription_trial import TrialState, get_subscription_trial
 from backend.data.subscription_trial_config import trial_is_active
 
@@ -66,14 +69,17 @@ class ReceiptReads(BaseModel):
         return not self.finished and not self.scheduled
 
 
-async def read_receipt(user_id: str, now: datetime) -> ReceiptReads | None:
-    """The receipt's counts and rows, or None outside the trial's last day.
-    A failed read costs the receipt, never the feed."""
+async def read_receipt(
+    user_id: str, now: datetime, scope: TaskScope
+) -> ReceiptReads | None:
+    """The receipt's counts and rows from the tasks in *scope*, or None
+    outside the trial's last day. A failed read costs the receipt, never the
+    feed."""
     try:
         trial = receipt_trial(await get_subscription_trial(user_id), now)
         if trial is None:
             return None
-        return await _read_counts(user_id, trial)
+        return await _read_counts(user_id, trial, scope)
     except Exception:
         logger.warning(
             f"Tasks could not load the trial receipt for {user_id[:_LOG_ID_CHARS]}"
@@ -137,16 +143,20 @@ def compose_receipt(
     )
 
 
-async def _read_counts(user_id: str, trial: ReceiptTrial) -> ReceiptReads:
+async def _read_counts(
+    user_id: str, trial: ReceiptTrial, scope: TaskScope
+) -> ReceiptReads:
     since = trial.started_at
     finished, scheduled, started, had_task, finished_tasks, scheduled_tasks = (
         await asyncio.gather(
-            expert_task_reads.count_finished_tasks(user_id, since),
-            expert_task_reads.count_scheduled_tasks(user_id),
-            expert_task_reads.count_tasks_started(user_id, since),
-            expert_task_reads.has_tasks(user_id),
-            expert_task_reads.list_finished_since(user_id, since, limit=LISTED),
-            expert_task_reads.list_scheduled_tasks(user_id, limit=LISTED),
+            expert_task_reads.count_finished_tasks(user_id, since, scope=scope),
+            expert_task_reads.count_scheduled_tasks(user_id, scope=scope),
+            expert_task_reads.count_tasks_started(user_id, since, scope=scope),
+            expert_task_reads.has_tasks(user_id, scope=scope),
+            expert_task_reads.list_finished_since(
+                user_id, since, scope=scope, limit=LISTED
+            ),
+            expert_task_reads.list_scheduled_tasks(user_id, scope=scope, limit=LISTED),
         )
     )
     return ReceiptReads(

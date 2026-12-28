@@ -387,10 +387,14 @@ async def test_a_repeat_on_home_counts_its_weeks_from_its_delivered_runs(
 
 
 async def _park(user_id: str, chat: str, task_id: str, review_id: str) -> None:
+    tenancy = await ChatSession.prisma().find_unique(where={"id": chat})
+    assert tenancy is not None
     await PendingHumanReview.prisma().create(
         data={
             "nodeExecId": review_id,
             "userId": user_id,
+            "organizationId": tenancy.organizationId,
+            "teamId": tenancy.teamId,
             "chatSessionId": chat,
             "payload": SafeJson(
                 {

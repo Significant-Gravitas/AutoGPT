@@ -23,6 +23,7 @@ from backend.data.expert_task_models import (
     ExpertTaskLinkDraft,
     ExpertTaskResult,
 )
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 QUIET = timedelta(minutes=10)
@@ -105,8 +106,11 @@ async def park_card(task_id: str, user_id: str) -> str:
         raise ValueError(f"No task {task_id}")
     call_id = f"call-{uuid4().hex[:12]}"
     review_id = f"review-{call_id}"
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     await PendingHumanReview.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "nodeExecId": review_id,
             "userId": user_id,
             "chatSessionId": task.session_id,

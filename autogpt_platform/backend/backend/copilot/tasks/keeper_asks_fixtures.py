@@ -32,6 +32,7 @@ from backend.copilot.tools.models import ResponseType
 from backend.data import expert_task_emails
 from backend.data.expert_task_email_fixtures import MAX_WAIT, QUIET, window
 from backend.data.expert_task_emails import TaskEmailWindow
+from backend.data.tenancy import tenancy_for_new_row
 from backend.notifications.task_updates import build_task_update
 from backend.util.json import SafeJson
 
@@ -51,8 +52,11 @@ async def card(
     """An approval card the gate parked for a call of *tool*, waiting for an
     answer."""
     review = review_id(chat_id, call_id)
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     await PendingHumanReview.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "nodeExecId": review,
             "userId": user_id,
             "chatSessionId": chat_id,

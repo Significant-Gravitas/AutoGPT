@@ -19,6 +19,7 @@ from backend.data import expert_tasks, human_review
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
 from backend.data.expert_task_models import ExpertTaskLinkDraft
 from backend.data.human_review import get_reviews_by_node_exec_ids
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 from backend.util.task_analytics_fixtures import capture_events, sent, switch_tasks
 
@@ -49,6 +50,7 @@ async def _cards(user_id: str, origin: str, *names: str) -> list[str]:
     task = await expert_tasks.create_expert_task(
         task_draft(user_id, chat, origin_ref=origin)
     )
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     review_ids = []
     for name in names:
         review_id = f"review-{name}-{task.id[:8]}"
@@ -61,6 +63,8 @@ async def _cards(user_id: str, origin: str, *names: str) -> list[str]:
         )
         await PendingHumanReview.prisma().create(
             data={
+                "organizationId": organization_id,
+                "teamId": team_id,
                 "nodeExecId": review_id,
                 "userId": user_id,
                 "chatSessionId": chat,

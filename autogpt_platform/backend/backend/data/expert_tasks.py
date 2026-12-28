@@ -23,6 +23,7 @@ from prisma.enums import ExpertTaskStatus
 from prisma.errors import UniqueViolationError
 
 from backend.data.db import transaction
+from backend.data.expert_access import owner_access_where
 from backend.data.expert_task_analytics import send_written_events
 from backend.data.expert_task_approvals import find_tasks_by_approvals
 from backend.data.expert_task_asks import read_task_asks
@@ -48,6 +49,7 @@ from backend.data.expert_task_models import (
     ExpertTaskEvent,
     ExpertTaskEventDraft,
 )
+from backend.data.expert_task_scope import TaskScope, task_in_scope
 from backend.util.exceptions import NotAuthorizedError
 
 __all__ = [
@@ -126,9 +128,13 @@ async def list_expert_tasks(
     statuses: Sequence[ExpertTaskStatus] | None = None,
     since: datetime | None = None,
     limit: int = 100,
+    scope: TaskScope | None = None,
 ) -> list[ExpertTask]:
-    """The user's tasks, most recently changed first."""
+    """The user's tasks (only those of the workspace *scope* names, when
+    given), most recently changed first."""
     where: prisma.types.ExpertTaskWhereInput = {"userId": user_id}
+    if scope is not None:
+        where.update(task_in_scope(scope))
     if statuses is not None:
         where["status"] = {"in": list(statuses)}
     if since is not None:
@@ -268,9 +274,10 @@ async def _require_own_chat(tx: Prisma, user_id: str, session_id: str) -> None:
 
 
 async def _require_own_expert(tx: Prisma, user_id: str, expert_id: str) -> None:
-    # A roster template has no owner, so it is never the user's either.
+    # The access rule's own experts: a roster template and a team's expert
+    # are never the user's.
     expert = await prisma.models.Expert.prisma(tx).find_first(
-        where={"id": expert_id, "ownerUserId": user_id}
+        where={**owner_access_where(user_id), "id": expert_id}
     )
     if expert is None:
         raise NotAuthorizedError(f"Expert {expert_id[:12]} is not this user's")

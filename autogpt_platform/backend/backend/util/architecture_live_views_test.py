@@ -100,6 +100,10 @@ HOLDS_THOUGH_IT_VIEWS: dict[Route, str] = {
         "seeds each expert's credential allow-list the first time its roster "
         "reads it (`expert_credential_providers`)"
     ),
+    ("GET", "/api/tasks/home"): (
+        "reads the same roster for its Needs you rows (`build_attention_items`), "
+        "which seeds those allow-lists"
+    ),
 }
 
 # Every call of a barrier that may only view, by file and the function it

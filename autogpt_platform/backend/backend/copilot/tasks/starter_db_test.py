@@ -7,10 +7,12 @@ import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ChatMessage as PrismaChatMessage
+from prisma.models import ChatSession as PrismaChatSession
 
 from backend.copilot.tasks import starter
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -185,3 +187,16 @@ async def test_with_tasks_off_nothing_is_read_or_written(user_id, tasks_off, cal
     assert task is None
     tasks_off.assert_not_called()
     assert isinstance(tasks_off, MagicMock)
+
+
+async def test_a_chat_with_a_teams_expert_is_never_tracked(user_id, tasks_on):
+    """A team's expert works alone in the member's chat; its work keeps no
+    task of theirs."""
+    chat_id = await new_chat(user_id)
+    await PrismaChatSession.prisma().update(
+        where={"id": chat_id}, data={"metadata": SafeJson({"team_expert": True})}
+    )
+    await _say(chat_id, 0, "user", "Keep an eye on the supplier quotes")
+
+    assert await starter.track_chat(user_id=user_id, session_id=chat_id) is None
+    assert await expert_tasks.list_chat_tasks(chat_id, user_id) == []

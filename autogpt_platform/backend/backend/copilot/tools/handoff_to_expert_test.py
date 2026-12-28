@@ -261,7 +261,7 @@ class TestGuards:
         sub = _session(session_id=inner.session_id, expert_id="expert-b")
         sub.metadata.delegated_by_session_id = "s1"
         sub.metadata.handed_off_from_expert_id = OTTO_HANDOFF_SENDER
-        assert _in_caller_scope(sub, _session(expert_id=None)) is False
+        assert await _in_caller_scope("alice", sub, _session(expert_id=None)) is False
 
     @pytest.mark.asyncio
     async def test_an_expert_hands_off_without_asking_whether_tasks_are_on(

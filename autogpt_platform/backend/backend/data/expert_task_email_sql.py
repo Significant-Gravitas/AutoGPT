@@ -27,6 +27,9 @@ marked seen as it closed (nothing to show) holds none: its ``seenAt`` is its
 ``finishedAt``, read off the keeper's clock just before the database stamps
 the entry.
 
+A task is read only while the person is an active member of the
+organization of its chat.
+
 Each ``email_sent`` event records the keys it told. An item is untold when
 no ``email_sent`` of the task recorded it and it appeared after the task's
 latest Home skip (a skip counts as told for what was there); within the
@@ -125,12 +128,20 @@ _TOLD = f"""EXISTS (
     AND sent.data->'items' @> jsonb_build_array(item.key))"""
 _NOT_SKIPPED = """(t."skippedAt" IS NULL OR item.at > t."skippedAt")"""
 
+# The person is still an active member of the organization of the task's
+# chat: work in one they left or were suspended from is told no more.
+_STILL_A_MEMBER = f"""EXISTS (
+  SELECT 1 FROM {_S}"OrgMember" om
+  WHERE om."orgId" = s."organizationId" AND om."userId" = t."userId"
+    AND om.status = 'ACTIVE')"""
+
 # $1 appeared_after: the lookback. The updatedAt bound only narrows the read
 # through the (status, updatedAt) index: linking a card marks its task changed
 # (``link_task``), the keeper writes the task after the turn that asked a
 # question, and entering a state is a write, so no item appeared after it.
 _CANDIDATES = f"""
 SELECT t.id AS task_id, t."userId" AS user_id, t."sessionId" AS session_id,
+  s."organizationId" AS organization_id, s."teamId" AS team_id,
   t.title, t.status::text AS status, x.name AS expert_name,
   t."expertId" AS expert_id, t.origin::text AS origin,
   t."waitingOn" AS waiting_on, asked.ask, held.cards, held.new_cards,
@@ -162,6 +173,7 @@ CROSS JOIN LATERAL (
 WHERE t.status IN ('NEEDS_YOU', 'DONE')
   AND t."updatedAt" > ($1{_AT})
   AND s."archivedAt" IS NULL
+  AND {_STILL_A_MEMBER}
   AND held.untold_at IS NOT NULL"""
 
 # $2 quiet_before, $3 waited_before, over one account's candidates.

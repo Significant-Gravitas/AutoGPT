@@ -35,6 +35,7 @@ from backend.copilot.tasks.opening import first_typed_row, work_text
 from backend.copilot.tasks.signals import handoff_ref
 from backend.copilot.tasks.titles import create_titled
 from backend.copilot.tasks.words import fallback_title
+from backend.copilot.tools.expert_delegation import DELEGATED_TASK_KEY
 from backend.data.db_accessors import chat_db, expert_tasks_db
 from backend.data.expert_task_models import ExpertTask, ExpertTaskDraft
 
@@ -128,7 +129,7 @@ async def start_sent_work(
     from_id = session.metadata.delegated_by_session_id
     if not from_id or works_for_another_chat(session):
         return None
-    sent = [row for row in fresh_rows if sent_from(row, from_id)]
+    sent = [row for row in fresh_rows if _given_work(session, row, from_id)]
     if not sent:
         return None
     work = sent[-1]
@@ -170,7 +171,19 @@ def _teammates_work(session: ChatSessionInfo, row: ChatMessage) -> bool:
     from_id = session.metadata.delegated_by_session_id
     if not from_id:
         return False
-    return is_teammate_thread(session) and sent_from(row, from_id)
+    return is_teammate_thread(session) and _given_work(session, row, from_id)
+
+
+def _given_work(session: ChatSessionInfo, row: ChatMessage, from_id: str) -> bool:
+    """Whether *row* is work *from_id* gave *session*. In a teammate's thread
+    only a delegation's row hands work over (``DELEGATED_TASK_KEY``); a note
+    ``message_session`` sent between the chats carries the same sender but is
+    no task."""
+    if not sent_from(row, from_id):
+        return False
+    return not is_teammate_thread(session) or bool(
+        (row.metadata or {}).get(DELEGATED_TASK_KEY)
+    )
 
 
 async def _work_ref(draft: ExpertTaskDraft, from_id: str, at: int) -> str:
