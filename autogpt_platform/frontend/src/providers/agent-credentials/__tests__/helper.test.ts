@@ -6,6 +6,7 @@ describe("toDisplayName", () => {
     ["sam_gov", "SAM.gov"],
     ["e2b", "E2B"],
     ["google_maps", "Google Maps"],
+    ["serpapi", "SerpApi"],
   ])("shows %s as %s", (provider, name) => {
     expect(toDisplayName(provider)).toBe(name);
   });

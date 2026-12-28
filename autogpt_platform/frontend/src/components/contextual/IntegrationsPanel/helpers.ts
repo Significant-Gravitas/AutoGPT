@@ -57,6 +57,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   linkedin: "LinkedIn",
   quickbooks: "QuickBooks",
   sam_gov: "SAM.gov",
+  serpapi: "SerpApi",
   twitter: "X",
   zerobounce: "ZeroBounce",
 };

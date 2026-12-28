@@ -1,0 +1,33 @@
+{
+  "search_metadata": {
+    "id": "6b3194590d9c52a56ca7ba89",
+    "status": "Success"
+  },
+  "answer_box": {
+    "type": "currency_converter",
+    "result": "93.37 Euro"
+  },
+  "organic_results": [
+    {
+      "position": 1,
+      "title": "100 USD to EUR - US Dollars to Euros Exchange Rate",
+      "link": "https://www.xe.com/currencyconverter/convert/?Amount=100&From=USD&To=EUR",
+      "snippet": "100 USD equals 93.26 EUR using the current mid-market exchange rate of €0.9326. If you're looking to send 100 USD to EUR, check if Xe could save you money on ...",
+      "source": "Xe"
+    },
+    {
+      "position": 2,
+      "title": "100 USD to EUR - Convert US dollars to Euros",
+      "link": "https://wise.com/us/currency-converter/usd-to-eur-rate?amount=100",
+      "snippet": "1 USD is worth 0.9352 EUR as of 07:12 PM UTC. 100 USD is 93.52 EUR and 1,000 USD is 935.19 EUR at today's mid-market rate.",
+      "source": "Wise"
+    },
+    {
+      "position": 3,
+      "title": "100 USD to EUR: Convert US Dollars to Euros",
+      "link": "https://www.revolut.com/en-US/currency-converter/convert-usd-to-eur-exchange-rate/?amount=100",
+      "snippet": "100 USD to EUR live exchange rates 1 USD = 0.00000 EUR €0.00000X Exchange without fees Plan limits and weekend fees may apply.",
+      "source": "Revolut"
+    }
+  ]
+}
