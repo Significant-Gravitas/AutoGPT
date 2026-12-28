@@ -3,7 +3,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   makeCronExpression,
+  expandMonthDays,
   expandWeekDays,
+  isDayStep,
   isEveryWeekDay,
   parseCustomInterval,
 } from "@/lib/cron-expression-utils";
@@ -56,6 +58,9 @@ export function CronScheduler({
     onlyWhenDescribed: true,
   });
 
+  // Stays false until the effect below has read the initial expression into
+  // the fields, so the default fields (Daily at 09:00) are never reported to
+  // the modal or compared against the kept schedule in the meantime.
   const [initialized, setInitialized] = useState(false);
 
   useEffect(() => {
@@ -134,7 +139,7 @@ export function CronScheduler({
     }
 
     if (
-      dayOfMonth.startsWith("*/") &&
+      isDayStep(dayOfMonth) &&
       month === "*" &&
       dayOfWeek === "*" &&
       !minute.includes("/") &&
@@ -185,10 +190,13 @@ export function CronScheduler({
         setSelectedTime(
           `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
         );
-      const days = dayOfMonth
-        .split(",")
-        .map((d) => parseInt(d))
-        .filter((d) => !isNaN(d) && d >= 1 && d <= 31);
+      // A list with a step (`*/10,5`) is shown as the days it runs on.
+      const days =
+        expandMonthDays(dayOfMonth) ??
+        dayOfMonth
+          .split(",")
+          .map((d) => parseInt(d))
+          .filter((d) => !isNaN(d) && d >= 1 && d <= 31);
       setSelectedMonthDays(days);
       return;
     }

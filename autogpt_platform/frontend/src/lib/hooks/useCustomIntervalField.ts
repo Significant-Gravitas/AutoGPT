@@ -26,10 +26,11 @@ function isCustomIntervalUnit(unit: string): unit is CustomIntervalUnit {
   return unit === "minutes" || unit === "hours" || unit === "days";
 }
 
-// The field keeps exactly what was typed and any invalid value is flagged,
-// prefilled ones included, except an empty or partial value the user is still
-// typing: that waits until they leave the field or change the unit. A value
-// above the range or an uneven minute interval can't be fixed by appending digits.
+// The field keeps exactly what was typed, and invalid values are flagged,
+// prefilled ones included. Only an empty or zero value (or one that isn't
+// digits yet) waits until the user leaves the field or changes the unit; any
+// other invalid value, such as one above the range or an uneven minute
+// interval, is flagged as typed, since appending digits can't fix it.
 export function useCustomIntervalField({ interval, onChange }: Args) {
   const [isMidEdit, setIsMidEdit] = useState(false);
   const error = errorOf(interval);

@@ -213,9 +213,11 @@ function describeCron(parts: string[]): string | null {
   }
 
   // Handle specific days with custom intervals (e.g., every N days)
-  // This must come BEFORE the monthly check to avoid misinterpreting */N as monthly days
-  if (dayOfMonth.startsWith("*/") && month === "*" && dayOfWeek === "*") {
-    const interval = Number(dayOfMonth.substring(2));
+  // This must come BEFORE the monthly check to avoid misinterpreting */N as monthly days.
+  // Only a bare `*/N` is a day step: a list such as `*/30,*/1` runs on other
+  // days too, so it is read below as the days it selects.
+  if (isDayStep(dayOfMonth) && month === "*" && dayOfWeek === "*") {
+    const interval = Number(dayOfMonth.slice(2));
     // Day steps start again on the 1st of each month, so a gap of more than
     // one day is uneven across month ends, and the label says so.
     return interval === 1
@@ -335,10 +337,30 @@ function expandCronField(field: string, { min, max }: CronField) {
       else if (stepText === undefined) end = start;
     }
     if (start === null || end === null || start > end) return null;
+    // APScheduler refuses a step larger than the span it steps through
+    // (`30/45`, `1-1/1`, `5-10/6`), so such a field isn't supported here
+    // either rather than being kept and then refused on save.
+    if (range !== "*" && stepText !== undefined && step > end - start) {
+      return null;
+    }
 
     for (let value = start; value <= end; value += step) values.add(value);
   }
   return [...values].sort((a, b) => a - b);
+}
+
+/**
+ * The days of the month a day-of-month field selects, in order, or null when
+ * the field isn't supported (see expandCronField).
+ */
+export function expandMonthDays(dayOfMonth: string): number[] | null {
+  if (dayOfMonth.length > MAX_CRON_LENGTH) return null;
+  return expandCronField(dayOfMonth, FIELDS[2]);
+}
+
+/** Whether a day-of-month field is a bare step of days (`*\/N`). */
+export function isDayStep(dayOfMonth: string): boolean {
+  return /^\*\/\d+$/.test(dayOfMonth);
 }
 
 const WEEKDAY_NAMES = [

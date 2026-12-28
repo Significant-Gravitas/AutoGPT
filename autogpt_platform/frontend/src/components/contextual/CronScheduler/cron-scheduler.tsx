@@ -14,7 +14,9 @@ import { Button } from "@/components/atoms/Button/Button";
 import {
   CronFrequency,
   CUSTOM_INTERVAL_MAX,
+  expandMonthDays,
   expandWeekDays,
+  isDayStep,
   isEveryWeekDay,
   isCronFrequency,
   makeCronExpression,
@@ -153,7 +155,7 @@ export function CronScheduler({
         setCustomInterval({ value: String(interval), unit: "hours" });
       }
     } else if (
-      dayOfMonth.startsWith("*/") &&
+      isDayStep(dayOfMonth) &&
       month === "*" &&
       dayOfWeek === "*" &&
       !minute.includes("/") &&
@@ -199,10 +201,13 @@ export function CronScheduler({
           `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
         );
       }
-      const days = dayOfMonth
-        .split(",")
-        .map((d) => parseInt(d))
-        .filter((d) => !isNaN(d) && d >= 1 && d <= 31);
+      // A list with a step (`*/10,5`) is shown as the days it runs on.
+      const days =
+        expandMonthDays(dayOfMonth) ??
+        dayOfMonth
+          .split(",")
+          .map((d) => parseInt(d))
+          .filter((d) => !isNaN(d) && d >= 1 && d <= 31);
       setSelectedMonthDays(days);
     } else if (dayOfMonth !== "*" && month !== "*" && dayOfWeek === "*") {
       setFrequency("yearly");
