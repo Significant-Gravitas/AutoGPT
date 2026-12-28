@@ -43,6 +43,7 @@ payments on | no_plan | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expe
 payments on | no_plan | POST /api/otto/ask => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | POST /api/review/action => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | POST /api/review/session/{chat_session_id}/continue => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
+payments on | no_plan | POST /api/routines/{routine_id}/enable => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | POST /api/skill-learning/run => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | POST /api/skill-learning/skills/{name}/decisions/{version_id} => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | POST /api/skill-learning/skills/{name}/edit => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
@@ -130,6 +131,7 @@ payments on | basic | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert
 payments on | basic | POST /api/otto/ask => "let through"
 payments on | basic | POST /api/review/action => "let through"
 payments on | basic | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments on | basic | POST /api/routines/{routine_id}/enable => "let through"
 payments on | basic | POST /api/skill-learning/run => "let through"
 payments on | basic | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments on | basic | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -217,6 +219,7 @@ payments on | pro | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_i
 payments on | pro | POST /api/otto/ask => "let through"
 payments on | pro | POST /api/review/action => "let through"
 payments on | pro | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments on | pro | POST /api/routines/{routine_id}/enable => "let through"
 payments on | pro | POST /api/skill-learning/run => "let through"
 payments on | pro | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments on | pro | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -304,6 +307,7 @@ payments on | max | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_i
 payments on | max | POST /api/otto/ask => "let through"
 payments on | max | POST /api/review/action => "let through"
 payments on | max | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments on | max | POST /api/routines/{routine_id}/enable => "let through"
 payments on | max | POST /api/skill-learning/run => "let through"
 payments on | max | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments on | max | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -391,6 +395,7 @@ payments on | business | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{exp
 payments on | business | POST /api/otto/ask => "let through"
 payments on | business | POST /api/review/action => "let through"
 payments on | business | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments on | business | POST /api/routines/{routine_id}/enable => "let through"
 payments on | business | POST /api/skill-learning/run => "let through"
 payments on | business | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments on | business | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -478,6 +483,7 @@ payments on | enterprise | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{e
 payments on | enterprise | POST /api/otto/ask => "let through"
 payments on | enterprise | POST /api/review/action => "let through"
 payments on | enterprise | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments on | enterprise | POST /api/routines/{routine_id}/enable => "let through"
 payments on | enterprise | POST /api/skill-learning/run => "let through"
 payments on | enterprise | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments on | enterprise | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -565,6 +571,7 @@ payments on | trial_running | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts
 payments on | trial_running | POST /api/otto/ask => "let through"
 payments on | trial_running | POST /api/review/action => "let through"
 payments on | trial_running | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments on | trial_running | POST /api/routines/{routine_id}/enable => "let through"
 payments on | trial_running | POST /api/skill-learning/run => "let through"
 payments on | trial_running | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments on | trial_running | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -652,6 +659,7 @@ payments on | trial_ended | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{
 payments on | trial_ended | POST /api/otto/ask => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | POST /api/review/action => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | POST /api/review/session/{chat_session_id}/continue => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
+payments on | trial_ended | POST /api/routines/{routine_id}/enable => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | POST /api/skill-learning/run => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | POST /api/skill-learning/skills/{name}/decisions/{version_id} => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | POST /api/skill-learning/skills/{name}/edit => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
@@ -739,6 +747,7 @@ payments on | activation_processing | POST /api/orgs/{org_id}/workspaces/{ws_id}
 payments on | activation_processing | POST /api/otto/ask => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | POST /api/review/action => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | POST /api/review/session/{chat_session_id}/continue => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
+payments on | activation_processing | POST /api/routines/{routine_id}/enable => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | POST /api/skill-learning/run => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | POST /api/skill-learning/skills/{name}/decisions/{version_id} => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | POST /api/skill-learning/skills/{name}/edit => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
@@ -826,6 +835,7 @@ payments on | covered_by_a_team_plan | POST /api/orgs/{org_id}/workspaces/{ws_id
 payments on | covered_by_a_team_plan | POST /api/otto/ask => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | POST /api/review/action => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | POST /api/review/session/{chat_session_id}/continue => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
+payments on | covered_by_a_team_plan | POST /api/routines/{routine_id}/enable => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | POST /api/skill-learning/run => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | POST /api/skill-learning/skills/{name}/decisions/{version_id} => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | POST /api/skill-learning/skills/{name}/edit => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
@@ -913,6 +923,7 @@ payments on | team_org_without_a_plan | POST /api/orgs/{org_id}/workspaces/{ws_i
 payments on | team_org_without_a_plan | POST /api/otto/ask => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | POST /api/review/action => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | POST /api/review/session/{chat_session_id}/continue => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
+payments on | team_org_without_a_plan | POST /api/routines/{routine_id}/enable => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | POST /api/skill-learning/run => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | POST /api/skill-learning/skills/{name}/decisions/{version_id} => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | POST /api/skill-learning/skills/{name}/edit => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
@@ -1000,6 +1011,7 @@ payments on | team_org_with_a_plan | POST /api/orgs/{org_id}/workspaces/{ws_id}/
 payments on | team_org_with_a_plan | POST /api/otto/ask => "let through"
 payments on | team_org_with_a_plan | POST /api/review/action => "let through"
 payments on | team_org_with_a_plan | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments on | team_org_with_a_plan | POST /api/routines/{routine_id}/enable => "let through"
 payments on | team_org_with_a_plan | POST /api/skill-learning/run => "let through"
 payments on | team_org_with_a_plan | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments on | team_org_with_a_plan | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1087,6 +1099,7 @@ payments on | team_org_whose_plan_ended | POST /api/orgs/{org_id}/workspaces/{ws
 payments on | team_org_whose_plan_ended | POST /api/otto/ask => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | POST /api/review/action => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | POST /api/review/session/{chat_session_id}/continue => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
+payments on | team_org_whose_plan_ended | POST /api/routines/{routine_id}/enable => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | POST /api/skill-learning/run => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | POST /api/skill-learning/skills/{name}/decisions/{version_id} => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | POST /api/skill-learning/skills/{name}/edit => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
@@ -1174,6 +1187,7 @@ payments on | personal_org_named | POST /api/orgs/{org_id}/workspaces/{ws_id}/ex
 payments on | personal_org_named | POST /api/otto/ask => "let through"
 payments on | personal_org_named | POST /api/review/action => "let through"
 payments on | personal_org_named | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments on | personal_org_named | POST /api/routines/{routine_id}/enable => "let through"
 payments on | personal_org_named | POST /api/skill-learning/run => "let through"
 payments on | personal_org_named | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments on | personal_org_named | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1261,6 +1275,7 @@ payments off | no_plan | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{exp
 payments off | no_plan | POST /api/otto/ask => "let through"
 payments off | no_plan | POST /api/review/action => "let through"
 payments off | no_plan | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | no_plan | POST /api/routines/{routine_id}/enable => "let through"
 payments off | no_plan | POST /api/skill-learning/run => "let through"
 payments off | no_plan | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | no_plan | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1348,6 +1363,7 @@ payments off | basic | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{exper
 payments off | basic | POST /api/otto/ask => "let through"
 payments off | basic | POST /api/review/action => "let through"
 payments off | basic | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | basic | POST /api/routines/{routine_id}/enable => "let through"
 payments off | basic | POST /api/skill-learning/run => "let through"
 payments off | basic | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | basic | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1435,6 +1451,7 @@ payments off | pro | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_
 payments off | pro | POST /api/otto/ask => "let through"
 payments off | pro | POST /api/review/action => "let through"
 payments off | pro | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | pro | POST /api/routines/{routine_id}/enable => "let through"
 payments off | pro | POST /api/skill-learning/run => "let through"
 payments off | pro | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | pro | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1522,6 +1539,7 @@ payments off | max | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_
 payments off | max | POST /api/otto/ask => "let through"
 payments off | max | POST /api/review/action => "let through"
 payments off | max | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | max | POST /api/routines/{routine_id}/enable => "let through"
 payments off | max | POST /api/skill-learning/run => "let through"
 payments off | max | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | max | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1609,6 +1627,7 @@ payments off | business | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{ex
 payments off | business | POST /api/otto/ask => "let through"
 payments off | business | POST /api/review/action => "let through"
 payments off | business | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | business | POST /api/routines/{routine_id}/enable => "let through"
 payments off | business | POST /api/skill-learning/run => "let through"
 payments off | business | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | business | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1696,6 +1715,7 @@ payments off | enterprise | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{
 payments off | enterprise | POST /api/otto/ask => "let through"
 payments off | enterprise | POST /api/review/action => "let through"
 payments off | enterprise | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | enterprise | POST /api/routines/{routine_id}/enable => "let through"
 payments off | enterprise | POST /api/skill-learning/run => "let through"
 payments off | enterprise | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | enterprise | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1783,6 +1803,7 @@ payments off | trial_running | POST /api/orgs/{org_id}/workspaces/{ws_id}/expert
 payments off | trial_running | POST /api/otto/ask => "let through"
 payments off | trial_running | POST /api/review/action => "let through"
 payments off | trial_running | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | trial_running | POST /api/routines/{routine_id}/enable => "let through"
 payments off | trial_running | POST /api/skill-learning/run => "let through"
 payments off | trial_running | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | trial_running | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -1870,6 +1891,7 @@ payments off | trial_ended | POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/
 payments off | trial_ended | POST /api/otto/ask => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | POST /api/review/action => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | POST /api/review/session/{chat_session_id}/continue => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
+payments off | trial_ended | POST /api/routines/{routine_id}/enable => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | POST /api/skill-learning/run => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | POST /api/skill-learning/skills/{name}/decisions/{version_id} => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | POST /api/skill-learning/skills/{name}/edit => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
@@ -1957,6 +1979,7 @@ payments off | activation_processing | POST /api/orgs/{org_id}/workspaces/{ws_id
 payments off | activation_processing | POST /api/otto/ask => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | POST /api/review/action => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | POST /api/review/session/{chat_session_id}/continue => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
+payments off | activation_processing | POST /api/routines/{routine_id}/enable => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | POST /api/skill-learning/run => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | POST /api/skill-learning/skills/{name}/decisions/{version_id} => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | POST /api/skill-learning/skills/{name}/edit => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
@@ -2044,6 +2067,7 @@ payments off | covered_by_a_team_plan | POST /api/orgs/{org_id}/workspaces/{ws_i
 payments off | covered_by_a_team_plan | POST /api/otto/ask => "let through"
 payments off | covered_by_a_team_plan | POST /api/review/action => "let through"
 payments off | covered_by_a_team_plan | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | covered_by_a_team_plan | POST /api/routines/{routine_id}/enable => "let through"
 payments off | covered_by_a_team_plan | POST /api/skill-learning/run => "let through"
 payments off | covered_by_a_team_plan | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | covered_by_a_team_plan | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -2131,6 +2155,7 @@ payments off | team_org_without_a_plan | POST /api/orgs/{org_id}/workspaces/{ws_
 payments off | team_org_without_a_plan | POST /api/otto/ask => "let through"
 payments off | team_org_without_a_plan | POST /api/review/action => "let through"
 payments off | team_org_without_a_plan | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | team_org_without_a_plan | POST /api/routines/{routine_id}/enable => "let through"
 payments off | team_org_without_a_plan | POST /api/skill-learning/run => "let through"
 payments off | team_org_without_a_plan | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | team_org_without_a_plan | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -2218,6 +2243,7 @@ payments off | team_org_with_a_plan | POST /api/orgs/{org_id}/workspaces/{ws_id}
 payments off | team_org_with_a_plan | POST /api/otto/ask => "let through"
 payments off | team_org_with_a_plan | POST /api/review/action => "let through"
 payments off | team_org_with_a_plan | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | team_org_with_a_plan | POST /api/routines/{routine_id}/enable => "let through"
 payments off | team_org_with_a_plan | POST /api/skill-learning/run => "let through"
 payments off | team_org_with_a_plan | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | team_org_with_a_plan | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -2305,6 +2331,7 @@ payments off | team_org_whose_plan_ended | POST /api/orgs/{org_id}/workspaces/{w
 payments off | team_org_whose_plan_ended | POST /api/otto/ask => "let through"
 payments off | team_org_whose_plan_ended | POST /api/review/action => "let through"
 payments off | team_org_whose_plan_ended | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | team_org_whose_plan_ended | POST /api/routines/{routine_id}/enable => "let through"
 payments off | team_org_whose_plan_ended | POST /api/skill-learning/run => "let through"
 payments off | team_org_whose_plan_ended | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | team_org_whose_plan_ended | POST /api/skill-learning/skills/{name}/edit => "let through"
@@ -2392,6 +2419,7 @@ payments off | personal_org_named | POST /api/orgs/{org_id}/workspaces/{ws_id}/e
 payments off | personal_org_named | POST /api/otto/ask => "let through"
 payments off | personal_org_named | POST /api/review/action => "let through"
 payments off | personal_org_named | POST /api/review/session/{chat_session_id}/continue => "let through"
+payments off | personal_org_named | POST /api/routines/{routine_id}/enable => "let through"
 payments off | personal_org_named | POST /api/skill-learning/run => "let through"
 payments off | personal_org_named | POST /api/skill-learning/skills/{name}/decisions/{version_id} => "let through"
 payments off | personal_org_named | POST /api/skill-learning/skills/{name}/edit => "let through"

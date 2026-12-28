@@ -58,6 +58,7 @@ export function ActivityTab({ expertID, expertName, isOpen, onCompose }: Props) 
     <View style={styles.tab}>
       {routines.hasFailed ? null : (
         <RoutinesSection
+          expertName={expertName}
           isLoading={routines.isLoading}
           rows={routines.rows}
           error={routines.openRow ? null : routines.error}
