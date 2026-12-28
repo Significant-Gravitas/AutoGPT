@@ -18,7 +18,7 @@ from typing import Annotated
 
 from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
-from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Security
 
 from backend.api.features.experts import (
     team_expert_grants,
@@ -27,6 +27,7 @@ from backend.api.features.experts import (
     team_expert_spending,
     team_expert_workflows,
     team_experts,
+    team_routine_reading,
 )
 from backend.api.features.experts.errors import (
     BudgetResetFailedError,
@@ -36,7 +37,6 @@ from backend.api.features.experts.errors import (
 )
 from backend.api.features.experts.models import (
     ExpertBudgetReset,
-    ExpertBudgetUpdate,
     ExpertModeUpdate,
     ExpertSoulUpdate,
 )
@@ -47,7 +47,9 @@ from backend.api.features.experts.team_expert_models import (
     GiveTeamExpertConnectionRequest,
     HireForTeamRequest,
     RaiseForTeamRequest,
+    SwitchTeamExpertRoutineOnRequest,
     TeamExpertAvatarUpdate,
+    TeamExpertBudgetUpdate,
     TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
@@ -56,10 +58,12 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutineList,
     TeamExpertRoutineSwitchedOn,
 )
+from backend.api.features.experts.team_routine_reading import TeamExpertRunList
 from backend.api.features.orgs.rollout import require_org_collaboration
 from backend.api.org_rollout import org_rollout_cleanup
+from backend.copilot.sharing.models import SharedChatMessagesPage
 from backend.data.entitlement import enforce_payment_paywall
-from backend.util.exceptions import RoutineUnansweredAsksError
+from backend.util.exceptions import RoutineChangedError, RoutineUnansweredAsksError
 
 
 async def caller_in_organization(
@@ -198,7 +202,7 @@ async def update_team_expert_budget(
     org_id: str,
     ws_id: str,
     expert_id: str,
-    request: ExpertBudgetUpdate,
+    request: TeamExpertBudgetUpdate,
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_budget(user_id, org_id, ws_id, expert_id, request)
@@ -378,18 +382,29 @@ async def update_team_expert_routine(
     dependencies=[Depends(enforce_payment_paywall)],
     responses={
         400: {"description": "Its times don't work, e.g. one that has passed"},
-        409: {"description": "It has questions to answer first"},
+        409: {"description": "It has questions to answer first, or has changed"},
     },
 )
 async def enable_team_expert_routine(
-    org_id: str, ws_id: str, expert_id: str, routine_id: str, user_id: Caller
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+    user_id: Caller,
+    request: SwitchTeamExpertRoutineOnRequest | None = None,
 ) -> TeamExpertRoutineSwitchedOn:
     """The caller becomes responsible for it, also when it was on already."""
     try:
         return await team_expert_routines.switch_team_routine_on(
-            user_id, org_id, ws_id, expert_id, routine_id
+            user_id,
+            org_id,
+            ws_id,
+            expert_id,
+            routine_id,
+            connection_ids=request.connection_ids if request else None,
+            version=request.version if request else None,
         )
-    except RoutineUnansweredAsksError as e:
+    except (RoutineUnansweredAsksError, RoutineChangedError) as e:
         raise HTTPException(409, detail=str(e)) from e
 
 
@@ -404,6 +419,65 @@ async def disable_team_expert_routine(
     """Also for the organization's owner and admins, in the team or not."""
     return await team_expert_routines.switch_team_routine_off(
         user_id, org_id, ws_id, expert_id, routine_id
+    )
+
+
+@router.get(
+    "/{expert_id}/runs",
+    summary="List the runs of a team expert's routines",
+    operation_id="list_team_expert_runs",
+)
+async def list_team_expert_runs(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    user_id: Caller,
+    routine_id: Annotated[
+        str | None, Query(description="Only the runs of this routine.")
+    ] = None,
+    before: Annotated[
+        str | None, Query(description="Only runs older than the one with this id.")
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> TeamExpertRunList:
+    """What it did on its own, newest first, and what it found. For the team."""
+    return await team_routine_reading.list_team_runs(
+        user_id,
+        org_id,
+        ws_id,
+        expert_id,
+        routine_id=routine_id,
+        before=before,
+        limit=limit,
+    )
+
+
+@router.get(
+    "/{expert_id}/runs/{session_id}/messages",
+    summary="Read a run of a team expert's routine",
+    operation_id="read_team_expert_run",
+)
+async def read_team_expert_run(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    session_id: str,
+    user_id: Caller,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    before_sequence: Annotated[
+        int | None, Query(description="Only messages before this one.")
+    ] = None,
+) -> SharedChatMessagesPage:
+    """What was said and done in it. For the team, and to read only: nobody writes in a
+    run."""
+    return await team_routine_reading.read_team_run(
+        user_id,
+        org_id,
+        ws_id,
+        expert_id,
+        session_id,
+        limit=limit,
+        before_sequence=before_sequence,
     )
 
 
@@ -429,7 +503,8 @@ async def remove_team_expert_routine(
 async def pause_team_expert(
     org_id: str, ws_id: str, expert_id: str, user_id: Caller
 ) -> TeamExpertDetail:
-    """Also for the organization's owner and admins, in the team or not."""
+    """It runs no routine, workflow or paid tool until it is resumed. Also for the
+    organization's owner and admins, in the team or not."""
     await team_experts.pause(user_id, org_id, ws_id, expert_id)
     return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
 

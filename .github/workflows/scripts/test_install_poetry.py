@@ -30,7 +30,7 @@ def script_call(directory: str = "") -> re.Pattern:
 
 
 def is_classic_workflow(path: Path) -> bool:
-    """The classic/ project's own CI, which installs Poetry its own way."""
+    """The classic/ project's own CI, which uses uv instead."""
     return path.parent == GITHUB_DIR / "workflows" and path.name.startswith("classic-")
 
 

@@ -139,6 +139,9 @@ class ResponseType(str, Enum):
     WEB_FETCH = "web_fetch"
     WEB_SEARCH = "web_search"
 
+    # A routine's run
+    LAST_RESULT = "last_result"
+
     # Feature requests
     FEATURE_REQUEST_SEARCH = "feature_request_search"
     FEATURE_REQUEST_CREATED = "feature_request_created"
@@ -1327,6 +1330,14 @@ class WebFetchResponse(ToolResponseBase):
         description="Original response body size in bytes",
     )
     truncated: bool = False
+
+
+class LastResultResponse(ToolResponseBase):
+    """Response for read_last_result tool."""
+
+    type: ResponseType = ResponseType.LAST_RESULT
+    result: str
+    written_at: datetime
 
 
 class WebSearchResult(BaseModel):

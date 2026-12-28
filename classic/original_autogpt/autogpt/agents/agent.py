@@ -66,6 +66,7 @@ from forge.models.action import (
 )
 from forge.models.config import Configurable
 from forge.permissions import CommandPermissionManager
+from forge.utils.const import FINISH_COMMAND
 from forge.utils.exceptions import (
     AgentException,
     AgentFinished,
@@ -148,6 +149,10 @@ class AgentSettings(BaseAgentSettings):
     context: AgentContext = Field(default_factory=AgentContext)
 
 
+def _ignore(*_: Any) -> None:
+    pass
+
+
 class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
     default_settings: ClassVar[AgentSettings] = AgentSettings(
         name="Agent",
@@ -167,8 +172,13 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
 
         self.llm_provider = llm_provider
         self.app_config = app_config
-        self.is_stopped: Callable[[], bool] = lambda: False
-        """Says whether no other command may start. A reply can have several."""
+        self.on_command_start: Callable[[AssistantFunctionCall], None] = _ignore
+        """Hears about each command of a reply. CancelledError keeps it from starting"""
+        self.on_command_end: Callable[
+            [AssistantFunctionCall, ActionSuccessResult | ActionErrorResult], None
+        ] = _ignore
+        """Hears about each result, even if the user stops the agent after that. This
+        includes commands that were denied, which never start. `finish` has none."""
 
         # Create or use provided execution context
         if execution_context:
@@ -460,6 +470,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                         "Try a different approach. These commands are on the allow "
                         f"list: {allowed or 'none'}."
                     )
+                    self.on_command_end(tool, ActionErrorResult(reason=denials[i]))
             if len(denials) == len(tools):
                 reasons = "\n".join(dict.fromkeys(denials.values()))
                 return await self.do_not_execute(proposal, reasons)
@@ -565,12 +576,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         async def execute_single(
             i: int, tool: AssistantFunctionCall
         ) -> ActionSuccessResult | ActionErrorResult | AgentFinished:
-            if self.is_stopped():
-                raise asyncio.CancelledError
             if i in denials:
                 return ActionErrorResult(reason=denials[i])
+            self.on_command_start(tool)
+            result: ActionSuccessResult | ActionErrorResult
             try:
-                return ActionSuccessResult(outputs=await self._execute_tool(tool))
+                result = ActionSuccessResult(outputs=await self._execute_tool(tool))
             except AgentFinished as e:
                 return e
             except AgentTerminated:
@@ -578,7 +589,9 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             except AgentException as e:
                 logger.warning(f"{tool} raised an error: {e}")
                 sentry_sdk.capture_exception(e)
-                return ActionErrorResult.from_exception(e)
+                result = ActionErrorResult.from_exception(e)
+            self.on_command_end(tool, result)
+            return result
 
         if len(tools) > 1:
             logger.info(f"Executing {len(tools)} tools in parallel")
@@ -602,25 +615,42 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             else:
                 results.append(ActionSuccessResult(outputs=outcome.message))
 
-        # Leave out the longest outputs if there is too much for the prompt. The reason
-        # to finish is not for the prompt, but for the user.
-        sizes = [
-            (
-                0
-                if isinstance(outcome, AgentFinished)
-                else self.llm_provider.count_tokens(str(outcome), self.llm.name)
-            )
-            for outcome in outcomes
+        return self.combine_for_prompt(tools, results), None if failed else finished
+
+    def combine_for_prompt(
+        self,
+        tools: list[AssistantFunctionCall],
+        results: list[ActionSuccessResult | ActionErrorResult],
+    ) -> ActionSuccessResult | ActionErrorResult:
+        """Combine what came of tools that were called at once.
+
+        This leaves out the longest outputs if there is too much for the prompt.
+        """
+        results = results.copy()
+        limit = self.send_token_limit // 3
+        texts = [
+            # The reason to finish is not for the prompt, but for the user
+            "" if tool.name == FINISH_COMMAND else str(result)
+            for tool, result in zip(tools, results, strict=True)
         ]
-        while sum(sizes) > self.send_token_limit // 3:
+        # Each token has at least one byte. So this mostly doesn't need the tokenizer,
+        # which first has to be downloaded.
+        sizes = [len(text.encode(errors="surrogatepass")) for text in texts]
+        if sum(sizes) > limit:
+            count_tokens = self.llm_provider.count_tokens
+            try:
+                sizes = [count_tokens(text, self.llm.name) for text in texts]
+            except Exception as e:
+                # The agent has to know what it has done, so this leaves out more
+                logger.warning(f"Could not count the tokens of the results: {e}")
+        while sum(sizes) > limit:
             longest = sizes.index(max(sizes))
             sizes[longest] = 0
             results[longest] = ActionErrorResult(
                 reason="Command returned too much output. "
                 "Do not execute this command again with the same arguments."
             )
-
-        return combine_results(tools, results), None if failed else finished
+        return combine_results(tools, results)
 
     def _get_command(self, command_name: str) -> Command:
         for command in reversed(self.commands):

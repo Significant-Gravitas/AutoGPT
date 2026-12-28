@@ -146,6 +146,10 @@ class RoutineChangingError(Exception):
     again finishes it."""
 
 
+class RoutineChangedError(ValueError):
+    """The routine isn't any more what the caller agreed to."""
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 

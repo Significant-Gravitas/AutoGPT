@@ -164,6 +164,7 @@ ToolName = Literal[
     "post_to_chat_platform",
     "raise_expert",
     "read_expert_chat",
+    "read_last_result",
     "read_skill",
     "read_workspace_file",
     "remove_expert_workflow",

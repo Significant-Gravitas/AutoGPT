@@ -8,15 +8,15 @@ All commands run from the `classic/` directory (parent of this directory):
 
 ```bash
 # Run interactive CLI
-poetry run autogpt run
+uv run autogpt run
 
 # Run in a code editor, over the Agent Client Protocol (the editor starts this)
-poetry run autogpt acp
+uv run autogpt acp
 
 # Run tests
-poetry run pytest original_autogpt/tests/
-poetry run pytest original_autogpt/tests/unit/ -v
-poetry run pytest -k test_name
+uv run pytest original_autogpt/tests/
+uv run pytest original_autogpt/tests/unit/ -v
+uv run pytest -k test_name
 ```
 
 ## Entry Points
@@ -240,11 +240,11 @@ autogpt run [OPTIONS]
 
 **Running** (from `classic/` directory):
 ```bash
-poetry run pytest original_autogpt/tests/                    # All tests
-poetry run pytest original_autogpt/tests/unit/ -v            # Unit tests
-poetry run pytest original_autogpt/tests/integration/        # Integration tests
-poetry run pytest -k test_config                             # By name
-OPENAI_API_KEY=sk-dummy poetry run pytest original_autogpt/  # With dummy key
+uv run pytest original_autogpt/tests/                    # All tests
+uv run pytest original_autogpt/tests/unit/ -v            # Unit tests
+uv run pytest original_autogpt/tests/integration/        # Integration tests
+uv run pytest -k test_config                             # By name
+OPENAI_API_KEY=sk-dummy uv run pytest original_autogpt/  # With dummy key
 ```
 
 ## Common Tasks
@@ -289,19 +289,19 @@ Run performance benchmarks from the `classic/` directory:
 
 ```bash
 # Run a single test
-poetry run direct-benchmark run --tests ReadFile
+uv run direct-benchmark run --tests ReadFile
 
 # Run with specific strategies and models
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,rewoo \
     --models claude \
     --parallel 4
 
 # Run regression tests only
-poetry run direct-benchmark run --maintain
+uv run direct-benchmark run --maintain
 
 # List available challenges
-poetry run direct-benchmark list-challenges
+uv run direct-benchmark list-challenges
 ```
 
 See `direct_benchmark/CLAUDE.md` for full documentation on strategies, model presets, and CLI options.
