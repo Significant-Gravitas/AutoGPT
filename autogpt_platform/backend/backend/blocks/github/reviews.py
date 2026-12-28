@@ -685,7 +685,10 @@ class GithubGetPRReviewCommentsBlock(Block):
     def __init__(self):
         super().__init__(
             id="1d34db7f-10c1-45c1-9d43-749f743c8bd4",
-            description="This block gets all review comments from a GitHub pull request or from a specific review.",
+            description=(
+                f"This block gets up to the first {MAX_REVIEW_COMMENTS:,} review "
+                "comments from a GitHub pull request or from a specific review."
+            ),
             categories={BlockCategory.DEVELOPER_TOOLS},
             input_schema=GithubGetPRReviewCommentsBlock.Input,
             output_schema=GithubGetPRReviewCommentsBlock.Output,

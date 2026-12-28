@@ -100,13 +100,13 @@ You can create reviews as drafts (pending) for later submission, or post them im
 ## Github Get PR Review Comments
 
 ### What it is
-This block gets all review comments from a GitHub pull request or from a specific review.
+This block gets up to the first 1,000 review comments from a GitHub pull request or from a specific review.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
 This block retrieves review comments from a GitHub pull request. Review comments are inline comments made on specific lines of code during code review, distinct from general issue-style comments.
 
-You can get all review comments on the PR, or filter to comments from a specific review by providing the review ID. Each comment includes metadata like the file path, line number, author, and comment body.
+You can get up to the first 1,000 review comments on the PR, or filter to comments from a specific review by providing the review ID. Each comment includes metadata like the file path, line number, author, and comment body.
 <!-- END MANUAL -->
 
 ### Inputs
