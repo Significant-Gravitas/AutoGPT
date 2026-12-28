@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from backend.copilot.graphiti.memory_model import MemoryForgetFailure
+from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_image import ImageCarrier
 from backend.copilot.tools.error_codes import declared_error_codes
 from backend.copilot.tools.execution_utils import NodeFailureSummary
@@ -50,6 +51,7 @@ class ResponseType(str, Enum):
     INPUT_VALIDATION_ERROR = "input_validation_error"
     EXECUTION_STARTED = "execution_started"
     AGENT_OUTPUT = "agent_output"
+    RUN_SHARE = "run_share"
     UNDERSTANDING_UPDATED = "understanding_updated"
     SUGGESTED_GOAL = "suggested_goal"
 
@@ -136,6 +138,9 @@ class ResponseType(str, Enum):
     # Web
     WEB_FETCH = "web_fetch"
     WEB_SEARCH = "web_search"
+
+    # A routine's run
+    LAST_RESULT = "last_result"
 
     # Feature requests
     FEATURE_REQUEST_SEARCH = "feature_request_search"
@@ -1214,6 +1219,8 @@ class CapabilityListResponse(ToolResponseBase):
     fallback: list[dict[str, Any]] = Field(default_factory=list)
     # Connected or better-covering entries a ``kind`` filter hid.
     other_kinds: list[dict[str, Any]] = Field(default_factory=list)
+    # Tool gateways that may cover the query, each with ``how`` to use it.
+    gateways: list[dict[str, Any]] = Field(default_factory=list)
     service: str | None = None
 
 
@@ -1296,12 +1303,14 @@ class ReviewRequiredResponse(ToolResponseBase):
 
 class ApprovalRequiredResponse(ToolResponseBase):
     """An action the auto-mode gate parked for the user to approve; with a
-    ``review_id`` it mounts the chat's approval card."""
+    ``review_id`` it mounts the chat's approval card. ``stopped`` says why one was
+    sent back to the assistant with no card."""
 
     type: ResponseType = ResponseType.APPROVAL_REQUIRED
     tool_name: str
     reason: str
     review_id: str | None = None
+    stopped: Stopped | None = None
     # The chain row's label, from the same table as the card's headline.
     ask: str | None = None
     object: str | None = None
@@ -1321,6 +1330,14 @@ class WebFetchResponse(ToolResponseBase):
         description="Original response body size in bytes",
     )
     truncated: bool = False
+
+
+class LastResultResponse(ToolResponseBase):
+    """Response for read_last_result tool."""
+
+    type: ResponseType = ResponseType.LAST_RESULT
+    result: str
+    written_at: datetime
 
 
 class WebSearchResult(BaseModel):
