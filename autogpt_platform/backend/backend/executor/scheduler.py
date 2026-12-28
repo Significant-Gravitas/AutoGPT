@@ -4669,10 +4669,12 @@ class Scheduler(AppService):
         answered in the same order from one read of the jobstore.
 
         False when no job is stored under the id, or the job stored there is
-        *user_id*'s schedule of another workflow: a schedule's graph cannot be
-        changed in place, so that job replaced the one asked about. None when
-        the scheduler can't say: the row can't be restored, its kwargs no
-        longer parse, or the job belongs to another user. Only the owner is
+        not *user_id*'s schedule of that workflow: a schedule's graph and
+        owner cannot be changed in place, so that job replaced the one asked
+        about. A job another account now holds under the id answers False
+        just as a vacant id does, so the answer never tells the caller the id
+        is taken. None only when the scheduler can't read the job: the row
+        can't be restored, or its kwargs no longer parse. Only the owner is
         checked, not the caller's organization or team, so a job the owner
         made in another workspace still counts as stored."""
         # The read takes no jobstore lock and writes nothing, so it never
@@ -4698,11 +4700,13 @@ class Scheduler(AppService):
                 answers.append(None)
                 continue
             info = _job_to_info(job)
-            if info is None or info.user_id != user_id:
+            if info is None:
                 answers.append(None)
                 continue
             answers.append(
-                isinstance(info, GraphExecutionJobInfo) and info.graph_id == graph_id
+                isinstance(info, GraphExecutionJobInfo)
+                and info.user_id == user_id
+                and info.graph_id == graph_id
             )
         return answers
 

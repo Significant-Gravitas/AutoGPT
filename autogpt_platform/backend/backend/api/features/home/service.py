@@ -392,9 +392,11 @@ async def _without_deleted_schedules(
     Home reads active schedules only, so the rows whose schedule isn't among
     them are checked by id, paused ones included, in one scheduler call. That
     read neither scans the jobstore nor restores parked jobs, as a paused
-    listing would. A missing or replaced job drops a row; a call that fails
-    or times out, or a job the scheduler can't read, keeps it: a deleted
-    schedule listed a while longer beats a live one hidden.
+    listing would. A missing or replaced job drops a row, as does one
+    another account now holds under the id, which Home can't tell from a
+    vacant one; a call that fails or times out, or a job the scheduler can't
+    read, keeps it: a deleted schedule listed a while longer beats a live one
+    hidden.
     """
     if schedules is None:
         return events

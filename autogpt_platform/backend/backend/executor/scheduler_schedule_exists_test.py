@@ -1,5 +1,6 @@
 """``execution_schedules_exist`` tells a deleted schedule from one Home can't
-read (#17360): only an absent or replaced job answers False."""
+read (#17360): only an absent job, or one that is not the asker's schedule of
+that workflow, answers False."""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -47,7 +48,7 @@ def test_a_replacement_is_not_the_old_workflows_paused_job(scheduler: Scheduler)
         [("job-1", "old-graph"), ("job-1", "graph-1")], USER
     ) == [False, True]
     assert scheduler.execution_schedules_exist([("job-1", "old-graph")], "other") == [
-        None
+        False
     ]
 
 
@@ -110,12 +111,25 @@ def test_a_schedule_whose_row_cannot_be_restored_is_unknown(tmp_path: Path):
         aps.shutdown(wait=False)
 
 
-def test_another_users_schedule_is_unknown(scheduler: Scheduler):
+def test_another_accounts_job_under_the_id_reads_as_absent(scheduler: Scheduler):
+    """The asking account's schedule is gone either way; answering unknown
+    for a key another account now holds, but False for a vacant one, would
+    tell the caller that the key is taken."""
     add_graph_job(scheduler)
 
     assert scheduler.execution_schedules_exist([("job-1", "graph-1")], "user-2") == [
-        None
+        False
     ]
+    assert scheduler.execution_schedules_exist(
+        [("job-1", "graph-1")], "user-2"
+    ) == scheduler.execution_schedules_exist([("job-9", "graph-1")], "user-2")
+
+
+def test_another_accounts_unparseable_job_is_still_unknown(scheduler: Scheduler):
+    """Only a job that can't be read stays unknown, whoever it belongs to."""
+    add_graph_job(scheduler, kwargs={"kind": "graph", "user_id": "user-2"})
+
+    assert scheduler.execution_schedules_exist([("job-1", "graph-1")], USER) == [None]
 
 
 def test_every_schedule_is_read_in_one_bounded_statement(
