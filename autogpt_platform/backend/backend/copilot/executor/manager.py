@@ -277,8 +277,13 @@ class CoPilotExecutor(AppProcess):
             try:
                 halt_turn(self._active_turn_ids.get(session_id, ""))
                 # The SDK engine's own lock, which a halted turn can't free; the
-                # next pod's run would end on it as already active.
-                redis.get_redis().delete(f"{STREAM_LOCK_PREFIX}{session_id}")
+                # next pod's run would end on it as already active. Without the
+                # chat's lock it may be a later turn's.
+                if lock.refresh():
+                    redis.get_redis().delete(f"{STREAM_LOCK_PREFIX}{session_id}")
+            except Exception as e:
+                logger.error(f"{prefix} Failed to halt {session_id} cleanly: {e}")
+            try:
                 lock.release()
                 logger.info(f"{prefix} Released lock for {session_id}")
             except Exception as e:

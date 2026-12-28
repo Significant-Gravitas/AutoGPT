@@ -19,7 +19,9 @@ from pika.spec import BasicProperties
 from backend.copilot import after_turn
 from backend.copilot.active_turns import SessionNotIdle
 from backend.copilot.config import ChatConfig
+from backend.copilot.constants import STREAM_LOCK_PREFIX
 from backend.copilot.engine_switch import CONTINUATION_MESSAGE, SwitchRequest
+from backend.copilot.executor.lock_wait import LONGEST_WAIT_SECONDS
 from backend.copilot.executor.utils import (
     COPILOT_CANCEL_EXCHANGE,
     LEGACY_COPILOT_CANCEL_QUEUE_NAME,
@@ -308,7 +310,7 @@ def test_an_entry_whose_turn_ended_is_acked_and_not_run(
     "holder, turn_id, ended, publish_fails, settled",
     [
         ("another-pod", "turn-1", False, False, ["published", "acked"]),
-        # Redis is away: requeued instead, the broker would soon discard it.
+        # Redis is away: the turn waits on the broker all the same.
         (None, "turn-1", False, False, ["published", "acked"]),
         ("another-pod", "turn-1", True, False, ["acked"]),
         ("another-pod", "", False, False, ["acked"]),
@@ -330,7 +332,7 @@ def test_an_entry_that_cannot_lock_its_chat_waits_unless_its_turn_ended(
     monkeypatch.setattr(manager, "ClusterLock", lambda **_: lock)
     client = MagicMock(exists=MagicMock(return_value=int(ended)))
     if holder is None:
-        client.exists.side_effect = client.set.side_effect = ConnectionError
+        client.exists.side_effect = ConnectionError
     monkeypatch.setattr(manager.redis, "get_redis", lambda: client)
 
     def publish(**_message) -> None:
@@ -463,6 +465,32 @@ def test_a_killed_pods_stream_lock_expires_before_its_chat_lock():
     refreshed_every = chat_lock / 10
 
     assert ChatConfig().stream_lock_ttl < chat_lock - refreshed_every
+
+
+def test_a_turn_waits_past_a_killed_pods_lock_but_not_past_its_registration():
+    chat_lock = manager.settings.config.cluster_lock_timeout
+
+    assert chat_lock < LONGEST_WAIT_SECONDS < ChatConfig().stream_ttl
+
+
+@pytest.mark.parametrize("still_ours", [True, False])
+def test_shutdown_frees_a_stream_lock_only_while_it_holds_the_chat(
+    monkeypatch, still_ours: bool
+):
+    """And the chat's lock whatever happens to the stream lock."""
+    executor = CoPilotExecutor()
+    executor._run_client = MagicMock()
+    lock = MagicMock(refresh=MagicMock(return_value=still_ours))
+    executor._task_locks = {"sess-1": lock}
+    client = MagicMock(delete=MagicMock(side_effect=ConnectionError))
+    monkeypatch.setattr(manager.redis, "get_redis", lambda: client)
+    monkeypatch.setattr(executor, "_close_codex_runtime_pool", lambda _prefix: None)
+
+    executor.cleanup()
+
+    freed = [call(f"{STREAM_LOCK_PREFIX}sess-1")] if still_ours else []
+    assert client.delete.call_args_list == freed
+    lock.release.assert_called_once_with()
 
 
 def test_run_consumer_asks_the_broker_to_confirm_what_it_publishes():

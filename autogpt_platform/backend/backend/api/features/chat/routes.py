@@ -92,7 +92,6 @@ from backend.copilot.db import (
     PaginatedMessages,
     get_chat_messages_paginated,
 )
-from backend.copilot.executor.lock_wait import is_waiting_for_lock
 from backend.copilot.executor.utils import enqueue_cancel_task
 from backend.copilot.expert_kickoff import scoped_client_message_id
 from backend.copilot.llm_attribution import is_impersonated_request
@@ -2866,13 +2865,9 @@ async def _stop_running_turn(
     await enqueue_cancel_task(session_id, active_session.turn_id)
     logger.info(f"[CANCEL] Published cancel for session ...{session_id[-8:]}")
 
-    # Poll until the executor confirms the task is no longer running. A turn
-    # waiting to run again after its pod was killed has none to confirm it.
-    confirm_timeout = _CANCEL_CONFIRM_TIMEOUT_SECONDS
-    if await is_waiting_for_lock(session_id, active_session.turn_id):
-        confirm_timeout = 0.0
+    # Poll until the executor confirms the task is no longer running.
     waited = 0.0
-    while waited < confirm_timeout:
+    while waited < _CANCEL_CONFIRM_TIMEOUT_SECONDS:
         await asyncio.sleep(_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS)
         waited += _CANCEL_CONFIRM_POLL_INTERVAL_SECONDS
         session_state = await stream_registry.get_session(session_id)
@@ -2892,7 +2887,7 @@ async def _stop_running_turn(
 
     logger.warning(
         f"[CANCEL] Session ...{session_id[-8:]} not confirmed after "
-        f"{confirm_timeout}s, completing the turn as cancelled"
+        f"{_CANCEL_CONFIRM_TIMEOUT_SECONDS}s, completing the turn as cancelled"
     )
     # The user asked for this stop, so publishing a StreamError would paint
     # the "assistant encountered an error" banner over their own cancel.

@@ -19,19 +19,18 @@ from pika.spec import BasicProperties
 
 from backend.copilot import stream_registry
 from backend.copilot.executor.utils import (
-    COPILOT_CONSUMER_TIMEOUT_SECONDS,
     COPILOT_EXECUTION_EXCHANGE,
     COPILOT_LOCK_WAIT_ROUTING_KEY,
-    LOCK_WAIT_SECONDS,
     CoPilotExecutionEntry,
 )
 from backend.data import redis_client as redis
-from backend.data.redis_helpers import as_str
 
 logger = logging.getLogger(__name__)
 
-# A lock a live pod still holds after this isn't a turn's: none runs longer.
-LONGEST_WAIT_SECONDS = COPILOT_CONSUMER_TIMEOUT_SECONDS
+# Well past a killed pod's lock, and well within the hour a turn stays registered
+# as running. A pod that lost only its connection can hold the lock for longer: its
+# turn is dropped here, and lost should that pod die before the turn ends.
+LONGEST_WAIT_SECONDS = 30 * 60
 _WAITING_SINCE_HEADER = "x-waiting-since"
 
 
@@ -57,9 +56,6 @@ def wait_for_lock(
     try:
         if turn_has_ended(entry.session_id, entry.turn_id):
             return False
-        redis.get_redis().set(
-            _waiting_key(entry.session_id), entry.turn_id, ex=LOCK_WAIT_SECONDS + 5
-        )
     except Exception as e:
         logger.warning(f"Turn {entry.turn_id} waits without asking Redis: {e}")
     channel.basic_publish(
@@ -84,14 +80,3 @@ def turn_has_ended(session_id: str, turn_id: str) -> bool:
         return False
     record = stream_registry.get_turn_terminal_key(session_id, turn_id)
     return bool(redis.get_redis().exists(record))
-
-
-async def is_waiting_for_lock(session_id: str, turn_id: str) -> bool:
-    """Whether the turn waits here, so that a Stop need not wait for a pod to
-    confirm it: the one that ran the turn is gone, or lost its connection."""
-    client = await redis.get_redis_async()
-    return as_str(await client.get(_waiting_key(session_id))) == turn_id
-
-
-def _waiting_key(session_id: str) -> str:
-    return f"copilot:session:{session_id}:waiting"

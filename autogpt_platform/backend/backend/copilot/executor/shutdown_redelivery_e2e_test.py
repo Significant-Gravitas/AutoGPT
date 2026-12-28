@@ -194,8 +194,9 @@ class _Fleet:
             finally:
                 await fleet._close()
 
-    def pod(self) -> CoPilotExecutor:
+    def pod(self, *, pool_size: int = 5) -> CoPilotExecutor:
         pod = CoPilotExecutor()
+        pod.pool_size = pool_size
         pod._executor = ThreadPoolExecutor(
             max_workers=2, initializer=self._start_worker
         )

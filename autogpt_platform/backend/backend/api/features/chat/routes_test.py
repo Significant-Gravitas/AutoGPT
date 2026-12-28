@@ -5856,43 +5856,6 @@ def test_cancel_session_timeout_completes_as_cancelled_not_as_an_error(
     assert response.json()["reason"] == "cancel_published_not_confirmed"
 
 
-def test_cancel_of_a_turn_waiting_for_a_killed_pods_lock_asks_no_pod(
-    mocker: pytest_mock.MockerFixture,
-) -> None:
-    from backend.copilot.stream_registry import ActiveSession
-
-    _mock_validate_session(mocker)
-    mocker.patch(
-        "backend.copilot.turn_queue.cancel_queued_turn",
-        new=AsyncMock(return_value=False),
-    )
-    waiting = ActiveSession(
-        session_id="sess-1",
-        user_id=TEST_USER_ID,
-        tool_call_id="chat_stream",
-        tool_name="chat",
-        turn_id="turn-1",
-        status="running",
-    )
-    mock_registry = MagicMock()
-    mock_registry.get_active_session = AsyncMock(return_value=(waiting, "1-0"))
-    mock_registry.get_session = AsyncMock(return_value=waiting)
-    mock_registry.mark_session_completed = AsyncMock(return_value=True)
-    mocker.patch.object(chat_routes, "stream_registry", mock_registry)
-    mocker.patch.object(chat_routes, "enqueue_cancel_task", new_callable=AsyncMock)
-    waits = mocker.patch.object(
-        chat_routes, "is_waiting_for_lock", AsyncMock(return_value=True)
-    )
-
-    response = client.post("/sessions/sess-1/cancel")
-
-    assert response.json()["cancelled"] is True
-    waits.assert_awaited_once_with("sess-1", "turn-1")
-    mock_registry.get_session.assert_not_awaited()
-    mock_registry.mark_session_completed.assert_awaited_once()
-    assert mock_registry.mark_session_completed.await_args.kwargs["turn_id"] == "turn-1"
-
-
 def test_cancel_confirms_once_the_next_turn_holds_the_session(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
