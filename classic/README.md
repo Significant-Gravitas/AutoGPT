@@ -20,8 +20,8 @@ AutoGPT Classic was one of the first implementations of autonomous AI agents - A
 
 ```
 classic/
-├── pyproject.toml          # Single consolidated Poetry project
-├── poetry.lock             # Single lock file
+├── pyproject.toml          # Single consolidated uv project
+├── uv.lock                 # Single lock file
 ├── forge/                  # Core autonomous agent framework
 ├── original_autogpt/       # Original implementation
 └── direct_benchmark/       # Benchmark harness + challenge definitions
@@ -31,8 +31,7 @@ classic/
 
 ### Prerequisites
 
-- Python 3.12+
-- [Poetry](https://python-poetry.org/docs/#installation)
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), which also gets a suitable Python (3.12 or 3.13) if you don't have one
 
 ### Installation
 
@@ -42,7 +41,7 @@ git clone https://github.com/Significant-Gravitas/AutoGPT.git
 cd classic
 
 # Install everything
-poetry install
+uv sync
 ```
 
 ### Configuration
@@ -84,13 +83,13 @@ All commands run from the `classic/` directory:
 
 ```bash
 # Run forge agent
-poetry run python -m forge
+uv run python -m forge
 
 # Run autogpt CLI
-poetry run autogpt
+uv run autogpt
 
 # Run autogpt in a code editor, over the Agent Client Protocol (the editor starts this)
-poetry run autogpt acp
+uv run autogpt acp
 ```
 
 The Forge agent runs on `http://localhost:8000` by default.
@@ -98,15 +97,15 @@ The Forge agent runs on `http://localhost:8000` by default.
 ### Benchmarking
 
 ```bash
-poetry run direct-benchmark run
+uv run direct-benchmark run
 ```
 
 ### Testing
 
 ```bash
-poetry run pytest                        # All tests
-poetry run pytest forge/tests/           # Forge tests only
-poetry run pytest original_autogpt/tests/ # AutoGPT tests only
+uv run pytest                        # All tests
+uv run pytest forge/tests/           # Forge tests only
+uv run pytest original_autogpt/tests/ # AutoGPT tests only
 ```
 
 ## Workspaces
@@ -145,7 +144,7 @@ AutoGPT uses a **layered permission system** with pattern matching:
 Two rules for the commands that work with files don't depend on these settings:
 
 - The agent can't use the settings files themselves, or the history of agents in `.autogpt/agents`. Lists, searches, copies and archives of a folder leave them out.
-- To change something in a `.git` folder, it needs a permission that names that folder. A copy of a folder with one in it leaves that out, and an archive with one can't be extracted.
+- If a command that can change something gets a path in a `.git` folder, it needs a permission that names `.git`, or only that file. Otherwise, it asks each time. This includes existing folders of this kind with other names. A copy of a folder with one in it leaves that out, and an archive with one can't be extracted.
 
 Shell commands, Python code and Git itself are not limited to that. So allow them in general only if the agent may do anything.
 

@@ -61,7 +61,7 @@ def _ensure_playwright_imported():
         except ImportError:
             raise ImportError(
                 "Playwright is not installed. Install it with: "
-                "poetry install && playwright install chromium"
+                "uv sync && uv run playwright install chromium"
             )
 
 

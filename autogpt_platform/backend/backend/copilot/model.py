@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from time import monotonic
@@ -293,6 +294,18 @@ class ChatSessionMetadata(BaseModel):
     # routine's (the executor). The server still writes in it, as when a workflow the
     # run started has a result.
     team_routine_id: str | None = None
+    # Which of the expert's connections that run may use, as the routine said when the
+    # run started.
+    team_routine_connection_ids: list[str] = []
+    # Whether that run has read with a connection, or the result of a run that had
+    # (`copilot/unwatched_run.py`). False from its start, and never again once True;
+    # None where nobody kept it, which counts as having read.
+    team_routine_has_read: bool | None = None
+
+    @property
+    def run_connection_ids(self) -> list[str] | None:
+        """Those connections, or None for a chat that isn't such a run."""
+        return self.team_routine_connection_ids if self.team_routine_id else None
 
     # Session kind — distinguishes regular chats from dream-pass and
     # daydream artifacts so the frontend can render them differently
@@ -350,6 +363,11 @@ class ChatSessionMetadata(BaseModel):
     onboarding_interview_first_task: str | None = None
 
 
+def is_routine_run(metadata: ChatSessionMetadata) -> bool:
+    """Whether the chat is a run of a team expert's routine."""
+    return bool(metadata.team_expert and metadata.team_routine_id)
+
+
 def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
     """Origin for a fresh session a tool opens on *parent*'s behalf.
 
@@ -399,6 +417,9 @@ class PublicChatSessionMetadata(BaseModel):
     autopilot_mode: AutopilotMode | None = None
     # The chat's expert is one a team owns, not the person's own.
     team_expert: bool = False
+    # It is a run of a routine of that expert's, which nobody writes in. Left out of
+    # the answer about any other chat.
+    team_routine_run: bool = Field(default=False, exclude_if=lambda run: not run)
     kind: str = "normal"
     dream_pass_id: str | None = None
     delegated_by_expert_id: str | None = None
@@ -440,6 +461,7 @@ class PublicChatSessionMetadata(BaseModel):
             origin=metadata.origin,
             autopilot_mode=metadata.autopilot_mode,
             team_expert=metadata.team_expert,
+            team_routine_run=is_routine_run(metadata),
             kind=metadata.kind,
             dream_pass_id=metadata.dream_pass_id,
             delegated_by_expert_id=metadata.delegated_by_expert_id,
@@ -2047,6 +2069,7 @@ async def create_chat_session(
     text_only_result: bool = False,
     for_workflow: bool = False,
     team_routine_id: str | None = None,
+    team_routine_connection_ids: Sequence[str] = (),
 ) -> ChatSession:
     """Create a new chat session and persist it.
 
@@ -2145,6 +2168,8 @@ async def create_chat_session(
         if team_expert is None or origin != "automation":
             raise ValueError("Only a team's expert, unattended, runs a team's routine")
         session.metadata.team_routine_id = team_routine_id
+        session.metadata.team_routine_connection_ids = list(team_routine_connection_ids)
+        session.metadata.team_routine_has_read = False
 
     # Create in database first - fail fast if this fails
     try:

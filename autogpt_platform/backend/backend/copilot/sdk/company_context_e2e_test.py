@@ -7,6 +7,8 @@ where there is no CLI.
 """
 
 import json
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -65,7 +67,61 @@ async def test_the_text_is_sent_once_and_again_when_the_start_is_gone(
     assert second.count(BLOCK) == second.count(SAID) == 1
     # Still in the first message, or in front of the second.
     assert ("Write to the school." in second) is not summed_up
-    assert profile.await_count == (2 if summed_up else 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("last_turn", ["resumed", "rebuilt", "summed up"])
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ["We sell lab scales.", "We rent boats.", "We sell lab scales."],
+        ["We sell lab scales.", "", "We sell lab scales."],
+        ["", "We rent boats.", ""],
+        ["We sell lab scales.", "We rent boats.", "We rent boats."],
+    ],
+    ids=["back again", "removed and back", "written and removed", "stays changed"],
+)
+async def test_the_last_thing_a_model_reads_of_the_company_is_how_it_stands(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    profile: AsyncMock,
+    texts: list[str],
+    last_turn: str,
+) -> None:
+    """The CLI's own session keeps what the turn in between was sent."""
+    turn = 0
+
+    async def read(
+        _org: str, _user: str, since: datetime | None
+    ) -> CompanyProfile | None:
+        changed = since is not None and turn > 0
+        if not texts[turn] and not changed:
+            return None
+        return CompanyProfile(name="Acme", about=texts[turn], changed=changed)
+
+    def next_turn(run_turn: _FirstMessageWritten, now: int) -> None:
+        nonlocal turn
+        turn = now
+        run_turn.resumes = now < 2 or last_turn == "resumed"
+        run_turn.sums_up = now == 2 and last_turn == "summed up"
+
+    mocker.patch.object(company_context, "_read_profile", read)
+    quotes = "The third.\n\nNow, the user says:\nUser: Hi"
+    messages = [("The first.", None), ("The second.", None), (quotes, None)]
+
+    asked = await _ask(tmp_path, monkeypatch, messages, before_turn=next_turn)
+
+    for text, sent in zip(texts, asked, strict=True):
+        last = sent.rpartition(BLOCK)[2].partition("</company_context>")[0]
+        assert (f"> {text}" in last) is bool(text)
+        assert (company_context._NONE_NOW in last) is (not text and sent != asked[0])
+    # In front of the whole message, whatever that quotes.
+    assert "The third." in asked[2].rpartition("</company_context>")[2]
+    if last_turn == "resumed":
+        # The other two are still there, each once.
+        assert asked[2].count(BLOCK) == asked[1].count(BLOCK) + 1
+    assert ("The first." in asked[2]) is (last_turn != "summed up")
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -137,6 +193,7 @@ async def _ask(
     *,
     sums_up: bool = False,
     rows_before: dict[int, ChatMessage] | None = None,
+    before_turn: Callable[["_FirstMessageWritten", int], None] | None = None,
 ) -> list[str]:
     """What the model was sent for each of *messages*, one after the other."""
     ledger = PlatformLedger()
@@ -156,6 +213,8 @@ async def _ask(
         session.organization_id = "org-acme"
         for turn, (text, metadata) in enumerate(messages):
             provider.turn = ledger.turn = turn
+            if before_turn:
+                before_turn(run_turn, turn)
             if rows_before and turn in rows_before:
                 session.messages.append(rows_before[turn])
             session.messages.append(
@@ -172,17 +231,19 @@ async def _ask(
 
 
 class _FirstMessageWritten(SdkTurns):
-    """Writes the first message as production does, and never finds the CLI's
-    session again, so each later turn sends the history itself."""
+    """Writes the first message as production does. Unless it *resumes*, it never
+    finds the CLI's session again, so each later turn sends the history itself."""
 
     sums_up = False
+    resumes = False
 
     def _stubs(self, session: ChatSession) -> dict[str, Any]:
         stubs = super()._stubs(session)
         del stubs["inject_user_context"]
         # As every first message has, which tells it is still there.
         stubs["build_session_context"] = AsyncMock(return_value="session_id: s")
-        stubs["download_transcript"] = AsyncMock(return_value=None)
+        if not self.resumes:
+            stubs["download_transcript"] = AsyncMock(return_value=None)
         stubs["_compress_messages"] = AsyncMock(side_effect=self._compress)
         return stubs
 

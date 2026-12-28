@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal
 
 from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.tracking import track_tool_called
 
 if TYPE_CHECKING:
@@ -127,6 +128,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         from .graphiti_store import MemoryStoreTool
         from .handoff_to_expert import HandoffToExpertTool
         from .hire_expert import HireExpertTool
+        from .last_result import ReadLastResultTool
         from .list_agent_triggers import ListAgentTriggersTool
         from .list_team import ListTeamTool
         from .manage_folders import (
@@ -308,6 +310,8 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             # trip that turns one of those offers into a real cadence.
             "list_routines": ListRoutinesTool(),
             "schedule_routine": ScheduleRoutineTool(),
+            # In a run of a team expert's routine only.
+            "read_last_result": ReadLastResultTool(),
             "list_expert_credentials": ListExpertCredentialsTool(),
             "grant_expert_credential": GrantExpertCredentialTool(),
             "revoke_expert_credential": RevokeExpertCredentialTool(),
@@ -358,6 +362,7 @@ ToolGroup = Literal[
     "delegation",
     "expert_resources",
     "routines",
+    "routine_run",
 ]
 
 TOOL_GROUPS: dict[str, ToolGroup] = {
@@ -405,6 +410,8 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
     # their own, as a team's expert has these and none of the others.
     "list_routines": "routines",
     "schedule_routine": "routines",
+    # Only a run of a team expert's routine has a last one.
+    "read_last_result": "routine_run",
     "list_expert_credentials": "expert_resources",
     "grant_expert_credential": "expert_admin",
     "revoke_expert_credential": "expert_admin",
@@ -421,7 +428,13 @@ def session_expert_groups_disabled(
     """`expert_tool_disabled_groups` for a turn of *session*, as both engines ask."""
     if user_id and session.metadata.team_expert:
         # It works alone, without a team of its own, and has routines.
-        return ["experts", "expert_admin", "delegation", "expert_resources"]
+        alone: list[ToolGroup] = [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+        ]
+        return alone if is_unwatched_run(session) else [*alone, "routine_run"]
     return expert_tool_disabled_groups(
         experts_enabled=bool(user_id), expert_id=session.expert_id
     )
@@ -438,8 +451,15 @@ def expert_tool_disabled_groups(
     expert-session tools (``experts``).
     """
     if not experts_enabled:
-        return ["experts", "expert_admin", "delegation", "expert_resources", "routines"]
-    return ["expert_admin"] if expert_id else ["experts"]
+        return [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+            "routines",
+            "routine_run",
+        ]
+    return ["expert_admin" if expert_id else "experts", "routine_run"]
 
 
 # The tools ``autopilot_session_guard`` refuses off an interactive origin:

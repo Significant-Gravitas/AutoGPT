@@ -490,6 +490,19 @@ def spend_approval_db():
     return spend_approval_db
 
 
+def expert_limits_db():
+    if db.is_connected():
+        from backend.api.features.experts import scheduling as _expert_limits
+
+        expert_limits_db = _expert_limits
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        expert_limits_db = get_database_manager_async_client()
+
+    return expert_limits_db
+
+
 def graph_db():
     if db.is_connected():
         from backend.data import graph as _graph_db
