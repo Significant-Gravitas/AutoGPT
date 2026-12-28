@@ -1,6 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Select } from "@/components/atoms/Select/Select";
+import { CompanyAboutField } from "@/components/contextual/CompanyAboutField/CompanyAboutField";
 import {
   getAmountError,
   REFERENCE_MAX_LENGTH,
@@ -154,6 +155,16 @@ export function CustomerSetupFields({
             Clear
           </Button>
         ) : null}
+      </div>
+      <div className="md:col-span-2">
+        <CompanyAboutField
+          id={`${idPrefix}-about`}
+          label="About the company"
+          note="Optional. The customer reads this and can change it. Otto and their experts read it in every chat there."
+          size="small"
+          value={form.about}
+          onChange={(about) => onChange({ about })}
+        />
       </div>
       <div className="md:col-span-2">
         <Input

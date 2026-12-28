@@ -13,7 +13,7 @@ Only what is written there counts at run time. Whether it is true is checked by
 import logging
 from enum import Enum
 from functools import cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_never
 
 from ._person_unaware import UNAWARE
 
@@ -38,9 +38,11 @@ class PersonUse(Enum):
 
 
 def declared_use(block_type: "type[Block[Any, Any]]") -> PersonUse | None:
-    """What *block_type* says it does, itself or in the list; None if nothing."""
-    if block_type.person_use is not None:
-        return block_type.person_use
+    """What *block_type* says it does, itself or in the list; None if nothing. What
+    the block it is derived from says doesn't count: this one may do more."""
+    said = vars(block_type).get("person_use")
+    if said is not None:
+        return said
     module = block_type.__module__.removeprefix("backend.blocks.")
     if block_type.__name__ in UNAWARE.get(module, ()):
         return PersonUse.CANT_TELL
@@ -57,8 +59,8 @@ def refusal_for_a_teams_expert(block: "Block[Any, Any]") -> str | None:
         case None:
             _log_undeclared(type(block).__module__, type(block).__name__)
             why = "it doesn't say yet whether it works with one person's own account"
-        case _:
-            why = "it may work with one person's own account"
+        case never:
+            assert_never(never)
     return (
         f'An expert a team owns can\'t use the "{block.display_name}" step, because '
         f"{why}."
