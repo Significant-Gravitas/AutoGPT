@@ -820,5 +820,7 @@ def test_a_graph_create_request_rejects_a_nul_in_its_metadata(field_name: str):
     fields = {"name": "Agent", "description": "Test", "nodes": [], "links": []}
     fields[field_name] = "night\x00shift"
 
-    with pytest.raises(ValidationError, match="must not contain NUL"):
+    with pytest.raises(
+        ValidationError, match=f"Workflow {field_name} contains an invisible"
+    ):
         GraphCreateRequest(**fields)

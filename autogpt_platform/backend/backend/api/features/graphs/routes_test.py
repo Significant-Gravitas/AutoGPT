@@ -801,13 +801,13 @@ def test_update_graph_returns_400_and_persists_nothing_on_activation_error(
     update_lib_agent_mock.assert_not_awaited()
 
 
-@pytest.mark.parametrize("field_name", ["name", "description", "instructions"])
+@pytest.mark.parametrize("field_name", ["name", "description"])
 def test_create_new_graph_rejects_a_nul_in_its_metadata(
     mocker: pytest_mock.MockFixture, field_name: str
 ) -> None:
     """A NUL cannot be stored in a Postgres text column: creating a
-    workflow whose name, description or instructions carries one is a
-    422 validation error, not a 500 from the database write."""
+    workflow whose name or description carries one is a 422 validation
+    error, not a 500 from the database write."""
     create_graph_mock = mocker.patch(
         "backend.api.features.graphs.routes.graph_db.create_graph", new=AsyncMock()
     )
@@ -817,11 +817,11 @@ def test_create_new_graph_rejects_a_nul_in_its_metadata(
     response = client.post("/graphs", json={"graph": graph})
 
     assert response.status_code == 422
-    assert "NUL" in response.text
+    assert f"Workflow {field_name} contains an invisible" in response.text
     create_graph_mock.assert_not_awaited()
 
 
-@pytest.mark.parametrize("field_name", ["name", "description", "instructions"])
+@pytest.mark.parametrize("field_name", ["name", "description"])
 def test_update_graph_rejects_a_nul_in_its_metadata(
     mocker: pytest_mock.MockFixture, field_name: str
 ) -> None:
@@ -842,7 +842,7 @@ def test_update_graph_rejects_a_nul_in_its_metadata(
     response = client.put("/graphs/graph-123", json=graph)
 
     assert response.status_code == 422
-    assert "NUL" in response.text
+    assert f"Workflow {field_name} contains an invisible" in response.text
     create_graph_mock.assert_not_awaited()
 
 

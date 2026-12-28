@@ -40,6 +40,7 @@ from backend.util.text_limits import (
     MAX_SECRET_LENGTH,
     MAX_SUMMARY_LENGTH,
     MAX_URL_LENGTH,
+    UNSAVEABLE_CHARACTER,
     NameText,
     SecretText,
     URLText,
@@ -175,7 +176,7 @@ class GraphCreateRequest(BaseModel):
     @classmethod
     def _text_must_not_contain_nul(cls, value: str, info: ValidationInfo) -> str:
         if "\x00" in value:
-            raise ValueError(f"Workflow {info.field_name} must not contain NUL characters")
+            raise ValueError(f"Workflow {info.field_name} {UNSAVEABLE_CHARACTER}")
         return value
 
     def to_internal(
