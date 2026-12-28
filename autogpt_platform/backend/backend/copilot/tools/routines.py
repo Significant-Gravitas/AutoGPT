@@ -319,7 +319,7 @@ class ScheduleRoutineTool(BaseTool):
             return ErrorResponse(
                 message=(
                     "The routine was being changed somewhere else, so this change "
-                    "wasn't saved. Read it again with list_routines, then retry."
+                    "wasn't saved. Read it again with `tool:list_routines`, then retry."
                 ),
                 error="routine_changing",
                 session_id=session_id,
