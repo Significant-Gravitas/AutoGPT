@@ -15,6 +15,7 @@ import {
   CronFrequency,
   CUSTOM_INTERVAL_MAX,
   expandWeekDays,
+  isCronFrequency,
   makeCronExpression,
   parseCustomInterval,
   safeHumanizeCronExpression,
@@ -265,16 +266,7 @@ export function CronScheduler({
         <Select
           value={frequency}
           onValueChange={(value) => {
-            if (
-              value === "hourly" ||
-              value === "daily" ||
-              value === "weekly" ||
-              value === "monthly" ||
-              value === "yearly" ||
-              value === "custom"
-            ) {
-              edit(setFrequency)(value);
-            }
+            if (isCronFrequency(value)) edit(setFrequency)(value);
           }}
         >
           <SelectTrigger>

@@ -7,6 +7,20 @@ export type CronFrequency =
   | "yearly"
   | "custom";
 
+const CRON_FREQUENCIES: readonly string[] = [
+  "every minute",
+  "hourly",
+  "daily",
+  "weekly",
+  "monthly",
+  "yearly",
+  "custom",
+] satisfies CronFrequency[];
+
+export function isCronFrequency(value: string): value is CronFrequency {
+  return CRON_FREQUENCIES.includes(value);
+}
+
 export type CronExpressionParams =
   | { frequency: "every minute" }
   | {

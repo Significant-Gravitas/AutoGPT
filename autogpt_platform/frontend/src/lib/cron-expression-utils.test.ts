@@ -5,11 +5,30 @@ import {
   describeCronExactly,
   getCustomIntervalError,
   humanizeCronExpression,
+  isCronFrequency,
   isSupportedCronExpression,
   makeCronExpression,
   parseCustomInterval,
   safeHumanizeCronExpression,
 } from "./cron-expression-utils";
+
+describe("isCronFrequency", () => {
+  it.each([
+    "every minute",
+    "hourly",
+    "daily",
+    "weekly",
+    "monthly",
+    "yearly",
+    "custom",
+  ])("accepts %s", (value) => {
+    expect(isCronFrequency(value)).toBe(true);
+  });
+
+  it.each(["", "Hourly", "every 2 hours"])("rejects %j", (value) => {
+    expect(isCronFrequency(value)).toBe(false);
+  });
+});
 
 describe("humanizeCronExpression", () => {
   it.each([
