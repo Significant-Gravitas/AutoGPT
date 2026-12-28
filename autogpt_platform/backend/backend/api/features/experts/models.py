@@ -699,9 +699,11 @@ class ExpertModeUpdate(BaseModel):
 class ExpertScheduleResume(BaseModel):
     """Resume the paused schedule the owner was shown.
 
+    ``workflow_id`` is the installed workflow the schedule was shown under.
     ``fingerprint`` is the schedule's ``fingerprint`` from the listing. A
     schedule edited or replaced since then no longer matches it."""
 
+    workflow_id: str
     fingerprint: str
 
 

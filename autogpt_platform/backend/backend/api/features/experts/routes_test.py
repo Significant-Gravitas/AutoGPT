@@ -194,8 +194,10 @@ def test_resume_one_expert_schedule(
 
     response = client.post(
         "/experts/expert-1/schedules/morning/resume",
-        params={"workflow_id": installed if workflow_id == "installed" else "gone"},
-        json={"fingerprint": "as-shown"},
+        json={
+            "workflow_id": installed if workflow_id == "installed" else "gone",
+            "fingerprint": "as-shown",
+        },
     )
 
     assert response.status_code == expected
@@ -205,7 +207,8 @@ def test_resume_one_expert_schedule(
         return
     scheduler.pause_schedule.assert_not_awaited()
     # The scheduler reads its own job; the request carries only the
-    # schedule in the URL and the fingerprint the owner was shown.
+    # schedule in the URL, and the workflow and fingerprint the owner was
+    # shown.
     scheduler.resume_expert_schedule.assert_awaited_once_with(
         user_id=test_user_id,
         expert_id="expert-1",
@@ -228,8 +231,12 @@ def test_resume_one_schedule_refuses_a_body_without_a_fingerprint(
 
     response = client.post(
         "/experts/expert-1/schedules/morning/resume",
-        params={"workflow_id": "workflow-1"},
-        json={"id": "morning", "cron": "0 9 * * *", "input_data": {}},
+        json={
+            "workflow_id": "workflow-1",
+            "id": "morning",
+            "cron": "0 9 * * *",
+            "input_data": {},
+        },
     )
 
     assert response.status_code == 422
@@ -248,8 +255,7 @@ def test_resume_one_schedule_requires_an_active_expert(
 
     response = client.post(
         "/experts/expert-1/schedules/morning/resume",
-        params={"workflow_id": "workflow-1"},
-        json={"fingerprint": "as-shown"},
+        json={"workflow_id": "workflow-1", "fingerprint": "as-shown"},
     )
 
     assert response.status_code == (404 if missing else 409)

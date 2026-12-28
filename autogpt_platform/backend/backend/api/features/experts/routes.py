@@ -804,7 +804,6 @@ async def get_expert_detach_preview(
 async def resume_expert_workflow_schedule(
     expert_id: str,
     schedule_id: str,
-    workflow_id: str,
     selection: ExpertScheduleResume,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: RequestContext = Security(get_request_context),
@@ -820,7 +819,7 @@ async def resume_expert_workflow_schedule(
         )
     try:
         await scheduling.resume_expert_workflow_schedule(
-            user_id, expert, workflow_id, schedule_id, selection.fingerprint
+            user_id, expert, selection.workflow_id, schedule_id, selection.fingerprint
         )
     except (NotFoundError, NotAuthorizedError) as e:
         raise fastapi.HTTPException(status_code=404, detail="Schedule not found") from e

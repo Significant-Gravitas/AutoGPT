@@ -570,7 +570,6 @@ async def _found_by_id_answers(
             route.method,
             route.path.replace("{id}", target),
             headers=account.headers(),
-            params=route.params,
             json=body,
         )
         answers[listed] = _after_the_lookup(route, response)

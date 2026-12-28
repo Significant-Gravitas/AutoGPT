@@ -40,8 +40,7 @@ export function useResumeSchedule(
     mutate({
       expertId: expertID,
       scheduleId: schedule.id,
-      params: { workflow_id: workflowID },
-      data: { fingerprint: schedule.fingerprint },
+      data: { workflow_id: workflowID, fingerprint: schedule.fingerprint },
     });
   }
 
