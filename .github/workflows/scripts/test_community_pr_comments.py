@@ -133,6 +133,12 @@ MUTANTS = {
             "if (Date.parse(pr.merged_at) < cutoff) continue;",
             19,
         ),
+        Mutant(
+            "the token isn't sent",
+            "          Authorization: `Bearer ${process.env.LINK_STATE_TOKEN}`,\n",
+            "",
+            1,
+        ),
     ],
 }
 
@@ -224,9 +230,9 @@ class WorkflowShape(unittest.TestCase):
 
     def test_only_the_contributor_script_gets_a_secret(self) -> None:
         invite = (WORKFLOWS / INVITE.file).read_text(encoding="utf-8")
-        self.assertNotRegex(invite, r"\bsecrets\b")
+        self.assertNotRegex(invite, r"(?i)\bsecrets\b")
         contributor = (WORKFLOWS / CONTRIBUTOR.file).read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"\bsecrets\b", contributor)), 1)
+        self.assertEqual(len(re.findall(r"(?i)\bsecrets\b", contributor)), 1)
         env = yaml.safe_load(contributor)["jobs"][CONTRIBUTOR.job]["steps"][1]["env"]
         self.assertEqual(
             env["LINK_STATE_TOKEN"], "${{ secrets.ROLES_LINK_STATE_TOKEN }}"

@@ -139,11 +139,12 @@ async function runOnce(w, { ref = 'refs/heads/master', eventName = 'schedule', .
   try {
     await script({ github: w.github, context: { repo, ref, eventName }, core: { info: (m) => logs.push(m), warning: (m) => warnings.push(m) } });
   } finally {
-    // Every scenario: the service is asked only at LINK_STATE_URL, by POST, with nothing but
-    // the GitHub id, and the token is in no log line, warning or comment.
+    // Every scenario: the service is asked only at LINK_STATE_URL, by POST, with the token as
+    // its bearer and nothing but the GitHub id, and the token is in no log line, warning or comment.
     for (const { url, init } of serviceRequests) {
       assert.equal(url, spec.env.LINK_STATE_URL);
       assert.equal(init.method, 'POST');
+      assert.equal(init.headers.Authorization, 'Bearer state-token');
       assert.deepEqual(Object.keys(JSON.parse(init.body)), ['github_id']);
     }
     for (const text of [...logs, ...warnings, ...comments(w).map(([, , body]) => body)]) {
