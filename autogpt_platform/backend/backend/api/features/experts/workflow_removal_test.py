@@ -8,6 +8,7 @@ import pytest
 
 from backend.api.features.experts import experts_db, scheduling
 from backend.api.features.experts.errors import ExpertScheduleCleanupError
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.testing import cancel_left_running
 
@@ -117,7 +118,9 @@ class _Removal:
         return self.schedules
 
     async def _lookup(self, schedule_id, *, user_id):
-        return next(s for s in self.schedules if s.id == schedule_id)
+        # The Scheduler answers with the job's own model.
+        schedule = next(s for s in self.schedules if s.id == schedule_id)
+        return GraphExecutionJobInfo.model_construct(**vars(schedule))
 
     async def _pause(
         self,

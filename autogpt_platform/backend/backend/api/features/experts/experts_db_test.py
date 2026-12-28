@@ -78,6 +78,7 @@ from backend.data.onboarding_steps import OnboardingStep
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.executor import utils as execution_utils
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.background import _background_tasks
 from backend.util.clients import get_database_manager_async_client
 from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoundError
@@ -3433,6 +3434,10 @@ async def test_reinstalling_a_marketplace_workflow_restores_its_deleted_library_
     first = hired.expert.workflows[0]
     assert first.library_agent_id is not None
     await library_db.delete_library_agent(first.library_agent_id, test_user.id)
+    # The stale row's install-time schedule is a graph job.
+    sched.get_execution_schedule = AsyncMock(
+        return_value=MagicMock(spec=GraphExecutionJobInfo, generation="gen-1")
+    )
 
     with patch.object(scheduling, "get_scheduler_client", return_value=sched):
         again = await experts_db.install_workflow(

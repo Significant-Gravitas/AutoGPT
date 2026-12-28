@@ -48,6 +48,7 @@ from backend.data.expert_workflow_lock import workflow_trigger_lock
 from backend.data.model import CredentialsMetaInput
 from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.data.user import get_user_by_id
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import (
     ConflictError,
@@ -308,7 +309,7 @@ async def delete_workflow_schedule(
     user_id: str,
     expert_id: str,
     *,
-    removal_id: str | None,
+    removal_id: str,
     graph_id: str | None,
     generation: str | None,
 ) -> None:
@@ -323,7 +324,7 @@ async def delete_workflow_schedule(
         schedule_id,
         user_id,
         expert_id,
-        paused_by_removal=removal_id or "",
+        paused_by_removal=removal_id,
         graph_id=graph_id,
         generation=generation,
     )
@@ -538,12 +539,10 @@ async def suspend_workflow_triggers(
                 )
             except NotFoundError:
                 install_job = None
-            if install_job is not None:
-                await pause(
-                    install_schedule_id,
-                    getattr(install_job, "generation", None),
-                    install=True,
-                )
+            # An install-time schedule is a graph job; nothing else under its
+            # id is this workflow's to pause.
+            if isinstance(install_job, GraphExecutionJobInfo):
+                await pause(install_schedule_id, install_job.generation, install=True)
         if graph_id is None:
             return stopped
         for schedule in await _get_expert_schedules(
