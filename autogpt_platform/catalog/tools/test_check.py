@@ -1,4 +1,4 @@
-"""The roster check refuses text that makes an expert wait for its owner's yes."""
+"""The catalog check's expert rules, mirrored from the backend's roster validators."""
 
 import unittest
 
@@ -66,6 +66,62 @@ class ApprovalWaitTests(unittest.TestCase):
             "If the close is not done, say so and wait for the close-done flag."
         )
         self.assertEqual(self.errors(boundaries=allowed), [])
+
+
+class DayOneTrimTests(unittest.TestCase):
+    """The gate measures day-one text the way ExpertDayOneItem does -- after
+    trimming -- so the seed never refuses a catalog this gate accepted."""
+
+    def day_one_errors(self, row):
+        data = {"key": "alex", "name": "Alex", "skills": [], "day_one": [row]}
+        found: list[str] = []
+        check._check_expert("experts/alex.yml", "alex", data, set(), found)
+        return [e for e in found if "day_one" in e]
+
+    def test_a_blank_title_is_refused(self):
+        # ExpertDayOneItem trims the title before it measures, so a
+        # whitespace-only one fails the seed; the gate must fail it here.
+        for title in ("", "   ", " \n ", "\t"):
+            with self.subTest(title=repr(title)):
+                found = self.day_one_errors(
+                    {"title": title, "description": "d", "timing": "day 1"}
+                )
+                self.assertEqual(len(found), 1)
+                self.assertIn("title", found[0])
+
+    def test_padding_inside_the_title_limit_is_accepted(self):
+        # The seed measures the trimmed title, so raw length must not decide.
+        title = "Plan the week" + " " * 68  # 81 chars raw, 13 trimmed
+        self.assertEqual(
+            self.day_one_errors(
+                {"title": title, "description": "d", "timing": "day 1"}
+            ),
+            [],
+        )
+
+    def test_a_literal_block_newline_does_not_count_toward_the_limits(self):
+        # YAML literal blocks keep the closing newline; the seed trims it off
+        # before measuring description and timing.
+        row = {
+            "title": "A brief",
+            "description": "d" * 240 + "\n",  # 241 raw, 240 trimmed
+            "timing": "day 1\n",
+        }
+        self.assertEqual(self.day_one_errors(row), [])
+
+    def test_text_over_the_trimmed_limit_is_still_refused(self):
+        cases = {
+            "title": "t" * 81,
+            "description": "d" * 241,
+            "timing": "x" * 41,
+        }
+        for field, value in cases.items():
+            with self.subTest(field=field):
+                row = {"title": "A brief", "description": "d", "timing": "day 1"}
+                row[field] = value
+                found = self.day_one_errors(row)
+                self.assertEqual(len(found), 1)
+                self.assertIn(field, found[0])
 
 
 if __name__ == "__main__":
