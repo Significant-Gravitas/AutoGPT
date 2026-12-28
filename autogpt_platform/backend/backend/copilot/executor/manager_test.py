@@ -224,7 +224,8 @@ def test_a_finished_turn_gives_its_heap_back_last(monkeypatch, error):
     lock.try_acquire.return_value = executor.executor_id
     lock.release.side_effect = lambda: order.append("lock released")
     monkeypatch.setattr(manager, "ClusterLock", lambda **_: lock)
-    monkeypatch.setattr(manager.redis, "get_redis", MagicMock())
+    no_records = MagicMock(exists=MagicMock(return_value=0))
+    monkeypatch.setattr(manager.redis, "get_redis", lambda: no_records)
     monkeypatch.setattr(
         manager,
         "_dispatch_after_turn",
