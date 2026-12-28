@@ -15,8 +15,11 @@ from prisma.models import (
     Organization,
     OrgMember,
     PendingHumanReview,
+    Team,
+    TeamMember,
 )
 
+from backend.api.features.orgs.team_db import create_team
 from backend.data import expert_task_emails, expert_tasks
 from backend.data.expert_task_email_fixtures import (
     ask_again,
@@ -424,6 +427,57 @@ async def test_a_task_in_a_deleted_organization_is_not_due(user_id):
     org_id, _, chat_id = await _team_org_chat(user_id, "ACTIVE")
     await Organization.prisma().update(
         where={"id": org_id}, data={"deletedAt": datetime.now(UTC)}
+    )
+    await _task(user_id, S.NEEDS_YOU, session_id=chat_id)
+    mine = await _task(user_id, S.NEEDS_YOU, origin_ref="call-2")
+
+    assert [d.task_id for d in await _due(user_id)] == [mine]
+
+
+async def _left_team(user_id: str, org_id: str, how: str) -> str:
+    """A chat of *user_id*'s in a team of *org_id* they are no longer live in,
+    as dev's chat access reads it: their membership REMOVED, or the team
+    deleted (archived)."""
+    team_id = (await create_team(org_id, "Legal", user_id)).id
+    chat_id = await new_chat(user_id, organization_id=org_id, team_id=team_id)
+    if how == "removed from the team":
+        await TeamMember.prisma().update_many(
+            where={"teamId": team_id, "userId": user_id}, data={"status": "REMOVED"}
+        )
+    else:
+        await Team.prisma().update(
+            where={"id": team_id}, data={"archivedAt": datetime.now(UTC)}
+        )
+    return chat_id
+
+
+@pytest.mark.parametrize("how", ["removed from the team", "the team deleted"])
+async def test_a_task_in_a_team_the_person_is_no_longer_in_is_not_due(user_id, how):
+    """Still in the organization but not in the chat's team, they can no
+    longer open the chat (`tenancy.has_live_resource_access`): it is told no
+    more. Their tasks in the organization's own space and its other teams
+    still are."""
+    org_id, general, general_chat = await _team_org_chat(user_id, "ACTIVE")
+    org_space = await new_chat(user_id, organization_id=org_id)
+    left_chat = await _left_team(user_id, org_id, how)
+    await _task(user_id, S.NEEDS_YOU, session_id=left_chat)
+    in_general = await _task(
+        user_id, S.NEEDS_YOU, session_id=general_chat, origin_ref="call-2"
+    )
+    in_org_space = await _task(
+        user_id, S.NEEDS_YOU, session_id=org_space, origin_ref="call-3"
+    )
+
+    assert {d.task_id for d in await _due(user_id)} == {in_general, in_org_space}
+
+
+async def test_a_task_in_an_archived_organization_is_not_due(user_id):
+    """Nothing new can start in an archived organization (dev's
+    ``entitlement`` refuses it as it does a deleted one): its tasks are told
+    no more."""
+    org_id, _, chat_id = await _team_org_chat(user_id, "ACTIVE")
+    await Organization.prisma().update(
+        where={"id": org_id}, data={"archivedAt": datetime.now(UTC)}
     )
     await _task(user_id, S.NEEDS_YOU, session_id=chat_id)
     mine = await _task(user_id, S.NEEDS_YOU, origin_ref="call-2")

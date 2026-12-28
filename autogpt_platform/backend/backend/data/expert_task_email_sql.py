@@ -27,8 +27,9 @@ marked seen as it closed (nothing to show) holds none: its ``seenAt`` is its
 ``finishedAt``, read off the keeper's clock just before the database stamps
 the entry.
 
-A task is read only while the person is an active member of the
-organization of its chat.
+A task is read only while the person can still open its chat: an active
+member of its organization, which is neither deleted nor archived, and of
+its team, when the chat is in one.
 
 Each ``email_sent`` event records the keys it told. An item is untold when
 no ``email_sent`` of the task recorded it and it appeared after the task's
@@ -128,15 +129,24 @@ _TOLD = f"""EXISTS (
     AND sent.data->'items' @> jsonb_build_array(item.key))"""
 _NOT_SKIPPED = """(t."skippedAt" IS NULL OR item.at > t."skippedAt")"""
 
-# The person is still an active member of the organization of the task's
-# chat, and it is not deleted: work in one they left or were suspended from,
-# or one deleted (``delete_org`` marks it and leaves its members as they
-# were), is told no more.
-_STILL_A_MEMBER = f"""EXISTS (
+# The person can still open the task's chat, as dev's chat access reads it
+# (``tenancy._get_live_context``): an active member of its organization, and
+# for a chat in a team, an active member of that team, which is not deleted.
+# Work in an organization they left or were suspended from, or a team they
+# were taken out of, is told no more. Nor is work in an organization that is
+# deleted (``delete_org`` marks it and leaves its members as they were) or
+# archived, where nothing new can start (``entitlement``'s "org_archived").
+_STILL_A_MEMBER = f"""(EXISTS (
   SELECT 1 FROM {_S}"OrgMember" om
   JOIN {_S}"Organization" o ON o.id = om."orgId"
   WHERE om."orgId" = s."organizationId" AND om."userId" = t."userId"
-    AND om.status = 'ACTIVE' AND o."deletedAt" IS NULL)"""
+    AND om.status = 'ACTIVE' AND o."deletedAt" IS NULL AND o."archivedAt" IS NULL)
+  AND (s."teamId" IS NULL OR EXISTS (
+    SELECT 1 FROM {_S}"TeamMember" tm
+    JOIN {_S}"Team" team ON team.id = tm."teamId"
+    WHERE tm."teamId" = s."teamId" AND tm."userId" = t."userId"
+      AND tm.status = 'ACTIVE' AND team."orgId" = s."organizationId"
+      AND team."archivedAt" IS NULL)))"""
 
 # $1 appeared_after: the lookback. The updatedAt bound only narrows the read
 # through the (status, updatedAt) index: linking a card marks its task changed

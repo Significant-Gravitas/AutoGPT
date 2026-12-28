@@ -6,10 +6,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import ExpertTask as PrismaExpertTask
 from pytest_mock import MockerFixture
 
+from backend.copilot import turn_queue
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.chat_rows_fixtures import (
     assistant_row,
@@ -200,6 +202,79 @@ async def test_a_participants_follow_up_mid_turn_stays_theirs(creator, guest):
 
     [task] = await PrismaExpertTask.prisma().find_many(where={"sessionId": chat_id})
     assert [step["name"] for step in task.steps] == ["Draft", "Send"]
+
+
+async def test_the_creators_queued_row_after_a_participants_turn_is_kept(
+    creator, guest
+):
+    """A turn that waited in the queue saves its row with no author before
+    the turn starts. After another participant's named turn, that row is
+    still the creator's: the turn it starts is theirs, so the keeper reads it
+    (here, the creator's answer to their task's question)."""
+    chat_id = await _chat(creator)
+    await keep_tasks_after_turn(_turn(creator, chat_id, ended_at=_ended(3)))
+    await save_rows(
+        chat_id,
+        [
+            user_row(4, "Can you help me plan lunch?").model_copy(
+                update={"author_user_id": guest}
+            ),
+            assistant_row(5, "Sure."),
+            user_row(6, "Yes, send the drafts"),
+            assistant_row(7, "Sending them now."),
+        ],
+    )
+    turn = _turn(
+        creator,
+        chat_id,
+        turn_id="turn-2",
+        started_at=at(7),
+        own_row_id=f"{chat_id}:msg-6",
+    )
+
+    read = await keeper.read_chat(turn, watermark=3, has_task=True)
+
+    assert read is not None
+    assert [row.sequence for row in read.rows] == [6, 7]
+
+
+async def test_the_creators_queued_row_names_them_after_a_participants_turn(
+    creator, guest
+):
+    """A turn that waited in the queue saves its row before the turn starts,
+    and names the creator as its sender. After another participant's named
+    turn, the keeper reads that row as the creator's even when the turn
+    cannot say which row it answers."""
+    chat_id = await _chat(creator)
+    await keep_tasks_after_turn(_turn(creator, chat_id, ended_at=_ended(3)))
+    await save_rows(
+        chat_id,
+        [
+            user_row(4, "Can you help me plan lunch?").model_copy(
+                update={"author_user_id": guest}
+            ),
+            assistant_row(5, "Sure."),
+        ],
+    )
+    organization_id, team_id = await tenancy_for_new_row(creator, None)
+    queued = await turn_queue.enqueue_turn(
+        user_id=creator,
+        session_id=chat_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        message="Yes, send the drafts",
+    )
+    assert queued is not None and queued.sequence == 6
+    await PrismaChatMessage.prisma().update(
+        where={"id": queued.id}, data={"createdAt": at(6)}
+    )
+    await save_rows(chat_id, [assistant_row(7, "Sending them now.")])
+    turn = _turn(creator, chat_id, turn_id="turn-2", started_at=at(7))
+
+    read = await keeper.read_chat(turn, watermark=3, has_task=True)
+
+    assert read is not None
+    assert [row.sequence for row in read.rows] == [6, 7]
 
 
 @pytest.mark.parametrize(

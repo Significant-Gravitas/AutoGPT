@@ -16,7 +16,6 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-
 from typing import Any
 
 from mcp.server.context import CallNext, ServerRequestContext

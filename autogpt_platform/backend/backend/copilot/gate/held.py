@@ -552,6 +552,8 @@ async def wake(
                                 role="user",
                                 content=message,
                                 metadata=metadata,
+                                # The user's own turn, in their own chat.
+                                author_user_id=user_id,
                             ),
                         )
                         is None

@@ -619,7 +619,9 @@ async def _resolve_session(
 async def open_delegation_thread(
     user_id: str, session: ChatSession, target: Expert
 ) -> str:
-    """Open a fresh thread for *target*, delegated from *session*."""
+    """Open a fresh thread for *target*, delegated from *session*. A turn
+    that keeps no tasks opens one that keeps none: it is *user_id*'s, so its
+    own turns would otherwise start one (``whose.keeps_tasks``)."""
     new_session = await create_chat_session(
         user_id,
         dry_run=session.dry_run,
@@ -635,6 +637,7 @@ async def open_delegation_thread(
         # Decided here, from the expert row already in hand, so the
         # thread cannot pick up a looser default written in between.
         inherited_autopilot_mode=child_autopilot_mode(session, target.autopilot_mode),
+        keeps_no_tasks=not keeps_tasks(session, user_id),
     )
     return new_session.session_id
 

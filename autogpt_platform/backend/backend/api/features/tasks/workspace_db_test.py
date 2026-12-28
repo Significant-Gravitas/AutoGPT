@@ -8,8 +8,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ChatMessage, ExpertTask
+from prisma.models import ChatMessage, ExpertTask, TeamMember
 
+from backend.api.features.orgs import team_db
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -138,6 +139,69 @@ async def test_home_names_the_experts_of_the_organization_in_view(
     [card] = acme["cards"]
     assert card["expert"]["id"] == expert_id and card["expert"]["name"] == "Scout"
     assert expert_id in {row["expert"]["id"] for row in acme["team"] if row["expert"]}
+
+
+async def test_home_names_the_team_of_each_tasks_chat(user_id, client_for, tasks_on):
+    """Home's cards and a teammate's working rows say which organization and
+    team their chat is in, so opening one switches there."""
+    org_id, _ = await new_team_org(user_id)
+    beta = await team_db.create_team(org_id, "Beta", user_id)
+    expert_id = await new_expert(user_id, org_id, beta.id)
+    for title, status in (
+        ("Draft the launch note", ExpertTaskStatus.NEEDS_YOU),
+        ("Read the signups", ExpertTaskStatus.WORKING),
+    ):
+        await _task(
+            user_id,
+            title,
+            status,
+            organization_id=org_id,
+            team_id=beta.id,
+            expert_id=expert_id,
+        )
+
+    acme = await _feed(client_for, user_id, org_id)
+
+    [card] = acme["cards"]
+    assert (card["task"]["organization_id"], card["task"]["team_id"]) == (
+        org_id,
+        beta.id,
+    )
+    [row] = [
+        row for row in acme["team"] if (row["expert"] or {}).get("id") == expert_id
+    ]
+    [working] = row["working_tasks"]
+    assert (working["organization_id"], working["team_id"]) == (org_id, beta.id)
+
+
+async def test_a_pointer_to_a_chat_in_another_team_names_it_until_it_is_closed_off(
+    user_id, client_for, tasks_on
+):
+    """Work handed from a chat in one team to an Expert in another shows as a
+    pointer naming the other team's chat; once the person is no longer in
+    that team, they cannot open it, and the pointer is left out."""
+    org_id, team_id = await new_team_org(user_id)
+    beta = await team_db.create_team(org_id, "Beta", user_id)
+    otto_chat = await new_chat(user_id, organization_id=org_id, team_id=team_id)
+    expert_id = await new_expert(user_id, org_id, beta.id)
+    beta_chat = await new_chat(
+        user_id, expert_id, organization_id=org_id, team_id=beta.id
+    )
+    pointer = await new_task(
+        task_draft(user_id, beta_chat, expert_id=expert_id, from_session_id=otto_chat)
+    )
+
+    async with client_for(user_id, org_id, team_id) as client:
+        shown = (await client.get(f"/api/tasks/chat/{otto_chat}")).json()
+        await TeamMember.prisma().update_many(
+            where={"teamId": beta.id, "userId": user_id}, data={"status": "REMOVED"}
+        )
+        closed_off = (await client.get(f"/api/tasks/chat/{otto_chat}")).json()
+
+    [view] = shown["pointers"]
+    assert view["id"] == pointer
+    assert (view["organization_id"], view["team_id"]) == (org_id, beta.id)
+    assert closed_off["pointers"] == []
 
 
 async def test_ideas_show_only_on_the_personal_home(user_id, client_for, tasks_on):

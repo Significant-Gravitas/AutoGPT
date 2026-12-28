@@ -8,8 +8,9 @@ new owner's own default, as a handoff does. The task continues there as a new
 task with the same title and done steps; the old one is cancelled and says
 where it went. A task mid-step, or one that repeats on a schedule, stays: the
 old owner would go on doing it next to the new one. A task moves only within
-its chat's organization, and never out of a chat with a team's expert, which
-works for the team, not for the person.
+its chat's organization (to an Expert in any of its teams the person can run
+work in), and never out of a chat with a team's expert, which works for the
+team, not for the person.
 """
 
 import logging
@@ -38,6 +39,7 @@ from backend.data.expert_task_models import (
     ExpertTaskEventDraft,
     ExpertTaskStep,
 )
+from backend.data.tenancy import has_live_resource_access
 
 from .actions import own_task, write_task
 from .chat_send import send_to_chat
@@ -67,12 +69,15 @@ async def reassign_task(
     chat_id = await _new_chat(user_id, task, target, from_session_id, old_chat)
     message_id = str(uuid.uuid5(_MESSAGE_IDS, f"reassign:{task.id}:{target.id}"))
     try:
+        # The new chat is in the new owner's team, which may not be the one in
+        # view: it is looked up from the organization's home, and the access
+        # check is the one for the chat's own team.
         await send_to_chat(
             user_id=user_id,
             session_id=chat_id,
             message=handover_message(task, owner),
             message_id=message_id,
-            ctx=ctx,
+            ctx=ctx.at_org_home(),
         )
     except BaseException:
         await _drop_chat(user_id, chat_id)
@@ -116,22 +121,23 @@ def handover_message(task: ExpertTask, owner: str) -> str:
 async def _target(
     user_id: str, expert_id: str, task: ExpertTask, old: ChatSession
 ) -> Expert:
-    """The person's own Expert in the task chat's organization (one elsewhere
-    reads as missing) and in its team: an Expert's chat is made where the
-    Expert works, and a moved task's links open from the Home it was on."""
+    """The person's own Expert in the task chat's organization, in any of its
+    teams the person can run work in (one elsewhere, or in a team they may
+    only look at, reads as missing): the new chat is made in the Expert's
+    team, and the moved task's links open it there."""
     if old.organization_id is None:
         raise HTTPException(status_code=404, detail="Expert not found")
     target = await experts_db.get_expert(
         user_id, expert_id, include_workflows=False, organization_id=old.organization_id
     )
-    if target is None or target.is_archived:
-        raise HTTPException(status_code=404, detail="Expert not found")
-    if target.team_id != old.team_id:
-        raise HTTPException(
-            status_code=409,
-            detail=f"{target.name} works in another team, so the task can't move "
-            "to them from here.",
+    if (
+        target is None
+        or target.is_archived
+        or not await has_live_resource_access(
+            user_id, target.organization_id, target.team_id, "execute"
         )
+    ):
+        raise HTTPException(status_code=404, detail="Expert not found")
     if target.id == task.expert_id:
         raise HTTPException(status_code=409, detail="The task is already theirs.")
     if target.schedules_paused_at is not None:

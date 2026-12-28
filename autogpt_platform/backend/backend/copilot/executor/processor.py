@@ -125,6 +125,7 @@ from backend.integrations.oauth.microsoft_services import (
     is_microsoft_365_copilot_credential,
 )
 from backend.notifications.push.live_activity_feed import LiveActivityFeed
+from backend.util.background import spawn_background_task
 from backend.util.decorator import error_logged
 from backend.util.exceptions import (
     ExpertNotFoundError,
@@ -591,19 +592,42 @@ def _keeps_tasks(entry: CoPilotExecutionEntry, session: "ChatSession | None") ->
     return session is None or whose.keeps_tasks(session, entry.user_id)
 
 
+def _own_row_id(entry: CoPilotExecutionEntry, session: "ChatSession") -> str | None:
+    """The saved user row *entry*'s turn answers, when the chat holds it as
+    the turn starts: the route saves it, and so do a turn that waited in the
+    queue and a held call's wake (with no author, on a row saved before they
+    named their sender). Among the chat's newest user rows that no one else
+    sent, the one whose text is the turn's message; None when the engine has
+    yet to save it."""
+    if not entry.is_user_message or not entry.message:
+        return None
+    for row in reversed(session.messages):
+        if row.role != "user":
+            return None
+        if row.author_user_id not in (None, entry.user_id):
+            continue
+        if row.content == entry.message:
+            return row.id
+    return None
+
+
 async def _keep_tasks_after(
     entry: CoPilotExecutionEntry,
     log: CoPilotLogMetadata,
     *,
     started_at: datetime,
+    ended_at: datetime,
+    own_row_id: str | None,
     outcome: str,
     error_message: str | None,
     error_code: str | None,
     paused: bool,
 ) -> None:
     """Hand the task keeper how the turn ended, to run once the turn has left
-    this executor (``after_turn``). Never raises: the keeper never fails a
-    turn, and an anonymous turn has no tasks to keep."""
+    this executor (``after_turn``), or at once on its own when the executor
+    has already let it go: a Stop whose cleanup outlived the worker's grace.
+    Either way it never runs inside the turn's cleanup. Never raises: the
+    keeper never fails a turn, and an anonymous turn has no tasks to keep."""
     if not entry.user_id:
         return
     # A run of a routine or follow-up; a turn put off to a budget reset is
@@ -620,9 +644,8 @@ async def _keep_tasks_after(
                 "session_id": entry.session_id,
                 "turn_id": entry.turn_id,
                 "started_at": started_at,
-                # The turn's rows are all saved by now; later ones are the
-                # next turn's, which its own keeper run reads.
-                "ended_at": datetime.now(UTC),
+                "ended_at": ended_at,
+                "own_row_id": own_row_id,
                 "outcome": outcome,
                 "error_message": error_message,
                 "error_code": error_code,
@@ -635,9 +658,11 @@ async def _keep_tasks_after(
                 ),
             }
         )
-        await after_turn.run_after_turn(
-            entry.turn_id, lambda: keep_tasks_after_turn(turn_end)
-        )
+        if not after_turn.defer(entry.turn_id, lambda: keep_tasks_after_turn(turn_end)):
+            spawn_background_task(
+                keep_tasks_after_turn(turn_end),
+                name=f"task-keeper-{entry.turn_id[:8]}",
+            )
     except Exception as keeper_err:
         log.error(f"Task keeper was not handed the turn: {keeper_err}")
 
@@ -1031,6 +1056,7 @@ class CoPilotProcessor:
         started_at = datetime.now(UTC)
         paused = False
         keeps_tasks = _keeps_tasks(entry, None)
+        own_row_id: str | None = None
         stopped_reply: StoppedReply | None = None
 
         try:
@@ -1093,6 +1119,7 @@ class CoPilotProcessor:
             if session is None:
                 raise RuntimeError("copilot_session_not_found")
             keeps_tasks = _keeps_tasks(entry, session)
+            own_row_id = _own_row_id(entry, session) if keeps_tasks else None
             # Known once the session is: a workflow's AutoPilot block opens an
             # automation chat, and a turn there was not typed by anyone.
             origin = turn_origin(entry, session.metadata.origin)
@@ -1555,6 +1582,10 @@ class CoPilotProcessor:
                 log.error(f"Turn failed: {error_msg}")
             raise
         finally:
+            # The turn's rows are all saved by now; later ones are the next
+            # turn's, which can start before this cleanup ends (a Stop's
+            # cleanup that outlives the worker's grace), so its end is now.
+            ended_at = datetime.now(UTC)
             # Work has ended; its deadline must not interrupt outcome/usage persistence.
             if deadline is not None and not deadline.expired():
                 deadline.reschedule(None)
@@ -1618,6 +1649,8 @@ class CoPilotProcessor:
                                 entry,
                                 log,
                                 started_at=started_at,
+                                ended_at=ended_at,
+                                own_row_id=own_row_id,
                                 outcome=turn.outcome,
                                 error_message=error_msg,
                                 error_code=error_code,

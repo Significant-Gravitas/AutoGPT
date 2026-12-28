@@ -548,6 +548,9 @@ async def test_a_stop_gives_back_the_persons_follow_ups_and_a_pick_made_on_home(
     ):
         queued = await queue_user_message(
             session_id=session_id,
+            user_id=test_user_id,
+            organization_id=None,
+            team_id=None,
             message=message,
             metadata=metadata,
             require_turn_in_flight=True,

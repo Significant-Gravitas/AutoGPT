@@ -6,7 +6,9 @@ from collections.abc import AsyncIterator
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
+from prisma.models import Expert
 
+from backend.api.features.orgs.team_db import create_team
 from backend.copilot.model import ChatSession
 from backend.copilot.tools import list_team_tasks
 from backend.copilot.tools.list_team_tasks import ListTeamTasksTool
@@ -36,14 +38,17 @@ def tasks_on(mocker):
 
 
 async def _list(
-    user_id: str, organization_id: str | None = None, team_id: str | None = None
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    **others: object,
 ):
     session = ChatSession.new(
         user_id=user_id,
         dry_run=False,
         organization_id=organization_id,
         team_id=team_id,
-    )
+    ).model_copy(update=others)
     return await ListTeamTasksTool()._execute(user_id=user_id, session=session)
 
 
@@ -107,6 +112,67 @@ async def test_a_chat_in_a_team_organization_lists_only_that_organizations_tasks
 
     assert isinstance(result, TeamTasksResponse)
     assert [task.title for task in result.tasks] == ["Ship the launch"]
+
+
+@pytest.mark.parametrize(
+    "others",
+    [{"is_multiplayer": True}, {"external_team_id_restriction": "a-team"}],
+    ids=["a chat others are in", "a chat opened with a team's key"],
+)
+async def test_a_chat_others_read_lists_only_its_own_teams_tasks(
+    others: dict[str, object],
+):
+    """As dev's roster does there (`expert_reach.own_team_only`): what Otto
+    brings into a chat that others read is its own team's only, so an
+    organization-space chat leaves out the work of the person's other teams."""
+    async with task_user() as person:
+        org_id, general = await new_team_org(person)
+        legal = (await create_team(org_id, "Legal", person)).id
+        for team_id, title in [
+            (None, "Plan the offsite"),
+            (general, "Ship the launch"),
+            (legal, "Review the contract"),
+        ]:
+            chat = await new_chat(person, organization_id=org_id, team_id=team_id)
+            await expert_tasks.create_expert_task(task_draft(person, chat, title=title))
+
+        alone = await _list(person, org_id)
+        shared = await _list(person, org_id, **others)
+        in_general = await _list(person, org_id, general, **others)
+
+    assert isinstance(alone, TeamTasksResponse)
+    assert isinstance(shared, TeamTasksResponse)
+    assert isinstance(in_general, TeamTasksResponse)
+    assert {task.title for task in alone.tasks} == {
+        "Plan the offsite",
+        "Ship the launch",
+        "Review the contract",
+    }
+    assert [task.title for task in shared.tasks] == ["Plan the offsite"]
+    assert [task.title for task in in_general.tasks] == ["Ship the launch"]
+
+
+async def test_a_team_organizations_expert_keeps_its_name():
+    """Named from the chat's organization's roster, also once let go, never
+    called Otto because the person's personal roster lacks it."""
+    async with task_user() as person:
+        org_id, team_id = await new_team_org(person)
+        expert_id = await new_expert(person, org_id, team_id)
+        chat = await new_chat(
+            person, expert_id, organization_id=org_id, team_id=team_id
+        )
+        await expert_tasks.create_expert_task(
+            task_draft(person, chat, title="Ship the launch", expert_id=expert_id)
+        )
+
+        named = await _list(person, org_id, team_id)
+        await Expert.prisma().update(where={"id": expert_id}, data={"isArchived": True})
+        archived = await _list(person, org_id, team_id)
+
+    assert isinstance(named, TeamTasksResponse)
+    assert isinstance(archived, TeamTasksResponse)
+    assert [task.expert_name for task in named.tasks] == ["Scout"]
+    assert [task.expert_name for task in archived.tasks] == ["Scout"]
 
 
 async def test_another_users_tasks_are_never_listed(user_id):

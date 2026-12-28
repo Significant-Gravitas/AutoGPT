@@ -240,9 +240,7 @@ async def _call_through_the_engine(user_id: str, session: ChatSession) -> str:
         )
         sent = decision.get("hookSpecificOutput", {}).get("updatedInput", _SENT_ARGS)
         server = create_copilot_mcp_server(tool_display_bridge=bridge)
-        async with Client(
-            server["instance"]
-        ) as client:
+        async with Client(server["instance"]) as client:
             result = await client.call_tool(
                 _SENT.removeprefix(MCP_TOOL_PREFIX),
                 sent,

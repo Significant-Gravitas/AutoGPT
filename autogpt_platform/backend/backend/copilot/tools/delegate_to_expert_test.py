@@ -73,6 +73,7 @@ def _session(
     sess.metadata.llm_credential_id = None
     sess.metadata.delegated_by_session_id = None
     sess.metadata.team_expert = False
+    sess.metadata.keeps_no_tasks = False
     sess.metadata.autopilot_mode = None
     sess.metadata.source_platform = source_platform
     # Set explicitly: a bare MagicMock attribute is truthy, so an origin

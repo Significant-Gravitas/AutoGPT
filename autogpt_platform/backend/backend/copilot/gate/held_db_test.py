@@ -901,6 +901,25 @@ async def test_an_answer_on_an_idle_chat_starts_its_turn(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_wake_is_saved_as_the_users_own_message(
+    setup_test_user, test_user_id, gate_on
+):
+    """A wake runs only in the user's own chat, as their turn, so its row
+    names them as its sender, as the chat route's rows do."""
+    session = await _new_session(test_user_id)
+    review_id = await _hold(session, test_user_id, "wake")
+    await _answer(review_id, ReviewStatus.APPROVED)
+
+    with patch("backend.copilot.executor.utils.dispatch_turn", AsyncMock()):
+        await held.wake(test_user_id, session.session_id)
+
+    woken = await get_chat_session(session.session_id, test_user_id)
+    assert woken is not None
+    [wake_row] = [m for m in woken.messages if m.content == held.WAKE_MESSAGE]
+    assert wake_row.author_user_id == test_user_id
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_an_answer_to_a_call_proposed_again_wakes_its_own_turn(
     setup_test_user, test_user_id, gate_on, post_tool
 ):

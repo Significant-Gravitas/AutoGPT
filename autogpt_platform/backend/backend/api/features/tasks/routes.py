@@ -25,7 +25,7 @@ from backend.copilot.tasks.gating import tasks_enabled, tasks_group
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_models import ExpertTask
 from backend.data.task_email_reach import task_email_reachable
-from backend.data.tenancy import ResourceAccess
+from backend.data.tenancy import ResourceAccess, has_live_resource_access
 from backend.util.exceptions import NotFoundError
 
 from . import actions
@@ -106,7 +106,9 @@ async def list_chat_tasks(
     placeholders = [task.id for task in listed if closed_placeholder(task)]
     reasons = await expert_task_reads.list_status_reasons(user_id, placeholders)
     tasks = [task for task in listed if not closed_quietly(task, reasons)]
-    pointers = await expert_tasks.list_pointer_tasks(session_id, user_id)
+    pointers = await _openable(
+        user_id, await expert_tasks.list_pointer_tasks(session_id, user_id)
+    )
     views = await load_views(user_id, [*tasks, *pointers], ctx.org_id)
     return ChatTasksResponse(
         tasks=views[: len(tasks)],
@@ -244,6 +246,27 @@ async def _task_here(
     task = await actions.own_task(user_id, task_id)
     await _chat_here(user_id, task.session_id, ctx, access, "Task not found")
     return task
+
+
+async def _openable(user_id: str, tasks: list[ExpertTask]) -> list[ExpertTask]:
+    """The tasks whose chat the user can still open, in its own organization
+    and team (``has_live_resource_access``): work handed to an Expert of
+    another team stays out of sight once they leave that team."""
+    chats = await expert_task_reads.get_task_chats(
+        user_id, [task.session_id for task in tasks]
+    )
+    places = {(chat.organization_id, chat.team_id) for chat in chats.values()}
+    open_places = {
+        place
+        for place in places
+        if await has_live_resource_access(user_id, *place, "view")
+    }
+    return [
+        task
+        for task in tasks
+        if (chat := chats.get(task.session_id)) is not None
+        and (chat.organization_id, chat.team_id) in open_places
+    ]
 
 
 async def _chat_here(

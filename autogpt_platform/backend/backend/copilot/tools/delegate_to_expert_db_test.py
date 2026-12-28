@@ -1,5 +1,6 @@
 """``delegate_to_expert`` against the real Postgres: work that never reached a
-thread the tool opened leaves no task behind."""
+thread the tool opened leaves no task behind, and a thread another
+participant of a shared chat opened keeps no task."""
 
 import asyncio
 from collections.abc import AsyncIterator, Coroutine
@@ -15,9 +16,16 @@ from pytest_mock import MockerFixture
 from backend.api.features.experts.models import Expert
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.session_waiter import TurnNotDispatched
-from backend.copilot.tasks import early
+from backend.copilot.tasks import early, keeper
 from backend.copilot.tools import delegate_to_expert
-from backend.copilot.tools.delegate_to_expert import run_delegated_turn
+from backend.copilot.tools.delegate_to_expert import (
+    open_delegation_thread,
+    run_delegated_turn,
+)
+from backend.copilot.tools.expert_thread_fixtures import (
+    target_expert,
+    thread_turn_tasks,
+)
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
 from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
@@ -29,6 +37,33 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 async def user_id() -> AsyncIterator[str]:
     async with task_user() as created:
         yield created
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def guest() -> AsyncIterator[str]:
+    async with task_user() as created:
+        yield created
+
+
+@pytest.mark.parametrize("sender", ["creator", "participant"])
+async def test_a_thread_keeps_a_task_only_when_the_creator_delegated(
+    user_id: str, guest: str, sender: str, mocker: MockerFixture
+):
+    """A thread is opened under whoever sent the delegating turn. When that
+    is another participant of the creator's chat, the turn kept no task, nor
+    may the thread: its own turns are the participant's, in a chat they
+    created, yet no task of theirs may come from the creator's chat."""
+    mocker.patch.object(keeper, "tasks_enabled", AsyncMock(return_value=True))
+    chat_id = await new_chat(user_id)
+    sent_by = user_id if sender == "creator" else guest
+    shared_chat = ChatSession.new(user_id, dry_run=False, session_id=chat_id)
+
+    thread_id = await open_delegation_thread(
+        sent_by, shared_chat, target_expert(await new_expert(sent_by))
+    )
+
+    expected = 1 if sender == "creator" else 0
+    assert await thread_turn_tasks(sent_by, thread_id, chat_id) == expected
 
 
 async def _thread(user_id: str, parent_id: str, expert_id: str) -> str:

@@ -6,13 +6,13 @@ holds a set of items: each approval card that still waits, the question or
 the ask in words its latest entry names (while the chat still asks the
 question), or the finish (``expert_task_email_sql`` says how each is known).
 Each ``email_sent`` event records the items it told. A task is a candidate,
-in a chat that is not archived and is in an organization the person is still
-an active member of, while it holds an item no ``email_sent`` of
-it recorded, that first appeared after its latest Home skip and within the
-lookback; it is a candidate as of when its newest such item appeared. So a
-new card, a new question or a new finish is told once, and a card answered,
-an ask made again before the person wrote or any other write tells nothing
-new.
+in a chat that is not archived and that the person can still open (an active
+member of its live organization and of its team), while it holds an item no
+``email_sent`` of it recorded, that first appeared after its latest Home skip
+and within the lookback; it is a candidate as of when its newest such item
+appeared. So a new card, a new question or a new finish is told once, and a
+card answered, an ask made again before the person wrote or any other write
+tells nothing new.
 
 An account is due when its newest candidate is a quiet period old, or its
 oldest one has waited past the quiet period plus the longest wait: then every

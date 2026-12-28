@@ -55,6 +55,16 @@ class TaskMovedTo(BaseModel):
 
     task_id: str = Field(description="The new task.")
     session_id: str = Field(description="The chat it runs in now.")
+    organization_id: str | None = Field(
+        default=None,
+        description="The organization that chat is in, which its link opens; "
+        "null when the chat did not load.",
+    )
+    team_id: str | None = Field(
+        default=None,
+        description="The team that chat is in; null for the organization's own "
+        "space, or when the chat did not load.",
+    )
     expert_id: str | None = Field(description="Who has it now; null is Otto.")
     expert_name: str = Field(description="Their name; empty when it did not load.")
 
@@ -85,6 +95,16 @@ class TaskView(BaseModel):
     origin: ExpertTaskOrigin
     expert: TaskExpert | None = Field(description="Who does it; null is Otto.")
     session_id: str
+    organization_id: str | None = Field(
+        default=None,
+        description="The organization the task's chat is in, which its links "
+        "open; null when the chat did not load.",
+    )
+    team_id: str | None = Field(
+        default=None,
+        description="The team the task's chat is in; null for the "
+        "organization's own space, or when the chat did not load.",
+    )
     from_session_id: str | None = None
     start_message_id: str | None = None
     start_sequence: int | None = None
@@ -208,6 +228,13 @@ class TeamWorkingTask(BaseModel):
     id: str
     title: str
     session_id: str
+    organization_id: str | None = Field(
+        default=None, description="The organization its chat is in."
+    )
+    team_id: str | None = Field(
+        default=None,
+        description="The team its chat is in; null for the organization's own space.",
+    )
     line: str | None = Field(
         default=None, description="What it is doing now; null when nothing says."
     )

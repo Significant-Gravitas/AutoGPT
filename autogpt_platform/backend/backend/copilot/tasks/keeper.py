@@ -93,6 +93,11 @@ class TurnEnd(BaseModel):
     started_at: datetime
     ended_at: datetime
     """When the turn ended: rows saved later belong to a newer turn."""
+    own_row_id: str | None = None
+    """The saved user row the turn answers, when it was saved before the turn
+    began (a turn that waited in the queue, or a held call's wake): the
+    creator's, even when it was saved with no author, as rows were before
+    those started naming their sender (``whose.creators_turns``)."""
     outcome: TurnOutcome
     error_message: str | None = None
     error_code: str | None = None
@@ -160,6 +165,7 @@ async def read_chat(
         session.user_id,
         turn_started=turn.started_at,
         first_owner=await _owner_before(turn, session, rows),
+        own_row_id=turn.own_row_id,
     )
     fresh_from = watermark + 1
     if not has_task:

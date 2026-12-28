@@ -27,7 +27,7 @@ from .cadences import job_cadence, routine_cadences
 from .deliveries import DELIVERIES_WEEKS
 from .models import TaskExpert
 from .question_reads import with_asked_questions
-from .views import TaskCadence, ViewInputs, answers_by_task
+from .views import TaskCadence, ViewInputs, answers_by_task, moved_session_ids
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -71,19 +71,21 @@ async def load_inputs(
         }
     )
     scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    cards, (next_runs, cadences), asking_texts, deliveries, chats = (
+    cards, (next_runs, cadences), asking_texts, deliveries, chats, moved_chats = (
         await asyncio.gather(
             _linked_reviews(user_id, review_ids),
             _schedules(user_id, scheduled, links, scope),
             _asking_texts(user_id, chats, scope) if home else _not_asking(),
             _deliveries(user_id, scheduled, scope) if home else _no_deliveries(),
             with_asked_questions(user_id, tasks if home else [], chats, scope),
+            _moved_chats(user_id, close_events),
         )
     )
     reviews, answered = cards or ({}, {})
     inputs = ViewInputs(
         links=links,
         chats=chats,
+        moved_chats=moved_chats,
         reviews=reviews,
         experts=experts,
         next_runs=next_runs,
@@ -179,6 +181,21 @@ async def _close_events(
         return await expert_task_reads.list_close_events(user_id, cancelled)
     except Exception:
         logger.warning(f"Tasks could not load why tasks closed for {_log(user_id)}")
+        return {}
+
+
+async def _moved_chats(
+    user_id: str, close_events: dict[str, list[ExpertTaskEvent]]
+) -> dict[str, TaskChat]:
+    """The chats tasks given to someone else went to, wherever they are now,
+    for the organization and team their links open in."""
+    moved = moved_session_ids(close_events)
+    if not moved:
+        return {}
+    try:
+        return await expert_task_reads.get_task_chats(user_id, moved)
+    except Exception:
+        logger.warning(f"Tasks could not load where tasks went for {_log(user_id)}")
         return {}
 
 

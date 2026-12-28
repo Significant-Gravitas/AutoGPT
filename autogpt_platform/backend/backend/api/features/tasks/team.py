@@ -96,7 +96,12 @@ def _count_view(
         if member.line_at is None or view.updated_at > member.line_at:
             member.line, member.line_at = line, view.updated_at
         working = TeamWorkingTask(
-            id=view.id, title=view.title, session_id=view.session_id, line=line
+            id=view.id,
+            title=view.title,
+            session_id=view.session_id,
+            organization_id=view.organization_id,
+            team_id=view.team_id,
+            line=line,
         )
         member.working_tasks.append((view.updated_at, working))
         return

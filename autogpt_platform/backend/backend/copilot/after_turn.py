@@ -23,12 +23,20 @@ _deferred: dict[str, list[Work]] = {}
 async def run_after_turn(turn_id: str, work: Work) -> None:
     """Run *work* once turn *turn_id* has fully finished here, or now if it
     does not run in this process."""
+    if not defer(turn_id, work):
+        await work()
+
+
+def defer(turn_id: str, work: Work) -> bool:
+    """Leave *work* for turn *turn_id*'s done-callback; False, leaving it
+    nothing, when the turn does not run in this process or that callback
+    has already run."""
     with _lock:
         deferred = _deferred.get(turn_id)
-        if deferred is not None:
-            deferred.append(work)
-            return
-    await work()
+        if deferred is None:
+            return False
+        deferred.append(work)
+        return True
 
 
 def turn_started(turn_id: str) -> None:

@@ -93,6 +93,8 @@ def test_a_cancelled_task_with_an_unknown_reason_says_none():
 
 
 def test_a_moved_task_says_who_has_it_now_and_where():
+    """Where it went includes the organization and team the new chat is in
+    now, which its link opens."""
     task = task_row("t", S.CANCELLED)
     moved = _event(
         "t",
@@ -101,18 +103,38 @@ def test_a_moved_task_says_who_has_it_now_and_where():
         to_session_id="chat-remy",
         to_expert_id="remy",
     )
+    new_chat = chat_row("chat-remy", organization_id="acme", team_id="beta")
 
     view = task_view(
-        task, _inputs(moved, _event("t", "cancelled", 1, reason="reassigned"))
+        task,
+        _inputs(
+            moved,
+            _event("t", "cancelled", 1, reason="reassigned"),
+            moved_chats={"chat-remy": new_chat},
+        ),
     )
 
     assert view.moved_to is not None
     assert view.moved_to.model_dump() == {
         "task_id": "t2",
         "session_id": "chat-remy",
+        "organization_id": "acme",
+        "team_id": "beta",
         "expert_id": "remy",
         "expert_name": "Remy",
     }
+
+
+def test_a_moved_task_whose_new_chat_did_not_load_names_no_place():
+    task = task_row("t", S.CANCELLED)
+    moved = _event("t", "reassigned", to_task_id="t2", to_session_id="chat-remy")
+
+    view = task_view(
+        task, _inputs(moved, _event("t", "cancelled", 1, reason="reassigned"))
+    )
+
+    assert view.moved_to is not None
+    assert (view.moved_to.organization_id, view.moved_to.team_id) == (None, None)
 
 
 def test_a_stopped_task_went_nowhere():

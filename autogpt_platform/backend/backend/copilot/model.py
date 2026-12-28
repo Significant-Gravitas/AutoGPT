@@ -307,6 +307,11 @@ class ChatSessionMetadata(BaseModel):
     # is asked for every turn (``integrations.expert_connections``).
     team_expert: bool = False
 
+    # Opened by a turn that kept no tasks (``tasks.whose``): another participant's,
+    # or one in a team's chat or a routine run. The work it was given keeps none
+    # either. Set by the server where the chat is made, never changed.
+    keeps_no_tasks: bool = False
+
     # The routine of a team's expert that this chat is one run of. Set by the server
     # where the chat is made. It takes no person's message, not of whoever is
     # responsible for the routine either (``chats/sessions.py``), and no turn but the
@@ -2090,6 +2095,7 @@ async def create_chat_session(
     for_workflow: bool = False,
     team_routine_id: str | None = None,
     team_routine_connection_ids: Sequence[str] = (),
+    keeps_no_tasks: bool = False,
 ) -> ChatSession:
     """Create a new chat session and persist it.
 
@@ -2127,6 +2133,8 @@ async def create_chat_session(
             not drop it and the expert is not read a second time.
         for_workflow: Whether a workflow opened it, itself or through a chat it
             opened. A tool that opens a chat for its own passes its chat's on.
+        keeps_no_tasks: Whether the turn that opens it kept no tasks, so the
+            work it hands over keeps none either (``tasks.whose.keeps_tasks``).
 
     Returns:
         The session as the database stores it, which a resend of the write,
@@ -2184,6 +2192,7 @@ async def create_chat_session(
         for_workflow=for_workflow,
     )
     session.metadata.team_expert = team_expert is not None
+    session.metadata.keeps_no_tasks = keeps_no_tasks
     if team_routine_id is not None:
         if team_expert is None or origin != "automation":
             raise ValueError("Only a team's expert, unattended, runs a team's routine")

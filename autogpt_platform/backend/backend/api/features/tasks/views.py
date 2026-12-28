@@ -66,6 +66,8 @@ class ViewInputs(BaseModel):
     """By task id."""
     chats: dict[str, TaskChat] = Field(default_factory=dict)
     """The user's chats, by session id."""
+    moved_chats: dict[str, TaskChat] = Field(default_factory=dict)
+    """The chats tasks given to someone else went to, by session id."""
     reviews: dict[str, PendingHumanReviewModel] = Field(default_factory=dict)
     """Approval cards still waiting, by review id."""
     experts: dict[str, TaskExpert] = Field(default_factory=dict)
@@ -109,6 +111,8 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         origin=task.origin,
         expert=expert,
         session_id=task.session_id,
+        organization_id=chat.organization_id if chat else None,
+        team_id=chat.team_id if chat else None,
         from_session_id=task.from_session_id,
         start_message_id=task.start_message_id,
         start_sequence=task.start_sequence,
@@ -128,7 +132,7 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         next_run_at=inputs.next_runs.get(task.id),
         cancel_reason=reason,
         moved_to=(
-            moved_to(inputs.close_events.get(task.id, []), inputs.experts)
+            moved_to(inputs.close_events.get(task.id, []), inputs)
             if reason == "reassigned"
             else None
         ),
@@ -307,25 +311,42 @@ def cancel_reason(
     return "archived" if archived else None
 
 
-def moved_to(
-    events: list[ExpertTaskEvent], experts: dict[str, TaskExpert]
-) -> TaskMovedTo | None:
-    """Where the task went, from its newest ``reassigned`` event."""
-    moved = next(
-        (event.data for event in reversed(events) if event.kind == "reassigned"),
-        {},
-    )
+def moved_to(events: list[ExpertTaskEvent], inputs: ViewInputs) -> TaskMovedTo | None:
+    """Where the task went, from its newest ``reassigned`` event, in the
+    organization and team its new chat is in now."""
+    moved = _newest_move(events)
     task_id, session_id = moved.get("to_task_id"), moved.get("to_session_id")
     if not isinstance(task_id, str) or not isinstance(session_id, str):
         return None
     expert_id = moved.get("to_expert_id")
     expert_id = expert_id if isinstance(expert_id, str) else None
-    expert = expert_of(expert_id, experts)
+    expert = expert_of(expert_id, inputs.experts)
+    chat = inputs.moved_chats.get(session_id)
     return TaskMovedTo(
         task_id=task_id,
         session_id=session_id,
+        organization_id=chat.organization_id if chat else None,
+        team_id=chat.team_id if chat else None,
         expert_id=expert_id,
         expert_name=expert.name if expert else "Otto",
+    )
+
+
+def moved_session_ids(close_events: Mapping[str, list[ExpertTaskEvent]]) -> list[str]:
+    """The chats the tasks given to someone else went to."""
+    return sorted(
+        {
+            session_id
+            for events in close_events.values()
+            if isinstance(session_id := _newest_move(events).get("to_session_id"), str)
+        }
+    )
+
+
+def _newest_move(events: list[ExpertTaskEvent]) -> dict:
+    return next(
+        (event.data for event in reversed(events) if event.kind == "reassigned"),
+        {},
     )
 
 

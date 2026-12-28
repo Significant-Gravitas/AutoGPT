@@ -127,6 +127,9 @@ class TaskChat(BaseModel):
     """What a task card needs from the chat the task lives in."""
 
     session_id: str
+    organization_id: str | None = None
+    team_id: str | None = None
+    """The chat's organization and team (none: the organization's own space)."""
     expert_id: str | None
     title: str | None
     chat_status: str
@@ -484,6 +487,8 @@ def _task_chat(row: prisma.models.ChatSession) -> TaskChat:
     question = _pending_question(row.metadata)
     return TaskChat(
         session_id=row.id,
+        organization_id=row.organizationId,
+        team_id=row.teamId,
         expert_id=row.expertId,
         title=row.title,
         chat_status=str(row.chatStatus),

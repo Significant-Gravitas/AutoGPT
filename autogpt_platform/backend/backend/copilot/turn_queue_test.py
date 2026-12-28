@@ -263,6 +263,38 @@ async def test_a_queued_message_is_stored_as_the_engines_will_read_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_user_message", "author"),
+    [(True, "u1"), (False, None)],
+    ids=["user row", "other row"],
+)
+async def test_a_queued_message_names_who_sent_it(
+    is_user_message: bool, author: str | None
+) -> None:
+    """A queued user row is its sender's, as one the chat route saves is, so
+    in a chat others take part in it says whose turn it starts. Any other
+    row has no author."""
+    db = MagicMock()
+    db.get_next_sequence = AsyncMock(return_value=1)
+    db.add_chat_message = AsyncMock(return_value=_pyd_message())
+    db.update_chat_session_status = AsyncMock(return_value=True)
+    with (
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+    ):
+        await turn_queue.enqueue_turn(
+            user_id="u1",
+            session_id="s1",
+            organization_id=None,
+            team_id=None,
+            message="hello",
+            is_user_message=is_user_message,
+        )
+
+    assert db.add_chat_message.call_args.kwargs.get("author_user_id") == author
+
+
+@pytest.mark.asyncio
 async def test_a_queued_user_message_with_nothing_of_its_own_writes_no_row() -> None:
     db = MagicMock()
     db.get_next_sequence = AsyncMock(return_value=1)

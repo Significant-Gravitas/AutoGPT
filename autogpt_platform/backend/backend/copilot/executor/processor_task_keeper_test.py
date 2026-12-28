@@ -7,6 +7,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,12 +20,15 @@ from backend.copilot.executor.utils import (
     CoPilotLogMetadata,
     ScheduledTurnOrigin,
 )
-from backend.copilot.model import ChatSession
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import StreamError, StreamTurnPaused
 from backend.copilot.tasks.keeper import TurnEnd
 from backend.copilot.turn_pause import TurnPause
+from backend.util.background import _background_tasks
 
 _PROC = "backend.copilot.executor.processor"
+# Only stops a hung test: each wait it caps is expected to finish at once.
+_HANG_SECONDS = 10
 
 
 @pytest.fixture(autouse=True)
@@ -76,9 +80,18 @@ def _entry(**changes) -> CoPilotExecutionEntry:
 
 
 @contextmanager
-def _turn_runs(events: list, keeper: AsyncMock, order: list[str]) -> Iterator[None]:
+def _turn_runs(
+    events: list,
+    keeper: AsyncMock,
+    order: list[str],
+    *,
+    session: ChatSession | None = None,
+    marking: AsyncMock | None = None,
+) -> Iterator[None]:
     async def mark(*_args, **_kwargs):
         order.append("marked")
+        if marking is not None:
+            await marking()
         return True
 
     async def keep(turn_end: TurnEnd):
@@ -96,13 +109,17 @@ def _turn_runs(events: list, keeper: AsyncMock, order: list[str]) -> Iterator[No
         patch(f"{_PROC}.keep_tasks_after_turn", new=keep),
         patch(
             "backend.copilot.model.get_chat_session",
-            new=AsyncMock(return_value=ChatSession.new("user-1", dry_run=False)),
+            new=AsyncMock(
+                return_value=session or ChatSession.new("user-1", dry_run=False)
+            ),
         ),
     ):
         yield
 
 
-async def _run(entry: CoPilotExecutionEntry) -> None:
+async def _run(entry: CoPilotExecutionEntry, *, then_the_keeper: bool = True) -> None:
+    """Run *entry*'s turn to its end; then, unless told not to, the keeper,
+    which a turn no executor registered runs on its own."""
     await asyncio.create_task(
         CoPilotProcessor()._execute_async(
             entry,
@@ -111,6 +128,14 @@ async def _run(entry: CoPilotExecutionEntry) -> None:
             CoPilotLogMetadata(logger=logging.getLogger("test-keeper")),
         )
     )
+    if then_the_keeper:
+        await _keeper_runs_out()
+
+
+async def _keeper_runs_out() -> None:
+    while started := list(_background_tasks):
+        await asyncio.gather(*started, return_exceptions=True)
+        await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -248,3 +273,90 @@ async def test_a_turn_refused_at_the_allowance_is_paused():
 
     [turn_end] = keeper.await_args.args
     assert (turn_end.outcome, turn_end.paused) == ("completed", True)
+
+
+@pytest.mark.asyncio
+async def test_once_the_executor_let_the_turn_go_the_keeper_runs_on_its_own():
+    """After a Stop whose cleanup outlives the worker's grace, the executor
+    has already let the turn go (its after-turn registration is gone). The
+    keeper then runs detached: it holds none of the turn's cleanup, and the
+    turn's end is when the cleanup began, so the rows the chat's next turn
+    saves meanwhile are past it."""
+    release = asyncio.Event()
+    order: list[str] = []
+    next_turn_saved: list[datetime] = []
+
+    async def keep_slowly(_turn_end: TurnEnd) -> None:
+        # Bounded, so a keeper the cleanup waits on fails the test, not hangs it.
+        await asyncio.wait_for(release.wait(), timeout=_HANG_SECONDS)
+        order.append("keeper done")
+
+    async def slow_cleanup() -> None:
+        await asyncio.sleep(0.01)
+        next_turn_saved.append(datetime.now(UTC))
+
+    keeper = AsyncMock(side_effect=keep_slowly)
+    with _turn_runs([], keeper, order, marking=AsyncMock(side_effect=slow_cleanup)):
+        await asyncio.wait_for(
+            _run(_entry(), then_the_keeper=False), timeout=_HANG_SECONDS
+        )
+        assert "keeper done" not in order
+        release.set()
+        await _keeper_runs_out()
+
+    assert order == ["marked", "kept", "keeper done"]
+    [turn_end] = keeper.await_args.args
+    assert turn_end.ended_at < next_turn_saved[0]
+
+
+@pytest.mark.asyncio
+async def test_the_turn_names_its_own_row_already_saved():
+    """A turn that waited in the queue, or a held call's wake, runs on a row
+    saved with no author before the turn began. The keeper is told which row
+    that is, so it counts as the creator's."""
+    keeper = AsyncMock()
+    session = ChatSession.new("user-1", dry_run=False)
+    session.messages = [
+        ChatMessage(id="row-1", role="user", content="Plan the offsite"),
+        ChatMessage(id="row-2", role="assistant", content="On it."),
+        ChatMessage(id="row-3", role="user", content="hi"),
+    ]
+
+    with _turn_runs([], keeper, [], session=session):
+        await _run(_entry())
+
+    [turn_end] = keeper.await_args.args
+    assert turn_end.own_row_id == "row-3"
+
+
+@pytest.mark.asyncio
+async def test_a_row_another_participant_sent_is_not_the_turns_own():
+    """In a chat others take part in, a participant's row can hold the same
+    words as the creator's queued one. It is theirs, so the turn names the
+    creator's row, saved with no author or naming them."""
+    keeper = AsyncMock()
+    session = ChatSession.new("user-1", dry_run=False)
+    session.messages = [
+        ChatMessage(id="row-1", role="assistant", content="Done."),
+        ChatMessage(id="row-2", role="user", content="hi"),
+        ChatMessage(id="row-3", role="user", content="hi", author_user_id="guest-1"),
+    ]
+
+    with _turn_runs([], keeper, [], session=session):
+        await _run(_entry())
+
+    [turn_end] = keeper.await_args.args
+    assert turn_end.own_row_id == "row-2"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_whose_row_is_not_saved_names_none():
+    keeper = AsyncMock()
+    session = ChatSession.new("user-1", dry_run=False)
+    session.messages = [ChatMessage(id="row-1", role="user", content="earlier")]
+
+    with _turn_runs([], keeper, [], session=session):
+        await _run(_entry())
+
+    [turn_end] = keeper.await_args.args
+    assert turn_end.own_row_id is None
