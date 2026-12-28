@@ -1,6 +1,5 @@
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,6 +10,30 @@ from backend.api.features.experts import experts_db, scheduling
 from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.testing import cancel_left_running
+
+
+@pytest.fixture
+def deadline(mocker) -> asyncio.Event:
+    """The removal sweep's deadline, fired only once the test sets the event,
+    so a test never depends on how long its fakes take."""
+    due = asyncio.Event()
+
+    @asynccontextmanager
+    async def sweep_deadline():
+        async with asyncio.timeout(None) as timeout:
+
+            async def fire() -> None:
+                await due.wait()
+                timeout.reschedule(asyncio.get_running_loop().time())
+
+            watcher = asyncio.create_task(fire())
+            try:
+                yield timeout
+            finally:
+                watcher.cancel()
+
+    mocker.patch.object(experts_db, "_sweep_deadline", sweep_deadline)
+    return due
 
 
 def _schedule(schedule_id: str, graph_id: str = "graph-1", **fields):
@@ -233,7 +256,9 @@ async def test_removal_pauses_then_unlinks_and_deletes_the_cadence_after_commit(
         "reply-lost",
     ],
 )
-async def test_a_removal_that_does_not_commit_undoes_its_pauses(mocker, failure):
+async def test_a_removal_that_does_not_commit_undoes_its_pauses(
+    mocker, deadline, failure
+):
     removal = _Removal(mocker)
     expected: type[BaseException] = ConflictError
     if failure == "unlink":
@@ -276,12 +301,11 @@ async def test_a_removal_that_does_not_commit_undoes_its_pauses(mocker, failure)
         removal.scheduler.pause_schedule.side_effect = fail_second
         expected = ExpertScheduleCleanupError
     else:
-        mocker.patch.object(
-            experts_db, "_REMOVAL_SWEEP_BUDGET", timedelta(seconds=0.05)
-        )
 
         async def slow_listing(**kwargs):
-            await asyncio.sleep(1)
+            # The listing is under way when the sweep runs out of time.
+            deadline.set()
+            await asyncio.Event().wait()
 
         removal.scheduler.get_execution_schedules.side_effect = slow_listing
         expected = ExpertScheduleCleanupError
@@ -414,19 +438,18 @@ async def test_delayed_removal_reads_under_lease_before_pausing_reinstalled_grap
 @pytest.mark.asyncio
 @pytest.mark.parametrize("was_running", [True, False])
 async def test_removal_deadline_during_pause_only_restores_a_running_job(
-    mocker, was_running
+    mocker, deadline, was_running
 ):
     removal = _Removal(mocker)
     if not was_running:
         removal.schedules[0].next_run_time = ""
-    mocker.patch.object(experts_db, "_REMOVAL_SWEEP_BUDGET", timedelta(seconds=0.05))
 
     async def delayed_reply(schedule_id, **kwargs):
-        changed = await removal._pause(schedule_id, **kwargs)
+        await removal._pause(schedule_id, **kwargs)
         # The scheduler finished the write before our deadline, but its
-        # acknowledgement arrives after the sweep runs out of time.
-        await asyncio.sleep(0.1)
-        return changed
+        # acknowledgement never arrives before the sweep runs out of time.
+        deadline.set()
+        await asyncio.Event().wait()
 
     removal.scheduler.pause_schedule.side_effect = delayed_reply
     with pytest.raises(ExpertScheduleCleanupError):
@@ -444,14 +467,13 @@ async def test_removal_deadline_during_pause_only_restores_a_running_job(
 
 @pytest.mark.asyncio
 async def test_a_pause_written_after_the_rollback_undo_leaves_the_job_running(
-    mocker,
+    mocker, deadline
 ):
     """The deadline bounds the wait for the pause's reply, not the Scheduler's
     write. Here the write itself is held until the rollback's undo has
     reached the Scheduler; the failed removal must still leave the installed
     workflow's job running."""
     removal = _Removal(mocker)
-    mocker.patch.object(experts_db, "_REMOVAL_SWEEP_BUDGET", timedelta(seconds=0.05))
     mocker.patch.object(scheduling, "_PAUSE_SETTLE_SECONDS", 0.05)
     undone = asyncio.Event()
     original_resume = removal.scheduler.resume_schedule.side_effect
@@ -473,6 +495,8 @@ async def test_a_pause_written_after_the_rollback_undo_leaves_the_job_running(
         # The Scheduler's own work, which the caller giving up does not stop.
         write = asyncio.ensure_future(write_after_the_undo(schedule_id, kwargs))
         writes.append(write)
+        # The pause is on its way when the sweep runs out of time.
+        deadline.set()
         return await asyncio.shield(write)
 
     removal.scheduler.pause_schedule.side_effect = delayed_write

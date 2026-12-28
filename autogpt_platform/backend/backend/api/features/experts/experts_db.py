@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal, cast
 from zoneinfo import ZoneInfo
@@ -2853,6 +2854,12 @@ async def _install_marketplace_workflow(
 _REMOVAL_SWEEP_BUDGET = timedelta(seconds=300)
 
 
+def _sweep_deadline() -> AbstractAsyncContextManager[object]:
+    """The deadline of a removal's sweep. Tests replace it with one they
+    fire themselves."""
+    return asyncio.timeout(_REMOVAL_SWEEP_BUDGET.total_seconds())
+
+
 async def _lock_installation(
     tx: prisma.Prisma, row: prisma.models.ExpertWorkflow
 ) -> None:
@@ -2917,7 +2924,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         paused: list[tuple[str, str, str | None]] = []
         try:
             try:
-                async with asyncio.timeout(_REMOVAL_SWEEP_BUDGET.total_seconds()):
+                async with _sweep_deadline():
                     stopped = await scheduling.suspend_workflow_triggers(
                         user_id,
                         expert_id,
