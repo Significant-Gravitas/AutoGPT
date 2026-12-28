@@ -56,10 +56,13 @@ def _cost_summary() -> UserExecutionCostSummary:
 
 @pytest.fixture(autouse=True)
 def _forget_schedule_checks():
-    """Each test starts with no schedule checked on an earlier Home load."""
+    """Each test starts with no schedule checked, or answered deleted, on an
+    earlier Home load."""
     home_service._SCHEDULE_CHECKS.clear()
+    home_service._SCHEDULE_DELETIONS.clear()
     yield
     home_service._SCHEDULE_CHECKS.clear()
+    home_service._SCHEDULE_DELETIONS.clear()
 
 
 @pytest.fixture
@@ -1112,7 +1115,8 @@ async def test_recent_work_reaches_the_oldest_of_more_deleted_rows_than_lookups(
 ):
     """A deleted schedule's activity row is read again on every load. A row
     answered deleted has had its turn too, so the newest twenty deleted rows
-    can't take every lookup for good: the second load reaches the oldest."""
+    can't take every lookup for good: the second load reaches the oldest,
+    and the rows confirmed deleted on the first stay hidden."""
     scheduler = _scheduler(mocker)
     names = [f"deleted-{index:02}" for index in range(count)]
     events = [_schedule_event(name) for name in names]
@@ -1136,11 +1140,102 @@ async def test_recent_work_reaches_the_oldest_of_more_deleted_rows_than_lookups(
     assert [key for key, _ in second_call.kwargs["schedules"]] == (
         names[20:] + names[: 40 - count]
     )
-    # The oldest is gone; the rows whose turn this load didn't reach stay.
-    assert [event.id for event in second] == [
-        f"event-{name}" for name in names[40 - count : 20]
+    # The oldest are gone, and so are the rows confirmed deleted on the first
+    # load whose lookup this one spent elsewhere: none reappears.
+    assert second == []
+
+
+@pytest.mark.asyncio
+async def test_recent_work_keeps_confirmed_deleted_rows_hidden_across_loads(
+    mocker: MockerFixture,
+):
+    """#17360: a row answered deleted stays hidden on every later load, even
+    when the lookups rotate past it or the scheduler can't be reached."""
+    scheduler = _scheduler(mocker)
+    names = [f"deleted-{index:02}" for index in range(25)]
+    events = [_schedule_event(name) for name in names]
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+
+    async def load() -> list[ActivityEvent]:
+        return await _without_deleted_schedules(
+            user_id="user-1",
+            organization_id=None,
+            events=events,
+            schedules=[],
+        )
+
+    first = await load()
+    assert [event.id for event in first] == [f"event-{name}" for name in names[20:]]
+    for _ in range(3):
+        assert await load() == []
+    # The scheduler going away records nothing, and hides no row less.
+    scheduler.execution_schedules_exist.side_effect = RuntimeError("unavailable")
+    assert await load() == []
+    calls = [
+        [key for key, _ in call.kwargs["schedules"]]
+        for call in scheduler.execution_schedules_exist.await_args_list
     ]
-    assert f"event-{names[-1]}" not in [event.id for event in second]
+    # Every row is still checked in turn: the rows not yet confirmed lead.
+    assert calls[1] == names[20:] + names[:15]
+    assert set(names) <= {
+        schedule_id for (_, schedule_id, _) in home_service._SCHEDULE_DELETIONS
+    }
+
+
+@pytest.mark.asyncio
+async def test_recent_work_shows_a_recreated_schedule_again(mocker: MockerFixture):
+    """A schedule answered deleted and then recreated under its id is back in
+    the active list: its row shows again and the deletion is forgotten."""
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    events = [_schedule_event("recreated"), _schedule_event("deleted")]
+
+    first = await _without_deleted_schedules(
+        user_id="user-1", organization_id=None, events=events, schedules=[]
+    )
+    assert first == []
+    assert ("user-1", "recreated", "graph-scheduled") in (
+        home_service._SCHEDULE_DELETIONS
+    )
+
+    second = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[_graph_schedule("recreated")],
+    )
+
+    assert [event.id for event in second] == ["event-recreated"]
+    assert ("user-1", "recreated", "graph-scheduled") not in (
+        home_service._SCHEDULE_DELETIONS
+    )
+    assert ("user-1", "deleted", "graph-scheduled") in (
+        home_service._SCHEDULE_DELETIONS
+    )
+
+
+@pytest.mark.asyncio
+async def test_recent_work_shows_a_confirmed_deleted_row_a_later_check_finds(
+    mocker: MockerFixture,
+):
+    """A row answered deleted is checked again when a lookup is spare; an
+    answer that it is stored (recreated paused) or unreadable shows it."""
+    scheduler = _scheduler(mocker)
+    events = [_schedule_event("paused"), _schedule_event("unreadable")]
+    scheduler.execution_schedules_exist.side_effect = _answer(lambda _: False)
+    await _without_deleted_schedules(
+        user_id="user-1", organization_id=None, events=events, schedules=[]
+    )
+
+    scheduler.execution_schedules_exist.side_effect = _answer(
+        lambda schedule_id: True if schedule_id == "paused" else None
+    )
+    kept = await _without_deleted_schedules(
+        user_id="user-1", organization_id=None, events=events, schedules=[]
+    )
+
+    assert [event.id for event in kept] == ["event-paused", "event-unreadable"]
+    assert not home_service._SCHEDULE_DELETIONS
 
 
 @pytest.mark.asyncio

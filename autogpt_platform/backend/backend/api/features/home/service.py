@@ -50,7 +50,12 @@ _WORK_EVENT_LIMIT = 200
 # Schedules missing from the active list that one Home load checks, all in
 # one scheduler call.
 _MAX_SCHEDULE_LOOKUPS = 20
-# When was each ``(user_id, schedule_id, graph_id)`` last checked and
+# Two process-local, best-effort records of the schedule checks, both keyed
+# by ``(user_id, schedule_id, graph_id)`` and touched from the event loop
+# alone; another replica or an evicted entry only costs a row its turn or one
+# more lookup, never a wrong answer for longer than the TTL.
+#
+# ``_SCHEDULE_CHECKS`` orders the lookups: when each row was last checked and
 # answered, whatever the answer (stored, paused or not, unreadable, or
 # deleted), as a sequence number. Home reads active schedules only, so a
 # paused schedule is missing from that read on every load, and the activity
@@ -58,10 +63,16 @@ _MAX_SCHEDULE_LOOKUPS = 20
 # newest twenty such rows would take every lookup on every load, and an older
 # deleted row would never be checked. Rows never checked go first, then the
 # longest-unchecked, so the lookups rotate through every row whatever the
-# answers were. Process-local and best effort: it
-# orders the lookups, never answers one, so another replica or an evicted
-# entry only costs a row its turn. Touched from the event loop alone.
+# answers were.
+#
+# ``_SCHEDULE_DELETIONS`` is the evidence: the rows a check answered deleted.
+# They stay hidden on later loads without needing a lookup slot, and only
+# take one left over after every other row, so a deleted row hidden once
+# doesn't reappear when the rotation spends its slot elsewhere. The evidence
+# is dropped when the schedule is back in the active list or a later check
+# answers that it is stored or unreadable; a failed call records nothing.
 _SCHEDULE_CHECKS = TTLCache[tuple[str, str, str], int](maxsize=10_000, ttl=60 * 60)
+_SCHEDULE_DELETIONS = TTLCache[tuple[str, str, str], bool](maxsize=10_000, ttl=60 * 60)
 _SCHEDULE_CHECK_SEQUENCE = itertools.count()
 # Enough of a user id to correlate log lines for one user without writing the
 # whole identifier into logs that are retained and widely readable.
@@ -398,7 +409,9 @@ async def _without_deleted_schedules(
     another account now holds under the id, which Home can't tell from a
     vacant one; a call that fails or times out, or a job the scheduler can't
     read, keeps it: a deleted schedule listed a while longer beats a live one
-    hidden.
+    hidden. A row answered deleted on an earlier load stays hidden without
+    another lookup (``_SCHEDULE_DELETIONS``) until its schedule is active
+    again or a later check finds it stored or unreadable.
     """
     if schedules is None:
         return events
@@ -414,15 +427,17 @@ async def _without_deleted_schedules(
         return event.schedule_id, graph_id
 
     known = _graph_schedule_ids(schedules)
+    keys = list(
+        dict.fromkeys(key for event in events if (key := event_key(event)) is not None)
+    )
+    # A schedule back in the active list was recreated (or never gone):
+    # whatever an earlier check said about it no longer holds.
+    for key in keys:
+        if key in known:
+            _SCHEDULE_DELETIONS.pop((user_id, *key), None)
     # Events arrive newest-first; keep that order so the checks go to the
     # rows nearest the top of the feed.
-    missing = list(
-        dict.fromkeys(
-            key
-            for event in events
-            if (key := event_key(event)) is not None and key not in known
-        )
-    )
+    missing = [key for key in keys if key not in known]
     if not missing:
         return events
     # Rows past the cap stay, unchecked, rather than cost each Home load more;
@@ -434,16 +449,18 @@ async def _without_deleted_schedules(
             "Home could not check every schedule for user %s",
             user_id[:_LOG_ID_CHARS],
         )
-    if found is None:
-        return events
-    # Every answered row has had its turn, a deleted one included: its
-    # activity row comes back on the next load, and forgetting the check
-    # would put it first again ahead of the rows still waiting.
-    for schedule_id, graph_id in checked:
-        _SCHEDULE_CHECKS[(user_id, schedule_id, graph_id)] = next(
-            _SCHEDULE_CHECK_SEQUENCE
-        )
-    deleted = {key for key, exists in zip(checked, found) if exists is False}
+    if found is not None:
+        # Every answered row has had its turn, a deleted one included: its
+        # activity row comes back on the next load, and forgetting the check
+        # would put it first again ahead of the rows still waiting.
+        for (schedule_id, graph_id), exists in zip(checked, found):
+            entry = (user_id, schedule_id, graph_id)
+            _SCHEDULE_CHECKS[entry] = next(_SCHEDULE_CHECK_SEQUENCE)
+            if exists is False:
+                _SCHEDULE_DELETIONS[entry] = True
+            else:
+                _SCHEDULE_DELETIONS.pop(entry, None)
+    deleted = {key for key in missing if (user_id, *key) in _SCHEDULE_DELETIONS}
     if not deleted:
         return events
     return [event for event in events if event_key(event) not in deleted]
@@ -454,13 +471,21 @@ def _schedules_to_check(
 ) -> list[tuple[str, str]]:
     """*missing*, newest first, reordered so the rows never checked lead,
     in feed order, and the rows checked before follow, longest-unchecked
-    first."""
-    unchecked = [key for key in missing if (user_id, *key) not in _SCHEDULE_CHECKS]
-    checked_before = sorted(
-        (key for key in missing if (user_id, *key) in _SCHEDULE_CHECKS),
-        key=lambda key: _SCHEDULE_CHECKS.get((user_id, *key), -1),
-    )
-    return unchecked + checked_before
+    first. Rows already answered deleted come last, in the same order: they
+    stay hidden without a lookup, so they only take a slot no other row
+    needs."""
+
+    def by_turn(keys: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        unchecked = [key for key in keys if (user_id, *key) not in _SCHEDULE_CHECKS]
+        checked_before = sorted(
+            (key for key in keys if (user_id, *key) in _SCHEDULE_CHECKS),
+            key=lambda key: _SCHEDULE_CHECKS.get((user_id, *key), -1),
+        )
+        return unchecked + checked_before
+
+    deleted = [key for key in missing if (user_id, *key) in _SCHEDULE_DELETIONS]
+    others = [key for key in missing if (user_id, *key) not in _SCHEDULE_DELETIONS]
+    return by_turn(others) + by_turn(deleted)
 
 
 async def _schedules_exist(
