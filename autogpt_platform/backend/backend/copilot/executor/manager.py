@@ -24,7 +24,6 @@ from backend.blocks import get_blocks
 from backend.copilot import after_turn, engine_switch, stream_registry
 from backend.copilot.executor.utils import schedule_turn
 from backend.copilot.graphiti.health import log_startup_problem
-from backend.copilot.stream_terminal import terminal_key
 from backend.copilot.turn_metrics import turns_counter
 from backend.data import redis_client as redis
 from backend.data.rabbitmq import (
@@ -32,6 +31,7 @@ from backend.data.rabbitmq import (
     declare_broadcast_queue,
     start_shared_queue_reaper,
 )
+from backend.data.redis_helpers import as_str
 from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import get_codex_transport
 from backend.util.decorator import error_logged
@@ -42,7 +42,7 @@ from backend.util.settings import Settings
 
 from .chat_folder_sweep import start_chat_folder_sweep
 from .cli_warmup import start_cli_warmup
-from .processor import execute_copilot_turn, init_worker
+from .processor import execute_copilot_turn, halt_turn, init_worker
 from .utils import (
     COPILOT_CANCEL_EXCHANGE,
     COPILOT_EXECUTION_QUEUE_NAME,
@@ -195,7 +195,8 @@ class CoPilotExecutor(AppProcess):
            acks it on the run connection, which ``_consume_run`` keeps
            serving, removes it from ``active_tasks`` and releases its
            cluster lock.
-        3. Release the cluster locks of turns that outlasted the wait.
+        3. Halt the turns that outlasted the wait and release their cluster
+           locks.
         4. Stop message consumer threads and disconnect their clients.
            RabbitMQ then delivers those turns again.
         5. Close the process-local Codex runtime pool after turns and
@@ -267,9 +268,12 @@ class CoPilotExecutor(AppProcess):
 
         # 3. Release any cluster locks still held. Before the disconnect, which
         # hands these turns to another pod at once: one that finds the chat
-        # still locked drops the turn.
+        # still locked drops the turn. Halted first, so this pod's copy can't
+        # end the turn while the other runs it. They stay in ``_task_locks``:
+        # ``_turns_abandoned`` ends the wait for them.
         for session_id, lock in list(self._task_locks.items()):
             try:
+                halt_turn(self._active_turn_ids.get(session_id, ""))
                 lock.release()
                 logger.info(f"{prefix} Released lock for {session_id}")
             except Exception as e:
@@ -558,6 +562,7 @@ class CoPilotExecutor(AppProcess):
                 )
                 cluster_lock.release()
                 ack_message(reject=False, requeue=False)
+                _mark_released(session_id, entry.turn_id)
                 return
 
             self._task_locks[session_id] = cluster_lock
@@ -854,16 +859,24 @@ def _turn_has_ended(session_id: str, turn_id: str) -> bool:
     """
     if not turn_id:
         return False
-    meta_key = stream_registry.get_session_meta_key(session_id)
-    return bool(redis.get_redis().exists(terminal_key(meta_key, turn_id)))
+    record = stream_registry.get_turn_terminal_key(session_id, turn_id)
+    return bool(redis.get_redis().exists(record))
 
 
 def _mark_released(session_id: str, turn_id: str) -> None:
-    """Tell a message waiting out a Stop that this pod no longer holds the chat."""
+    """Tell a message waiting out a Stop that this pod no longer holds the chat.
+
+    Only for the chat's latest turn, the one such a message waits for: a late
+    delivery of an earlier turn must not replace the later one's signal.
+    """
     if not turn_id:
         return
     try:
-        redis.get_redis().set(
+        client = redis.get_redis()
+        meta_key = stream_registry.get_session_meta_key(session_id)
+        if as_str(client.hget(meta_key, "turn_id")) != turn_id:
+            return
+        client.set(
             get_session_released_key(session_id),
             turn_id,
             ex=SESSION_RELEASED_TTL_SECONDS,

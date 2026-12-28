@@ -4,8 +4,8 @@ RabbitMQ delivers an entry again when the connection it went to closes without
 its ack. A turn that ended must not come back that way, or its message is
 stored and answered twice; a turn that didn't end must. Each pod is a real
 ``CoPilotExecutor`` with a connection of its own, on a run queue of the test's
-own. Played: the turn itself, which the test ends, through the registry as the
-processor does.
+own, whose workers run a turn as in production. Played: what the turn does,
+which goes on until the test ends it.
 
 Skips when no RabbitMQ is reachable; CI always runs one.
 """
@@ -14,21 +14,26 @@ import asyncio
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from backend.copilot import stream_registry
+from backend.copilot.executor import processor as executor_processor
 from backend.copilot.executor.cancel_fanout_e2e_test import rabbit_only
 from backend.copilot.executor.manager import CoPilotExecutor
+from backend.copilot.executor.processor import CoPilotProcessor
 from backend.copilot.executor.utils import (
     CoPilotExecutionEntry,
     create_copilot_queue_config,
     get_session_lock_key,
+    get_session_released_key,
 )
 from backend.data.rabbitmq import SyncRabbitMQ
-from backend.data.redis_client import get_redis_async
+from backend.data.redis_client import disconnect_async, get_redis_async
+from backend.data.redis_helpers import as_str
 from backend.executor.cluster_lock import ClusterLock
 
 _MANAGER = "backend.copilot.executor.manager"
@@ -76,6 +81,13 @@ async def test_a_turn_that_outlasts_the_shutdown_runs_on_the_next_pod():
         ):
             await asyncio.wait_for(asyncio.to_thread(old.cleanup), 60)
         await _until(lambda: len(fleet.ran) == 2)
+        # The old pod's copy has stopped, and hasn't ended the turn.
+        old_steps = fleet.steps[old.executor_id]
+        new_steps = fleet.steps[new.executor_id]
+        await _until(lambda: fleet.steps[new.executor_id] > new_steps + 5)
+        assert fleet.steps[old.executor_id] == old_steps
+        running = await stream_registry.get_session(turn.session_id)
+        assert running is not None and running.status == "running"
         fleet.end(turn)
         await asyncio.wait_for(asyncio.to_thread(new.cleanup), 60)
 
@@ -110,6 +122,8 @@ async def test_a_turn_that_ended_elsewhere_is_dropped_and_frees_its_chat():
         assert await fleet.left_on_the_queue() == []
         redis = await get_redis_async()
         assert not await redis.exists(get_session_lock_key(ended.session_id))
+        released = await redis.get(get_session_released_key(ended.session_id))
+        assert as_str(released) == ended.turn_id
 
 
 class _Fleet:
@@ -123,10 +137,12 @@ class _Fleet:
             self.config.queues[0].model_copy(update={"name": queue, "exchange": None})
         ]
         self.ran: list[tuple[str, str]] = []
+        self.steps: Counter[str] = Counter()
         self.second_run = threading.Event()
         self._loop = asyncio.get_running_loop()
         self._broker = SyncRabbitMQ(self.config)
         self._pods: list[CoPilotExecutor] = []
+        self._workers: list[CoPilotProcessor] = []
         self._ends: dict[str, threading.Event] = {}
 
     @classmethod
@@ -136,7 +152,13 @@ class _Fleet:
         with (
             patch(f"{_MANAGER}.COPILOT_EXECUTION_QUEUE_NAME", fleet.queue),
             patch(f"{_MANAGER}.create_copilot_queue_config", lambda: fleet.config),
-            patch(f"{_MANAGER}.execute_copilot_turn", fleet._run_turn),
+            patch.object(
+                CoPilotProcessor,
+                "_execute_async",
+                lambda _self, entry, _cancel, lock, _log: fleet._turn(entry, lock),
+            ),
+            # Its workers' loops are stopped last, in ``_close``.
+            patch.object(executor_processor, "cleanup_worker", lambda: None),
             patch(f"{_MANAGER}.sleep", lambda _seconds: time.sleep(0.05)),
             patch.object(CoPilotExecutor, "_close_codex_runtime_pool"),
             patch.object(
@@ -153,8 +175,9 @@ class _Fleet:
 
     def pod(self) -> CoPilotExecutor:
         pod = CoPilotExecutor()
-        # In place of its own pool, whose workers each set up a processor.
-        pod._executor = ThreadPoolExecutor(max_workers=2)
+        pod._executor = ThreadPoolExecutor(
+            max_workers=2, initializer=self._start_worker
+        )
         self._pods.append(pod)
         pod.run_thread.start()
         return pod
@@ -180,13 +203,8 @@ class _Fleet:
         return self._ends[turn.turn_id].is_set()
 
     def finish(self, turn: CoPilotExecutionEntry) -> None:
-        """Called from a pod's thread: the registry's clients are the loop's."""
-        asyncio.run_coroutine_threadsafe(
-            stream_registry.mark_session_completed(
-                turn.session_id, turn_id=turn.turn_id
-            ),
-            self._loop,
-        ).result(30)
+        """Called from a pod's thread."""
+        self._finishing(turn).result(30)
 
     async def left_on_the_queue(self) -> list[str]:
         """The turns a next consumer gets. The broker puts a closed
@@ -194,32 +212,69 @@ class _Fleet:
         channel = self._broker.get_channel()
         left: list[str] = []
         asked_until = time.monotonic() + 2
-        while time.monotonic() < asked_until:
+        while True:
+            last_time = time.monotonic() >= asked_until
             method, _properties, body = channel.basic_get(self.queue, auto_ack=True)
-            if method is None:
+            if method is not None:
+                left.append(CoPilotExecutionEntry.model_validate_json(body).turn_id)
+            elif last_time:
+                return left
+            else:
                 await asyncio.sleep(0.05)
-                continue
-            left.append(CoPilotExecutionEntry.model_validate_json(body).turn_id)
-        return left
 
-    def _run_turn(
-        self, entry: CoPilotExecutionEntry, _cancel: threading.Event, lock: ClusterLock
-    ) -> None:
+    def _finishing(self, turn: CoPilotExecutionEntry) -> Future[bool]:
+        # On the test's loop, whose registry clients the test closes.
+        return asyncio.run_coroutine_threadsafe(
+            stream_registry.mark_session_completed(
+                turn.session_id, turn_id=turn.turn_id
+            ),
+            self._loop,
+        )
+
+    async def _turn(self, entry: CoPilotExecutionEntry, lock: ClusterLock) -> bool:
         self.ran.append((lock.owner_id, entry.turn_id))
         if len(self.ran) == 2:
             self.second_run.set()
-        self._ends[entry.turn_id].wait(120)
-        self.finish(entry)
+        while not self.has_ended(entry):
+            self.steps[lock.owner_id] += 1
+            await asyncio.sleep(0.01)
+        await asyncio.wrap_future(self._finishing(entry))
+        return True
+
+    def _start_worker(self) -> None:
+        worker = CoPilotProcessor()
+        worker.execution_loop = asyncio.new_event_loop()
+        _run_loop(worker)
+        self._workers.append(worker)
+        executor_processor._tls.processor = worker
 
     async def _close(self) -> None:
         for end in self._ends.values():
             end.set()
+        for worker in self._workers:
+            # A halted turn's worker waits for it until its pod is killed.
+            if not worker.execution_thread.is_alive():
+                _run_loop(worker)
         for pod in self._pods:
             if pod.run_thread.is_alive():
                 await asyncio.to_thread(pod.cleanup)
             await _until(lambda: not pod._task_locks)
+        for worker in self._workers:
+            closing = asyncio.run_coroutine_threadsafe(
+                disconnect_async(), worker.execution_loop
+            )
+            await asyncio.wait_for(asyncio.wrap_future(closing), 30)
+            await asyncio.to_thread(worker.halt)
+            worker.execution_loop.close()
         self._broker.get_channel().queue_delete(self.queue)
         self._broker.disconnect()
+
+
+def _run_loop(worker: CoPilotProcessor) -> None:
+    worker.execution_thread = threading.Thread(
+        target=worker.execution_loop.run_forever, daemon=True
+    )
+    worker.execution_thread.start()
 
 
 def _consumes(pod: CoPilotExecutor) -> bool:
