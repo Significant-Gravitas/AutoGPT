@@ -247,5 +247,6 @@ async def save_rows(session_id: str, rows: Sequence[ChatMessage]) -> None:
                 "createdAt": row.created_at or BASE_TIME,
                 **({"toolCalls": SafeJson(row.tool_calls)} if row.tool_calls else {}),
                 **({"metadata": SafeJson(row.metadata)} if row.metadata else {}),
+                **({"authorUserId": row.author_user_id} if row.author_user_id else {}),
             }
         )

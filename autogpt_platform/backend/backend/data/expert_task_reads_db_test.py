@@ -531,3 +531,66 @@ async def test_a_homes_chat_reads_keep_its_organizations_chats(user_id):
 
     assert (set(chats), set(texts), set(gate)) == ({acme}, {mine}, {acme})
     assert (set(asked), set(unscoped)) == ({mine}, {mine, acme})
+
+
+async def _done_and_scheduled(user_id: str, chat: str) -> tuple[str, str]:
+    """A task finished done now and one on a schedule, with a link and a
+    delivered run, in *chat*."""
+    done = await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, origin_ref="done")
+    )
+    await ExpertTask.prisma().update(
+        where={"id": done.id},
+        data={"status": ExpertTaskStatus.DONE, "finishedAt": datetime.now(UTC)},
+    )
+    repeat = await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, origin_ref="repeat")
+    )
+    await expert_tasks.link_task(
+        repeat.id, user_id, ExpertTaskLinkDraft(kind="routine", ref_id=f"r-{chat}")
+    )
+    fresh = await expert_tasks.get_expert_task(repeat.id, user_id)
+    assert fresh is not None
+    await expert_tasks.update_expert_task(
+        repeat.id,
+        user_id,
+        expected_version=fresh.version,
+        changes=ExpertTaskChanges(status=ExpertTaskStatus.SCHEDULED),
+        events=[ExpertTaskEventDraft(kind="delivered", turn_id="run-1")],
+    )
+    return done.id, repeat.id
+
+
+async def test_the_receipts_and_repeats_reads_keep_their_organizations_tasks(
+    user_id,
+):
+    """A Home's receipt counts and lists, its repeats' links and delivered
+    runs leave out the tasks of the person's other organization."""
+    since = datetime.now(UTC) - timedelta(days=1)
+    personal = await _personal(user_id)
+    org_id, team_id = await new_team_org(user_id)
+    acme_chat = await new_chat(user_id, organization_id=org_id, team_id=team_id)
+    acme_ids = await _done_and_scheduled(user_id, acme_chat)
+    had_before = await expert_task_reads.has_tasks(user_id, scope=personal)
+    mine = await _done_and_scheduled(user_id, await new_chat(user_id))
+    every = [*mine, *acme_ids]
+    done, repeat = mine
+
+    finished = await expert_task_reads.list_finished_since(
+        user_id, since, scope=personal, limit=10
+    )
+    scheduled = await expert_task_reads.list_scheduled_tasks(
+        user_id, scope=personal, limit=10
+    )
+    links = await expert_task_reads.list_links_for_tasks(every, user_id, personal)
+    runs = await expert_task_reads.list_deliveries(user_id, every, since, personal)
+
+    assert had_before is False
+    assert await expert_task_reads.has_tasks(user_id, scope=personal) is True
+    assert await expert_task_reads.count_scheduled_tasks(user_id, scope=personal) == 1
+    assert (
+        await expert_task_reads.count_tasks_started(user_id, since, scope=personal) == 2
+    )
+    assert [task.id for task in finished] == [done]
+    assert [task.id for task in scheduled] == [repeat]
+    assert set(links) == {repeat} and set(runs) == {repeat}

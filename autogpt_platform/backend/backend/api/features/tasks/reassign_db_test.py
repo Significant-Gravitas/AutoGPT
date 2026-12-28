@@ -6,6 +6,7 @@ import pytest
 from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatSession
 
+from backend.api.features.orgs import team_db
 from backend.copilot import db as chat_db
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.chat_rows_fixtures import kickoff_row, onboarding_card
@@ -21,7 +22,7 @@ from backend.data.expert_task_fixtures import (
 from backend.data.expert_task_models import ExpertTaskLinkDraft
 from backend.util.json import SafeJson
 
-from . import reassign
+from . import chat_send, reassign
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -123,6 +124,60 @@ async def test_a_moved_task_keeps_its_chats_approval_mode(
     moved_chat = await chat_db.get_chat_session_metadata(response.json()["session_id"])
     assert moved_chat is not None
     assert moved_chat.metadata.autopilot_mode == "ask_first"
+
+
+async def test_a_task_in_a_team_moves_to_an_expert_of_that_team(
+    user_id, client_for, tasks_on, mocker
+):
+    """Seen from a team's Home, the task goes to the person's Expert in the
+    same team: the new chat is made in the old chat's organization and team,
+    where the moved task's links open, and the handover message reaches it."""
+    org_id, team_id = await new_team_org(user_id)
+    max_id = await new_expert(user_id, org_id, team_id)
+    remy_id = await new_expert(user_id, org_id, team_id)
+    max_chat = await new_chat(user_id, max_id, organization_id=org_id, team_id=team_id)
+    task_id = await _task(user_id, max_chat, ExpertTaskStatus.STUCK, expert_id=max_id)
+    mocker.patch.object(chat_send, "_admit", new=AsyncMock())
+    start = mocker.patch.object(
+        chat_send, "_start_turn", new=AsyncMock(return_value="turn-1")
+    )
+
+    async with client_for(user_id, org_id, team_id) as client:
+        response = await client.post(
+            f"/api/tasks/{task_id}/reassign", json={"expert_id": remy_id}
+        )
+
+    assert response.status_code == 200, response.text
+    new_chat_id = response.json()["session_id"]
+    assert start.await_args.args[0].session_id == new_chat_id
+    new_row = await ChatSession.prisma().find_unique(where={"id": new_chat_id})
+    assert new_row is not None
+    assert (new_row.organizationId, new_row.teamId) == (org_id, team_id)
+    old = await expert_tasks.get_expert_task(task_id, user_id)
+    assert old is not None and old.status == ExpertTaskStatus.CANCELLED
+
+
+async def test_a_task_stays_in_its_team(user_id, client_for, tasks_on, mocker):
+    """An Expert of another team of the organization works where this Home
+    cannot open its chat, so the task does not move there."""
+    org_id, team_id = await new_team_org(user_id)
+    beta = await team_db.create_team(org_id, "Beta", user_id)
+    max_id = await new_expert(user_id, org_id, team_id)
+    remy_id = await new_expert(user_id, org_id, beta.id)
+    max_chat = await new_chat(user_id, max_id, organization_id=org_id, team_id=team_id)
+    task_id = await _task(user_id, max_chat, ExpertTaskStatus.STUCK, expert_id=max_id)
+    send = mocker.patch.object(reassign, "send_to_chat", new=AsyncMock())
+
+    async with client_for(user_id, org_id, team_id) as client:
+        response = await client.post(
+            f"/api/tasks/{task_id}/reassign", json={"expert_id": remy_id}
+        )
+
+    assert response.status_code == 409, response.text
+    assert "another team" in response.json()["detail"]
+    send.assert_not_awaited()
+    old = await expert_tasks.get_expert_task(task_id, user_id)
+    assert old is not None and old.status == ExpertTaskStatus.STUCK
 
 
 async def _refused_move(user_id: str, client_for, mocker, *, running=False, link=None):

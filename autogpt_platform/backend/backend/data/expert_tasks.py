@@ -50,10 +50,12 @@ from backend.data.expert_task_models import (
     ExpertTaskEventDraft,
 )
 from backend.data.expert_task_scope import TaskScope, task_in_scope
+from backend.data.tenancy import get_user_team_ids
 from backend.util.exceptions import NotAuthorizedError
 
 __all__ = [
     "cancel_chat_tasks",
+    "chat_task_scope",
     "chat_task_watermark",
     "create_expert_task",
     "find_task_by_link",
@@ -120,6 +122,27 @@ async def get_expert_task(task_id: str, user_id: str) -> ExpertTask | None:
         where={"id": task_id, "userId": user_id}
     )
     return ExpertTask.from_db(row) if row else None
+
+
+async def chat_task_scope(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> TaskScope | None:
+    """The tasks a chat in *organization_id* and *team_id* sees, by Home's
+    rule for that workspace: the team's, or with no team, the organization's
+    own space and every team the user is in there. None for a chat with no
+    organization, which sees every task of the user's, as before."""
+    if organization_id is None:
+        return None
+    team_ids = (
+        [team_id]
+        if team_id is not None
+        else await get_user_team_ids(user_id, organization_id)
+    )
+    return TaskScope(
+        organization_id=organization_id,
+        team_ids=team_ids,
+        org_space=team_id is None,
+    )
 
 
 async def list_expert_tasks(

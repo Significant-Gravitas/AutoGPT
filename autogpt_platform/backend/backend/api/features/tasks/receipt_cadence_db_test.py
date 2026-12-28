@@ -8,10 +8,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ExpertRoutine, ExpertTaskLink
+from prisma.models import ExpertRoutine, ExpertTask, ExpertTaskLink
 
 from backend.api.features.experts import experts_db
-from backend.data.expert_task_fixtures import new_expert
+from backend.data import expert_tasks
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    new_team_org,
+    task_draft,
+)
 from backend.data.user import update_user_timezone
 from backend.executor.scheduler import CopilotTurnJobInfo
 from backend.util.json import SafeJson
@@ -126,6 +132,32 @@ async def test_with_the_routines_unread_too_only_the_cadence_is_lost(
     ]
 
 
+async def test_a_team_organizations_home_reads_only_the_persons_own_schedules(
+    user_id, client_for, tasks_on, mocker
+):
+    """The tasks are already the workspace's, so their jobs are read as the
+    person's own: never every member's schedules in the organization."""
+    org_id, team_id = await new_team_org(user_id)
+    chat = await new_chat(user_id, organization_id=org_id, team_id=team_id)
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat))
+    await ExpertTask.prisma().update(
+        where={"id": task.id}, data={"status": ExpertTaskStatus.SCHEDULED}
+    )
+    await _link(task.id, "routine", "routine-digest")
+    client = _serve_jobs(
+        mocker,
+        _turn_job(user_id, "job-1", routine_id="routine-digest", cron="0 9 * * 1"),
+    )
+
+    async with client_for(user_id, org_id) as http:
+        response = await http.get("/api/tasks/home")
+
+    assert response.status_code == 200, response.text
+    [shown] = response.json()["scheduled"]
+    assert shown["id"] == task.id and shown["next_run_at"] is not None
+    client.get_execution_schedules.assert_awaited_once_with(user_id=user_id)
+
+
 async def _routine(
     *,
     crons: list[str],
@@ -175,10 +207,11 @@ def _turn_job(user_id: str, job_id: str, **fields) -> CopilotTurnJobInfo:
     )
 
 
-def _serve_jobs(mocker, *jobs: CopilotTurnJobInfo) -> None:
+def _serve_jobs(mocker, *jobs: CopilotTurnJobInfo) -> MagicMock:
     client = MagicMock()
     client.get_execution_schedules = AsyncMock(return_value=list(jobs))
     mocker.patch.object(view_reads, "get_scheduler_client", return_value=client)
+    return client
 
 
 def _scheduler_down(mocker) -> None:

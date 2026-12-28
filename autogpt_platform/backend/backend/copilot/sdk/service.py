@@ -221,6 +221,7 @@ from ..prompting import (
 )
 from ..tasks.context import build_task_block
 from ..tasks.gating import tasks_enabled
+from ..tasks.whose import keeps_tasks
 from ..response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -5833,11 +5834,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
     # Off (and the prompt and tools as they were) unless tasks are on: only
     # for the chat's creator's own turns, and never with a team's expert.
-    tasks_on = (
-        user_id == session.user_id
-        and not session.metadata.team_expert
-        and await tasks_enabled(user_id)
-    )
+    tasks_on = keeps_tasks(session, user_id) and await tasks_enabled(user_id)
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,

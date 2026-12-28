@@ -3,11 +3,14 @@ request answering ten cards, two answers to one card racing, a grouped answer
 racing a single one, and an answer given while a turn runs."""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from prisma import Prisma
 from prisma.enums import ExpertTaskStatus, ReviewStatus
 from prisma.models import PendingHumanReview
 
@@ -27,8 +30,10 @@ from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.tasks.approvals import result_line
 from backend.copilot.tasks.facts import TaskFacts, row_facts
 from backend.copilot.tasks.level1 import derive
+from backend.data.db import transaction
 from backend.data.db_accessors import chat_db
 from backend.data.human_review import process_all_reviews_for_execution
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -139,17 +144,18 @@ async def test_two_answers_racing_on_one_card_let_exactly_one_win(
 async def test_a_grouped_answer_that_loses_one_card_lands_none_of_it(
     setup_test_user, test_user_id, gate_on
 ):
-    """Home approves three cards while the chat declines the first. The chat's
-    answer stands and Home's is refused whole, so the other two still wait
-    instead of landing with no turn to carry them. Sent again, they start one
-    turn with all three answers."""
+    """Home approves three cards while the chat declines the first: Home has
+    read all three as waiting when the chat's answer lands, just before Home
+    takes the chat's lock. The chat's answer stands and Home's is refused
+    whole, so the other two still wait instead of landing with no turn to
+    carry them. Sent again, they start one turn with all three answers."""
     session = await _new_session(test_user_id)
     shared, *rest = [await _hold(session, test_user_id, f"card {n}") for n in range(3)]
-    order = _ChatWritesFirst()
+    order = _ChatAnswersFirst()
     dispatch = AsyncMock()
 
     with patch("backend.copilot.executor.utils.dispatch_turn", dispatch):
-        with patch("backend.data.human_review.PendingHumanReview", order):
+        with patch("backend.data.human_review.transaction", order.transaction):
             home = asyncio.create_task(
                 _answer_from(
                     "home",
@@ -160,18 +166,22 @@ async def test_a_grouped_answer_that_loses_one_card_lands_none_of_it(
                     ],
                 )
             )
-            chat = asyncio.create_task(
-                _answer_from(
-                    "chat",
-                    test_user_id,
-                    [ReviewItem(node_exec_id=shared, approved=False)],
-                    wait_for_other_cards=True,
+            try:
+                await asyncio.wait_for(order.home_at_lock.wait(), timeout=10)
+                chat = asyncio.create_task(
+                    _answer_from(
+                        "chat",
+                        test_user_id,
+                        [ReviewItem(node_exec_id=shared, approved=False)],
+                        wait_for_other_cards=True,
+                    )
                 )
-            )
-            assert (await chat).rejected_count == 1
-            order.chat_done.set()
-            with pytest.raises(ValueError, match="already processed"):
-                await asyncio.wait_for(home, timeout=10)
+                assert (await asyncio.wait_for(chat, timeout=10)).rejected_count == 1
+                order.chat_done.set()
+                with pytest.raises(ValueError, match="already processed"):
+                    await asyncio.wait_for(home, timeout=10)
+            finally:
+                await cancel_left_running(home)
 
         assert await _statuses(test_user_id, shared, *rest) == [
             ReviewStatus.REJECTED,
@@ -246,34 +256,24 @@ async def _statuses(user_id: str, *cards: str) -> list[ReviewStatus | None]:
     return [row.status if row else None for row in rows]
 
 
-class _ChatWritesFirst:
-    """``PendingHumanReview`` whose writes go in a fixed order: Home reads its
-    cards as waiting and reaches its first write, then the chat's answer
-    lands whole, then Home writes."""
+class _ChatAnswersFirst:
+    """The answers' ``transaction``, holding Home at the door of the chat's
+    lock: Home has made every read it makes outside the lock, and goes in
+    once the chat's answer has landed whole. Holding Home inside the lock
+    instead would hold the chat out with it, since every answer takes the
+    lock before it reads."""
 
     def __init__(self) -> None:
-        self.home_writing = asyncio.Event()
+        self.home_at_lock = asyncio.Event()
         self.chat_done = asyncio.Event()
 
-    def prisma(self, client: Any = None) -> "_Ordered":
-        return _Ordered(self, client)
-
-
-class _Ordered:
-    def __init__(self, model: _ChatWritesFirst, client: Any) -> None:
-        self._model = model
-        self._real = PendingHumanReview.prisma(client)
-
-    async def update_many(self, **kwargs: Any) -> Any:
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[Prisma]:
         if _SURFACE.get() == "home":
-            self._model.home_writing.set()
-            await asyncio.wait_for(self._model.chat_done.wait(), timeout=10)
-        elif _SURFACE.get() == "chat":
-            await asyncio.wait_for(self._model.home_writing.wait(), timeout=10)
-        return await self._real.update_many(**kwargs)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._real, name)
+            self.home_at_lock.set()
+            await asyncio.wait_for(self.chat_done.wait(), timeout=10)
+        async with transaction() as tx:
+            yield tx
 
 
 class _ReadTogether:

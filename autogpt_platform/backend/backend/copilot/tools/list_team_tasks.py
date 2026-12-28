@@ -1,7 +1,8 @@
 """What the team is doing, from the task records (never the Experts' chats).
 
 Otto's answer to "what is everyone working on": each open task, and those
-finished in the last week, with whose it is and where it stands. Only while
+finished in the last week, with whose it is and where it stands, of the
+organization and team the chat is in, as Home shows them there. Only while
 tasks are on for the user, and only in Otto's own chats; the engines declare
 this tool only then.
 """
@@ -66,7 +67,7 @@ class ListTeamTasksTool(BaseTool):
         if not user_id or not await tasks_enabled(user_id):
             return ErrorResponse(message="Tasks are off.", session_id=session_id)
         try:
-            tasks = await _team_tasks(user_id)
+            tasks = await _team_tasks(user_id, session)
             names = {e.id: e.name for e in await experts_db().list_experts(user_id)}
         except Exception:
             logger.warning("Could not read the team's tasks", exc_info=True)
@@ -80,16 +81,18 @@ class ListTeamTasksTool(BaseTool):
         )
 
 
-async def _team_tasks(user_id: str) -> list[ExpertTask]:
+async def _team_tasks(user_id: str, session: ChatSession) -> list[ExpertTask]:
     db = expert_tasks_db()
+    scope = await db.chat_task_scope(user_id, session.organization_id, session.team_id)
     open_tasks = await db.list_expert_tasks(
-        user_id, statuses=sorted(OPEN_STATUSES), limit=_OPEN_LIMIT
+        user_id, statuses=sorted(OPEN_STATUSES), limit=_OPEN_LIMIT, scope=scope
     )
     finished = await db.list_expert_tasks(
         user_id,
         statuses=[ExpertTaskStatus.DONE],
         since=datetime.now(UTC) - _FINISHED_WITHIN,
         limit=_FINISHED_LIMIT,
+        scope=scope,
     )
     return sorted(
         [*open_tasks, *finished], key=lambda task: task.updated_at, reverse=True

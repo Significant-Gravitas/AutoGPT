@@ -189,6 +189,7 @@ from backend.copilot.skill_invocation import (
 from backend.copilot.stream_checkpoint import turn_checkpoint
 from backend.copilot.tasks.context import build_task_block
 from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.whose import keeps_tasks
 from backend.copilot.thinking_stripper import ThinkingStripper as _ThinkingStripper
 from backend.copilot.token_tracking import (
     _extract_cache_creation_tokens,
@@ -2150,11 +2151,7 @@ async def stream_chat_completion_baseline(
 
     # Off (and the prompt and tools as they were) unless tasks are on: only
     # for the chat's creator's own turns, and never with a team's expert.
-    tasks_on = (
-        user_id == session.user_id
-        and not session.metadata.team_expert
-        and await tasks_enabled(user_id)
-    )
+    tasks_on = keeps_tasks(session, user_id) and await tasks_enabled(user_id)
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,

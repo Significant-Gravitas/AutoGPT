@@ -164,6 +164,33 @@ async def test_the_trial_receipt_shows_only_on_the_personal_home(
     assert acme["receipt"] is None
 
 
+async def test_the_personal_receipt_and_repeats_leave_out_another_organizations(
+    user_id, client_for, tasks_on
+):
+    await save_trial(user_id, ends_in=timedelta(hours=6))
+    await save_task(
+        user_id, ExpertTaskStatus.DONE, title="Mine", finishedAt=datetime.now(UTC)
+    )
+    org_id, team_id = await new_team_org(user_id)
+    for status in (ExpertTaskStatus.DONE, ExpertTaskStatus.SCHEDULED):
+        await _task(
+            user_id,
+            f"Acme {status.value}",
+            status,
+            organization_id=org_id,
+            team_id=team_id,
+        )
+
+    personal = await _feed(client_for, user_id)
+    acme = await _feed(client_for, user_id, org_id)
+
+    receipt = personal["receipt"]
+    assert (receipt["finished"], receipt["scheduled"], receipt["started"]) == (1, 0, 1)
+    assert [view["title"] for view in receipt["finished_tasks"]] == ["Mine"]
+    assert receipt["scheduled_tasks"] == [] and personal["scheduled"] == []
+    assert [view["title"] for view in acme["scheduled"]] == ["Acme SCHEDULED"]
+
+
 async def test_a_task_of_another_organization_reads_as_missing(
     user_id, client_for, tasks_on
 ):

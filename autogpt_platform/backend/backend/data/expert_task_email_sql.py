@@ -129,11 +129,14 @@ _TOLD = f"""EXISTS (
 _NOT_SKIPPED = """(t."skippedAt" IS NULL OR item.at > t."skippedAt")"""
 
 # The person is still an active member of the organization of the task's
-# chat: work in one they left or were suspended from is told no more.
+# chat, and it is not deleted: work in one they left or were suspended from,
+# or one deleted (``delete_org`` marks it and leaves its members as they
+# were), is told no more.
 _STILL_A_MEMBER = f"""EXISTS (
   SELECT 1 FROM {_S}"OrgMember" om
+  JOIN {_S}"Organization" o ON o.id = om."orgId"
   WHERE om."orgId" = s."organizationId" AND om."userId" = t."userId"
-    AND om.status = 'ACTIVE')"""
+    AND om.status = 'ACTIVE' AND o."deletedAt" IS NULL)"""
 
 # $1 appeared_after: the lookback. The updatedAt bound only narrows the read
 # through the (status, updatedAt) index: linking a card marks its task changed

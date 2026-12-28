@@ -13,12 +13,14 @@ from pytest_mock import MockerFixture
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.chat_rows_fixtures import (
     assistant_row,
+    at,
     save_rows,
     todo_call,
     user_row,
 )
-from backend.copilot.tasks.keeper import keep_tasks_after_turn
-from backend.copilot.tasks.keeper_db_test import _turn
+from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
+from backend.copilot.tasks.keeper_db_test import _ended, _turn
+from backend.copilot.tasks.start import ChatRead
 from backend.data.expert_task_fixtures import task_user
 from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
@@ -82,14 +84,122 @@ async def test_the_creators_own_turn_keeps_its_task(creator):
     assert await _tasks_of(chat_id) == 1
 
 
-async def test_a_turn_another_participant_sent_writes_no_task(creator, guest):
+async def test_a_turn_another_participant_sent_writes_no_task(
+    creator, guest, mocker: MockerFixture
+):
     """A task is its creator's own; in a chat others take part in, their turns
-    touch none."""
+    touch none. The chat read is the creator's here, so only the check on
+    whose turn it is keeps the task from starting."""
     chat_id = await _chat(creator)
+    read_chat = keeper.read_chat
+
+    async def read_as_creator(turn: TurnEnd, **kwargs) -> ChatRead | None:
+        return await read_chat(turn.model_copy(update={"user_id": creator}), **kwargs)
+
+    mocker.patch.object(keeper, "read_chat", side_effect=read_as_creator)
 
     await keep_tasks_after_turn(_turn(guest, chat_id))
 
     assert await _tasks_of(chat_id) == 0
+
+
+async def test_a_participants_own_to_do_list_never_reaches_the_creators_task(
+    creator, guest
+):
+    """Another participant's turn runs no keeper, so the chat's reading point
+    stays put: the creator's next turn reads past it, and the participant's
+    rows must neither start a task nor replace the open task's steps."""
+    chat_id = await _chat(creator)
+    await keep_tasks_after_turn(_turn(creator, chat_id, ended_at=_ended(3)))
+    [first] = await PrismaExpertTask.prisma().find_many(where={"sessionId": chat_id})
+    await save_rows(
+        chat_id,
+        [
+            user_row(4, "Book a caterer too").model_copy(
+                update={"author_user_id": guest}
+            ),
+            *todo_call(5, "todo-2", ("Book a caterer", "in_progress")),
+            assistant_row(7, "Booking the caterer."),
+            user_row(8, "How is it going?"),
+            assistant_row(9, "Still drafting."),
+        ],
+    )
+
+    await keep_tasks_after_turn(
+        _turn(creator, chat_id, turn_id="turn-2", started_at=at(8))
+    )
+
+    [task] = await PrismaExpertTask.prisma().find_many(where={"sessionId": chat_id})
+    assert task.id == first.id
+    assert [step["name"] for step in task.steps] == ["Draft", "Send"]
+
+
+async def test_a_read_that_starts_inside_a_participants_turn_leaves_it_out(
+    creator, guest
+):
+    """A read can begin partway through another participant's turn (a task
+    that lags, or a turn longer than one read). Its leading rows are that
+    turn's, whose sender the user row before them names."""
+    chat_id = await _chat(creator)
+    await keep_tasks_after_turn(_turn(creator, chat_id, ended_at=_ended(3)))
+    await PrismaChatSession.prisma().update(
+        where={"id": chat_id}, data={"isMultiplayer": True}
+    )
+    await save_rows(
+        chat_id,
+        [
+            user_row(4, "Can you help me plan lunch?").model_copy(
+                update={"author_user_id": guest}
+            ),
+            assistant_row(5, "Sure."),
+            *todo_call(6, "todo-2", ("Book a caterer", "in_progress")),
+            assistant_row(8, "Booking the caterer."),
+            user_row(9, "How is it going?").model_copy(
+                update={"author_user_id": creator}
+            ),
+            assistant_row(10, "Still drafting."),
+        ],
+    )
+    await PrismaExpertTask.prisma().update_many(
+        where={"sessionId": chat_id}, data={"lastSequence": 5}
+    )
+
+    await keep_tasks_after_turn(
+        _turn(creator, chat_id, turn_id="turn-2", started_at=at(9))
+    )
+
+    [task] = await PrismaExpertTask.prisma().find_many(where={"sessionId": chat_id})
+    assert [step["name"] for step in task.steps] == ["Draft", "Send"]
+
+
+async def test_a_participants_follow_up_mid_turn_stays_theirs(creator, guest):
+    """A follow-up sent while a turn runs is saved with no author. The guest's
+    follow-up, and the to-do list after it, are still the guest's turn."""
+    chat_id = await _chat(creator)
+    await keep_tasks_after_turn(_turn(creator, chat_id, ended_at=_ended(3)))
+    await save_rows(
+        chat_id,
+        [
+            user_row(4, "Can you help me plan lunch?").model_copy(
+                update={"author_user_id": guest}
+            ),
+            assistant_row(5, "Sure."),
+            user_row(6, "Book a caterer too"),
+            *todo_call(7, "todo-2", ("Book a caterer", "in_progress")),
+            assistant_row(9, "Booking the caterer."),
+            user_row(10, "How is it going?").model_copy(
+                update={"author_user_id": creator}
+            ),
+            assistant_row(11, "Still drafting."),
+        ],
+    )
+
+    await keep_tasks_after_turn(
+        _turn(creator, chat_id, turn_id="turn-2", started_at=at(10))
+    )
+
+    [task] = await PrismaExpertTask.prisma().find_many(where={"sessionId": chat_id})
+    assert [step["name"] for step in task.steps] == ["Draft", "Send"]
 
 
 @pytest.mark.parametrize(

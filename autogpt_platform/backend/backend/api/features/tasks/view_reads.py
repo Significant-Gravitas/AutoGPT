@@ -151,7 +151,7 @@ async def _schedules(
     """Each scheduled task's next run and how often it runs, from its jobs.
     With the scheduler unread, a routine's own row still says how often it
     runs; its next run is the scheduler's alone."""
-    jobs = await _turn_jobs(user_id, scheduled, links, scope)
+    jobs = await _turn_jobs(user_id, scheduled, links)
     if jobs is None:
         organization_id = scope.organization_id if scope else None
         return {}, await routine_cadences(user_id, scheduled, links, organization_id)
@@ -277,20 +277,17 @@ async def _turn_jobs(
     user_id: str,
     scheduled: Sequence[ExpertTask],
     links: dict[str, list[ExpertTaskLink]],
-    scope: TaskScope | None,
 ) -> dict[str, list[CopilotTurnJobInfo]] | None:
-    """Each scheduled task's jobs: those of its routine or follow-up, of the
-    workspace in *scope* when given, as Home reads schedules. Asks the
-    scheduler only when a task is scheduled; None when it cannot be read."""
+    """Each scheduled task's jobs: those of its routine or follow-up. The
+    person's own schedules only: *scheduled* is already limited to the
+    workspace, and an organization-wide read would fetch every member's.
+    Asks the scheduler only when a task is scheduled; None when it cannot be
+    read."""
     if not scheduled:
         return {}
     try:
         jobs = await asyncio.wait_for(
-            get_scheduler_client().get_execution_schedules(
-                user_id=user_id,
-                organization_id=scope.organization_id if scope else None,
-                team_ids=scope.team_ids if scope else None,
-            ),
+            get_scheduler_client().get_execution_schedules(user_id=user_id),
             timeout=settings.config.schedule_read_timeout_seconds,
         )
     except Exception:

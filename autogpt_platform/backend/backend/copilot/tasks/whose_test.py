@@ -1,9 +1,13 @@
 """Whose turns keep tasks (pure)."""
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
-from backend.copilot.model import ChatSession
-from backend.copilot.tasks.whose import keeps_tasks
+from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.tasks.whose import creators_turns, keeps_tasks
+
+BASE = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
 
 def _chat(**metadata: object) -> ChatSession:
@@ -32,3 +36,68 @@ def test_a_turn_someone_else_sent_keeps_none(user_id):
 )
 def test_a_teams_chat_keeps_none_even_for_its_creator(metadata):
     assert not keeps_tasks(_chat(**metadata), "creator-1")
+
+
+def _rows(*rows: tuple[str, str | None]) -> list[ChatMessage]:
+    """Rows by role and author, one second apart from sequence 1."""
+    return [
+        ChatMessage(
+            id=f"msg-{sequence}",
+            role=role,
+            content=f"row {sequence}",
+            sequence=sequence,
+            author_user_id=author,
+            created_at=BASE + timedelta(seconds=sequence),
+        )
+        for sequence, (role, author) in enumerate(rows, start=1)
+    ]
+
+
+def _sequences(rows: list[ChatMessage]) -> list[int | None]:
+    return [row.sequence for row in rows]
+
+
+def test_a_turn_someone_else_sent_is_left_out_follow_ups_and_all():
+    """A follow-up sent while a turn runs is saved with no author: it is part
+    of the turn it joins, so another participant's follow-up stays theirs."""
+    rows = _rows(
+        ("user", "creator-1"),
+        ("assistant", None),
+        ("user", "guest-1"),
+        ("assistant", None),
+        ("user", None),
+        ("assistant", None),
+    )
+
+    assert _sequences(creators_turns(rows, "creator-1")) == [1, 2]
+
+
+def test_the_turn_being_kept_is_the_creators_even_with_no_author():
+    """A turn that waited in the queue is saved with no author; the turn the
+    keeper runs for is the creator's own, so its rows always count."""
+    rows = _rows(
+        ("user", "guest-1"),
+        ("assistant", None),
+        ("user", None),
+        ("assistant", None),
+    )
+
+    kept = creators_turns(rows, "creator-1", turn_started=BASE + timedelta(seconds=3))
+
+    assert _sequences(kept) == [3, 4]
+
+
+def test_rows_read_mid_turn_belong_to_whoever_started_that_turn():
+    rows = _rows(("assistant", None), ("user", "creator-1"), ("assistant", None))
+
+    assert _sequences(creators_turns(rows, "creator-1", first_owner="guest-1")) == [
+        2,
+        3,
+    ]
+    assert _sequences(creators_turns(rows, "creator-1")) == [1, 2, 3]
+
+
+def test_a_chat_only_its_creator_talks_in_keeps_every_row():
+    rows = _rows(("user", None), ("assistant", None), ("user", None))
+
+    assert _sequences(creators_turns(rows, "creator-1")) == [1, 2, 3]

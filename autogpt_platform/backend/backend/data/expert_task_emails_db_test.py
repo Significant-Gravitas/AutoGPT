@@ -12,6 +12,7 @@ from prisma.models import (
     ChatSession,
     ExpertTask,
     ExpertTaskLink,
+    Organization,
     OrgMember,
     PendingHumanReview,
 )
@@ -412,6 +413,19 @@ async def test_a_task_in_an_organization_the_person_left_is_not_due(user_id, sta
     not an active member of; their other tasks still are."""
     *_, left_chat = await _team_org_chat(user_id, status)
     await _task(user_id, S.NEEDS_YOU, session_id=left_chat)
+    mine = await _task(user_id, S.NEEDS_YOU, origin_ref="call-2")
+
+    assert [d.task_id for d in await _due(user_id)] == [mine]
+
+
+async def test_a_task_in_a_deleted_organization_is_not_due(user_id):
+    """Deleting an organization leaves its members active (``delete_org``
+    only marks it deleted): its tasks are told no more all the same."""
+    org_id, _, chat_id = await _team_org_chat(user_id, "ACTIVE")
+    await Organization.prisma().update(
+        where={"id": org_id}, data={"deletedAt": datetime.now(UTC)}
+    )
+    await _task(user_id, S.NEEDS_YOU, session_id=chat_id)
     mine = await _task(user_id, S.NEEDS_YOU, origin_ref="call-2")
 
     assert [d.task_id for d in await _due(user_id)] == [mine]

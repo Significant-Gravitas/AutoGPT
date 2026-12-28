@@ -15,6 +15,7 @@ from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
     new_expert,
+    new_team_org,
     task_draft,
     task_user,
 )
@@ -34,10 +35,16 @@ def tasks_on(mocker):
     return mocker.patch.object(list_team_tasks, "tasks_enabled", return_value=True)
 
 
-async def _list(user_id: str):
-    return await ListTeamTasksTool()._execute(
-        user_id=user_id, session=ChatSession.new(user_id=user_id, dry_run=False)
+async def _list(
+    user_id: str, organization_id: str | None = None, team_id: str | None = None
+):
+    session = ChatSession.new(
+        user_id=user_id,
+        dry_run=False,
+        organization_id=organization_id,
+        team_id=team_id,
     )
+    return await ListTeamTasksTool()._execute(user_id=user_id, session=session)
 
 
 async def test_otto_sees_each_experts_tasks_and_its_own(user_id):
@@ -75,6 +82,31 @@ async def test_otto_sees_each_experts_tasks_and_its_own(user_id):
     assert by_title["Draft the agenda"].expert_name == "Otto"
     assert by_title["Draft the agenda"].status == "DONE"
     assert '"Book the venue" (Scout): Needs you' in result.message
+
+
+@pytest.mark.parametrize(
+    "in_team", [True, False], ids=["in a team's chat", "in the organization's"]
+)
+async def test_a_chat_in_a_team_organization_lists_only_that_organizations_tasks(
+    in_team: bool,
+):
+    """As Home does for the workspace in view: a person's task in their
+    personal organization is not the team's."""
+    async with task_user() as person:
+        org_id, team_id = await new_team_org(person)
+        personal = await new_chat(person)
+        acme = await new_chat(person, organization_id=org_id, team_id=team_id)
+        await expert_tasks.create_expert_task(
+            task_draft(person, personal, title="Plan my holiday")
+        )
+        await expert_tasks.create_expert_task(
+            task_draft(person, acme, title="Ship the launch")
+        )
+
+        result = await _list(person, org_id, team_id if in_team else None)
+
+    assert isinstance(result, TeamTasksResponse)
+    assert [task.title for task in result.tasks] == ["Ship the launch"]
 
 
 async def test_another_users_tasks_are_never_listed(user_id):

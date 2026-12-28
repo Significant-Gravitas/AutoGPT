@@ -891,6 +891,7 @@ class DatabaseManager(AppService):
     create_expert_task = _(expert_tasks_data.create_expert_task)
     get_expert_task = _(expert_tasks_data.get_expert_task)
     list_expert_tasks = _(expert_tasks_data.list_expert_tasks)
+    chat_task_scope = _(expert_tasks_data.chat_task_scope)
     list_chat_tasks = _(expert_tasks_data.list_chat_tasks)
     list_pointer_tasks = _(expert_tasks_data.list_pointer_tasks)
     chat_task_watermark = _(expert_tasks_data.chat_task_watermark)
@@ -1693,6 +1694,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_expert_task = d.create_expert_task
     get_expert_task = d.get_expert_task
     list_expert_tasks = d.list_expert_tasks
+    chat_task_scope = d.chat_task_scope
     list_chat_tasks = d.list_chat_tasks
     list_pointer_tasks = d.list_pointer_tasks
     chat_task_watermark = d.chat_task_watermark

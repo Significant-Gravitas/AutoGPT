@@ -70,7 +70,7 @@ from backend.copilot.tasks.levels import (
 )
 from backend.copilot.tasks.reply_step import offer_from_reply
 from backend.copilot.tasks.start import ChatRead, open_chat_tasks, signal_task
-from backend.copilot.tasks.whose import keeps_tasks
+from backend.copilot.tasks.whose import creators_turns, keeps_tasks
 from backend.data.db_accessors import chat_db, expert_tasks_db, review_db
 from backend.data.expert_task_cards import WaitingCard
 from backend.data.expert_task_models import ExpertTask
@@ -144,8 +144,10 @@ async def read_chat(
 ) -> ChatRead | None:
     """The rows this run reads, up to *turn*'s end: those after *read_from*
     (*watermark* when not given) when the chat has a task, else this turn's.
-    Only rows after *watermark* are fresh, to start or tie a task. None when
-    the chat is gone or not the user's."""
+    Only rows after *watermark* are fresh, to start or tie a task. Turns
+    another participant sent are left out (``creators_turns``), though the
+    read still counts as past them. None when the chat is gone or not the
+    user's."""
     start = watermark if read_from is None else min(read_from, watermark)
     saved = await (_rows_after(turn, start) if has_task else _turn_rows(turn))
     if saved is None:
@@ -153,6 +155,12 @@ async def read_chat(
     session, all_rows = saved
     rows = [row for row in all_rows if _at_or_before(row, turn.ended_at)]
     last = max((row.sequence or 0 for row in rows), default=watermark)
+    rows = creators_turns(
+        rows,
+        session.user_id,
+        turn_started=turn.started_at,
+        first_owner=await _owner_before(turn, session, rows),
+    )
     fresh_from = watermark + 1
     if not has_task:
         fresh_from = next(
@@ -210,7 +218,12 @@ async def keep_task(
 async def _keep(turn: TurnEnd, levels_deadline: float) -> bool:
     """Keep the chat's tasks after *turn*; False when the chat keeps none for
     it: a team's chat (one with its expert, or a run of its routine) or a
-    turn someone other than its creator sent."""
+    turn someone other than its creator sent. Such a turn mostly stops sooner:
+    the read is made as its sender, finds no chat of theirs, and returns True.
+
+    The rows a creator's turn reads leave out the turns other participants
+    sent since the last run (``read_chat``), so none of their to-do lists,
+    questions, follow-ups or approval cards starts or ties a task."""
     db = expert_tasks_db()
     open_tasks = await db.list_chat_tasks(turn.session_id, turn.user_id, open_only=True)
     watermark = await db.chat_task_watermark(turn.session_id, turn.user_id)
@@ -300,6 +313,34 @@ async def _decide(
     else:
         levels = LevelsResult(decision=level1)
     return Attempt(task=task, level1=level1, levels=levels)
+
+
+async def _owner_before(
+    turn: TurnEnd, session: ChatSessionInfo, rows: list[ChatMessage]
+) -> str | None:
+    """Who sent the turn a read starts in the middle of: the sender of the
+    newest user row before it that names one. Only a chat several people talk
+    in can have another's turn there; None means the creator's."""
+    if not session.is_multiplayer or not rows or rows[0].role == "user":
+        return None
+    before = rows[0].sequence or 0
+    for _ in range(_MAX_ROWS // _TAIL_ROWS):
+        page = await chat_db().get_chat_messages_paginated(
+            turn.session_id,
+            limit=_TAIL_ROWS,
+            user_id=turn.user_id,
+            after_sequence=0,
+            before_sequence=before,
+        )
+        if page is None or not page.messages:
+            return None
+        named = [r for r in page.messages if r.role == "user" and r.author_user_id]
+        if named:
+            return named[-1].author_user_id
+        if not page.has_more:
+            return None
+        before = page.messages[0].sequence or 0
+    return None
 
 
 async def _rows_after(

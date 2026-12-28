@@ -57,6 +57,7 @@ from backend.copilot.sdk.session_waiter import (
 )
 from backend.copilot.tasks.early import start_given_work_soon
 from backend.copilot.tasks.gating import tasks_may_be_on
+from backend.copilot.tasks.whose import keeps_tasks
 from backend.copilot.tree import TREE_KEY, SpawnRequest
 from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
@@ -347,6 +348,10 @@ async def run_delegated_turn(
 
     With tasks on, the work sent to a thread this call opened is that
     Expert's task from the moment it is sent (``_start_the_threads_task``).
+    That start is spawned before the send and may finish first; when the send
+    then raises ``TurnNotDispatched``, the thread is deleted and its task goes
+    with it, only because ``ExpertTask.Session`` cascades
+    (``delegate_to_expert_db_test``).
     """
     task_id = task_id or str(uuid.uuid4())
     started_at = time.monotonic()
@@ -521,9 +526,9 @@ def _start_the_threads_task(
     anyone; the start reads the account's flag before any task. A thread
     opened before is left to start its own: only it knows which row is the
     new work, and a refused send must leave no task behind. Never for a turn
-    sent by someone other than *session*'s creator, nor from a team expert's
-    chat: their turns keep no tasks."""
-    if user_id != session.user_id or session.metadata.team_expert:
+    that keeps no tasks (``whose.keeps_tasks``): one sent by someone other
+    than *session*'s creator, or in a team expert's chat."""
+    if not keeps_tasks(session, user_id):
         return
     if not tasks_may_be_on():
         return

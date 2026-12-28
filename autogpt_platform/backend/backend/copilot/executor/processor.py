@@ -88,6 +88,7 @@ from backend.copilot.session_permissions import (
     resolve_session_permissions,
 )
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
+from backend.copilot.tasks import whose
 from backend.copilot.tasks.early import EarlyTaskStart
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tools.agent_browser import (
@@ -582,16 +583,12 @@ async def _refuse_turn(
 
 
 def _keeps_tasks(entry: CoPilotExecutionEntry, session: "ChatSession | None") -> bool:
-    """Whether the turn's tasks are kept (early start and keeper). Never for a
-    run of a team expert's routine or a turn in a member's chat with a team's
-    expert, and never for a turn sent by someone other than the chat's creator:
-    a task is its creator's own. With the session not loaded yet, only the entry
-    is known."""
+    """Whether the turn's tasks are kept (early start and keeper): never for a
+    run of a team expert's routine, else as ``whose.keeps_tasks`` says. With
+    the session not loaded yet, only the entry is known."""
     if entry.scheduled is not None and entry.scheduled.team_expert_id is not None:
         return False
-    if session is None:
-        return True
-    return not session.metadata.team_expert and session.user_id == entry.user_id
+    return session is None or whose.keeps_tasks(session, entry.user_id)
 
 
 async def _keep_tasks_after(

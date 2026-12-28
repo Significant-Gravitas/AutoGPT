@@ -61,7 +61,7 @@ async def reassign_task(
     if not task.is_open:
         raise HTTPException(status_code=409, detail="Only an open task can move.")
     old_chat = await _movable_chat(user_id, task)
-    target = await _target(user_id, expert_id, task, old_chat.organization_id)
+    target = await _target(user_id, expert_id, task, old_chat)
     owner = await _owner_name(user_id, task.expert_id)
     from_session_id = task.from_session_id or task.session_id
     chat_id = await _new_chat(user_id, task, target, from_session_id, old_chat)
@@ -114,17 +114,24 @@ def handover_message(task: ExpertTask, owner: str) -> str:
 
 
 async def _target(
-    user_id: str, expert_id: str, task: ExpertTask, organization_id: str | None
+    user_id: str, expert_id: str, task: ExpertTask, old: ChatSession
 ) -> Expert:
-    """The person's own Expert in *organization_id*, the task chat's: one
-    elsewhere reads as missing."""
-    if organization_id is None:
+    """The person's own Expert in the task chat's organization (one elsewhere
+    reads as missing) and in its team: an Expert's chat is made where the
+    Expert works, and a moved task's links open from the Home it was on."""
+    if old.organization_id is None:
         raise HTTPException(status_code=404, detail="Expert not found")
     target = await experts_db.get_expert(
-        user_id, expert_id, include_workflows=False, organization_id=organization_id
+        user_id, expert_id, include_workflows=False, organization_id=old.organization_id
     )
     if target is None or target.is_archived:
         raise HTTPException(status_code=404, detail="Expert not found")
+    if target.team_id != old.team_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{target.name} works in another team, so the task can't move "
+            "to them from here.",
+        )
     if target.id == task.expert_id:
         raise HTTPException(status_code=409, detail="The task is already theirs.")
     if target.schedules_paused_at is not None:
