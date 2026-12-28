@@ -176,8 +176,8 @@ def test_hints_a_user_left_open_are_read_in_linear_time(opened) -> None:
     """One long text may take about as long as the same text in 64 pieces; a
     scrub that searches the rest again at every tag takes many times as long.
 
-    Other work on the same CPU core can double a thread's CPU time. The two
-    readings cost the same and take turns, so it slows both alike."""
+    Other work on the same CPU core can double a thread's CPU time. So the two
+    readings cost the same, and each one in pieces comes between two whole."""
     pieces = 64
     piece = opened * (4 * _MESSAGE_LIMIT // pieces // len(opened))
 
@@ -190,10 +190,13 @@ def test_hints_a_user_left_open_are_read_in_linear_time(opened) -> None:
             assert without_send_hints_in_line(line) == line
         return time.thread_time() - started
 
-    runs = [(seconds(piece * pieces, 1), seconds(piece, pieces)) for _ in range(3)]
-    whole, in_pieces = map(min, zip(*runs))
+    whole, in_pieces = [seconds(piece * pieces, 1)], []
+    for _ in range(3):
+        in_pieces.append(seconds(piece, pieces))
+        whole.append(seconds(piece * pieces, 1))
 
-    assert whole < 4 * in_pieces
+    # Measured under load: up to 2 as it is, 4 or more if it searches again.
+    assert min(whole) < 3 * min(in_pieces)
 
 
 @pytest.mark.asyncio
