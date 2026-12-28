@@ -678,7 +678,8 @@ class GithubGetPRReviewCommentsBlock(Block):
             description="Individual review comment with details",
         )
         comments: list[CommentItem] = SchemaField(
-            description="List of all review comments on the pull request"
+            description="List of the review comments on the pull request, "
+            f"up to the first {MAX_REVIEW_COMMENTS:,}"
         )
 
     def __init__(self):

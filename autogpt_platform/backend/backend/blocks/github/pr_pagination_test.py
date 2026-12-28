@@ -1,5 +1,7 @@
 """The Read PR and Get PR Review Comments blocks follow every page GitHub
-returns, instead of stopping at the API's default page of 30 items."""
+returns, instead of stopping at the API's default page of 30 items. Read PR
+also refuses a diff whose pages don't all match the PR's head commit, and
+one over the size limit."""
 
 from unittest import mock
 
@@ -151,6 +153,46 @@ class TestReadPrChangesPagination:
         assert "pull_request" in outputs
         assert len(api.requests) == 2
 
+    async def test_a_file_count_that_does_not_match_the_pr_is_refused(self):
+        # Every page matches head, but a file shifted out between pages.
+        initial = {
+            "head": {"sha": "old"},
+            "base": {"sha": "base"},
+            "changed_files": 105,
+        }
+        api = _PagedApi([_file(n) for n in range(104)])
+        block = GithubReadPullRequestBlock()
+        outputs: list[str] = []
+        with (
+            mock.patch.object(pull_requests, "get_api", return_value=api),
+            mock.patch.object(block, "read_pr", return_value=initial),
+            pytest.raises(ValueError, match="changed while"),
+        ):
+            async for name, _ in block.run(
+                mock.Mock(pr_url=PR_URL, include_pr_changes=True),
+                credentials=TEST_CREDENTIALS,
+            ):
+                outputs.append(name)
+        assert "changes" not in outputs
+        assert "pull_request" in outputs
+
+    async def test_a_pr_without_a_head_commit_gets_its_own_error(self):
+        block = GithubReadPullRequestBlock()
+        with (
+            mock.patch.object(block, "read_pr", return_value={"head": {}}),
+            pytest.raises(ValueError, match="did not say which commit"),
+        ):
+            async for _ in block.run(
+                mock.Mock(pr_url=PR_URL, include_pr_changes=True),
+                credentials=TEST_CREDENTIALS,
+            ):
+                pass
+
+    async def test_a_file_without_a_contents_link_gets_its_own_error(self):
+        files = [_file(1), {**_file(2), "contents_url": None}]
+        with pytest.raises(ValueError, match="did not say which commit"):
+            await _read_pr_changes(_PagedApi(files))
+
     async def test_a_page_of_deletions_is_checked_again(self):
         files = [_file(n) for n in range(101)]
         files[-1] = {"filename": "removed.py", "status": "removed", "patch": "-old"}
@@ -176,10 +218,27 @@ class TestReadPrChangesPagination:
             await _read_pr_changes(api)
         assert [r["page"] for r in api.requests] == ["1", "2", "2"]
 
+    async def test_a_single_page_of_deletions_is_read_once(self):
+        files = [
+            {"filename": f"removed_{n}.py", "status": "removed", "patch": "-old"}
+            for n in range(3)
+        ]
+        api = _PagedApi(files)
+        changes = await _read_pr_changes(api)
+        assert changes.count("--- removed_") == 3
+        assert len(api.requests) == 1
+
+    # Two files of 35 bytes each, joined by a 2-byte separator: 72 bytes.
+    async def test_changes_exactly_at_the_size_limit_are_returned(self):
+        api = _PagedApi([_file(1), _file(2)])
+        with mock.patch.object(pull_requests, "MAX_PR_DIFF_BYTES", 72):
+            changes = await _read_pr_changes(api)
+        assert len(changes.encode()) == 72
+
     async def test_oversized_changes_are_refused(self):
         api = _PagedApi([_file(1), _file(2)])
         with (
-            mock.patch.object(pull_requests, "MAX_PR_DIFF_BYTES", 45),
+            mock.patch.object(pull_requests, "MAX_PR_DIFF_BYTES", 71),
             pytest.raises(ValueError, match="too large"),
         ):
             await _read_pr_changes(api)

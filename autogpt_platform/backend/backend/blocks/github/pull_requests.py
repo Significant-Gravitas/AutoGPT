@@ -287,6 +287,10 @@ TEST_PR_PAYLOAD = {
 MAX_PR_FILES = 3000
 _PR_PAGE_SIZE = 100
 _PR_CHANGED = "The pull request changed while reading its files. Retry the block."
+_PR_NO_REVISION = (
+    "GitHub did not say which commit the pull request's files are from, "
+    "so its changes can't be read."
+)
 # Bound the rendered diff before joining thousands of patches into one string.
 MAX_PR_DIFF_BYTES = 32 * 1024 * 1024
 
@@ -370,7 +374,7 @@ class GithubReadPullRequestBlock(Block):
         )
         # Metadata comes from one response, so send it before the optional
         # diff read. A failed diff read then still leaves the metadata
-        # outputs downstream, as before pagination was added.
+        # outputs downstream.
         title, body, author = self._pr_summary(pull_request)
         yield "title", title
         yield "body", body
@@ -383,7 +387,7 @@ class GithubReadPullRequestBlock(Block):
             return
         head_sha = (pull_request.get("head") or {}).get("sha")
         if not head_sha:
-            raise ValueError(_PR_CHANGED)
+            raise ValueError(_PR_NO_REVISION)
         changes = await self.read_pr_changes(
             credentials,
             input_data.pr_url,
@@ -392,8 +396,7 @@ class GithubReadPullRequestBlock(Block):
         )
         # The files endpoint pages by PR number, not revision. Check both
         # ends of the comparison before sending the changes downstream.
-        # This rejects changes still visible at this read; one reverted
-        # before it is not detected (see read_pr_changes).
+        # This is not an atomic snapshot (see read_pr_changes).
         latest = await self.read_pr(credentials, input_data.pr_url)
         for side in ("head", "base"):
             sha = (pull_request.get(side) or {}).get("sha")
@@ -448,8 +451,10 @@ class GithubReadPullRequestBlock(Block):
             page = files[start : start + _PR_PAGE_SIZE]
             surviving = [f for f in page if f.get("status") != "removed"]
             for file in surviving:
-                query = urlsplit(file.get("contents_url") or "").query
-                if parse_qs(query).get("ref") != [head_sha]:
+                contents_url = file.get("contents_url")
+                if not contents_url:
+                    raise ValueError(_PR_NO_REVISION)
+                if parse_qs(urlsplit(contents_url).query).get("ref") != [head_sha]:
                     raise ValueError(_PR_CHANGED)
             if not surviving and len(files) > _PR_PAGE_SIZE:
                 verified = await get_paginated(
@@ -486,7 +491,8 @@ class GithubReadPullRequestBlock(Block):
             )
             if size > MAX_PR_DIFF_BYTES:
                 raise ValueError(
-                    "Pull request changes are too large to return (32 MiB limit)."
+                    "Pull request changes are too large to return "
+                    f"({MAX_PR_DIFF_BYTES // (1024 * 1024)} MiB limit)."
                 )
             changes.append(patch_header + diff)
         return "\n\n".join(changes)

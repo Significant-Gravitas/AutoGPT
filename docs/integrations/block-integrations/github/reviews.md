@@ -123,7 +123,7 @@ You can get all review comments on the PR, or filter to comments from a specific
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | comment | Individual review comment with details | Comment |
-| comments | List of all review comments on the pull request | List[CommentItem] |
+| comments | List of the review comments on the pull request, up to the first 1,000 | List[CommentItem] |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
