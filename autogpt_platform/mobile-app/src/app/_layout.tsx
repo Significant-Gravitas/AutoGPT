@@ -19,6 +19,7 @@ import { focusedRouteNames, screenName } from "@/lib/analytics/rules";
 import { applyAppearance, readAppearance } from "@/lib/appearance";
 import { useSession } from "@/lib/auth/nativeSession";
 import { CachePersistence } from "@/components/CachePersistence";
+import { syncHomeWidget } from "@/features/homeWidget/homeWidget";
 import { usePlanGate } from "@/features/plan/usePlanGate";
 import { ShareIntake } from "@/features/shareIn/ShareIntake";
 import { shareIntentOptions } from "@/features/shareIn/shareIntent";
@@ -33,6 +34,7 @@ import { useMountEffect } from "@/lib/useMountEffect";
 startMonitoring();
 startAnalytics();
 syncShortcutExperts(queryClient);
+syncHomeWidget(queryClient);
 
 // Before the first render, so the app opens in the scheme picked last time.
 applyAppearance(readAppearance());

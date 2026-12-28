@@ -27,8 +27,10 @@ public class TaskActivityModule: Module {
 
     Events("onPushToken", "onEnd")
 
+    // The widget extension that draws the activity needs iOS 17.
     Function("isEnabled") { () -> Bool in
-      ActivityAuthorizationInfo().areActivitiesEnabled
+      guard #available(iOS 17.0, *) else { return false }
+      return ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
     // Synchronous, so they run in the order JavaScript calls them: an async
@@ -42,7 +44,9 @@ public class TaskActivityModule: Module {
     }
 
     AsyncFunction("start") { (options: StartOptions) async throws -> String? in
-      guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
+      guard #available(iOS 17.0, *), ActivityAuthorizationInfo().areActivitiesEnabled else {
+        return nil
+      }
       let started = options.generation
       // Requested at once, while the app is still in front, which ActivityKit
       // requires: the picture downloads beside it and shows once it is saved.
