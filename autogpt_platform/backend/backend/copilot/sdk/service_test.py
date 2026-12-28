@@ -41,6 +41,7 @@ from backend.copilot.response_model import (
     StreamCompactionProgress,
     StreamError,
     StreamFinishStep,
+    StreamToolInputAvailable,
     StreamToolOutputAvailable,
 )
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
@@ -2644,13 +2645,15 @@ class TestConsumeSdkUntilDone:
     async def _run_compaction_stream(self, sdk_messages, *, transcript_path: str = ""):
         ctx = self._ctx()
         state = self._state()
+        state.transcript_builder.entries_as_dicts.return_value = []
         acc = self._acc()
         loop_state = self._loop_state()
 
         ctx.compaction.on_compact(transcript_path)
-        ctx.compaction.emit_start_if_ready()
 
         async def fake_iter(client, wake=None, tool_display_wake=None):
+            # Trigger the production `_open_sdk_compaction_row` path on wake.
+            yield None
             for msg in sdk_messages:
                 if callable(msg):
                     msg(loop_state)
@@ -2667,12 +2670,23 @@ class TestConsumeSdkUntilDone:
             ):
                 events.append(ev)
 
+        compaction_inputs = [
+            e
+            for e in events
+            if isinstance(e, StreamToolInputAvailable)
+            and e.toolName == COMPACTION_TOOL_NAME
+        ]
         compaction_outputs = [
             e
             for e in events
             if isinstance(e, StreamToolOutputAvailable)
             and e.toolName == COMPACTION_TOOL_NAME
         ]
+        assert len(compaction_inputs) == 1
+        if compaction_outputs:
+            assert events.index(compaction_inputs[0]) < events.index(
+                compaction_outputs[0]
+            )
         persisted_tools = [
             tc["function"]["name"]
             for m in ctx.session.messages
