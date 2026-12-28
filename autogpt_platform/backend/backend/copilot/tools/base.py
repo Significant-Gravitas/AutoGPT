@@ -26,7 +26,10 @@ from backend.copilot.google_data_redaction import (
     tracing_google_data,
 )
 from backend.copilot.model import ChatSession
-from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.response_model import (
+    _MAX_TOOL_OUTPUT_SIZE,
+    StreamToolOutputAvailable,
+)
 from backend.copilot.session_permissions import is_unwatched_run, team_expert_tools
 from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_call_context import tool_call_context
@@ -901,8 +904,9 @@ class BaseTool:
             )
             threshold = _DIGEST_THRESHOLD if digest else _LARGE_OUTPUT_THRESHOLD
             # An External API client can't follow a preview to the copy it
-            # points at, so it gets the output itself, cut in the middle past
-            # _MAX_TOOL_OUTPUT_SIZE, and nothing is written to its workspace.
+            # points at, so it gets the output itself, trimmed to stay valid
+            # JSON within _MAX_TOOL_OUTPUT_SIZE, and nothing is written to its
+            # workspace.
             if (
                 len(raw_output) > threshold
                 and user_id
@@ -918,6 +922,8 @@ class BaseTool:
                     digest,
                     google_data=result.holds_google_data,
                 )
+            elif session.external_caller and len(raw_output) > _MAX_TOOL_OUTPUT_SIZE:
+                raw_output = _truncate_external_json(raw_output, _MAX_TOOL_OUTPUT_SIZE)
             output = StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
@@ -1180,6 +1186,106 @@ class BaseTool:
 
         """
         raise NotImplementedError
+
+
+_EXTERNAL_TRUNCATE_MIN_STR = 64
+
+
+def _truncate_external_json(raw_output: str, max_chars: int) -> str:
+    """Shorten an oversized external JSON reply while keeping it valid JSON
+    that still conforms to the tool's output schema.
+
+    Shrinks long string values (leaving short identifiers, enums, timestamps,
+    and ``type`` intact) and, only if still over budget, trims list tails
+    without inserting string sentinels into typed arrays. Falls back to
+    ``raw_output`` if the object cannot be fitted under ``max_chars``.
+    """
+    try:
+        data = json.loads(raw_output)
+    except (ValueError, TypeError):
+        return raw_output
+    if not isinstance(data, dict):
+        return raw_output
+
+    def dump(obj: Any) -> str:
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+    def shrink(
+        node: Any,
+        str_limit: int,
+        list_limit: int | None,
+        *,
+        is_root: bool = False,
+    ) -> Any:
+        if isinstance(node, str):
+            return truncate(node, str_limit) if len(node) > str_limit else node
+        if isinstance(node, list):
+            items = node if list_limit is None else node[:list_limit]
+            return [shrink(item, str_limit, list_limit) for item in items]
+        if isinstance(node, dict):
+            return {
+                k: (
+                    v if (is_root and k == "type") else shrink(v, str_limit, list_limit)
+                )
+                for k, v in node.items()
+            }
+        return node
+
+    def with_omitted_note(note_omitted: bool) -> dict[str, Any]:
+        if note_omitted and isinstance(data.get("message"), str):
+            return {**data, "message": f"{data['message']} … (omitted items)"}
+        return data
+
+    def best_str_fit(list_limit: int | None, note_omitted: bool) -> str | None:
+        base = with_omitted_note(note_omitted)
+        smallest = dump(
+            shrink(base, _EXTERNAL_TRUNCATE_MIN_STR, list_limit, is_root=True)
+        )
+        if len(smallest) > max_chars:
+            return None
+        lo, hi = _EXTERNAL_TRUNCATE_MIN_STR, max_chars
+        best = smallest
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            candidate = dump(shrink(base, mid, list_limit, is_root=True))
+            if len(candidate) <= max_chars:
+                best = candidate
+                lo = mid
+            else:
+                hi = mid - 1
+        return best
+
+    if (fitted := best_str_fit(list_limit=None, note_omitted=False)) is not None:
+        return fitted
+
+    def max_list_len(node: Any) -> int:
+        if isinstance(node, list):
+            return max([len(node), *(max_list_len(item) for item in node)])
+        if isinstance(node, dict):
+            return max((max_list_len(v) for v in node.values()), default=0)
+        return 0
+
+    hi_list = max_list_len(data)
+    if hi_list == 0:
+        return raw_output
+    noted = with_omitted_note(True)
+    if (
+        len(dump(shrink(noted, _EXTERNAL_TRUNCATE_MIN_STR, 0, is_root=True)))
+        > max_chars
+    ):
+        return raw_output
+    lo_list = 0
+    while lo_list < hi_list:
+        mid_list = (lo_list + hi_list + 1) // 2
+        candidate = dump(
+            shrink(noted, _EXTERNAL_TRUNCATE_MIN_STR, mid_list, is_root=True)
+        )
+        if len(candidate) <= max_chars:
+            lo_list = mid_list
+        else:
+            hi_list = mid_list - 1
+    fitted = best_str_fit(list_limit=lo_list, note_omitted=True)
+    return fitted if fitted is not None else raw_output
 
 
 # Read by the approval card (gate/review.py, gate/references.py), never by the
