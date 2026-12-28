@@ -8,6 +8,7 @@ import pytest
 
 import backend.api.features.library.model
 import backend.api.features.store.model
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.model import CreateGraph
 from backend.api.rest_api import AgentServer
 from backend.blocks.basic import StoreValueBlock
@@ -325,12 +326,17 @@ async def test_delayed_optional_inputs_keep_each_value_in_its_own_execution(
 ):
     test_user = await create_test_user()
     test_graph = await create_graph(server, create_test_graph(), test_user)
+    # The run goes where the test server saved the workflow: the user's
+    # personal organization, in its default team.
+    organization_id, team_id = await get_user_default_team(test_user.id)
     run = await execution.create_graph_execution(
         graph_id=test_graph.id,
         graph_version=test_graph.version,
         starting_nodes_input=[],
         inputs={},
         user_id=test_user.id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
     node_id = test_graph.nodes[-1].id
     first, _ = await execution.upsert_execution_input(node_id, run.id, "data", "keep")
@@ -681,8 +687,13 @@ async def test_store_listing_graph(server: SpinTestServer):
     # Add the approved store listing to the admin user's library so they can execute it
     from backend.api.features.library.db import add_store_agent_to_library
 
+    admin_org_id, _ = await get_user_default_team(admin_user.id)
+    assert admin_org_id is not None
     await add_store_agent_to_library(
-        store_listing_version_id=slv_id, user_id=admin_user.id
+        store_listing_version_id=slv_id,
+        user_id=admin_user.id,
+        organization_id=admin_org_id,
+        team_id=None,
     )
 
     alt_test_user = admin_user

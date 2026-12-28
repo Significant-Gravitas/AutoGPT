@@ -139,7 +139,7 @@ class Voice(str, Enum):
             Voice.BRIAN: "8dEUmyPMdDdK91vboYih",
             Voice.JESSICA: "g7LVvkPWALzPxOQbF6OE",
             Voice.CHARLOTTE: "XB0fDUnXU5powFXDhCwa",
-            Voice.CALLUM: "fs2OqxduwXgp9foh2xjK",
+            Voice.CALLUM: "5OSluWlAJntR1KG2pWaB",
             Voice.EVA: "WQP7cQUF5aAS6Axh5yaa",
         }
         return voice_id_map[self]
@@ -159,14 +159,6 @@ logger = logging.getLogger(__name__)
 
 class RevidVideoBlockBase(Block):
     """Revid API calls shared by the video blocks; their `test_mock`s patch these by name."""
-
-    async def create_webhook(self) -> tuple[str, str]:
-        """Create a new webhook URL for receiving notifications."""
-        url = "https://webhook.site/token"
-        headers = {"Accept": "application/json", "Content-Type": "application/json"}
-        response = await Requests().post(url, headers=headers)
-        webhook_data = response.json()
-        return webhook_data["uuid"], f"https://webhook.site/{webhook_data['uuid']}"
 
     async def create_video(self, api_key: SecretStr, payload: dict) -> dict:
         """Create a video using the Revid API."""
@@ -287,10 +279,6 @@ class AIShortformVideoCreatorBlock(RevidVideoBlockBase):
                 lambda x: x.startswith(("workspace://", "data:")),
             ),
             test_mock={
-                "create_webhook": lambda *args, **kwargs: (
-                    "test_uuid",
-                    "https://webhook.site/test_uuid",
-                ),
                 "create_video": lambda *args, **kwargs: {"pid": "test_pid"},
                 "check_video_status": lambda *args, **kwargs: {
                     "status": "ready",
@@ -311,10 +299,6 @@ class AIShortformVideoCreatorBlock(RevidVideoBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        # Create a new Webhook.site URL
-        webhook_token, webhook_url = await self.create_webhook()
-        logger.debug(f"Webhook URL: {webhook_url}")
-
         payload = {
             "frameRate": input_data.frame_rate,
             "resolution": input_data.resolution,
@@ -425,10 +409,6 @@ class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
                 lambda x: x.startswith(("workspace://", "data:")),
             ),
             test_mock={
-                "create_webhook": lambda *args, **kwargs: (
-                    "test_uuid",
-                    "https://webhook.site/test_uuid",
-                ),
                 "create_video": lambda *args, **kwargs: {"pid": "test_pid"},
                 "check_video_status": lambda *args, **kwargs: {
                     "status": "ready",
@@ -448,10 +428,8 @@ class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ):
-        webhook_token, webhook_url = await self.create_webhook()
-
         payload = {
-            "webhook": webhook_url,
+            "webhook": None,
             "creationParams": {
                 "targetDuration": input_data.target_duration,
                 "ratio": input_data.ratio,
@@ -566,10 +544,6 @@ class AIScreenshotToVideoAdBlock(RevidVideoBlockBase):
                 lambda x: x.startswith(("workspace://", "data:")),
             ),
             test_mock={
-                "create_webhook": lambda *args, **kwargs: (
-                    "test_uuid",
-                    "https://webhook.site/test_uuid",
-                ),
                 "create_video": lambda *args, **kwargs: {"pid": "test_pid"},
                 "check_video_status": lambda *args, **kwargs: {
                     "status": "ready",
@@ -589,10 +563,8 @@ class AIScreenshotToVideoAdBlock(RevidVideoBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ):
-        webhook_token, webhook_url = await self.create_webhook()
-
         payload = {
-            "webhook": webhook_url,
+            "webhook": None,
             "creationParams": {
                 "targetDuration": input_data.target_duration,
                 "ratio": input_data.ratio,

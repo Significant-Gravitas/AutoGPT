@@ -16,10 +16,12 @@ from backend.copilot.tools.models import (
 )
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.tenancy_urls import builder_path, library_agent_path
 
 from .blocks import get_blocks_as_dicts
 from .core import get_library_agents_by_ids, save_agent_to_library
 from .fixer import AgentFixer
+from .limits import log_limit_hit
 from .switched_off_models import SwitchedOffMove
 from .validator import AgentValidator
 
@@ -52,6 +54,8 @@ def _error_text(error: Exception, external_caller: bool) -> str:
 async def fetch_library_agents(
     user_id: str | None,
     library_agent_ids: list[str],
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Fetch library agents by IDs for AgentExecutorBlock validation.
 
@@ -63,6 +67,8 @@ async def fetch_library_agents(
         agents = await get_library_agents_by_ids(
             user_id=user_id,
             agent_ids=library_agent_ids,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         return cast(list[dict[str, Any]], agents)
     except Exception as e:
@@ -71,7 +77,7 @@ async def fetch_library_agents(
 
 
 def agent_json_too_large(
-    agent_json: dict[str, Any], session_id: str | None
+    agent_json: dict[str, Any], session_id: str | None, *, user_id: str | None = None
 ) -> ErrorResponse | None:
     """The error for a workflow over MAX_AGENT_JSON_SIZE, or None when it fits.
     The fixer runs on the event loop and costs more with every node, so both
@@ -79,6 +85,12 @@ def agent_json_too_large(
     json_size = len(json.dumps(agent_json))
     if json_size <= MAX_AGENT_JSON_SIZE:
         return None
+    log_limit_hit(
+        "agent_json_bytes",
+        user_id=user_id,
+        measured=json_size,
+        cap=MAX_AGENT_JSON_SIZE,
+    )
     return ErrorResponse(
         message=(
             f"This workflow is too large ({json_size:,} bytes, "
@@ -132,7 +144,9 @@ async def fix_validate_and_save(
     Returns:
         An appropriate ToolResponseBase subclass.
     """
-    if (too_large := agent_json_too_large(agent_json, session_id)) is not None:
+    if (
+        too_large := agent_json_too_large(agent_json, session_id, user_id=user_id)
+    ) is not None:
         return too_large
 
     blocks = get_blocks_as_dicts()
@@ -145,7 +159,7 @@ async def fix_validate_and_save(
         )
         fixes = fixer.get_fixes_applied()
         if fixes:
-            logger.info(f"Applied {len(fixes)} auto-fixes to agent JSON")
+            logger.info(f"Applied {fixer.fixes_count} auto-fixes to agent JSON")
     except Exception as e:
         logger.warning(f"Auto-fix failed: {e}")
         # The fixes run in order, so one that raised before the model fix
@@ -167,13 +181,18 @@ async def fix_validate_and_save(
     # Validate
     try:
         validator = AgentValidator()
-        is_valid, _ = validator.validate(agent_json, blocks, library_agents)
+        is_valid, _ = validator.validate(
+            agent_json, blocks, library_agents, user_id=user_id
+        )
         if not is_valid:
             errors = validator.errors
+            # Past the cap the run stopped, so the count is a floor.
+            count = validator.listed_error_count
+            at_least = "at least " if validator.truncated else ""
             return ErrorResponse(
                 message=(
-                    f"Validation failed with {len(errors)} error"
-                    f"{'s' if len(errors) != 1 else ''}."
+                    f"Validation failed with {at_least}{count} error"
+                    f"{'s' if count != 1 else ''}."
                 ),
                 error="validation_failed",
                 details={"errors": errors},
@@ -267,8 +286,17 @@ async def fix_validate_and_save(
             agent_name=created_graph.name,
             graph_version=created_graph.version,
             library_agent_id=library_agent.id,
-            library_agent_link=f"/library/agents/{library_agent.id}",
-            agent_page_link=f"/build?flowID={created_graph.id}",
+            library_agent_link=library_agent_path(
+                library_agent.id,
+                library_agent.organization_id,
+                library_agent.team_id,
+            ),
+            agent_page_link=builder_path(
+                created_graph.id,
+                created_graph.version,
+                library_agent.organization_id,
+                library_agent.team_id,
+            ),
             session_id=session_id,
         )
     except Exception as e:

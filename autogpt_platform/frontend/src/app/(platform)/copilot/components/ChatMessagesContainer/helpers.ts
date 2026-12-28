@@ -185,6 +185,7 @@ export function filePartToArtifactRef(
    *  per-token pattern from ``lib/share/routes.ts`` so its file URLs
    *  match without loosening the default. */
   pattern: RegExp = WORKSPACE_FILE_PATTERN,
+  fileUrlBuilder?: (fileId: string) => string,
 ): ArtifactRef | null {
   if (!file.url) return null;
   const match = file.url.match(pattern);
@@ -193,7 +194,7 @@ export function filePartToArtifactRef(
     id: match[1],
     title: file.filename || "File",
     mimeType: file.mediaType || null,
-    sourceUrl: file.url,
+    sourceUrl: fileUrlBuilder?.(match[1]) ?? file.url,
     origin,
   };
 }
@@ -205,7 +206,7 @@ const FULL_UUID =
  *  doesn't supply its own ``fileUrlBuilder``.  Centralising it here
  *  keeps the owner-side default in one place. */
 export function defaultWorkspaceFileUrl(fileId: string): string {
-  return `/api/proxy${getGetWorkspaceDownloadFileByIdUrl(fileId)}`;
+  return `/api/proxy${getGetWorkspaceDownloadFileByIdUrl(encodeURIComponent(fileId))}`;
 }
 
 export function extractWorkspaceArtifacts(
@@ -276,7 +277,12 @@ export function getMessageArtifacts(
   for (const part of message.parts) {
     if (part.type === "file") {
       const origin = message.role === "user" ? "user-upload" : "agent";
-      const artifact = filePartToArtifactRef(part, origin, options.filePattern);
+      const artifact = filePartToArtifactRef(
+        part,
+        origin,
+        options.filePattern,
+        options.fileUrlBuilder,
+      );
       if (artifact) {
         byId.set(artifact.id, artifact);
       }
@@ -325,6 +331,7 @@ export function getMostRecentArtifact(
           part,
           origin,
           options.filePattern,
+          options.fileUrlBuilder,
         );
         if (
           artifact &&

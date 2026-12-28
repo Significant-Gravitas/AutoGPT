@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from backend.api.features.experts.models import Expert
+from backend.api.features.experts.team_expert_attention import TeamExpertNeed
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.library.model import LibraryAgentRef
 from backend.copilot.briefing.models import BriefingContent
@@ -41,6 +42,7 @@ def compose_home_dashboard(
     work_events: list[ActivityEvent] | None = None,
     session_titles: dict[str, str | None] | None = None,
     paused_chats: list[PausedScheduledChat] | None = None,
+    team_expert_needs: list[TeamExpertNeed] | None = None,
     schedules_unavailable: bool = False,
 ) -> HomeDashboardResponse:
     hired = [
@@ -82,6 +84,7 @@ def compose_home_dashboard(
             credits_balance=credits_balance,
             questions=questions,
             paused_chats=paused_chats,
+            team_expert_needs=team_expert_needs,
         ),
         briefing=compose_briefing(
             now=now,

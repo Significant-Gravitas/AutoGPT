@@ -136,6 +136,10 @@ describe("tool parts in a reply", () => {
           onCreateSession={vi.fn()}
           onSend={vi.fn()}
           onStop={vi.fn()}
+          createTeamId={null}
+          onCreateTeamChange={vi.fn()}
+          isTeamContextReady
+          canSelectCreateTeam={false}
         />,
       );
       await act(async () => {

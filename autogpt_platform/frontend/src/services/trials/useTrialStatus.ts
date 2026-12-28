@@ -7,11 +7,13 @@ import type { TrialStatusResponse } from "@/app/api/__generated__/models/trialSt
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 
 interface Options {
+  enabled?: boolean;
   poll?: boolean;
   refetchInterval?: (trial: TrialStatusResponse | undefined) => number | false;
 }
 
 export function useTrialStatus({
+  enabled = true,
   poll = false,
   refetchInterval,
 }: Options = {}) {
@@ -19,7 +21,7 @@ export function useTrialStatus({
   return useGetTrialsGetTrialStatus({
     query: {
       queryKey: [...getGetTrialsGetTrialStatusQueryKey(), userID],
-      enabled: Boolean(userID),
+      enabled: enabled && Boolean(userID),
       retry: false,
       refetchInterval: (query) => {
         if (refetchInterval)

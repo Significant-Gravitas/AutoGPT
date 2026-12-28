@@ -10,8 +10,10 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import type { SaveableSecret } from "@/lib/secret-detection";
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import { grantToExpert } from "@/services/experts/grant-to-expert";
 
+import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
 import { defaultConnectionName } from "./helpers";
 
 interface Args {
@@ -29,6 +31,12 @@ export function useSaveSecretDialog({
 }: Args) {
   const queryClient = useQueryClient();
   const credentialsActions = useContext(CredentialsActionsContext);
+  // The expert is granted the connection in the chat's organization.
+  const tenantScope = useCopilotTenantScope();
+  const credentialsScope = useOrgConnectionScope(
+    "credentials",
+    tenantScope.organizationId,
+  );
   const [name, setName] = useState(() =>
     defaultConnectionName(secret, new Date()),
   );
@@ -44,6 +52,7 @@ export function useSaveSecretDialog({
       expertId,
       expertName,
       queryClient,
+      grantRequest: credentialsScope.request,
       reload: () => credentialsActions?.reload(),
     });
     setIsSaving(false);
@@ -59,6 +68,7 @@ interface SaveArgs {
   expertId?: string | null;
   expertName?: string | null;
   queryClient: QueryClient;
+  grantRequest: RequestInit;
   reload: () => void;
 }
 
@@ -71,6 +81,7 @@ async function saveConnection({
   expertId,
   expertName,
   queryClient,
+  grantRequest,
   reload,
 }: SaveArgs): Promise<CredentialsMetaResponse | null> {
   let credential: CredentialsMetaResponse;
@@ -104,9 +115,13 @@ async function saveConnection({
   // The connection belongs to the account; an expert only sees the accounts
   // granted to it.
   const expert = expertName ?? "this expert";
-  const isShared = await grantToExpert(queryClient, expertId, credential.id, {
-    awaitRefresh: false,
-  });
+  const isShared = await grantToExpert(
+    queryClient,
+    expertId,
+    credential.id,
+    grantRequest,
+    { awaitRefresh: false },
+  );
   if (isShared)
     toast({
       title: `Saved to your account and shared with ${expert}`,
