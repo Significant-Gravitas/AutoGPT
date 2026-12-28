@@ -185,6 +185,27 @@ def test_an_expert_resume_never_changes_a_replacement(tmp_path, change):
         assert not stored(scheduler).next_run_time
 
 
+def test_an_expert_resume_never_restarts_a_schedule_edited_in_place(tmp_path):
+    """The owner was shown the paused schedule, then its cadence was edited
+    under the same id and generation. Resuming what they were shown is
+    refused, and the edited schedule stays paused."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert pause(scheduler)
+        shown = stored(scheduler)
+
+        scheduler.update_graph_execution_schedule("job-1", USER, cron="0 18 * * *")
+
+        edited = stored(scheduler)
+        assert (edited.id, edited.generation) == (shown.id, shown.generation)
+        assert edited.cron == "0 18 * * *"
+        assert not edited.next_run_time
+        assert edited.fingerprint != shown.fingerprint
+        with pytest.raises(NotFoundError):
+            scheduler._resume_schedule(shown.id, USER, expected=_expected(shown))
+        assert not stored(scheduler).next_run_time
+
+
 @pytest.mark.parametrize(
     "before", ["running", "archive", "owner", "later-pause", "rename"]
 )
