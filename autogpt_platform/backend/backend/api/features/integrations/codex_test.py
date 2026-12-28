@@ -34,6 +34,7 @@ from backend.integrations.oauth.refresh_failure import (
     CredentialsNeedReconnectError,
     ReconnectRequired,
 )
+from backend.util.request import BlockedHostError
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -817,7 +818,7 @@ def _manager_with_stored_row(
     [
         CodexAuthError("ChatGPT refused to refresh the credential (HTTP 401)"),
         _reconnect_error(),
-        ValueError("Access to blocked or private IP address"),
+        BlockedHostError(),
         OSError("network unreachable"),
     ],
 )
@@ -1078,9 +1079,9 @@ def test_codex_status_routes_hide_url_guard_refresh_failure(mocker, route):
         manager,
         "refresh_if_needed",
         AsyncMock(
-            side_effect=ValueError(
-                "Access to blocked or private IP address 198.18.0.1 "
-                "for hostname auth.openai.com is not allowed."
+            side_effect=BlockedHostError(
+                "auth.openai.com could not be found, or is on a private network, "
+                "which is not allowed."
             )
         ),
     )

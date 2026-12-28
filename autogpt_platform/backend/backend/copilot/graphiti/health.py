@@ -26,16 +26,16 @@ shorter line the chat can show:
 import asyncio
 import logging
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from time import monotonic
-from typing import Any, Literal, TypeVar
+from typing import Literal, TypeVar
 
 import openai
 
 from backend.util.clients import OPENROUTER_BASE_URL
+from backend.util.llm.provider_billing import is_provider_out_of_credits
 
 from .config import graphiti_config
-from .models import is_luna_model
 
 logger = logging.getLogger(__name__)
 
@@ -66,18 +66,41 @@ REJECTED_KEY = (
     f"Check {EMBEDDER_KEY_HINT} and {LLM_KEY_HINT}, then restart the process "
     "that runs memory."
 )
+NO_CREDIT = (
+    "Memory is not working: the AI provider's account has no credit left, or "
+    "reached its spending limit. Check the accounts behind the embeddings key "
+    f"({EMBEDDER_KEY_HINT}) and the extraction key ({LLM_KEY_HINT})."
+)
+REQUEST_REFUSED = (
+    "Memory is not working: the AI provider refused a request (403). The key may "
+    "not be allowed to use the model, its spending limit may be used up, or the "
+    f"provider blocked this memory's text. Check {EMBEDDER_KEY_HINT} and "
+    f"{LLM_KEY_HINT}."
+)
+MODEL_NOT_FOUND = (
+    "Memory is not working: the AI provider does not have the configured model, "
+    "or its address is wrong (404). Check GRAPHITI_EMBEDDER_MODEL and "
+    "GRAPHITI_EMBEDDER_BASE_URL, and GRAPHITI_LLM_MODEL and "
+    "GRAPHITI_LLM_BASE_URL."
+)
 GENERIC_UNAVAILABLE = "Memory is temporarily unavailable."
 USER_NOT_SET_UP = "Memory isn't set up. Ask whoever runs this instance to finish setup."
 USER_KEY_REJECTED = (
     "Memory isn't working. Ask whoever runs this instance to check the keys."
 )
 USER_NO_CREDIT = (
-    "Memory isn't working: the AI provider's account has no credit left. Ask "
-    "whoever runs this instance to add some."
+    "Memory isn't working: the AI provider's account has no credit left, or "
+    "reached its spending limit. Ask whoever runs this instance to check it."
 )
 USER_MODEL_NOT_ALLOWED = (
-    "Memory isn't working: the key isn't allowed to use the model memory needs. "
-    "Ask whoever runs this instance to check the keys."
+    "Memory isn't working: the key isn't allowed to use the model memory needs, "
+    "or its spending limit is used up. Ask whoever runs this instance to check "
+    "the keys."
+)
+USER_MODEL_NOT_FOUND = (
+    "Memory isn't working: the AI provider doesn't have the model memory is set "
+    "to use, or its address is wrong. Ask whoever runs this instance to check "
+    "the memory settings."
 )
 
 # How long a repeated failure stays quiet in the logs.
@@ -94,14 +117,25 @@ ProbeStatus = Literal["ok", "missing_key", "rejected", "refused", "unreachable"]
 # What a provider's refusal means for whoever runs the instance. Its own text
 # stays out: it can quote the key or the request.
 _REFUSALS = {
-    402: "the account has no credit left",
-    403: "the key is not allowed to use this model",
+    402: "the account has no credit left, or reached its spending limit",
+    403: "the key is not allowed to use this model, or its spending limit is used up",
     404: "it does not have this model, or the address is wrong",
     429: "there were too many requests, or the quota is used up",
 }
+_OWN_PROBLEM = "it has a problem of its own"
 # The refusals that waiting does not fix: the ingest worker would drop the
-# memory, so a save says so instead. The others may pass, and are queued.
-_LASTING_REFUSALS = {402: USER_NO_CREDIT, 403: USER_MODEL_NOT_ALLOWED}
+# memory, so a save says so instead. The others may pass, or like a 400 do not
+# say what is wrong, and are queued.
+_LASTING_REFUSALS = {
+    402: USER_NO_CREDIT,
+    403: USER_MODEL_NOT_ALLOWED,
+    404: USER_MODEL_NOT_FOUND,
+}
+# The same for the ingest log, which can name the settings.
+_LOGGED_REFUSALS = {402: NO_CREDIT, 403: REQUEST_REFUSED, 404: MODEL_NOT_FOUND}
+# OpenRouter's 402 for too many requests at once on a small balance. It clears
+# as they finish. https://openrouter.ai/docs/api_reference/limits
+_IN_FLIGHT_BUDGET = "openrouter_in_flight_budget"
 
 
 def embedder_setup_problem() -> str | None:
@@ -138,25 +172,56 @@ def setup_problem() -> str | None:
 def is_rejected_key(exc: BaseException) -> bool:
     """True when ``exc``, or anything it was raised from, is a provider
     answering 401 to the key."""
+    return any(isinstance(e, openai.AuthenticationError) for e in _chain(exc))
+
+
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and everything it was raised from, outermost first."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
-        if isinstance(current, openai.AuthenticationError):
-            return True
+        yield current
         seen.add(id(current))
         current = current.__cause__ or current.__context__
-    return False
+
+
+def _is_in_flight_budget(exc: openai.APIStatusError) -> bool:
+    metadata = exc.body.get("metadata") if isinstance(exc.body, dict) else None
+    return (
+        isinstance(metadata, dict) and metadata.get("limit_source") == _IN_FLIGHT_BUDGET
+    )
+
+
+def _lasting_refusal(exc: openai.APIStatusError) -> int | None:
+    """The HTTP status that names a refusal waiting does not fix, or None. An
+    empty account is a 402, also when OpenAI sends it as a 429."""
+    if _is_in_flight_budget(exc):
+        return None
+    if is_provider_out_of_credits(exc):
+        return 402
+    return exc.status_code if exc.status_code in _LASTING_REFUSALS else None
+
+
+def _logged_refusal(exc: BaseException) -> str | None:
+    """The operator line for a refusal waiting does not fix, or None."""
+    if is_rejected_key(exc):
+        return REJECTED_KEY
+    for error in _chain(exc):
+        if isinstance(error, openai.APIStatusError):
+            code = _lasting_refusal(error)
+            return None if code is None else _LOGGED_REFUSALS[code]
+    return None
 
 
 def failure_message(exc: BaseException | None = None) -> str:
     """The operator message for a failed memory call: the config problem if
-    there is one, a rejected key if ``exc`` is one, else the generic line."""
+    there is one, the refusal if ``exc`` is one waiting does not fix, else
+    the generic line."""
     problem = setup_problem()
     if problem is not None:
         return problem
-    if exc is not None and is_rejected_key(exc):
-        return REJECTED_KEY
-    return GENERIC_UNAVAILABLE
+    refusal = _logged_refusal(exc) if exc is not None else None
+    return refusal or GENERIC_UNAVAILABLE
 
 
 def user_setup_problem() -> str | None:
@@ -189,7 +254,8 @@ def _quiet(key: str, now: float) -> bool:
 
 
 def log_ingest_failure(exc: BaseException) -> None:
-    """One plain error line for a key problem, at most once per interval.
+    """One plain error line for a key, credit or model problem, at most once
+    per interval.
 
     Other failures are left to the caller's own warning.
     """
@@ -207,19 +273,19 @@ def log_startup_problem() -> None:
 
 
 class ProbeResult:
-    __slots__ = ("status", "message", "checked_at", "http_status")
+    __slots__ = ("status", "message", "checked_at", "lasting_refusal")
 
     def __init__(
         self,
         status: ProbeStatus,
         message: str | None,
         checked_at: float,
-        http_status: int | None = None,
+        lasting_refusal: int | None = None,
     ):
         self.status = status
         self.message = message
         self.checked_at = checked_at
-        self.http_status = http_status
+        self.lasting_refusal = lasting_refusal
 
 
 def user_save_problem(result: ProbeResult) -> str | None:
@@ -227,9 +293,9 @@ def user_save_problem(result: ProbeResult) -> str | None:
     None."""
     if result.status == "rejected":
         return USER_KEY_REJECTED
-    if result.status == "refused" and result.http_status is not None:
-        return _LASTING_REFUSALS.get(result.http_status)
-    return None
+    if result.status != "refused" or result.lasting_refusal is None:
+        return None
+    return _LASTING_REFUSALS[result.lasting_refusal]
 
 
 _probe_cache: ProbeResult | None = None
@@ -315,14 +381,18 @@ def _reusable_probe(
 
 def _probe_refused(service: str, exc: openai.APIStatusError, now: float) -> ProbeResult:
     code = exc.status_code
-    reason = _REFUSALS.get(code) or (
-        "it has a problem of its own" if code >= 500 else "it refused the request"
-    )
+    lasting = _lasting_refusal(exc)
+    if _is_in_flight_budget(exc):
+        reason = "too many requests are running at once for the account's balance"
+    else:
+        reason = _REFUSALS.get(lasting or code) or (
+            _OWN_PROBLEM if code >= 500 else "it refused the request"
+        )
     return ProbeResult(
         "refused",
         f"{service} answered a test request with HTTP {code}: {reason}.",
         now,
-        http_status=code,
+        lasting_refusal=lasting,
     )
 
 
@@ -360,9 +430,9 @@ async def probe_embedder(*, force: bool = False) -> ProbeResult:
 
 
 async def probe_llm(*, force: bool = False) -> ProbeResult:
-    """Ask the extraction model for one token, to see that the key works.
+    """Send the extraction model a tiny extraction request, to see that it works.
 
-    Costs one tiny completion; the result is reused for a minute.
+    Costs one answer of at most 16 tokens; the result is reused for a minute.
     Concurrent callers share one in-flight request. ``force`` skips a cached
     result written before this call, and reuses a probe already running.
     The eight-second budget includes time spent waiting for that probe.
@@ -430,6 +500,11 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
     problem = llm_setup_problem()
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
+    # Imported here: graphiti-core is heavy, and most of this module needs none.
+    from graphiti_core.llm_client import LLMConfig
+
+    from .llm_client import FailedAnswer, GraphitiOpenAIClient
+
     client: openai.AsyncOpenAI | None = None
     try:
         client = openai.AsyncOpenAI(
@@ -438,28 +513,26 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
             timeout=max(_remaining(deadline), 0.001),
             max_retries=0,
         )
-        model = graphiti_config.llm_model
-        # The request fields the extraction client (`llm_client._create_completion`)
-        # sends this model: a provider that does not know the Luna ones answers 400.
-        params: dict[str, Any] = (
-            {"max_completion_tokens": 16, "extra_body": {"reasoning_effort": "none"}}
-            if is_luna_model(model)
-            else {"max_tokens": 16}
+        # Asked through extraction's own client, so the check cannot fail on a
+        # request extraction never sends.
+        llm = GraphitiOpenAIClient(
+            config=LLMConfig(model=graphiti_config.llm_model), client=client
         )
-        await _await_before(
-            client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": "memory health check"}],
-                **params,
-            ),
-            deadline,
-        )
+        await _await_before(llm.ask_smallest(), deadline)
         return ProbeResult("ok", None, now)
     except openai.AuthenticationError:
         return ProbeResult("rejected", REJECTED_KEY, now)
     except openai.APIStatusError as exc:
         logger.warning("Memory extraction probe failed: HTTP %s", exc.status_code)
         return _probe_refused("The extraction service", exc, now)
+    except FailedAnswer as exc:
+        logger.warning("Memory extraction probe failed: the answer failed")
+        reason = _REFUSALS[429] if exc.code == "rate_limit_exceeded" else _OWN_PROBLEM
+        return ProbeResult(
+            "refused",
+            f"The extraction service took a test request but failed to answer it: {reason}.",
+            now,
+        )
     except Exception as exc:
         logger.warning("Memory extraction probe failed: %s", type(exc).__name__)
         return ProbeResult(

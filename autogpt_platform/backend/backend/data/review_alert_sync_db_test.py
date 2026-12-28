@@ -1,13 +1,18 @@
-"""The review-alert sync against Postgres: a review that commits while a sync
-reads the queue still rings the phone, because the sync reads one snapshot."""
+"""The review-alert sync against Postgres: it works with the connection
+pooler's setting, as dev and production run, and a review that commits while a
+sync reads the queue still rings the phone, because the sync reads one
+snapshot."""
 
 import asyncio
 from uuid import uuid4
 
 import pytest
+from prisma import Prisma, _registry
 from prisma._base_client import AsyncBasePrisma
-from prisma.models import PendingHumanReview, User
+from prisma.enums import AlertConditionStatus, ReviewStatus
+from prisma.models import AlertCondition, PendingHumanReview, User
 
+from backend.data import db
 from backend.notifications import review_alerts
 from backend.notifications.push import delivery, triggers
 from backend.util.json import SafeJson
@@ -50,9 +55,52 @@ def sent(mocker):
     return messages
 
 
+@pytest.fixture(params=["direct", "pooler"])
+async def connection(request, user_id):
+    """The client the sync reads with: as the tests connect, or with the
+    setting dev and production need behind their connection pooler, which makes
+    Prisma run a statement of its own first in every transaction."""
+    if request.param == "direct":
+        yield
+        return
+    client = Prisma(
+        auto_register=False,
+        datasource={"url": db.add_param(db.DATABASE_URL, "pgbouncer", "true")},
+    )
+    await client.connect()
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(db, "prisma", client)
+            patch.setattr(_registry, "_registered_client", client)
+            yield
+    finally:
+        await client.disconnect(db.DISCONNECT_TIMEOUT)
+
+
+async def test_the_alert_is_raised_counted_and_cleared(user_id, sent, connection):
+    session_id = f"chat-{uuid4()}"
+    for name in ("r0", "r1"):
+        await _add_review(user_id, session_id, name)
+        await _sync(user_id, session_id)
+
+    alert = await AlertCondition.prisma().find_first_or_raise(where={"userId": user_id})
+    assert alert.causeKey == f"awaiting_review:chat:{session_id}"
+    assert alert.status == AlertConditionStatus.PENDING
+    assert alert.data["count"] == 2
+    assert [message.badge for message in sent] == [1, 2]
+
+    await PendingHumanReview.prisma().update_many(
+        where={"userId": user_id}, data={"status": ReviewStatus.APPROVED}
+    )
+    await _sync(user_id, session_id)
+
+    alert = await AlertCondition.prisma().find_first_or_raise(where={"userId": user_id})
+    assert alert.status == AlertConditionStatus.RESOLVED
+
+
 @pytest.mark.parametrize("unsynced", [0, 1], ids=["none-unsynced", "one-unsynced"])
 async def test_each_review_committed_during_a_sync_rings_with_the_queue_size(
-    mocker, user_id, sent, unsynced: int
+    mocker, user_id, sent, connection, unsynced: int
 ):
     session_id = f"chat-{uuid4()}"
     await _add_review(user_id, session_id, "r0")
@@ -71,7 +119,7 @@ async def test_each_review_committed_during_a_sync_rings_with_the_queue_size(
         await asyncio.wait_for(committed.wait(), _TIMEOUT_SECONDS)
 
     # A TaskGroup cancels and awaits the other task if one fails, so neither is
-    # left holding the barrier or the sync's transaction into teardown.
+    # left holding the barrier into teardown.
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(_sync(user_id, session_id))
         tasks.create_task(add_arrival())

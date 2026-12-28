@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock
 import pytest
 
 from backend.data.model import OAuthState, UserIntegrations
+from backend.integrations import credentials_store
 from backend.integrations.credentials_store import (
     NATIVE_STATE_PREFIX,
     IntegrationCredentialsStore,
@@ -61,6 +62,11 @@ def _store_with(mocker, states: list[OAuthState]):
         "db_manager",
         new_callable=PropertyMock,
         return_value=db_manager,
+    )
+    # Where a sign-in is looked for when the record doesn't hold it.
+    redis = MagicMock(get=AsyncMock(return_value=None))
+    mocker.patch.object(
+        credentials_store, "get_redis_async", AsyncMock(return_value=redis)
     )
     return store, integrations
 

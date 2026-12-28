@@ -5,9 +5,10 @@ import { useState } from "react";
 
 interface Props {
   organizationName: string | null;
+  about: string | null;
 }
 
-export function TeamPlanNotice({ organizationName }: Props) {
+export function TeamPlanNotice({ organizationName, about }: Props) {
   const [isCreating, setIsCreating] = useState(false);
 
   return (
@@ -23,6 +24,7 @@ export function TeamPlanNotice({ organizationName }: Props) {
         onOpenChange={setIsCreating}
         forTeamPlan
         requiredName={organizationName}
+        about={about}
       />
     </div>
   );

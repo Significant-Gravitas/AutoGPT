@@ -41,7 +41,7 @@ from backend.data.activity_event import ActivityEventDraft
 from .ayrshare_managed import connect_for_block as ayrshare_connect_for_block
 from .ayrshare_managed import is_ayrshare
 from .base import ARGS_BOUND, GATE_APPROVED, GATE_DECIDED, BaseTool
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import call_denied, gate_denied, gate_denied_error
 from .describe_capability import (
     MCP_RUN_PARAMETERS,
     UNKNOWN_ID_HINT,
@@ -54,6 +54,7 @@ from .helpers import (
     required_input_keys,
     resolve_block_credentials,
 )
+from .mcp_discovery import RUN_NAME_INDEX_MAX_CHARS, MCPToolLookup
 from .models import (
     CapabilityDetailsResponse,
     ErrorResponse,
@@ -388,7 +389,7 @@ async def _describe_tool(
         return ErrorResponse(
             message=UNKNOWN_ID_HINT, session_id=session.session_id
         ).from_outside()
-    if gate_denied(name):
+    if call_denied(tool.answers_to(None)):
         return gate_denied_error(name, session.session_id, describing=True)
     return CapabilityDetailsResponse(
         message=f"{tool.description} Call again without validate_only to run.",
@@ -497,4 +498,8 @@ async def _run_mcp(
         tool_name=tool_name,
         tool_arguments=dict(arguments or {}),
         surface_connect_card=connect,
+        lookup=MCPToolLookup(
+            capability_id=entry.id if entry else server_url,
+            name_index_max_chars=RUN_NAME_INDEX_MAX_CHARS,
+        ),
     )

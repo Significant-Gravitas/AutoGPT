@@ -36,6 +36,7 @@ export function useWaitingTeamPlan(watch?: { enabled: boolean }) {
           ? {
               isWaiting: res.data.team_plan_waiting,
               organizationName: res.data.team_plan_organization_name ?? null,
+              about: res.data.team_plan_about ?? null,
             }
           : null,
     },

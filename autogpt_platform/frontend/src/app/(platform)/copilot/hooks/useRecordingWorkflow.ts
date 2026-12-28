@@ -4,6 +4,7 @@ import { postExperimentalReviewSessionRecording } from "@/app/api/__generated__/
 import type { RecordingStartRequestInterpretationRoute } from "@/app/api/__generated__/models/recordingStartRequestInterpretationRoute";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { organizationRefusal } from "../organizationRefusal";
 import {
   type CapturedStep,
   selectRecordingSettings,
@@ -147,13 +148,18 @@ export function useRecordingWorkflow(
     setPhase("idle");
   }
 
-  const errorMessage = recordingRequests.hasStartError
-    ? "Could not start the recording. Check that your local executor is connected and try again."
-    : recordingRequests.hasStopError
-      ? "Could not stop the recording. It may still be active on your machine; try again."
-      : reviewMutation.isError
-        ? "Could not apply your review. The recording has not been marked ready."
-        : null;
+  const refusal = organizationRefusal(
+    recordingRequests.startError ?? reviewMutation.error,
+  );
+  const errorMessage = refusal
+    ? refusal.message
+    : recordingRequests.startError
+      ? "Could not start the recording. Check that your local executor is connected and try again."
+      : recordingRequests.hasStopError
+        ? "Could not stop the recording. It may still be active on your machine; try again."
+        : reviewMutation.isError
+          ? "Could not apply your review. The recording has not been marked ready."
+          : null;
 
   return {
     canStart,

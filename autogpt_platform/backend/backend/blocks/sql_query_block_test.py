@@ -46,6 +46,7 @@ from backend.blocks.sql_query_helpers import (
     _validate_query_is_read_only,
     _validate_single_statement,
 )
+from backend.util.request_test_helpers import resolve_names
 
 
 class TestValidateSingleStatement:
@@ -612,6 +613,12 @@ def _make_input(
     )
 
 
+_HOST_NOT_REACHED = (
+    "The database host could not be found, or is on a private network, "
+    "which is not allowed."
+)
+
+
 async def _collect_outputs(
     block: SQLQueryBlock,
     input_data: SQLQueryBlock.Input,
@@ -651,15 +658,29 @@ class TestSQLQueryBlockRunSSRF:
         block = SQLQueryBlock()
         creds = _make_credentials()
         input_data = _make_input(creds, host=host)
-        block.check_host_allowed = AsyncMock(  # type: ignore[assignment]
-            side_effect=ValueError(
-                f"Access to blocked or private IP address {host} "
-                f"for hostname {host} is not allowed."
-            )
-        )
         outputs = await _collect_outputs(block, input_data, creds)
-        assert "error" in outputs
-        assert "Blocked host" in outputs["error"]
+        assert outputs == {"error": _HOST_NOT_REACHED}
+
+    @pytest.mark.parametrize("host", ["db.example", "typo.example"])
+    async def test_a_host_it_cannot_use_is_in_neither_the_error_nor_the_log(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        host: str,
+    ):
+        """The host is a secret input. A refused one reads as one that doesn't
+        exist, and the log has its address."""
+        resolve_names(monkeypatch, {"db.example": "10.0.0.7"})
+        caplog.set_level(logging.INFO)
+        creds = _make_credentials()
+
+        outputs = await _collect_outputs(
+            SQLQueryBlock(), _make_input(creds, host=host), creds
+        )
+
+        assert outputs == {"error": _HOST_NOT_REACHED}
+        assert host not in caplog.text
+        assert ("10.0.0.7" in caplog.text) is (host == "db.example")
 
     async def test_unix_socket_rejected(self):
         """Scenario 8: Unix socket paths in host must be blocked."""
@@ -929,12 +950,8 @@ class TestSQLQueryBlockWriteMode:
             query="INSERT INTO t VALUES (1)",
             read_only=False,
         )
-        block.check_host_allowed = AsyncMock(  # type: ignore[assignment]
-            side_effect=ValueError("Access to blocked IP 127.0.0.1 is not allowed.")
-        )
         outputs = await _collect_outputs(block, input_data, creds)
-        assert "error" in outputs
-        assert "Blocked host" in outputs["error"]
+        assert outputs == {"error": _HOST_NOT_REACHED}
 
     async def test_select_in_write_mode_no_affected_rows(self):
         """SELECT in write mode still returns results, not affected_rows."""
