@@ -10,6 +10,7 @@ account.
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -24,6 +25,7 @@ from backend.api.features.experts.routine_jobs import (
     LOST_FILTER,
     NO_FILTER,
     create_routine_schedules,
+    mark_routine_unscheduled,
     spread_cron,
 )
 from backend.api.features.experts.routines import (
@@ -565,7 +567,7 @@ async def test_enable_routine_refused_at_its_check_drops_the_jobs_it_made():
     Refused there, the caller's access gone since, they are dropped and the
     row is never written."""
     dropped = AsyncMock()
-    routines = MagicMock(update=AsyncMock())
+    routines = MagicMock(update_many=AsyncMock())
     with (
         patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
         patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
@@ -581,7 +583,7 @@ async def test_enable_routine_refused_at_its_check_drops_the_jobs_it_made():
         with pytest.raises(ScopedWriteRefused):
             await enable_routine("user-1", None, "routine-1", crons=["0 9 * * *"])
     dropped.assert_awaited_once_with("user-1", ["job-1"])
-    routines.update.assert_not_awaited()
+    routines.update_many.assert_not_awaited()
 
 
 async def test_disable_routine_refused_at_its_check_keeps_the_routine_and_its_jobs():
@@ -830,14 +832,16 @@ async def _switch(
         return SimpleNamespace(**stored)
 
     async def update_many(*, where, data):
-        if stored["scheduleIds"] != where["scheduleIds"]["equals"]:
-            return 0
+        for field, value in where.items():
+            if stored[field] != (value["equals"] if isinstance(value, dict) else value):
+                return 0
         await update(where=where, data=data)
         return 1
 
     table = MagicMock(
         update=AsyncMock(side_effect=update),
         update_many=AsyncMock(side_effect=update_many),
+        find_unique=AsyncMock(side_effect=lambda **_: SimpleNamespace(**stored)),
     )
     with (
         patch(
@@ -1196,6 +1200,88 @@ async def test_a_switch_off_does_not_wait_on_a_scheduler_that_never_answers(
 
     assert stored["enabledAt"] is None
     assert stored["permissions"] == LOST_FILTER
+
+
+class _EditedMeanwhile(_FakeScheduler):
+    """A scheduler asked for a job while chat saves an edit, *times* times."""
+
+    def __init__(self, stored: dict, times: int) -> None:
+        super().__init__()
+        self._stored = stored
+        self._left = times
+
+    async def add_copilot_turn_schedule(self, **kwargs) -> CopilotTurnJobInfo:
+        if self._left:
+            self._left -= 1
+            self._stored.update(
+                prompt=f"Edited, {self._left} to go",
+                customizedAt=datetime.now(timezone.utc),
+                permissions=NO_FILTER,
+            )
+        return await super().add_copilot_turn_schedule(**kwargs)
+
+
+async def test_a_switch_on_keeps_an_edit_that_lands_while_it_runs():
+    """The app switches on what it read. An edit saved in chat meanwhile is the
+    newer setup, so that is what runs, on one job."""
+    stored = _stored_row()
+    scheduler = _EditedMeanwhile(stored, times=1)
+
+    await _switch(enable_routine, stored, scheduler)
+
+    (job,) = scheduler.jobs.values()
+    assert job.message == stored["prompt"] == "Edited, 0 to go"
+    assert stored["scheduleIds"] == [job.id]
+
+
+async def test_a_switch_on_gives_up_on_a_routine_that_keeps_changing():
+    stored = _stored_row()
+    scheduler = _EditedMeanwhile(stored, times=99)
+
+    with pytest.raises(RoutineChangingError):
+        await _switch(enable_routine, stored, scheduler)
+
+    assert scheduler.jobs == {}
+    assert stored["scheduleIds"] == []
+
+
+async def test_new_times_are_refused_when_the_jobs_took_the_only_filter_with_them():
+    """A routine switched on before its row kept a filter, whose jobs are gone:
+    nothing says what limits it ran under, so it isn't switched on with none."""
+    stored = _stored_row(scheduleIds=["job-gone"])
+    scheduler = _FakeScheduler()
+
+    with pytest.raises(RoutineUnreadableLimitsError):
+        await _switch(enable_routine, stored, scheduler, crons=["0 17 * * *"])
+    assert scheduler.jobs == {}
+
+    await _switch(enable_routine, stored, scheduler, permissions=_OWN)
+    (job,) = scheduler.jobs.values()
+    assert job.permissions == _OWN
+
+
+@pytest.mark.parametrize(
+    "schedule_ids, on_row, on_job, kept",
+    [
+        (["job-1"], None, _LIMITS, _LIMITS.model_dump(mode="json")),
+        (["job-1"], None, None, NO_FILTER),
+        (["job-1"], NO_FILTER, _LIMITS, None),
+        (["job-1", "job-2"], None, _LIMITS, None),
+    ],
+    ids=["only-copy", "ran-with-none", "already-on-the-row", "another-job-left"],
+)
+async def test_the_last_job_to_go_leaves_its_filter_on_the_row(
+    schedule_ids, on_row, on_job, kept
+):
+    row = _row()
+    row.scheduleIds = schedule_ids
+    row.permissions = on_row
+    table = MagicMock(find_unique=AsyncMock(return_value=row), update=AsyncMock())
+    with patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table):
+        await mark_routine_unscheduled("routine-1", "job-1", job_permissions=on_job)
+
+    written = table.update.await_args.kwargs["data"].get("permissions")
+    assert (written.data if written is not None else None) == kept
 
 
 async def test_get_owned_routine_answers_the_owners_routine():

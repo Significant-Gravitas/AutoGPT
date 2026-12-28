@@ -142,8 +142,8 @@ class RoutineNotFoundError(NotFoundError):
 
 
 class RoutineChangingError(Exception):
-    """A delete kept finding the routine's jobs rewritten under it; trying
-    again finishes it."""
+    """A delete or a switch-on kept finding the routine rewritten under it;
+    trying again finishes it."""
 
 
 class RoutineChangedError(ValueError):

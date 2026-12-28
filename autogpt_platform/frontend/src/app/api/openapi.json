@@ -10653,6 +10653,9 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
+          },
+          "503": {
+            "description": "It kept changing meanwhile; it is safe to try again"
           }
         }
       }
@@ -21533,6 +21536,9 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
+          },
+          "503": {
+            "description": "It kept changing meanwhile; it is safe to try again"
           }
         }
       }
@@ -33997,6 +34003,13 @@
             "type": "object",
             "title": "Credential Pins",
             "default": {}
+          },
+          "schedule_ids": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Schedule Ids"
           }
         },
         "type": "object",

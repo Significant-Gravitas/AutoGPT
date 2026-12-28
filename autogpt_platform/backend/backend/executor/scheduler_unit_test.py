@@ -1423,7 +1423,9 @@ async def test_self_delete_switches_off_the_routine_that_lost_the_job():
         patch(f"{_SCHEDULER_PATH}.experts_db", return_value=store),
     ):
         await _self_delete_copilot_turn_schedule(_args(routine_id="routine-1"))
-    store.mark_routine_unscheduled.assert_awaited_once_with("routine-1", "sched-1")
+    store.mark_routine_unscheduled.assert_awaited_once_with(
+        "routine-1", "sched-1", job_permissions=None
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3596,6 +3598,98 @@ async def test_a_switched_on_routine_still_fires():
     self_delete.assert_not_awaited()
 
 
+def _routine_on(*schedule_ids: str) -> ExpertRoutine:
+    return ExpertRoutine(
+        id="routine-1",
+        title="Running",
+        user_id="user-1",
+        organization_id="routine-org",
+        prompt="Read it.",
+        crons=["0 9 * * 1"],
+        enabled=True,
+        schedule_ids=list(schedule_ids),
+    )
+
+
+async def _fire_for(
+    args: CopilotTurnJobArgs, *rows: ExpertRoutine
+) -> tuple[AsyncMock, AsyncMock]:
+    """Fire *args* with the routine read as each of *rows* in turn, the last
+    one from then on. Returns the turn's and the job removal's mocks."""
+    reads = [*rows]
+    schedule_turn, removed = AsyncMock(), AsyncMock()
+    db = MagicMock(
+        get_routine=AsyncMock(
+            side_effect=lambda _: reads.pop(0) if len(reads) > 1 else reads[0]
+        ),
+        record_routine_fired=AsyncMock(),
+        mark_routine_unscheduled=AsyncMock(),
+    )
+    session = MagicMock(
+        archived_at=None,
+        organization_id="routine-org",
+        team_id=None,
+        session_id="session-1",
+        expert_id=None,
+        metadata=MagicMock(llm_auth_provider=None, llm_credential_id=None),
+    )
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}._best_effort_unschedule", removed),
+        patch(f"{_SCHEDULER_PATH}._ROUTINE_ROW_RECHECK_SECONDS", 0),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+    ):
+        await _execute_copilot_turn(**args.model_dump())
+    return schedule_turn, removed
+
+
+@pytest.mark.asyncio
+async def test_a_job_left_from_before_a_routine_was_switched_on_again_is_removed():
+    """Its removal failed when the routine went off. The routine is on again on
+    another job, so this one would run the old prompt beside it."""
+    turn, removed = await _fire_for(_args(routine_id="routine-1"), _routine_on("new"))
+
+    turn.assert_not_awaited()
+    removed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job",
+    [
+        {"schedule_id": "sched-1"},
+        {"schedule_id": "retry", "routine_schedule_id": "sched-1"},
+        {"schedule_id": None},
+    ],
+    ids=["named", "a-retry-of-one-named", "from-before-jobs-kept-their-id"],
+)
+async def test_a_job_its_routine_runs_on_fires(job):
+    turn, removed = await _fire_for(
+        _args(routine_id="routine-1", **job), _routine_on("sched-1")
+    )
+
+    turn.assert_awaited_once()
+    removed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_job_due_before_its_routine_names_it_waits_for_the_row():
+    """Switching on makes the job, then writes the row."""
+    args = _args(routine_id="routine-1", created_at=datetime.now(tz=timezone.utc))
+
+    turn, removed = await _fire_for(
+        args, _routine_on("old"), _routine_on("old"), _routine_on("sched-1")
+    )
+    turn.assert_awaited_once()
+    removed.assert_not_awaited()
+
+    # The row never came: this run is skipped, and the next one settles the job.
+    turn, removed = await _fire_for(args, _routine_on("old"))
+    turn.assert_not_awaited()
+    removed.assert_not_awaited()
+
+
 def _paywalled(gate: _OwnerGate) -> None:
     gate.is_user_paywalled.return_value = True
 
@@ -3876,7 +3970,9 @@ async def test_a_one_shot_still_over_its_limit_after_waiting_is_dropped(
         )
 
     scheduler_client.add_copilot_turn_schedule.assert_not_awaited()
-    store.mark_routine_unscheduled.assert_awaited_once_with("routine-1", "sched-1")
+    store.mark_routine_unscheduled.assert_awaited_once_with(
+        "routine-1", "sched-1", job_permissions=None
+    )
     assert post_notice.call_args.args[0].body == "“check CI” didn't run."
     assert [(e["limit"], e["outcome"]) for e in chat_blocked_events] == [
         ("daily", "refused")
@@ -4385,7 +4481,9 @@ async def test_a_one_shot_retry_that_gives_up_switches_its_routine_off(give_up):
     ):
         await _reschedule_one_shot_after_plan_unreadable(args)
 
-    store.mark_routine_unscheduled.assert_awaited_once_with("routine-1", "sched-0")
+    store.mark_routine_unscheduled.assert_awaited_once_with(
+        "routine-1", "sched-0", job_permissions=None
+    )
 
 
 @pytest.mark.parametrize("name", ["", " ", "\t\n", "\u2003"])

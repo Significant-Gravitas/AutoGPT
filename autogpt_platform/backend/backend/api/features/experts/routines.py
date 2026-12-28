@@ -42,11 +42,11 @@ from pydantic import ValidationError
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
 from backend.api.features.experts.routine_jobs import (
     LOST_FILTER,
-    NO_FILTER,
     create_routine_schedules,
     delete_routine_schedules,
     listed_jobs_permissions,
     spread_crons,
+    stored_filter,
 )
 from backend.api.features.experts.routine_scope import (
     personal_owner_where,
@@ -75,6 +75,7 @@ logger = logging.getLogger(__name__)
 
 # Passes a delete makes at a routine whose jobs keep changing under it.
 _DELETE_ATTEMPTS = 3
+_ENABLE_ATTEMPTS = 3
 
 
 async def to_model(row: prisma.models.ExpertRoutine) -> ExpertRoutine:
@@ -107,6 +108,7 @@ async def to_model(row: prisma.models.ExpertRoutine) -> ExpertRoutine:
         customized=row.customizedAt is not None,
         grants_credentials=row.grantsCredentials,
         credential_pins=_credential_pins(row.credentialPins),
+        schedule_ids=list(row.scheduleIds),
     )
 
 
@@ -252,8 +254,48 @@ async def enable_routine(
     Creates one scheduler job per cron, or exactly one for a ``run_at``. A
     partial failure leaves nothing behind: a routine that fires at 08:30 but
     not at 13:00 is a quieter lie than one that does not fire at all.
+
+    A change that lands between reading the row and writing it, such as an
+    edit in chat, is never written over: the switch starts again from the row
+    as it now stands, and gives up with ``RoutineChangingError`` when it keeps
+    changing.
     """
-    row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+    for _ in range(_ENABLE_ATTEMPTS):
+        row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+        updated = await _enable_as_read(
+            user_id,
+            expert_id,
+            row,
+            prompt=prompt,
+            crons=crons,
+            run_at=run_at,
+            session_mode=session_mode,
+            pinned_session_id=pinned_session_id,
+            grants_credentials=grants_credentials,
+            credential_pins=credential_pins,
+            permissions=permissions,
+        )
+        if updated is not None:
+            return await to_model(updated)
+    raise RoutineChangingError(routine_id)
+
+
+async def _enable_as_read(
+    user_id: str,
+    expert_id: str | None,
+    row: prisma.models.ExpertRoutine,
+    *,
+    prompt: str | None,
+    crons: list[str] | None,
+    run_at: datetime | None,
+    session_mode: str | None,
+    pinned_session_id: str | None,
+    grants_credentials: bool | None,
+    credential_pins: CredentialPins | None,
+    permissions: CopilotPermissions | None,
+) -> prisma.models.ExpertRoutine | None:
+    """One try of `enable_routine`, from *row* as read. None, with the jobs it
+    made dropped, when the row changed or went meanwhile."""
     resolved_prompt = prompt or row.prompt
     customized = prompt is not None or crons is not None or run_at is not None
     # ``customizedAt``, not just this call: the asks are answered once, and the
@@ -344,7 +386,7 @@ async def enable_routine(
         permissions=permissions,
     )
     now = datetime.now(timezone.utc)
-    data: prisma.types.ExpertRoutineUpdateInput = {
+    data: prisma.types.ExpertRoutineUpdateManyMutationInput = {
         "prompt": resolved_prompt,
         "crons": resolved_crons,
         "runAt": resolved_run_at,
@@ -355,11 +397,7 @@ async def enable_routine(
         # Re-arming a spent one-shot makes it pending again; leaving the old
         # stamp would enable a row that still reads as already run.
         "firedAt": None,
-        "permissions": prisma.Json(
-            resolved_permissions.model_dump(mode="json")
-            if resolved_permissions is not None
-            else NO_FILTER
-        ),
+        "permissions": stored_filter(resolved_permissions),
     }
     # ``None`` means "leave the grant as it is", which is what an owner
     # adjusting a cadence expects. Only an explicit answer moves it, in either
@@ -376,8 +414,23 @@ async def enable_routine(
         # Checked where it writes (`checked_writes`): a refusal here, the
         # caller's access gone since, drops the jobs below like any failure.
         async with checked_writes(user_id, saved_org, None, "create"):
-            updated = await prisma.models.ExpertRoutine.prisma().update(
-                where={"id": row.id}, data=data
+            # Every switch rewrites the job list, every edit stamps
+            # ``customizedAt``, and a first run saves its chat.
+            written = await prisma.models.ExpertRoutine.prisma().update_many(
+                where={
+                    "id": row.id,
+                    "scheduleIds": {"equals": list(row.scheduleIds)},
+                    "customizedAt": row.customizedAt,
+                    "sessionId": row.sessionId,
+                },
+                data=data,
+            )
+            updated = (
+                await prisma.models.ExpertRoutine.prisma().find_unique(
+                    where={"id": row.id}
+                )
+                if written
+                else None
             )
     except Exception:
         # The jobs exist and nothing records them, so they would fire forever
@@ -387,13 +440,13 @@ async def enable_routine(
         raise
     if updated is None:
         await _drop_schedules(user_id, schedule_ids)
-        raise RoutineNotFoundError(routine_id)
+        return None
     # Switching on a routine that was already on is how a cadence gets changed,
     # and its old jobs are still armed. Cleared last, and only once the row
     # names the new ones: a failure here leaves an extra run to explain, while
     # clearing first would leave a routine that says it is running and is not.
     await delete_routine_schedules(user_id, row)
-    return await to_model(updated)
+    return updated
 
 
 def _pins_json(pins: CredentialPins) -> prisma.Json:

@@ -27,6 +27,7 @@ from backend.copilot.scheduled_chats.run_log import RoutineRun, list_routine_run
 from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import (
     NotAuthorizedError,
+    RoutineChangingError,
     RoutineNotFoundError,
     RoutineUnansweredAsksError,
     RoutineUnreadableLimitsError,
@@ -54,6 +55,7 @@ _CANT_ENABLE: dict[int | str, dict[str, Any]] = {
     402: {"description": "The plan of the organization the routine is in"},
     400: {"description": "It can't run as it stands, e.g. a past time"},
     409: {"description": "It has questions to answer first, in chat"},
+    503: {"description": "It kept changing meanwhile; it is safe to try again"},
 }
 _CANT_DELETE: dict[int | str, dict[str, Any]] = {
     **_NOT_FOUND,
@@ -228,6 +230,11 @@ def _enable_errors() -> Iterator[None]:
         raise HTTPException(
             status_code=409,
             detail="This routine needs a few answers before it can run.",
+        )
+    except RoutineChangingError:
+        raise HTTPException(
+            status_code=503,
+            detail="This routine was being changed just now. Try again.",
         )
     except RoutineUnreadableLimitsError as e:
         # Changing it in chat reads the same saved limits and fails again.

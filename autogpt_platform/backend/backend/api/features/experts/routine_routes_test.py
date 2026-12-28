@@ -128,12 +128,17 @@ def test_enable_and_disable_return_the_routine_as_it_now_stands(
             "This routine can't run as it is. Change it in chat.",
         ),
         (
+            RoutineChangingError("routine-1"),
+            503,
+            "This routine was being changed just now. Try again.",
+        ),
+        (
             RoutineUnreadableLimitsError("Delete it and set it up again in chat."),
             400,
             "Delete it and set it up again in chat.",
         ),
     ],
-    ids=["someone-elses", "unanswered", "cant-run", "unreadable-limits"],
+    ids=["someone-elses", "unanswered", "cant-run", "changing", "unreadable-limits"],
 )
 def test_enable_says_why_it_could_not(
     mocker: pytest_mock.MockerFixture, error: Exception, status: int, detail: str
