@@ -190,23 +190,57 @@ class TestExtractResponsesUsage:
     """Tests for the extract_responses_usage function."""
 
     def test_extracts_token_counts(self):
-        """Should extract input_tokens and output_tokens."""
+        """Should extract uncached input_tokens, output_tokens, and cache_read_tokens."""
         response = MagicMock()
         response.usage.input_tokens = 42
         response.usage.output_tokens = 17
+        response.usage.input_tokens_details = None
 
         result = extract_responses_usage(response)
 
-        assert result == (42, 17)
+        assert result == (42, 17, 0)
+
+    def test_extracts_cached_tokens_and_subtracts_from_input(self):
+        """Should subtract cached_tokens from input_tokens to avoid double-billing."""
+        response = MagicMock()
+        response.usage.input_tokens = 100
+        response.usage.output_tokens = 25
+        response.usage.input_tokens_details.cached_tokens = 90
+
+        result = extract_responses_usage(response)
+
+        assert result == (10, 25, 90)
+
+    def test_extracts_cached_tokens_from_dict_details(self):
+        """Should handle dict-shaped input_tokens_details payloads."""
+        response = MagicMock()
+        response.usage.input_tokens = 1000
+        response.usage.output_tokens = 50
+        response.usage.input_tokens_details = {"cached_tokens": 800}
+
+        result = extract_responses_usage(response)
+
+        assert result == (200, 50, 800)
+
+    def test_clamps_cached_tokens_exceeding_input_tokens(self):
+        """Should clamp cached_tokens to input_tokens so uncached input never goes negative."""
+        response = MagicMock()
+        response.usage.input_tokens = 50
+        response.usage.output_tokens = 10
+        response.usage.input_tokens_details.cached_tokens = 80
+
+        result = extract_responses_usage(response)
+
+        assert result == (0, 10, 50)
 
     def test_returns_zeros_when_usage_is_none(self):
-        """Should return (0, 0) when usage is None."""
+        """Should return (0, 0, 0) when usage is None."""
         response = MagicMock()
         response.usage = None
 
         result = extract_responses_usage(response)
 
-        assert result == (0, 0)
+        assert result == (0, 0, 0)
 
 
 class TestExtractResponsesContent:

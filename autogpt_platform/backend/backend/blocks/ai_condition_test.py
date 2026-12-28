@@ -202,7 +202,7 @@ async def _run_to_the_provider(model: LLMModel) -> dict[str, Any]:
         ),
         patch(
             "backend.util.llm.providers.extract_responses_usage",
-            return_value=(40, 1),
+            return_value=(40, 1, 0),
         ),
         patch(
             "backend.util.llm.providers.extract_openai_tool_calls", return_value=None
