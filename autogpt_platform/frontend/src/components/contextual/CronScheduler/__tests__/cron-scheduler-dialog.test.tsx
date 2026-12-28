@@ -252,6 +252,44 @@ describe("CronExpressionDialog", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("* 9 * * 1-5");
   });
 
+  test.each(["0 9 */30,*/1 * *", "0 9 */10,5 * *"])(
+    "a saved day list starting with a step, %s, opens as the days it runs on, not as a custom interval",
+    async (cron) => {
+      const onSubmit = vi.fn();
+      render(
+        <CronExpressionDialog
+          open
+          setOpen={vi.fn()}
+          onSubmit={onSubmit}
+          defaultCronExpression={cron}
+        />,
+      );
+      const [repeat] = await screen.findAllByRole("combobox");
+      expect(repeat.textContent).toBe("Monthly");
+      expect(screen.queryByRole("spinbutton")).toBeNull();
+      expect(screen.queryByText(/NaN|30 days/)).toBeNull();
+      expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(cron);
+    },
+  );
+
+  test("a saved step the scheduler refuses is replaced by what the fields show", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="0 9 20/15 * *"
+      />,
+    );
+    await screen.findByDisplayValue("09:00");
+    expect(screen.queryByText(/Keeps your current schedule/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("0 9 20 * *");
+  });
+
   test("Cancel closes the dialog without submitting", async () => {
     const setOpen = vi.fn();
     const onSubmit = vi.fn();

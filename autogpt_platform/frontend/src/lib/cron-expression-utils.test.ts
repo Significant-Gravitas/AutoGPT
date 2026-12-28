@@ -36,7 +36,7 @@ describe("isCronFrequency", () => {
 describe("humanizeCronExpression", () => {
   it.each([
     ["*/1", "Every minute"],
-    ["45-45/1", "At minute 45 of every hour"],
+    ["45-50/5", "At minutes 45 and 50 of every hour"],
     ["*/15", "Every 15 minutes"],
     ["*/45", "At minutes 00 and 45 of every hour"],
     ["*/25", "At minutes 00, 25, and 50 of every hour"],
@@ -101,6 +101,32 @@ describe("humanizeCronExpression", () => {
 
   it("reads a one-day step as every day", () => {
     expect(humanizeCronExpression("0 9 */1 * *")).toBe("Every day at 09:00");
+  });
+
+  it.each([
+    [
+      "0 9 */30,*/1 * *",
+      `On day ${Array.from({ length: 31 }, (_, i) => i + 1).join(", ")} of every month at 09:00`,
+    ],
+    [
+      "0 9 */2,15 * *",
+      "On day 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31 of every month at 09:00",
+    ],
+    ["0 9 */10,5 * *", "On day 1, 5, 11, 21, 31 of every month at 09:00"],
+    ["0 9 */10,*/15 * *", "On day 1, 11, 16, 21, 31 of every month at 09:00"],
+  ])(
+    "reads a list that starts with a day step as the days it runs on: %s",
+    (cron, label) => {
+      expect(humanizeCronExpression(cron)).toBe(label);
+      expect(describeCronExactly(cron)).toBe(label);
+      expect(label).not.toMatch(/NaN|days at/);
+    },
+  );
+
+  it("still names the days of a list whose day step comes later", () => {
+    expect(humanizeCronExpression("0 9 1,*/10 * *")).toBe(
+      "On day 1, 11, 21, 31 of every month at 09:00",
+    );
   });
 
   it("renders comma-separated weekdays", () => {
@@ -551,5 +577,36 @@ describe("custom interval field", () => {
     expect(getCustomIntervalError("minutes", 45)).toBe(
       "Use a number that divides 60, such as 10, 15, 20 or 30",
     );
+  });
+});
+
+describe("a step larger than the span it steps through", () => {
+  // APScheduler refuses these ("the step value is higher than the total
+  // range"), so they fall back to the fields instead of failing on save.
+  it.each([
+    "30/45 * * * *",
+    "30/30 * * * *",
+    "1-1/1 * * * *",
+    "45-45/1 * * * *",
+    "5-10/6 * * * *",
+    "0 1-1/1 * * *",
+    "0 9 1-10/10 * *",
+    "0 9 20/15 * *",
+    "0 9 * 12/1 *",
+    "0 9 * 12/2 *",
+  ])("is not supported: %s", (cron) => {
+    expect(isSupportedCronExpression(cron)).toBe(false);
+    expect(describeCronExactly(cron)).toBeUndefined();
+  });
+
+  it.each([
+    ["5/15 * * * *", "At minutes 05, 20, 35, and 50 of every hour"],
+    ["5-10/5 * * * *", "At minutes 05 and 10 of every hour"],
+    ["0 0-23/5 * * *", "Every 5 hours, restarting at 00:00 each day"],
+    ["0 9 1-31/15 * *", "On day 1, 16, 31 of every month at 09:00"],
+    ["0 9 1 1/11 *", "Every year on the 1st day of January, December at 09:00"],
+  ])("still reads a step within its span: %s", (cron, label) => {
+    expect(isSupportedCronExpression(cron)).toBe(true);
+    expect(describeCronExactly(cron)).toBe(label);
   });
 });

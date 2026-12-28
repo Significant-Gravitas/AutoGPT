@@ -114,6 +114,7 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     await user.type(field, "45");
     expect(screen.getByText(UNEVEN_MINUTES)).toBeDefined();
     expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(scheduleButton()).toHaveProperty("disabled", true);
     await user.click(scheduleButton());
     expect(crons).toEqual([]);
   });
@@ -243,6 +244,8 @@ describe("ScheduleAgentModal recommended schedule the fields can't show", () => 
     ["0 9-17 * * *", "0 9 * * *"],
     // Daily in the fields, but only on a 1st that falls on a weekday.
     ["0 9 1 * 1-5", "0 9 * * *"],
+    // A step the scheduler refuses, which the fields show as Daily.
+    ["30/45 * * * *", "0 9 * * *"],
   ])(
     "sends what the fields show for %s, which can't be said exactly",
     async (cron, shown) => {
@@ -314,6 +317,33 @@ describe("ScheduleAgentModal recommended schedule the fields can't show", () => 
     await user.click(scheduleButton());
     await waitFor(() => expect(crons).toEqual([cron]));
   });
+
+  test.each([
+    // Every day of the month: the picker shows All Days, with no day toggles.
+    ["0 9 */30,*/1 * *", []],
+    ["0 9 */10,5 * *", ["1", "5", "11", "21", "31"]],
+  ])(
+    "a day list starting with a step, %s, opens as the days it runs on, not as a custom interval",
+    async (cron, days) => {
+      const user = userEvent.setup();
+      const crons = captureSentCrons();
+      renderRecommended(cron);
+      expect(
+        (await screen.findByRole("combobox", { name: "Repeats" })).textContent,
+      ).toBe("Monthly");
+      expect(screen.queryByRole("spinbutton", { name: "Every" })).toBeNull();
+      expect(screen.queryByText(/NaN|30 days/)).toBeNull();
+      // The fields show every day the schedule runs on, so nothing else is kept.
+      expect(screen.queryByText(/Uses the suggested schedule/)).toBeNull();
+      expect(
+        screen
+          .queryAllByRole("checkbox", { checked: true })
+          .map((day) => day.textContent),
+      ).toEqual(days);
+      await user.click(scheduleButton());
+      await waitFor(() => expect(crons).toEqual([cron]));
+    },
+  );
 
   test("a recommendation on all seven days opens as Daily", async () => {
     renderRecommended("0 8 * * 0-6");
