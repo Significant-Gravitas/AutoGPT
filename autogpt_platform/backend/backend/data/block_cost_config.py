@@ -140,10 +140,13 @@ def compute_token_credits(
         # Unmapped model — charge the per-call flat tier so we don't under-bill.
         return MODEL_COST.get(model, 0) if model else 0
 
+    # When a model has no distinct cache-read rate in the catalog (cache_read == 0),
+    # fall back to the input rate so cached tokens are never billed as free.
+    cache_read_rate = rate.cache_read if rate.cache_read > 0 else rate.input
     total = (
         stats.input_token_count * rate.input
         + stats.output_token_count * rate.output
-        + stats.cache_read_token_count * rate.cache_read
+        + stats.cache_read_token_count * cache_read_rate
         + stats.cache_creation_token_count * rate.cache_creation
     )
     return max(0, math.ceil(total / 1_000_000))
