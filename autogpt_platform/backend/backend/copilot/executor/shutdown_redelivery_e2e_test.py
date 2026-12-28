@@ -21,11 +21,14 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from backend.copilot import stream_registry
+from backend.copilot.executor import lock_wait
 from backend.copilot.executor import processor as executor_processor
 from backend.copilot.executor.cancel_fanout_e2e_test import rabbit_only
 from backend.copilot.executor.manager import CoPilotExecutor
 from backend.copilot.executor.processor import CoPilotProcessor
 from backend.copilot.executor.utils import (
+    COPILOT_EXECUTION_EXCHANGE,
+    COPILOT_EXECUTION_ROUTING_KEY,
     CoPilotExecutionEntry,
     create_copilot_queue_config,
     get_session_lock_key,
@@ -133,8 +136,19 @@ class _Fleet:
     def __init__(self, queue: str) -> None:
         self.queue = queue
         self.config = create_copilot_queue_config()
+        self.exchange = COPILOT_EXECUTION_EXCHANGE.model_copy(update={"name": queue})
+        self.config.exchanges = [self.exchange]
+        run, waiting = self.config.queues
         self.config.queues = [
-            self.config.queues[0].model_copy(update={"name": queue, "exchange": None})
+            run.model_copy(update={"name": queue, "exchange": self.exchange}),
+            waiting.model_copy(
+                update={
+                    "name": f"{queue}-waiting",
+                    "exchange": self.exchange,
+                    "arguments": (waiting.arguments or {})
+                    | {"x-dead-letter-exchange": queue, "x-message-ttl": 100},
+                }
+            ),
         ]
         self.ran: list[tuple[str, str]] = []
         self.steps: Counter[str] = Counter()
@@ -152,6 +166,7 @@ class _Fleet:
         with (
             patch(f"{_MANAGER}.COPILOT_EXECUTION_QUEUE_NAME", fleet.queue),
             patch(f"{_MANAGER}.create_copilot_queue_config", lambda: fleet.config),
+            patch.object(lock_wait, "COPILOT_EXECUTION_EXCHANGE", fleet.exchange),
             patch.object(
                 CoPilotProcessor,
                 "_execute_async",
@@ -193,7 +208,9 @@ class _Fleet:
         await stream_registry.create_session(
             turn.session_id, None, "", "", turn_id=turn.turn_id
         )
-        self._broker.publish_message(self.queue, turn.model_dump_json())
+        self._broker.publish_message(
+            COPILOT_EXECUTION_ROUTING_KEY, turn.model_dump_json(), self.exchange
+        )
         return turn
 
     def end(self, turn: CoPilotExecutionEntry) -> None:
@@ -266,7 +283,10 @@ class _Fleet:
             await asyncio.wait_for(asyncio.wrap_future(closing), 30)
             await asyncio.to_thread(worker.halt)
             worker.execution_loop.close()
-        self._broker.get_channel().queue_delete(self.queue)
+        channel = self._broker.get_channel()
+        for queue in self.config.queues:
+            channel.queue_delete(queue.name)
+        channel.exchange_delete(self.exchange.name)
         self._broker.disconnect()
 
 
