@@ -1,10 +1,18 @@
 import { getV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
+import { ImpersonationState } from "@/lib/impersonation";
 import { environment } from "@/services/environment";
+import {
+  organizationRefusalMessage,
+  withRefusedScopeHandling,
+} from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type { FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
+import { holdBehindStops } from "../chatRequestOrder";
 import { streamRequestBody } from "../copilotStreamTransport";
 import {
   CopilotAuthError,
@@ -120,6 +128,7 @@ export interface RuntimeSnapshot {
 
 export interface SessionView {
   user_id?: string | null;
+  is_multiplayer?: boolean;
   messages?: readonly unknown[] | null;
   has_more_messages?: boolean;
   chat_status?: string | null;
@@ -134,6 +143,8 @@ export interface RuntimeDeps {
   headers: () => Promise<Record<string, string>>;
   fetch: typeof fetch;
   fetchSession: () => Promise<SessionView | null>;
+  /** Who the requests are made as, or null while that isn't known. */
+  viewerId: () => string | null;
   toast: (options: { title: string; description: string }) => void;
   report: (kind: string, extra: Record<string, unknown>) => void;
 }
@@ -237,7 +248,7 @@ export class TurnRuntime {
   private stops = 0;
   private providerFailure: unknown = null;
   private lastViewMaxSequence: number | null = null;
-  // The session's owner, as its views name them.
+  // Whose sends these are, as the backend names their rows.
   private userId: string | null = null;
   private turns = new Map<string, TurnBookkeeping>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -408,15 +419,18 @@ export class TurnRuntime {
   }
 
   /** Promoted follow-ups; a drained row in the turn with the same text stands in for one. */
-  appendLocalUserRows(entries: readonly { id: string; text: string }[]) {
+  appendLocalUserRows(
+    entries: readonly { id: string; text: string; drainedBefore?: number }[],
+  ) {
     if (entries.length === 0) return;
     this.claimTail(this.nextSequence());
     for (const entry of entries) {
       const key = chipKey(entry.id);
       if (this.segments.some((s) => s.key === key)) continue;
-      this.segments.push(
-        userSegment(userMessage(key, { text: entry.text }), "chip"),
-      );
+      this.segments.push({
+        ...userSegment(userMessage(key, { text: entry.text }), "chip"),
+        drainedBefore: entry.drainedBefore,
+      });
     }
     this.emit();
   }
@@ -439,7 +453,9 @@ export class TurnRuntime {
    * of a running turn the server no longer runs.
    */
   observe(view: SessionView) {
-    this.userId ??= view.user_id ?? null;
+    // A view names the chat's owner, who is the viewer unless others share it.
+    this.userId ??=
+      (view.is_multiplayer ? this.deps.viewerId() : view.user_id) ?? null;
     const rows = persistedRows(view.messages);
     const last = rows[rows.length - 1]?.sequence;
     if (typeof last === "number") this.lastViewMaxSequence = last;
@@ -667,13 +683,16 @@ export class TurnRuntime {
     this.onEnd(conn, end);
   }
 
-  // The token action answers "no token" for a sign-out and for a failed lookup
-  // alike, so a connection asks once more before it counts as signed out.
+  // A failed session lookup reads as a sign-out and a failed mint is transient,
+  // so a connection asks once more before it counts either.
   private async authHeaders(conn: Connection | null) {
     try {
       return await this.deps.headers();
     } catch (error) {
-      if (!(error instanceof CopilotAuthError)) throw error;
+      const askAgain =
+        error instanceof CopilotAuthError ||
+        error instanceof AuthTokenUnavailableError;
+      if (!askAgain) throw error;
       await sleep(TOKEN_RETRY_MS);
       if (conn?.controller.signal.aborted) throw error;
       return this.deps.headers();
@@ -687,7 +706,7 @@ export class TurnRuntime {
       await this.authHeaders(null);
       return false;
     } catch (error) {
-      return error instanceof CopilotAuthError && !error.retryable;
+      return error instanceof CopilotAuthError;
     }
   }
 
@@ -826,6 +845,17 @@ export class TurnRuntime {
       this.refusedSend(end);
       return;
     }
+    // No token could be minted, so the send never left: nothing to look for.
+    if (
+      conn.kind === "post" &&
+      end.kind === "failed" &&
+      end.error instanceof AuthTokenUnavailableError
+    ) {
+      this.error = end.error;
+      this.emitNow();
+      this.handlers.onError?.(end.error, null);
+      return;
+    }
     if (!seg) {
       // The page shows a queued follow-up as a chip; the prompt drawn at
       // send would sit above the running turn and take that turn's prompt row.
@@ -938,9 +968,11 @@ export class TurnRuntime {
     }
   }
 
-  // The banner tells the user we were notified of these.
+  // The banner tells the user we were notified of these. A refusal of work in
+  // the organization, lost or archived, is the backend's to give, not a bug.
   private reportIfUnexpected(end: Extract<ConnectionEnd, { kind: "refused" }>) {
     if (!isUnexpectedRefusal(end.status)) return;
+    if (organizationRefusalMessage(end.status, end.body)) return;
     this.deps.report("refused", {
       status: end.status,
       body: reportableBody(end.body),
@@ -1097,6 +1129,34 @@ export class TurnRuntime {
     const answered = rows.find((r) => r.sequence === start - 1);
     const unwritten =
       answered?.role === "user" ? this.takeUnwrittenPrompts(view, rows) : [];
+    // If a sent prompt at the tail already has its own saved row (different
+    // from the row this turn answers), pair it with its own row first so it
+    // never sits immediately before another tab's turn.
+    const tailPrompt = this.segments[this.segments.length - 1];
+    if (
+      answered?.role === "user" &&
+      tailPrompt?.kind === "user" &&
+      tailPrompt.sequence === null &&
+      tailPrompt.persistedId &&
+      answered.id !== tailPrompt.persistedId
+    ) {
+      const ownRow = locatePrompt(
+        tailPrompt,
+        rows,
+        promptFloor(this.segments, this.segments.length - 1, this.ownedFrom),
+      );
+      if (
+        ownRow &&
+        typeof ownRow.sequence === "number" &&
+        ownRow.sequence < start
+      ) {
+        this.segments[this.segments.length - 1] = withPromptRow(
+          tailPrompt,
+          ownRow,
+        );
+        this.placeGapBefore(this.segments.length - 1, view, rows);
+      }
+    }
     // Rows another tab (or the server) persisted between the tail and this turn.
     const gap =
       this.ownedFrom === null
@@ -1405,7 +1465,8 @@ export class TurnRuntime {
     if (
       prompt?.kind === "user" &&
       prompt.sequence === null &&
-      row?.role === "user"
+      row?.role === "user" &&
+      (!prompt.persistedId || row.id === prompt.persistedId)
     ) {
       this.segments[index - 1] = withPromptRow(prompt, row);
       this.placeGapBefore(index - 1, view, rows);
@@ -1507,10 +1568,8 @@ export class TurnRuntime {
     this.segments.push(...prompts);
   }
 
-  // The backend keys a send's row on the session's user and the send's
-  // `message_id`; a kickoff's row takes the expert's id instead. The session
-  // route serves only its owner, so the first view's `user_id` is every
-  // send's; a session other users can open would need the viewer's id.
+  // The backend keys a send's row on its sender and the send's `message_id`; a
+  // kickoff's row takes the expert's id instead.
   private rowIdOf(body: { message_id: string; expert_kickoff: boolean }) {
     if (!this.userId || body.expert_kickoff) return null;
     return persistedPromptId(this.userId, this.sessionId, body.message_id);
@@ -1922,13 +1981,20 @@ function defaultDeps(sessionId: string): RuntimeDeps {
     baseUrl: () => environment.getAGPTServerBaseUrl(),
     headers: getCopilotAuthHeaders,
     // The token devtool reads the `: usage` comments off the same response.
-    fetch: isTokenDevtoolEnabled()
-      ? createUsageCapturingFetch(sessionId)
-      : (input, init) => fetch(input, init),
+    fetch: holdBehindStops(
+      sessionId,
+      withRefusedScopeHandling(
+        isTokenDevtoolEnabled()
+          ? createUsageCapturingFetch(sessionId)
+          : (input, init) => fetch(input, init),
+      ),
+    ),
     fetchSession: async () => {
       const response = await getV2GetSession(sessionId);
       return response.status === 200 ? (response.data as SessionView) : null;
     },
+    viewerId: () =>
+      ImpersonationState.get() ?? useAuthStore.getState().user?.id ?? null,
     toast: (options) => toast(options),
     report: (kind, extra) =>
       Sentry.captureMessage(`copilot stream drift: ${kind}`, {

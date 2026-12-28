@@ -146,6 +146,7 @@ def _payload(citations: Citations, completion: ingest.IngestionCompletion) -> di
         "source_description": "dream-pass consolidation",
         "reference_time": _NOW,
         "group_id": "user_test",
+        "_actor_user_id": "test-user",
         "_citations": citations,
         "_completion": completion,
     }
@@ -177,7 +178,7 @@ async def _work(client: MagicMock, monkeypatch: pytest.MonkeyPatch, payload: dic
         patch.object(ingest, "ensure_indices_once", AsyncMock()),
         patch.object(ingest, "previous_episode_uuids", AsyncMock(return_value=[])),
     ):
-        await ingest._ingestion_worker("test-user", "user_test", queue)
+        await ingest._ingestion_worker("user_test", queue)
 
 
 class TestTheWorker:

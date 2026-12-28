@@ -28,12 +28,23 @@ import {
 // `session` is the sign-in the item was picked under.
 type Item = Attachment & PickedFile & { session: string | null };
 
+/** A file already in the workspace, handed over to send with the next message. */
+interface UploadedFile {
+  id: string;
+  name: string;
+  isImage: boolean;
+}
+
 /** Files picked for the next message; each uploads at once, into the chat's folder when there is a chat. */
-export function useAttachments(sessionID: string | null) {
-  const [items, setItems] = useState<Item[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
+export function useAttachments(sessionID: string | null, initial: UploadedFile[] = []) {
+  const [items, setItems] = useState<Item[]>(() => initial.map(uploadedItem));
+  const [notice, setNoticeState] = useState<{ message: string } | null>(null);
   // Ids still in the list; a removed or cleared item must not upload.
   const active = useRef(new Set<string>());
+
+  function setNotice(message: string | null) {
+    setNoticeState(message === null ? null : { message });
+  }
 
   // Nor may one picked before a sign-out, which would land in the next account.
   function stillWanted(item: Item) {
@@ -88,8 +99,9 @@ export function useAttachments(sessionID: string | null) {
   }
 
   async function attach() {
+    const selection = active.current;
     const source = await chooseAttachSource();
-    if (!source) return;
+    if (!source || selection !== active.current) return;
     const room = MAX_ATTACHMENTS - items.length;
     if (room <= 0) {
       setNotice(TOO_MANY_MESSAGE);
@@ -99,11 +111,13 @@ export function useAttachments(sessionID: string | null) {
     try {
       picked = await pickFrom(source, room);
     } catch (error) {
+      if (selection !== active.current) return;
       setNotice(
         error instanceof CameraBlockedError ? CAMERA_BLOCKED_MESSAGE : null,
       );
       return;
     }
+    if (selection !== active.current) return;
     const { accepted, notice: limitNotice } = admitPicks(items.length, picked);
     setNotice(limitNotice);
     const fresh: Item[] = accepted.map((file) => ({
@@ -133,10 +147,21 @@ export function useAttachments(sessionID: string | null) {
     setItems((prev) => prev.filter((item) => item.id !== id));
   }
 
-  function clear() {
+  function replace(files: UploadedFile[]) {
     setNotice(null);
-    active.current.clear();
-    setItems([]);
+    active.current = new Set();
+    setItems(files.slice(0, MAX_ATTACHMENTS).map(uploadedItem));
+  }
+
+  function clear() {
+    replace([]);
+  }
+
+  function clearSubmitted() {
+    const submitted = new Set(items.map((item) => item.id));
+    for (const id of submitted) active.current.delete(id);
+    setItems((current) => current.filter((item) => !submitted.has(item.id)));
+    setNoticeState((current) => (current === notice ? null : current));
   }
 
   const failure = items.find((item) => item.status === "failed")?.error;
@@ -144,10 +169,25 @@ export function useAttachments(sessionID: string | null) {
   return {
     attachments: items as Attachment[],
     readyFiles: readyFiles(items),
-    message: notice ?? failure ?? null,
+    message: notice?.message ?? failure ?? null,
     attach,
+    replace,
     retry,
     remove,
     clear,
+    clearSubmitted,
+  };
+}
+
+function uploadedItem(file: UploadedFile): Item {
+  return {
+    id: Crypto.randomUUID(),
+    name: file.name,
+    isImage: file.isImage,
+    status: "ready",
+    fileID: file.id,
+    uri: "",
+    mimeType: "",
+    session: sessionMark(),
   };
 }

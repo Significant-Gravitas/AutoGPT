@@ -20,6 +20,7 @@ import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
 import { GenericTool } from "../GenericTool/GenericTool";
 import { type ArtifactRef, useCopilotUIStore } from "../../store";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { SOUL_CHANGE_TOOLS } from "./helpers";
@@ -36,6 +37,7 @@ import { ExpertChatLink } from "./ExpertChatLink";
 import { HandoffProposal, HandoffReceipt } from "./ExpertHandoffParts";
 import { HandoffStatus } from "./HandoffStatus";
 import { useRefreshTeamOnApplied } from "./useRefreshTeamOnApplied";
+import { useCardExpertTitle } from "./useCardExpertTitle";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -226,6 +228,7 @@ function toExpertArtifact(
       kind: kindOf(output),
       name,
       role: str(expert, "role") ?? null,
+      jobTitle: str(expert, "job_title") ?? null,
       color: str(expert, "color") ?? null,
       tagline: str(expert, "tagline") ?? null,
       about: str(expert, "about") ?? null,
@@ -264,6 +267,7 @@ export function ExpertChangeCard({
   const openArtifact = useCopilotUIStore((s) => s.openArtifact);
   const panelAvailable = !!artifactId;
   const expert = asObject(output.expert) ?? asObject(output.preview);
+  const role = useCardExpertTitle(expert);
   if (!expert) return null;
 
   function handleShowMore() {
@@ -275,7 +279,6 @@ export function ExpertChangeCard({
   }
 
   const name = str(expert, "name") ?? "New expert";
-  const role = str(expert, "role");
   const tagline = str(expert, "tagline");
   const about = str(expert, "about");
   const boundaries = str(expert, "boundaries");
@@ -777,6 +780,7 @@ export function ExpertChangeGroup({
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [sent, setSent] = useState(false);
   const actions = useContext(CopilotChatActionsContext);
+  const organizationId = useChatUsageOrganization();
   const visible = parts.filter((part) =>
     isVisibleExpertPart(part, isCurrentlyStreaming),
   );
@@ -827,6 +831,7 @@ export function ExpertChangeGroup({
         recovery: "it is still in the thread, use Retry to send it again",
         paywallRecovery:
           "it is still in the thread, use Retry once you have a plan",
+        organizationId,
       }),
     );
   }

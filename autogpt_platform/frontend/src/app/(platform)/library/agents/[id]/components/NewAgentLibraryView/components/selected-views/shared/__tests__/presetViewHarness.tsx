@@ -1,3 +1,4 @@
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
 import { renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -27,8 +28,12 @@ export const VIEWS = [
     useView: ({ presetId, inputSchema }: Props) =>
       useSelectedTemplateView({
         templateId: presetId,
-        graphId: "graph-1",
-        inputSchema: inputSchema as never,
+        agent: {
+          graph_id: "graph-1",
+          organization_id: "org-a",
+          team_id: "team-a",
+          input_schema: inputSchema,
+        } as LibraryAgent,
       }),
   },
   {
@@ -36,8 +41,12 @@ export const VIEWS = [
     useView: ({ presetId, inputSchema }: Props) =>
       useSelectedTriggerView({
         triggerId: presetId,
-        graphId: "graph-1",
-        inputSchema: inputSchema as never,
+        agent: {
+          graph_id: "graph-1",
+          organization_id: "org-a",
+          team_id: "team-a",
+          input_schema: inputSchema,
+        } as LibraryAgent,
       }),
   },
 ];

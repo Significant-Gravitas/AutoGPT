@@ -1,10 +1,12 @@
 """A connect resumes the scheduled chats waiting on its provider (SECRT-2879)."""
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from pydantic import SecretStr
 
@@ -22,8 +24,24 @@ SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 @pytest.fixture(autouse=True)
 def setup_auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def credential_management_allowed(mocker):
+    """A connect is stored under the organization's live MANAGE_CREDENTIALS
+    barrier, which reads the membership tables; the caller may manage them."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    mocker.patch(
+        "backend.api.credential_scope.live_resource_permission_barrier", allowed
+    )
+    mocker.patch(f"{ROUTER}.live_resource_permission_barrier", allowed)
 
 
 def _oauth_callback(state: OAuthState | None):

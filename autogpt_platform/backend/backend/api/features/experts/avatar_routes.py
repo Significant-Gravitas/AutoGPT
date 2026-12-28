@@ -9,7 +9,7 @@ from backend.api.features.experts.avatar_generation import (
     avatar_generation_configured,
 )
 from backend.api.features.experts.avatar_jobs import ExpertAvatarJob
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.settings import Settings
 
 router = APIRouter(

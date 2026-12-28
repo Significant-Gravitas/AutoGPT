@@ -1,6 +1,7 @@
 classic/frontend/build/** linguist-generated
 
 **/poetry.lock linguist-generated
+**/uv.lock linguist-generated
 
 docs/_javascript/** linguist-vendored
 # Third-party list, rewritten by scripts/refresh-disposable-email-domains.mjs

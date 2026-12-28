@@ -3,7 +3,9 @@ import decimal
 import enum
 import gc
 import itertools
+import json
 import pathlib
+import re
 import threading
 import urllib.request
 import uuid
@@ -12,10 +14,12 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional, cast
 
 import jsonschema
+import jsonschema.exceptions
 import numpy as np
 import orjson
 import pytest
 import referencing.exceptions
+import stripe
 from prisma import Json
 from pydantic import BaseModel, Field
 from pydantic.dataclasses import dataclass
@@ -1511,6 +1515,15 @@ class TestValidateWithJsonschema:
                 {
                     "type": "object",
                     "properties": {
+                        "value": {"oneOf": [{"type": "integer"}, {"minimum": 0}]}
+                    },
+                },
+                {"value": 3},
+            ),
+            (
+                {
+                    "type": "object",
+                    "properties": {
                         "nested": {
                             "type": "object",
                             "properties": {
@@ -1526,6 +1539,30 @@ class TestValidateWithJsonschema:
     def test_nested_error_message_matches_jsonschema_exactly(self, schema, data):
         """best_match keeps byte-for-byte parity for combinator errors."""
         assert self._outcome(schema, data) == self._baseline_outcome(schema, data)
+
+    @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+    def test_a_failed_union_keeps_a_bounded_number_of_errors(
+        self, union: str, errors_built: list[None]
+    ):
+        item = {union: [{"type": "object"}, {"type": "array"}]}
+        field = {union: [{"type": "object"}, {"type": "array", "items": item}]}
+        schema = {"type": "object", "properties": {"data": field}}
+
+        error = validate_with_jsonschema(schema, {"data": [0] * 5_000})
+
+        assert error == "data[0]: expected object or array, got integer"
+        assert len(errors_built) < 1_000
+
+    def test_a_failed_check_reads_a_bounded_number_of_errors(
+        self, errors_built: list[None]
+    ):
+        names = {"type": "array", "items": {"type": "string"}}
+        schema = {"type": "object", "properties": {"names": names}}
+
+        error = validate_with_jsonschema(schema, {"names": list(range(5_000))})
+
+        assert re.fullmatch(r"names\[\d+\]: expected string, got integer", error or "")
+        assert len(errors_built) <= 100
 
     def test_a_ref_outside_the_schema_is_never_retrieved(self, monkeypatch):
         """`$ref` resolves only within the schema and the bundled meta-schemas."""
@@ -1563,6 +1600,21 @@ class TestValidateWithJsonschema:
         except jsonschema.ValidationError as error:
             return cls._signature(error)
         return None
+
+
+@pytest.fixture
+def errors_built(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    built: list[None] = []
+    init = jsonschema.exceptions.ValidationError.__init__
+
+    def counting_init(self, *args, **kwargs):
+        built.append(None)
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        jsonschema.exceptions.ValidationError, "__init__", counting_init
+    )
+    return built
 
 
 class TestNestingDepth:
@@ -1628,3 +1680,24 @@ class TestSameJson:
     ):
         assert json_util.same_json({"v": numpy_value}, {"v": same})
         assert not json_util.same_json({"v": numpy_value}, {"v": different})
+
+
+@pytest.mark.parametrize(
+    "encode", [json_util.dumps, lambda value: json.dumps(SafeJson(value).data)]
+)
+def test_a_stripe_object_is_encoded_as_its_fields_and_never_its_api_key(encode):
+    """The ledger stores the payment, refund or dispute behind a row."""
+    payment = stripe.PaymentIntent.construct_from(
+        {"id": "pi_1", "amount": 500, "metadata": {"user_id": "u"}, "last": None},
+        "sk_test_must_not_be_stored",
+    )
+
+    encoded = encode({"payment_intent": payment})
+
+    assert json.loads(encoded)["payment_intent"] == {
+        "id": "pi_1",
+        "amount": 500,
+        "metadata": {"user_id": "u"},
+        "last": None,
+    }
+    assert "sk_test" not in encoded

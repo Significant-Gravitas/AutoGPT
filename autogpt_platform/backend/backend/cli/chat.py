@@ -269,7 +269,12 @@ def _strip_context_blocks(content: str) -> str:
     # The first user message wraps the real request in large preamble blocks
     # like <available_skills>...</available_skills>, <user_context>...,
     # <session_context>... — collapse those so only the actual request shows.
-    for tag in ("available_skills", "user_context", "session_context"):
+    for tag in (
+        "available_skills",
+        "company_context",
+        "user_context",
+        "session_context",
+    ):
         content = re.sub(
             rf"<{tag}>.*?</{tag}>\s*",
             f"[{tag} omitted]\n",

@@ -7,10 +7,14 @@ stores new files or rows needs a plan.
 """
 
 import inspect
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import fastapi
 import fastapi.testclient
 import pytest
+import pytest_mock
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from prisma.enums import APIKeyPermission
@@ -23,6 +27,7 @@ from backend.api.external.v2.tenancy import (
     require_auth,
     require_paid_permission,
 )
+from backend.data import entitlement
 
 # Every route's check is a closure over this one code object.
 PLAN_CHECK = require_paid_permission().__code__
@@ -145,6 +150,40 @@ def test_an_account_without_a_plan_gets_402_from_a_closed_route(
 
     assert response.status_code == 402, response.text
     assert response.json()["error"]["code"] == "payment_required"
+
+
+def test_an_ended_plans_402_names_nobody_and_stays_out_of_the_log(
+    mocker: pytest_mock.MockerFixture, caplog: pytest.LogCaptureFixture
+):
+    """The External API is no surface of the app's own: an active member of
+    an organization whose plan has ended is told to ask "its owner", whose
+    name isn't read, and the refusal isn't logged."""
+    mocker.patch.object(
+        entitlement, "paywall_reason", AsyncMock(return_value="org_plan_ended")
+    )
+    members = SimpleNamespace(
+        query_renewal_role=AsyncMock(return_value="member"),
+        query_owner_display_name=AsyncMock(return_value="Dana"),
+    )
+    mocker.patch.object(entitlement, "org_plan_db", return_value=members)
+    app = fastapi.FastAPI()
+    app.include_router(v2_router)
+    add_v2_exception_handlers(app)
+    app.dependency_overrides[require_auth] = lambda: TenantContext(
+        user_id="user-1",
+        scopes=list(APIKeyPermission),
+        type="api_key",
+        organization_id="team-org",
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        response = fastapi.testclient.TestClient(app).post("/library/agents/a-1/runs")
+
+    assert response.status_code == 402, response.text
+    message = response.json()["error"]["message"]
+    assert message.endswith("Ask its owner to renew it."), message
+    members.query_owner_display_name.assert_not_awaited()
+    assert "renew it" not in caplog.text
 
 
 def _routes():

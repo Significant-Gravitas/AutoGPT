@@ -23,7 +23,7 @@ from backend.copilot.briefing.outcome import (
 )
 from backend.data.execution import ExecutionStatus, ExecutionTrigger, GraphExecutionMeta
 
-from .helpers import UNKNOWN_AGENT, AgentRef, to_home_expert
+from .helpers import AgentScopeMap, agent_ref_for_execution, to_home_expert
 from .models import (
     AUTOPILOT_BRIEFING_AUTHOR,
     HomeBriefing,
@@ -40,7 +40,7 @@ def compose_briefing(
     now: datetime,
     executions: list[GraphExecutionMeta],
     expert_by_id: dict[str, Expert],
-    agent_by_graph: dict[str, AgentRef],
+    agent_by_graph: AgentScopeMap,
     persisted: BriefingContent | None = None,
 ) -> HomeBriefing:
     if persisted is None:
@@ -128,7 +128,7 @@ def _live_outcomes(
     since: datetime,
     now: datetime,
     expert_by_id: dict[str, Expert],
-    agent_by_graph: dict[str, AgentRef],
+    agent_by_graph: AgentScopeMap,
 ) -> list[HomeBriefingOutcome]:
     return [
         to_outcome(item, expert_by_id)
@@ -141,7 +141,7 @@ def live_run_items(
     since: datetime,
     now: datetime,
     expert_by_id: dict[str, Expert],
-    agent_by_graph: dict[str, AgentRef],
+    agent_by_graph: AgentScopeMap,
 ) -> list[BriefingRunItem]:
     """Every run that reached a terminal state inside the window: failures,
     then runs whose steps failed, then the rest, most recent first within
@@ -166,9 +166,9 @@ def live_run_items(
 def _run_item(
     execution: GraphExecutionMeta,
     expert_by_id: dict[str, Expert],
-    agent_by_graph: dict[str, AgentRef],
+    agent_by_graph: AgentScopeMap,
 ) -> BriefingRunItem:
-    agent = agent_by_graph.get(execution.graph_id, UNKNOWN_AGENT)
+    agent = agent_ref_for_execution(agent_by_graph, execution)
     return compose_run_outcome(
         execution,
         agent_name=agent.name,
