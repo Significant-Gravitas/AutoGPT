@@ -9,7 +9,6 @@ from backend.blocks.housecall_pro._fake_housecall_test import (
     JOB,
     JOBS,
     MOVE_VISIT,
-    SCHEDULE,
     UNSCHEDULED,
     VISITS,
     appointment,
@@ -319,14 +318,10 @@ async def test_an_unscheduled_job_gets_its_first_visit():
 @pytest.mark.parametrize("offset", ["-05:00", "-06:00"])
 async def test_a_job_in_the_repeated_hour_is_left_alone_too(offset: str):
     start, end = f"2026-11-01T01:15:00{offset}", f"2026-11-01T01:45:00{offset}"
-    schedule = {
-        **SCHEDULE,
-        "scheduled_start_local": start,
-        "scheduled_end_local": end,
-    }
     with fake_housecall_pro() as fake:
-        fake.on(JOB, job(schedule=schedule))
-        fake.on(VISITS, {"appointments": [appointment()]})
+        fake.on(JOB, job())
+        visit = appointment(start_time=start, end_time=end)
+        fake.on(VISITS, {"appointments": [visit]})
         same = await run(RESCHEDULE, job_id="job_1", start=start, end=end)
     assert same["changed"] is False
     assert fake.changes() == []
@@ -395,3 +390,16 @@ async def test_an_unknown_job_says_how_to_find_the_right_one():
         fake.on(JOB, reply({}, 404))
         with pytest.raises(BlockExecutionError, match="no record with that ID"):
             await run(RESCHEDULE, job_id="job_1", start="2026-03-24T09:00")
+
+
+async def test_a_visit_moved_while_the_job_was_being_read_is_still_moved():
+    """The job still shows 9:00, but by now its visit is at 10:00."""
+    later = {"start_time": "2026-03-23T15:00:00Z", "end_time": "2026-03-23T18:00:00Z"}
+    with fake_housecall_pro() as fake:
+        fake.on(JOB, job())
+        fake.on(VISITS, {"appointments": [appointment(**later)]})
+        fake.on(MOVE_VISIT, appointment())
+        moved = await run(RESCHEDULE, job_id="job_1", start="2026-03-23T09:00")
+    assert moved["changed"] is True
+    assert moved["previous_start"] == "2026-03-23T10:00:00-05:00"
+    assert fake.body(MOVE_VISIT)["end_time"] == "2026-03-23T17:00:00Z"

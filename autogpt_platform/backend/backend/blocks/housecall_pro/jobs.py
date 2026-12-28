@@ -35,7 +35,15 @@ from ._paging import (
     page_of,
     paging_outputs,
 )
-from ._records import HousecallProJob, JobRecord, RecordId, Visit, iso
+from ._records import (
+    HousecallProJob,
+    JobRecord,
+    Moment,
+    RecordId,
+    Visit,
+    assume_utc,
+    iso,
+)
 from .customers import not_blank
 
 JOBS_URL = "/jobs"
@@ -450,6 +458,8 @@ class HousecallProRescheduleJobBlock(Block):
 
 class _Appointment(BaseModel):
     id: RecordId
+    start_time: Moment = None
+    end_time: Moment = None
     anytime: bool | None = None
     arrival_window_minutes: int | None = None
     dispatched_employees_ids: list[str] | None = None
@@ -500,8 +510,8 @@ def _plan(job: JobRecord, visits: list[_Appointment]) -> _Plan:
         appointment_id=visit.id,
         crew=visit.dispatched_employees_ids,
         arrival_window=visit.arrival_window_minutes,
-        start=start if timed else None,
-        end=job.schedule.end if timed and job.schedule else None,
+        start=assume_utc(visit.start_time) if timed else None,
+        end=assume_utc(visit.end_time) if timed else None,
     )
 
 

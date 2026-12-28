@@ -1,3 +1,4 @@
+import re
 import runpy
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def test_every_block_is_named_as_people_read_it():
 def test_blocks_that_can_message_a_customer_say_so():
     effects = {
         "HousecallProCreateCustomerBlock": BlockEffect.EXTERNAL_JUDGED,
-        "HousecallProCreateLeadBlock": BlockEffect.EXTERNAL_JUDGED,
+        "HousecallProCreateLeadBlock": BlockEffect.EXTERNAL,
         "HousecallProCreateJobBlock": BlockEffect.EXTERNAL,
         "HousecallProRescheduleJobBlock": BlockEffect.EXTERNAL,
     }
@@ -48,7 +49,7 @@ def test_blocks_that_can_message_a_customer_say_so():
     }
     for cls in BLOCKS:
         if effects.get(cls.__name__) == BlockEffect.EXTERNAL:
-            assert "may text and email the customer" in cls().description
+            assert re.search("may text (and email )?the customer", cls().description)
 
 
 @pytest.mark.parametrize("block", BLOCKS, ids=lambda cls: cls.__name__)

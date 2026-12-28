@@ -83,9 +83,8 @@ class AddressRecord(BaseModel):
             return False
         if self.zip:
             return _norm_zip(self.zip) == _norm_zip(zip_code)
-        codes = {self.state.strip().upper(), state.strip().upper()}
-        if len(codes) == 2 and all(len(code) == 2 for code in codes):
-            # A state written out can't be compared with a code.
+        on_file = self.state.strip().upper()
+        if on_file and on_file != state.strip().upper():
             return False
         return _norm(self.city) == _norm(city)
 
@@ -158,11 +157,11 @@ class ScheduleRecord(BaseModel):
 
     @property
     def start(self) -> datetime | None:
-        return self.scheduled_start_local or _utc(self.scheduled_start)
+        return self.scheduled_start_local or assume_utc(self.scheduled_start)
 
     @property
     def end(self) -> datetime | None:
-        return self.scheduled_end_local or _utc(self.scheduled_end)
+        return self.scheduled_end_local or assume_utc(self.scheduled_end)
 
 
 class Visit(BaseModel):
@@ -248,7 +247,7 @@ def iso(moment: datetime | None) -> str:
     return moment.isoformat() if moment else ""
 
 
-def _utc(moment: datetime | None) -> datetime | None:
+def assume_utc(moment: datetime | None) -> datetime | None:
     """A time the API gives in UTC, which it does not always say."""
     if moment is None or moment.tzinfo:
         return moment

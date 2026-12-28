@@ -105,7 +105,9 @@ class HousecallProCreateLeadBlock(Block):
             description=(
                 "Add a lead to Housecall Pro for a customer who is already "
                 "there, for the office to follow up. It schedules no work and "
-                "sends no estimate. Every run adds another lead."
+                "sends no estimate. If the company gets API leads in its Job "
+                "Inbox, Housecall Pro may text the customer an automatic reply; "
+                "that can't be turned off here. Every run adds another lead."
             ),
             categories={BlockCategory.CRM},
             input_schema=HousecallProCreateLeadBlock.Input,
@@ -119,7 +121,7 @@ class HousecallProCreateLeadBlock(Block):
             },
             test_output=[("lead", _TEST_LEAD), ("lead_id", _TEST_LEAD.id)],
             test_mock={"create_lead": lambda *args: _TEST_LEAD},
-            effect=BlockEffect.EXTERNAL_JUDGED,
+            effect=BlockEffect.EXTERNAL,
             display_name="Create Housecall Pro Lead",
         )
 

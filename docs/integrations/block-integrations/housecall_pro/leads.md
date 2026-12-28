@@ -13,11 +13,11 @@ Add leads to Housecall Pro for the team to follow up.
 ## Housecall Pro Create Lead
 
 ### What it is
-Add a lead to Housecall Pro for a customer who is already there, for the office to follow up. It schedules no work and sends no estimate. Every run adds another lead.
+Add a lead to Housecall Pro for a customer who is already there, for the office to follow up. It schedules no work and sends no estimate. If the company gets API leads in its Job Inbox, Housecall Pro may text the customer an automatic reply; that can't be turned off here. Every run adds another lead.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Adds a lead for a customer who is already in Housecall Pro, with a note, an address and a lead source if given. Housecall Pro leaves out a lead source it doesn't have, without an error, so check that it comes back on the lead. It schedules no work. Every run adds another lead, and the change is sent once: if Housecall Pro's reply is lost, the error says to check there before trying again.
+Adds a lead for a customer who is already in Housecall Pro, with a note, an address and a lead source if given. Housecall Pro leaves out a lead source it doesn't have, without an error, so check that it comes back on the lead. It schedules no work. If the company gets API leads in its Job Inbox, Housecall Pro may text the customer an automatic reply. Every run adds another lead, and the change is sent once: if Housecall Pro's reply is lost, the error says to check there before trying again.
 <!-- END MANUAL -->
 
 ### Inputs

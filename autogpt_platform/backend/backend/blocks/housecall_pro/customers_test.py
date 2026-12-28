@@ -225,7 +225,7 @@ async def test_a_new_address_is_added_to_the_customer(different: dict[str, str])
 
 
 @pytest.mark.parametrize(
-    "on_file, same", [("OK", True), ("Oklahoma", True), ("MA", False)]
+    "on_file, same", [("OK", True), (None, True), ("Oregon", False), ("MA", False)]
 )
 async def test_without_a_zip_code_the_state_tells_two_towns_apart(on_file, same):
     place = {**ADDRESS, "zip": None, "state": on_file}
