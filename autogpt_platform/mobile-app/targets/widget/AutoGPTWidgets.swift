@@ -6,5 +6,6 @@ import WidgetKit
 struct AutoGPTWidgets: WidgetBundle {
   var body: some Widget {
     HomeWidget()
+    TaskActivityWidget()
   }
 }

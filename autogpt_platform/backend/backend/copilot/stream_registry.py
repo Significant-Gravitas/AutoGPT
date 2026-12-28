@@ -85,6 +85,8 @@ from .response_model import (
 
 logger = logging.getLogger(__name__)
 
+# Session meta field: "1" once the turn ended because the person stopped it.
+CANCELLED_FIELD = "cancelled"
 # Set on a running turn's meta by the user's Stop to a unix time: until then the
 # pending-message gate refuses its follow-ups, so a message sent after Stop
 # starts the next turn.
@@ -178,6 +180,8 @@ class ActiveSession:
     status: Literal["running", "completed", "failed"] = "running"
     stop_held_until: float = 0.0
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    # The person pressed Stop; a stopped turn still reads as "failed".
+    cancelled: bool = False
     checkpoint: TurnCheckpoint | None = None
     # Who sent the turn's message, when that isn't ``user_id``: in a
     # multiplayer chat the turn runs as its sender while ``user_id`` stays
@@ -250,6 +254,7 @@ def _parse_session_meta(meta: dict[Any, Any], session_id: str = "") -> ActiveSes
         stop_held_until=float(meta.get(STOP_HOLD_FIELD) or 0),
         actor_user_id=meta.get("actor_user_id", "") or None,
         created_at=created_at,
+        cancelled=meta.get(CANCELLED_FIELD) == "1",
     )
 
 
@@ -328,6 +333,7 @@ async def create_session(
             STOP_HOLD_FIELD: "",
             "error_message": "",
             "error_code": "",
+            CANCELLED_FIELD: "",
             "created_at": session.created_at.isoformat(),
         },
     )
@@ -1222,6 +1228,8 @@ async def mark_session_completed(
         updates={
             "error_message": terminal.error_message,
             "error_code": terminal.error_code,
+            # A stop publishes no error, so the cause is kept on its own.
+            CANCELLED_FIELD: "1" if error_message == CANCELLED_MESSAGE else "",
         },
         record=(
             get_turn_terminal_key(session_id, turn_id),
