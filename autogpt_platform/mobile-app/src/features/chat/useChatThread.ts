@@ -136,7 +136,12 @@ export function useChatThread({
     try {
       fresh = await getSession(sessionID);
       if (!isMounted.current || startedIn !== sessionGeneration()) return;
-      if (hasUnsentMessage(fresh)) return;
+      if (hasUnsentMessage(fresh)) {
+        // Back online after a send that failed offline: no turn runs, so
+        // nothing on the server will end what it started.
+        if (chat.error && !isChatBusy()) onNoTurn?.();
+        return;
+      }
       queryClient.setQueryData(chatKeys.session(sessionID), fresh);
       await chat.stop();
       if (!isMounted.current) return;

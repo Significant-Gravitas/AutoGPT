@@ -1,12 +1,13 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import type { UIMessage } from "ai";
+import { AppState } from "react-native";
 
 import { hasAskedForPush, isPushOff } from "@/features/push/pushState";
 import { pushStatus } from "@/features/push/registerForPush";
 import { liveActivityKeys } from "@/features/taskActivity/liveActivitySwitch";
 import { endTaskActivity, startTaskActivity } from "@/features/taskActivity/taskActivity";
 import { getSession, type SessionDetail } from "@/lib/api/chat";
+import { queryClient } from "@/lib/session";
 
 import { ChatThread } from "../components/ChatThread";
 import { setPendingFirstMessage } from "../pendingFirstMessage";
@@ -22,7 +23,7 @@ jest.mock("@ai-sdk/react", () => {
   class Chat {
     messages: UIMessage[];
     status = "ready";
-    error = undefined;
+    error: Error | undefined = undefined;
     onError: (error: Error) => void;
     constructor({
       messages,
@@ -39,11 +40,15 @@ jest.mock("@ai-sdk/react", () => {
         ...this.messages,
         { id: `sent-${this.messages.length}`, role: "user", parts: [{ type: "text", text }] },
       ];
-      if (mockSendError) this.onError(mockSendError);
+      if (!mockSendError) return;
+      this.error = mockSendError;
+      this.onError(mockSendError);
     }
     async stop() {}
     async resumeStream() {}
-    clearError() {}
+    clearError() {
+      this.error = undefined;
+    }
   }
   return {
     Chat,
@@ -90,7 +95,7 @@ jest.mock("../components/Composer", () => {
   };
 });
 jest.mock("@/lib/session", () => ({
-  queryClient: { invalidateQueries: jest.fn(), setQueryData: jest.fn() },
+  queryClient: new (jest.requireActual("@tanstack/react-query").QueryClient)(),
   sessionGeneration: () => 1,
   isSessionGone: () => false,
   signOut: jest.fn(),
@@ -149,13 +154,9 @@ function detailWith(messages: unknown[]): SessionDetail {
   };
 }
 
-let queryClient: QueryClient;
-
 async function renderThread(detail: SessionDetail) {
   await render(
-    <QueryClientProvider client={queryClient}>
-      <ChatThread sessionID={SESSION} detail={detail} isCached={false} recipientName={null} />
-    </QueryClientProvider>,
+    <ChatThread sessionID={SESSION} detail={detail} isCached={false} recipientName={null} />,
   );
 }
 
@@ -164,7 +165,7 @@ async function send() {
 }
 
 beforeEach(() => {
-  queryClient = new QueryClient();
+  queryClient.clear();
   jest.mocked(hasAskedForPush).mockReturnValue(false);
   jest.mocked(isPushOff).mockReturnValue(false);
   jest.mocked(pushStatus).mockResolvedValue("off");
@@ -294,4 +295,36 @@ it("keeps the task on the lock screen when a failed stream's turn is running", a
 
   expect(getSession).toHaveBeenCalledWith(SESSION);
   expect(endTaskActivity).not.toHaveBeenCalled();
+});
+
+it("takes the task off the lock screen once a send that failed offline is back online", async () => {
+  jest.useFakeTimers();
+  let comeBack = () => {};
+  const appState = jest
+    .spyOn(AppState, "addEventListener")
+    .mockImplementation((_event, listener) => {
+      comeBack = () => {
+        listener("background");
+        listener("active");
+      };
+      return { remove: jest.fn() };
+    });
+  mockSendError = new Error("Can't reach AutoGPT. Check your connection and try again.");
+  jest.mocked(getSession).mockRejectedValue(new Error("Network request failed"));
+  await renderThread(detailWith([]));
+
+  await send();
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(2000);
+  });
+  expect(endTaskActivity).not.toHaveBeenCalled();
+
+  jest.mocked(getSession).mockResolvedValue(detailWith([]));
+  await act(async () => {
+    comeBack();
+    await jest.advanceTimersByTimeAsync(0);
+  });
+
+  expect(endTaskActivity).toHaveBeenCalledWith(SESSION);
+  appState.mockRestore();
 });
