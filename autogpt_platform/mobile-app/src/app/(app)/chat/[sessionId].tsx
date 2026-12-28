@@ -146,7 +146,12 @@ export default function ChatScreen() {
       );
     }
     return (
-      <FilesPanel sessionID={sessionID} isOpen={isFilesOpen} onClose={closeFiles} />
+      <FilesPanel
+        sessionID={sessionID}
+        isOpen={isFilesOpen}
+        onClose={closeFiles}
+        onCompose={compose}
+      />
     );
   }
 

@@ -692,10 +692,16 @@ async def _save_filter_if_unchanged(
 
 
 async def get_owned_routine(
-    user_id: str, expert_id: str | None, routine_id: str
+    user_id: str,
+    expert_id: str | None,
+    routine_id: str,
+    *,
+    organization_id: str | None = None,
 ) -> ExpertRoutine:
     """One of the owner's routines; ``RoutineNotFoundError`` for anyone else's."""
-    return await to_model(await _owned_routine(user_id, expert_id, routine_id))
+    return await to_model(
+        await _owned_routine(user_id, expert_id, routine_id, organization_id)
+    )
 
 
 async def delete_routine(

@@ -28,7 +28,8 @@ interface ToggleVars {
 }
 
 interface Args {
-  expertID: string;
+  /** Null for Otto's own routines. */
+  expertID: string | null;
   isOpen: boolean;
   /** Puts text in the chat's composer and closes the panel. */
   onCompose: (text: string) => void;
@@ -71,7 +72,7 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
   const toggleKey = [...listKey, "toggle"];
   // Toggles and deletes share one queue per expert, sent in tap order, so a
   // slow reply can't land after a later tap's request.
-  const scope = { id: `routine-changes-${expertID}` };
+  const scope = { id: `routine-changes-${expertID ?? "otto"}` };
 
   /** Whether this is the only toggle of the routine still waiting or in flight. */
   function isNewestToggle(routineID: string) {
@@ -146,6 +147,13 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
     (routines.isError && routines.data === undefined) ||
     (paused.isError && paused.data === undefined);
 
+  // A server from before Otto's routines had a route of their own.
+  const isUnavailable =
+    expertID === null &&
+    routines.data === undefined &&
+    routines.error instanceof ApiError &&
+    routines.error.status === 404;
+
   function retry() {
     void routines.refetch();
     void paused.refetch();
@@ -184,6 +192,7 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
   return {
     // Rows wait for the pause list too, so none opens without its pause state.
     isLoading: routines.isPending || paused.isPending,
+    isUnavailable,
     hasFailed,
     retry,
     rows,
