@@ -6,9 +6,10 @@ presets on the same expert are left to the re-hire.
 The Redis lease and the Scheduler are boundaries here; the transactions and
 the SQL are the real ones."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -16,7 +17,7 @@ import pytest_asyncio
 
 from backend.api.features.experts import experts_db, scheduling
 from backend.api.features.orgs.db import create_org
-from backend.data.db import prisma
+from backend.data.db import prisma, transaction
 
 pytestmark = pytest.mark.asyncio
 
@@ -179,3 +180,154 @@ async def test_installed_workflow_ids_reads_the_expert_s_installations(hired):
     await experts_db.remove_workflow(hired.user_id, hired.expert_id, hired.workflow_id)
 
     assert await read(hired.user_id, hired.expert_id, hired.installed) == set()
+
+
+# kcze's unlink race: a removal cancelled once its unlink is under way must
+# not restart the schedules it paused unless the unlink did not commit.
+
+_PAUSED = ("job-1", "removal-1", "gen-1")
+
+
+async def _undo_waits_on_the_row_lock() -> bool:
+    """Whether the undo's read of the installation waits on a row lock."""
+    rows = await prisma.query_raw(
+        "SELECT count(*)::int AS waiting FROM pg_stat_activity "
+        "WHERE wait_event_type = 'Lock' AND query LIKE '%ExpertWorkflow%' "
+        "AND query LIKE '%FOR SHARE%'"
+    )
+    return rows[0]["waiting"] > 0
+
+
+class _UnlinkRolledBack(Exception):
+    pass
+
+
+@asynccontextmanager
+async def _removal_with_pauses(hired):
+    """Patch the sweep to record one pause, and the undo and the post-commit
+    delete to mocks. Yields (sweep, resume, delete)."""
+
+    async def sweep(*_args, paused, **_kwargs):
+        paused.append(_PAUSED)
+        return []
+
+    sweep_mock = AsyncMock(side_effect=sweep)
+    resume = AsyncMock()
+    delete = AsyncMock()
+    with (
+        patch.object(scheduling, "suspend_workflow_triggers", sweep_mock),
+        patch.object(scheduling, "resume_paused_triggers", resume),
+        patch.object(scheduling, "delete_workflow_schedule", delete),
+    ):
+        yield sweep_mock, resume, delete
+
+
+async def _remove_cancelled_mid_commit(hired, *, commits: bool):
+    """Remove the workflow; its caller is cancelled while the unlink's COMMIT
+    is in flight. The unlink holds the row until the test sees the undo
+    blocked on it, then commits or rolls back.
+
+    Returns (resume, delete, undo_blocked)."""
+    unlink_holds_row = asyncio.Event()
+    release = asyncio.Event()
+    unlink: list[asyncio.Task] = []
+
+    async def unlink_whose_reply_is_lost(user_id, row, graph_id, lock):
+        async def commit():
+            async with transaction() as tx:
+                await tx.expertworkflow.delete(where={"id": row.id})
+                unlink_holds_row.set()
+                await release.wait()
+                if not commits:
+                    raise _UnlinkRolledBack
+
+        unlink.append(asyncio.create_task(commit()))
+        await unlink_holds_row.wait()
+        # The caller is cancelled while the COMMIT is still on its way.
+        raise asyncio.CancelledError
+
+    async with _removal_with_pauses(hired) as (_, resume, delete):
+        with patch.object(experts_db, "_unlink_workflow", unlink_whose_reply_is_lost):
+            removal = asyncio.create_task(
+                experts_db.remove_workflow(
+                    hired.user_id, hired.expert_id, hired.workflow_id
+                )
+            )
+            undo_blocked = False
+            async with asyncio.timeout(30):
+                await unlink_holds_row.wait()
+                while not (undo_blocked := await _undo_waits_on_the_row_lock()):
+                    assert not removal.done(), "the undo decided before the unlink"
+                    await asyncio.sleep(0.05)
+            # Still blocked: the undo has not decided while the row is held.
+            await asyncio.sleep(0.3)
+            assert not removal.done()
+            resume.assert_not_awaited()
+            release.set()
+            try:
+                await asyncio.wait_for(unlink[0], timeout=30)
+            except _UnlinkRolledBack:
+                pass
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(removal, timeout=30)
+    return resume, delete, undo_blocked
+
+
+async def test_a_removal_cancelled_while_its_unlink_commits_restarts_nothing(hired):
+    """(a) and (c): a plain read on another connection would still see the
+    row while the unlink's COMMIT is in flight, and restart the removed
+    workflow's jobs. The undo's FOR SHARE read blocks until the commit lands,
+    then finds the row gone: nothing is resumed, and the paused install job
+    keeps its removal mark (neither resumed nor deleted)."""
+    resume, delete, undo_blocked = await _remove_cancelled_mid_commit(
+        hired, commits=True
+    )
+
+    assert undo_blocked
+    resume.assert_not_awaited()
+    delete.assert_not_awaited()
+    assert not await prisma.expertworkflow.find_unique(where={"id": hired.workflow_id})
+
+
+async def test_a_removal_whose_unlink_rolled_back_restarts_its_pauses(hired):
+    """(b) and (c): once the unlink rolls back, the blocked read sees the
+    installation and the removal restarts exactly the pauses it made."""
+    resume, delete, undo_blocked = await _remove_cancelled_mid_commit(
+        hired, commits=False
+    )
+
+    assert undo_blocked
+    resume.assert_awaited_once()
+    assert resume.await_args.args == (hired.user_id, [_PAUSED])
+    delete.assert_not_awaited()
+    assert await prisma.expertworkflow.find_unique(where={"id": hired.workflow_id})
+
+
+async def test_a_removal_cancelled_before_its_unlink_restarts_its_pauses(hired):
+    """(d): cancelled after the sweep paused the schedules but before the
+    unlink transaction began. Nothing holds the row, so the undo reads it at
+    once and restarts the pauses; the workflow stays installed."""
+    entered = asyncio.Event()
+
+    async def unlink_never_reached(*_args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async with _removal_with_pauses(hired) as (sweep, resume, delete):
+        with patch.object(experts_db, "_unlink_workflow", unlink_never_reached):
+            removal = asyncio.create_task(
+                experts_db.remove_workflow(
+                    hired.user_id, hired.expert_id, hired.workflow_id
+                )
+            )
+            async with asyncio.timeout(30):
+                await entered.wait()
+            removal.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(removal, timeout=30)
+
+    sweep.assert_awaited_once()
+    resume.assert_awaited_once()
+    assert resume.await_args.args == (hired.user_id, [_PAUSED])
+    delete.assert_not_awaited()
+    assert await prisma.expertworkflow.find_unique(where={"id": hired.workflow_id})

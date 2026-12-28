@@ -3054,12 +3054,21 @@ async def _unlink_workflow(
 
 
 async def _still_installed(row: prisma.models.ExpertWorkflow) -> bool:
-    """Whether the installation is still there."""
-    return bool(
-        await prisma.models.ExpertWorkflow.prisma().find_first(
-            where={"id": row.id, "expertId": row.expertId}
+    """Whether the installation is still there, read under a row lock.
+
+    An unlink whose COMMIT is still in flight (its caller was cancelled while
+    it waited for the reply) holds this row's lock until it lands, and a
+    plain read on another connection would still see the row. The locking
+    read waits for it, then sees the row only if the unlink did not commit."""
+    async with transaction() as tx:
+        current = await query_raw_with_schema(
+            'SELECT id FROM {schema_prefix}"ExpertWorkflow" '
+            'WHERE id = $1 AND "expertId" = $2 FOR SHARE',
+            row.id,
+            row.expertId,
+            client=tx,
         )
-    )
+    return bool(current)
 
 
 async def _undo_removal_pauses(
