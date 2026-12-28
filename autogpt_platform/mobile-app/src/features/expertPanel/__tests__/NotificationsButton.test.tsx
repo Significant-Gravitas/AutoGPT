@@ -9,7 +9,7 @@ import {
   type ExpertNotificationSettings,
 } from "@/lib/api/expertNotifications";
 
-import { NotificationsRow } from "../components/NotificationsRow";
+import { NotificationsButton } from "../components/NotificationsButton";
 
 jest.mock("@/lib/api/expertNotifications", () => ({
   ...jest.requireActual("@/lib/api/expertNotifications"),
@@ -17,18 +17,20 @@ jest.mock("@/lib/api/expertNotifications", () => ({
   setExpertNotifications: jest.fn(),
 }));
 
-const LABEL = "Get notified when Mina finishes or is waiting for you.";
+const LABEL = "Notifications from Mina";
 let client: QueryClient;
 
-async function renderRow() {
+async function renderBell() {
+  const onToast = jest.fn();
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { gcTime: Infinity } },
   });
   await render(
     <QueryClientProvider client={client}>
-      <NotificationsRow expertID="expert-1" expertName="Mina" isOpen />
+      <NotificationsButton expertID="expert-1" expertName="Mina" isOpen onToast={onToast} />
     </QueryClientProvider>,
   );
+  return { onToast };
 }
 
 afterEach(async () => {
@@ -37,10 +39,10 @@ afterEach(async () => {
   jest.clearAllMocks();
 });
 
-test("turning the switch off stops this expert's notifications", async () => {
+test("a tap on the bell stops this expert's notifications and says so", async () => {
   jest.mocked(getExpertNotifications).mockResolvedValue({ enabled: true });
   jest.mocked(setExpertNotifications).mockResolvedValue({ enabled: false });
-  await renderRow();
+  const { onToast } = await renderBell();
 
   const toggle = await screen.findByRole("switch", { name: LABEL });
   expect(toggle).toBeChecked();
@@ -49,12 +51,32 @@ test("turning the switch off stops this expert's notifications", async () => {
 
   expect(setExpertNotifications).toHaveBeenCalledWith("expert-1", false);
   await waitFor(() => expect(screen.getByRole("switch", { name: LABEL })).not.toBeChecked());
+  expect(onToast).toHaveBeenCalledWith({
+    message: "Notifications from Mina are off.",
+    tone: "success",
+  });
 });
 
-test("a load already on its way when the switch moves can't put it back", async () => {
+test("a tap on a silenced bell brings them back and says what you'll hear", async () => {
+  jest.mocked(getExpertNotifications).mockResolvedValue({ enabled: false });
+  jest.mocked(setExpertNotifications).mockResolvedValue({ enabled: true });
+  const { onToast } = await renderBell();
+
+  await fireEvent.press(await screen.findByRole("switch", { name: LABEL }));
+
+  expect(setExpertNotifications).toHaveBeenCalledWith("expert-1", true);
+  await waitFor(() =>
+    expect(onToast).toHaveBeenCalledWith({
+      message: "You'll hear when Mina finishes or needs you.",
+      tone: "success",
+    }),
+  );
+});
+
+test("a load already on its way when the bell is tapped can't put it back", async () => {
   jest.mocked(getExpertNotifications).mockResolvedValueOnce({ enabled: true });
   jest.mocked(setExpertNotifications).mockResolvedValue({ enabled: false });
-  await renderRow();
+  await renderBell();
   const toggle = await screen.findByRole("switch", { name: LABEL });
   let finishLoad: (settings: ExpertNotificationSettings) => void = () => undefined;
   jest.mocked(getExpertNotifications).mockReturnValueOnce(
@@ -75,20 +97,25 @@ test("a load already on its way when the switch moves can't put it back", async 
   expect(screen.getByRole("switch", { name: LABEL })).not.toBeChecked();
 });
 
-test("a switch the server refuses goes back and says so", async () => {
+test("a change the server refuses goes back and says so", async () => {
   jest.mocked(getExpertNotifications).mockResolvedValue({ enabled: false });
   jest.mocked(setExpertNotifications).mockRejectedValue(new ApiError(500, "down"));
-  await renderRow();
+  const { onToast } = await renderBell();
 
   await fireEvent.press(await screen.findByRole("switch", { name: LABEL }));
 
-  expect(await screen.findByText("Couldn't change this. Try again.")).toBeOnTheScreen();
+  await waitFor(() =>
+    expect(onToast).toHaveBeenCalledWith({
+      message: "Couldn't change notifications. Try again.",
+      tone: "error",
+    }),
+  );
   expect(screen.getByRole("switch", { name: LABEL })).not.toBeChecked();
 });
 
-test("a server without the switch shows no row", async () => {
+test("a server without the setting shows no bell", async () => {
   jest.mocked(getExpertNotifications).mockRejectedValue(new ApiError(404, "Not Found"));
-  await renderRow();
+  await renderBell();
 
   await waitFor(() => expect(getExpertNotifications).toHaveBeenCalled());
   expect(screen.queryByRole("switch")).toBeNull();

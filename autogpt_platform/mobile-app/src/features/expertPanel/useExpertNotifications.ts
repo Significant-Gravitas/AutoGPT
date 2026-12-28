@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import type { ToastState } from "@/components/useToast";
 import {
   expertNotificationKeys,
   getExpertNotifications,
@@ -7,8 +8,15 @@ import {
   type ExpertNotificationSettings,
 } from "@/lib/api/expertNotifications";
 
-/** The panel's switch for whether this expert's replies and requests notify you. */
-export function useExpertNotifications(expertID: string, isOpen: boolean) {
+interface Args {
+  expertID: string;
+  expertName: string;
+  isOpen: boolean;
+  onToast: (toast: ToastState) => void;
+}
+
+/** The panel's bell for whether this expert's replies and requests notify you. */
+export function useExpertNotifications({ expertID, expertName, isOpen, onToast }: Args) {
   const queryClient = useQueryClient();
   const key = expertNotificationKeys.settings(expertID);
   const settings = useQuery({
@@ -28,17 +36,28 @@ export function useExpertNotifications(expertID: string, isOpen: boolean) {
     },
     onError(_error, _enabled, context) {
       queryClient.setQueryData(key, context?.previous);
+      onToast({ message: "Couldn't change notifications. Try again.", tone: "error" });
     },
     onSuccess(saved) {
       queryClient.setQueryData(key, saved);
+      onToast({
+        message: saved.enabled
+          ? `You'll hear when ${expertName} finishes or needs you.`
+          : `Notifications from ${expertName} are off.`,
+        tone: "success",
+      });
     },
   });
+  const enabled = settings.data?.enabled;
+
+  function toggleNotifications() {
+    if (enabled === undefined || toggle.isPending) return;
+    toggle.mutate(!enabled);
+  }
 
   return {
     // Unknown until the server answers; a server without the switch never does.
-    enabled: settings.data?.enabled,
-    setEnabled: toggle.mutate,
-    isSaving: toggle.isPending,
-    hasFailed: toggle.isError,
+    enabled,
+    toggle: toggleNotifications,
   };
 }
