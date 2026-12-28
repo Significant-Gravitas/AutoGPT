@@ -60,7 +60,7 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
     if (open) {
       setScheduleName(defaultName);
     }
-  }, [open, defaultName, defaultCronExpression]);
+  }, [open, defaultName]);
 
   const handleDone = () => {
     if (props.mode === "with-name" && !scheduleName.trim()) {

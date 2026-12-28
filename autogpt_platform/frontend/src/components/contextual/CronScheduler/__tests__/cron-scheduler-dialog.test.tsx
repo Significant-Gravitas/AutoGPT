@@ -79,6 +79,8 @@ describe("CronExpressionDialog", () => {
     const field = await screen.findByRole("spinbutton");
     fireEvent.change(field, { target: { value: "15" } });
     fireEvent.change(field, { target: { value: "45" } });
+    expect(screen.getByText(UNEVEN_MINUTES)).toBeDefined();
+    expect(field.getAttribute("aria-invalid")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onSubmit).not.toHaveBeenCalled();
   });
@@ -98,6 +100,31 @@ describe("CronExpressionDialog", () => {
     ).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("0-59 * * * *");
+  });
+
+  test("a new default schedule keeps the name being typed", async () => {
+    const props = {
+      open: true,
+      mode: "with-name" as const,
+      setOpen: vi.fn(),
+      onSubmit: vi.fn(),
+      defaultScheduleName: "Daily run",
+    };
+    const { rerender } = render(
+      <CronSchedulerDialog {...props} defaultCronExpression="0 8 * * *" />,
+    );
+    const name = await screen.findByPlaceholderText(
+      "Enter a name for this schedule",
+    );
+    fireEvent.change(name, { target: { value: "Reports" } });
+    rerender(
+      <CronSchedulerDialog {...props} defaultCronExpression="0 9 * * *" />,
+    );
+    expect(
+      screen.getByPlaceholderText<HTMLInputElement>(
+        "Enter a name for this schedule",
+      ).value,
+    ).toBe("Reports");
   });
 
   test("says a kept daily schedule runs at every saved time", async () => {

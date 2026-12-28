@@ -11,6 +11,7 @@ import {
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
@@ -129,5 +130,32 @@ describe("CronSchedulerDialog team picker", () => {
     renderDialog("");
 
     expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+  });
+});
+
+describe("CronSchedulerDialog interval", () => {
+  it("keeps Done disabled while the interval is uneven", async () => {
+    const user = userEvent.setup();
+    renderDialog("?flowID=graph-xyz&flowVersion=2");
+    const done = () => screen.getByRole("button", { name: "Done" });
+
+    await user.click(screen.getByRole("combobox", { name: "Repeats" }));
+    await user.click(await screen.findByRole("option", { name: "Custom" }));
+    const field = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Every",
+    });
+    await user.clear(field);
+    await user.type(field, "45");
+
+    expect(
+      screen.getByText(
+        "Use a number that divides 60, such as 10, 15, 20 or 30",
+      ),
+    ).toBeDefined();
+    expect(done()).toHaveProperty("disabled", true);
+
+    await user.clear(field);
+    await user.type(field, "30");
+    expect(done()).toHaveProperty("disabled", false);
   });
 });
