@@ -11,7 +11,7 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import prisma.models
 import prisma.types
@@ -456,13 +456,25 @@ async def detach_expert_triggers(user_id: str, expert_id: str) -> None:
 _PAUSE_SETTLE_SECONDS = 5
 
 
+class RemovalPause(NamedTuple):
+    """One pause a workflow removal made, kept in memory so the removal can
+    undo it or delete the job afterwards. The receipt stored on the job
+    itself is ``WorkflowRemovalReceipt``."""
+
+    schedule_id: str
+    # The receipt the pause left on the job; only this id undoes it.
+    removal_id: str
+    # The paused job's generation, so a newer job reusing the id is left alone.
+    generation: str | None
+
+
 async def suspend_workflow_triggers(
     user_id: str,
     expert_id: str,
     graph_id: str | None,
     *,
     lock: "AsyncClusterLock",
-    paused: list[tuple[str, str, str | None]],
+    paused: list[RemovalPause],
     install_schedule_id: str | None = None,
     workflow_id: str | None = None,
 ) -> list[str]:
@@ -550,7 +562,7 @@ class _RemovalPauses:
         self,
         user_id: str,
         lock: "AsyncClusterLock",
-        paused: list[tuple[str, str, str | None]],
+        paused: list[RemovalPause],
         workflow_id: str | None,
     ):
         self._user_id = user_id
@@ -565,7 +577,7 @@ class _RemovalPauses:
         if not await self._lock.refresh():
             raise ConflictError("Workflow removal lost its lock. Please retry.")
         removal_id = uuid.uuid4().hex
-        self._paused.append((schedule_id, removal_id, generation))
+        self._paused.append(RemovalPause(schedule_id, removal_id, generation))
         pending = asyncio.ensure_future(
             self._scheduler.pause_schedule(
                 schedule_id,
@@ -597,7 +609,7 @@ class _RemovalPauses:
 
 async def resume_paused_triggers(
     user_id: str,
-    attempts: list[tuple[str, str, str | None]],
+    attempts: list[RemovalPause],
     *,
     lock: "AsyncClusterLock",
 ) -> None:

@@ -2967,7 +2967,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         if not await lock.refresh():
             raise ConflictError("Workflow removal lost its lock. Please retry.")
 
-        paused: list[tuple[str, str, str | None]] = []
+        paused: list[scheduling.RemovalPause] = []
         try:
             try:
                 async with _sweep_deadline():
@@ -2992,17 +2992,18 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     # The installation is gone. Its install-time schedule is already paused,
     # so if this delete fails it lingers paused, attributed to the expert,
     # and is logged by id.
-    install = next((entry for entry in paused if entry[0] == row.scheduleId), None)
+    install = next(
+        (entry for entry in paused if entry.schedule_id == row.scheduleId), None
+    )
     if install is not None:
         # Bound to the job removal paused: never a newer one under its id.
-        schedule_id, removal_id, generation = install
         await scheduling.delete_workflow_schedule(
-            schedule_id,
+            install.schedule_id,
             user_id,
             expert_id,
-            removal_id=removal_id,
+            removal_id=install.removal_id,
             graph_id=graph_id,
-            generation=generation,
+            generation=install.generation,
         )
     return stopped
 
@@ -3074,7 +3075,7 @@ async def _still_installed(row: prisma.models.ExpertWorkflow) -> bool:
 async def _undo_removal_pauses(
     user_id: str,
     row: prisma.models.ExpertWorkflow,
-    paused: list[tuple[str, str, str | None]],
+    paused: list[scheduling.RemovalPause],
     lock: "AsyncClusterLock",
 ) -> None:
     """Restart the schedules a removal paused, once its unlink is known not

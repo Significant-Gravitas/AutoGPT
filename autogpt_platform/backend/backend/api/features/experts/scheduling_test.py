@@ -825,3 +825,50 @@ async def test_a_failed_thread_post_does_not_change_the_decision(mocker) -> None
 
     with pytest.raises(ExpertRunPausedError, match="daily"):
         await scheduling.enforce_expert_run_budget("owner", "expert-1")
+
+
+@pytest.mark.asyncio
+async def test_a_removal_records_each_pause_as_a_named_record(mocker) -> None:
+    """Each pause a removal sends is recorded, before it is sent, with the
+    receipt id it passed the Scheduler and the job's generation."""
+    scheduler = AsyncMock()
+    scheduler.pause_schedule.return_value = True
+    mocker.patch.object(scheduling, "get_scheduler_client", return_value=scheduler)
+    mocker.patch.object(
+        scheduling,
+        "_get_expert_schedules",
+        AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    id="job-1", graph_id="graph-1", generation="gen-1", name="Daily"
+                ),
+                SimpleNamespace(
+                    id="job-2", graph_id="other", generation="gen-2", name="Other"
+                ),
+            ]
+        ),
+    )
+    paused: list[scheduling.RemovalPause] = []
+
+    stopped = await scheduling.suspend_workflow_triggers(
+        "user-1",
+        "expert-1",
+        "graph-1",
+        lock=SimpleNamespace(refresh=AsyncMock(return_value=True)),  # type: ignore[arg-type]
+        paused=paused,
+        workflow_id="workflow-1",
+    )
+
+    assert stopped == ["Daily"]
+    assert len(paused) == 1
+    (pause,) = paused
+    assert isinstance(pause, scheduling.RemovalPause)
+    assert (pause.schedule_id, pause.generation) == ("job-1", "gen-1")
+    scheduler.pause_schedule.assert_awaited_once_with(
+        "job-1",
+        user_id="user-1",
+        removal_id=pause.removal_id,
+        generation="gen-1",
+        removing_install=False,
+        removal_workflow="workflow-1",
+    )

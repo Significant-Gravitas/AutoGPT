@@ -18,6 +18,7 @@ import pytest_asyncio
 from backend.api.features.experts import experts_db, scheduling
 from backend.api.features.orgs.db import create_org
 from backend.data.db import prisma, transaction
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio
 
@@ -182,10 +183,10 @@ async def test_installed_workflow_ids_reads_the_expert_s_installations(hired):
     assert await read(hired.user_id, hired.expert_id, hired.installed) == set()
 
 
-# kcze's unlink race: a removal cancelled once its unlink is under way must
-# not restart the schedules it paused unless the unlink did not commit.
+# A removal cancelled once its unlink is under way restarts the schedules it
+# paused only if the unlink did not commit.
 
-_PAUSED = ("job-1", "removal-1", "gen-1")
+_PAUSED = scheduling.RemovalPause("job-1", "removal-1", "gen-1")
 
 
 async def _undo_waits_on_the_row_lock() -> bool:
@@ -246,37 +247,44 @@ async def _remove_cancelled_mid_commit(hired, *, commits: bool):
         # The caller is cancelled while the COMMIT is still on its way.
         raise asyncio.CancelledError
 
+    removal: asyncio.Task | None = None
     async with _removal_with_pauses(hired) as (_, resume, delete):
         with patch.object(experts_db, "_unlink_workflow", unlink_whose_reply_is_lost):
-            removal = asyncio.create_task(
-                experts_db.remove_workflow(
-                    hired.user_id, hired.expert_id, hired.workflow_id
-                )
-            )
-            undo_blocked = False
-            async with asyncio.timeout(30):
-                await unlink_holds_row.wait()
-                while not (undo_blocked := await _undo_waits_on_the_row_lock()):
-                    assert not removal.done(), "the undo decided before the unlink"
-                    await asyncio.sleep(0.05)
-            # Still blocked: the undo has not decided while the row is held.
-            await asyncio.sleep(0.3)
-            assert not removal.done()
-            resume.assert_not_awaited()
-            release.set()
             try:
-                await asyncio.wait_for(unlink[0], timeout=30)
-            except _UnlinkRolledBack:
-                pass
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(removal, timeout=30)
+                removal = asyncio.create_task(
+                    experts_db.remove_workflow(
+                        hired.user_id, hired.expert_id, hired.workflow_id
+                    )
+                )
+                undo_blocked = False
+                async with asyncio.timeout(30):
+                    await unlink_holds_row.wait()
+                    while not (undo_blocked := await _undo_waits_on_the_row_lock()):
+                        assert not removal.done(), "the undo decided before the unlink"
+                        await asyncio.sleep(0.05)
+                # Still blocked: the undo has not decided while the row is held.
+                await asyncio.sleep(0.3)
+                assert not removal.done()
+                resume.assert_not_awaited()
+                release.set()
+                try:
+                    await asyncio.wait_for(unlink[0], timeout=30)
+                except _UnlinkRolledBack:
+                    pass
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(removal, timeout=30)
+            finally:
+                # A failed assertion or a timeout must not leave the unlink's
+                # transaction holding the row, or the teardown waits on it.
+                release.set()
+                await cancel_left_running(*unlink, *([removal] if removal else []))
     return resume, delete, undo_blocked
 
 
 async def test_a_removal_cancelled_while_its_unlink_commits_restarts_nothing(hired):
-    """(a) and (c): a plain read on another connection would still see the
-    row while the unlink's COMMIT is in flight, and restart the removed
-    workflow's jobs. The undo's FOR SHARE read blocks until the commit lands,
+    """A plain read on another connection would still see the row while the
+    unlink's COMMIT is in flight, and restart the removed workflow's jobs.
+    The undo's FOR SHARE read blocks until the commit lands,
     then finds the row gone: nothing is resumed, and the paused install job
     keeps its removal mark (neither resumed nor deleted)."""
     resume, delete, undo_blocked = await _remove_cancelled_mid_commit(
@@ -290,8 +298,8 @@ async def test_a_removal_cancelled_while_its_unlink_commits_restarts_nothing(hir
 
 
 async def test_a_removal_whose_unlink_rolled_back_restarts_its_pauses(hired):
-    """(b) and (c): once the unlink rolls back, the blocked read sees the
-    installation and the removal restarts exactly the pauses it made."""
+    """Once the unlink rolls back, the blocked read sees the installation and
+    the removal restarts exactly the pauses it made."""
     resume, delete, undo_blocked = await _remove_cancelled_mid_commit(
         hired, commits=False
     )
@@ -304,7 +312,7 @@ async def test_a_removal_whose_unlink_rolled_back_restarts_its_pauses(hired):
 
 
 async def test_a_removal_cancelled_before_its_unlink_restarts_its_pauses(hired):
-    """(d): cancelled after the sweep paused the schedules but before the
+    """Cancelled after the sweep paused the schedules but before the
     unlink transaction began. Nothing holds the row, so the undo reads it at
     once and restarts the pauses; the workflow stays installed."""
     entered = asyncio.Event()
@@ -320,11 +328,14 @@ async def test_a_removal_cancelled_before_its_unlink_restarts_its_pauses(hired):
                     hired.user_id, hired.expert_id, hired.workflow_id
                 )
             )
-            async with asyncio.timeout(30):
-                await entered.wait()
-            removal.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(removal, timeout=30)
+            try:
+                async with asyncio.timeout(30):
+                    await entered.wait()
+                removal.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(removal, timeout=30)
+            finally:
+                await cancel_left_running(removal)
 
     sweep.assert_awaited_once()
     resume.assert_awaited_once()
