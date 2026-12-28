@@ -14,7 +14,7 @@ from backend.blocks._base import (
 )
 from backend.data.model import SchemaField
 
-from ._api import get_api, get_paginated
+from ._api import MAX_BLOCK_OUTPUT_BYTES, encoded_size, get_api, get_paginated
 from ._auth import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -285,18 +285,26 @@ TEST_PR_PAYLOAD = {
 
 # GitHub's list-files endpoint returns at most 3000 files for a pull request.
 MAX_PR_FILES = 3000
+_PR_TOO_MANY_FILES = (
+    f"The pull request changes more than {MAX_PR_FILES:,} files, the most "
+    "GitHub lists, so its changes can't be read in full. Turn off Include PR "
+    "Changes."
+)
+# The revision checks below slice the files into pages of this size, which
+# matches what get_paginated asks for as long as MAX_PR_FILES is at least this.
 _PR_PAGE_SIZE = 100
 _PR_CHANGED = "The pull request changed while reading its files. Retry the block."
 _PR_NO_REVISION = (
     "GitHub did not say which commit the pull request's files are from, "
     "so its changes can't be read."
 )
-# Bound the rendered diff before joining thousands of patches into one string.
-# Kept below the 32 MiB cap a block run on its own may return
-# (DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE in backend.executor.direct_block_run_parent),
-# leaving room for the other outputs and for JSON encoding. That constant is not
-# imported here because that module imports backend.blocks, which would make a cycle.
-MAX_PR_DIFF_BYTES = 30 * 1024 * 1024
+_PR_TOO_LARGE = (
+    "Pull request changes are too large to return: with the block's other "
+    f"outputs they pass the {MAX_BLOCK_OUTPUT_BYTES // 2**20} MiB output limit. "
+    "Turn off Include PR Changes."
+)
+# The diff's files are joined with this, which JSON-encodes as 4 bytes.
+_PATCH_SEPARATOR = "\n\n"
 
 
 def _file_patch(file: dict) -> str:
@@ -340,9 +348,14 @@ class GithubReadPullRequestBlock(Block):
         author: str = SchemaField(description="User who created the pull request")
         changes: str = SchemaField(
             description="Changes made in the pull request, as one diff of its "
-            "files. GitHub lists the files in pages, so this is not an atomic "
-            "snapshot of one commit. To act on exactly what was read (for "
-            "example before approving or merging), pin that action to "
+            f"files (at most {MAX_PR_FILES:,}; a larger pull request is "
+            "refused). GitHub lists the files in pages. Every changed or added "
+            "file is checked against pull_request.head.sha and the head and "
+            "base are read again at the end, but this is not an atomic "
+            "snapshot: a push or base change undone during the read can go "
+            "unnoticed, and the pull request can move after it. Approving or "
+            "merging with the GitHub blocks does not check the commit, so read "
+            "the pull request again just before and compare "
             "pull_request.head.sha."
         )
         pull_request: dict = SchemaField(
@@ -420,11 +433,26 @@ class GithubReadPullRequestBlock(Block):
         head_sha = (pull_request.get("head") or {}).get("sha")
         if not head_sha:
             raise ValueError(_PR_NO_REVISION)
+        changed_files = pull_request.get("changed_files")
+        # The output limit applies to all outputs as JSON, so the diff gets
+        # what the metadata already sent leaves of it.
+        sent = encoded_size(
+            {
+                "title": [title],
+                "body": [body],
+                "author": [author],
+                "pull_request": [pull_request],
+                "head_branch": [pull_request.get("head", {}).get("ref", "")],
+                "target_branch": [pull_request.get("base", {}).get("ref", "")],
+                "changes": [""],
+            }
+        )
         changes = await self.read_pr_changes(
             credentials,
             input_data.pr_url,
             head_sha=head_sha,
-            changed_files=pull_request.get("changed_files"),
+            changed_files=changed_files,
+            max_encoded_bytes=MAX_BLOCK_OUTPUT_BYTES - sent,
         )
         # The files endpoint pages by PR number, not revision. Check both
         # ends of the comparison before sending the changes downstream.
@@ -459,24 +487,33 @@ class GithubReadPullRequestBlock(Block):
         *,
         head_sha: str,
         changed_files: int | None,
+        max_encoded_bytes: int,
     ) -> str:
+        """The diff of the pull request's files. Refused once the diff,
+        JSON-encoded, would take more than `max_encoded_bytes`."""
+        # GitHub lists only the first MAX_PR_FILES files, so a larger PR's
+        # diff would be silently partial.
+        if changed_files is not None and changed_files > MAX_PR_FILES:
+            raise ValueError(_PR_TOO_MANY_FILES)
         api = get_api(credentials)
         files_url = prepare_pr_api_url(pr_url=pr_url, path="files")
-        # Count the diff's size as pages arrive, so an oversized PR is refused
-        # before the rest of its pages are fetched and held.
+        # Count the diff's encoded size as pages arrive, so an oversized PR is
+        # refused before the rest of its pages are fetched and held. JSON
+        # escapes each character on its own, so the joined diff's encoded size
+        # is the sum of its parts' (each without its two quotes).
         size = 0
-        count = 0
+        patches: list[str] = []
 
         def check_size(page: list[dict]) -> None:
-            nonlocal size, count
+            nonlocal size
             for file in page:
-                size += len(_file_patch(file).encode()) + (2 if count else 0)
-                count += 1
-            if size > MAX_PR_DIFF_BYTES:
-                raise ValueError(
-                    "Pull request changes are too large to return "
-                    f"({MAX_PR_DIFF_BYTES // (1024 * 1024)} MiB limit)."
-                )
+                patch = _file_patch(file)
+                if patches:
+                    size += encoded_size(_PATCH_SEPARATOR) - 2
+                size += encoded_size(patch) - 2
+                patches.append(patch)
+            if size > max_encoded_bytes:
+                raise ValueError(_PR_TOO_LARGE)
 
         files = await get_paginated(
             api,
@@ -485,7 +522,9 @@ class GithubReadPullRequestBlock(Block):
             max_page_size=_PR_PAGE_SIZE,
             on_page=check_size,
         )
-        if changed_files is not None and len(files) != min(changed_files, MAX_PR_FILES):
+        if changed_files is None and len(files) >= MAX_PR_FILES:
+            raise ValueError(_PR_TOO_MANY_FILES)
+        if changed_files is not None and len(files) != changed_files:
             raise ValueError(_PR_CHANGED)
         # A force-push can be reverted before the final metadata read. Each
         # surviving file's content link identifies the revision of its page.
@@ -517,7 +556,7 @@ class GithubReadPullRequestBlock(Block):
                 )
                 if verified != page:
                     raise ValueError(_PR_CHANGED)
-        return "\n\n".join(_file_patch(file) for file in files)
+        return _PATCH_SEPARATOR.join(patches)
 
 
 class GithubAssignPRReviewerBlock(Block):

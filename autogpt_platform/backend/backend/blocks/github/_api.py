@@ -1,5 +1,6 @@
+import json
 import re
-from typing import Callable, Optional, overload
+from typing import Any, Callable, Optional, overload
 
 from backend.blocks.github._auth import (
     GithubCredentials,
@@ -9,6 +10,23 @@ from backend.util.request import URL, Requests, parse_url
 
 _API_HOSTNAME = "api.github.com"
 GITHUB_API_URL = f"https://{_API_HOSTNAME}"
+
+# The most a block run on its own may return, JSON-encoded: the same value as
+# DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE in backend.executor.direct_block_run_parent.
+# That module imports backend.blocks, so importing it here would make a cycle;
+# a test keeps the two equal.
+MAX_BLOCK_OUTPUT_BYTES = 32 * 2**20
+
+
+def encoded_size(value: Any) -> int:
+    """Bytes `value` takes in a block's output once it is JSON-encoded the
+    way a block run on its own encodes it: UTF-8, compact, with quotes,
+    backslashes and control characters escaped."""
+    return len(
+        json.dumps(
+            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode()
+    )
 
 
 @overload
