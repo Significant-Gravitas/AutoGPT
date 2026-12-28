@@ -128,7 +128,7 @@ class GradesBlockBase(Block):
                 "Grades.com rejected the API key. Create a new key at "
                 "https://my.grades.com/connect."
             )
-        detail = _detail(data)
+        detail = _detail(data, credentials.api_key.get_secret_value())
         if response.status == 429:
             wait = str(response.headers.get("Retry-After", ""))
             message = "Grades.com received too many requests."
@@ -153,12 +153,16 @@ def _json_object(response: Response) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _detail(data: dict | None) -> str:
-    """The API's short problem sentence (RFC 9457 ``detail`` or ``title``)."""
+def _detail(data: dict | None, key: str = "") -> str:
+    """The API's short problem sentence (``detail`` or ``title``), without the key."""
     if not data:
         return ""
     text = data.get("detail") or data.get("title") or ""
-    return text[:300] if isinstance(text, str) else ""
+    if not isinstance(text, str):
+        return ""
+    if key:
+        text = text.replace(key, "[hidden]")
+    return text[:300]
 
 
 class GradesBusiness(BaseModel):

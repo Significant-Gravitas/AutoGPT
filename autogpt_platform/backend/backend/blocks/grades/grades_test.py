@@ -318,6 +318,8 @@ def test_a_request_needs_an_email_address(email):
         (401, {"detail": KEY}, "rejected the API key"),
         (403, {"detail": "This plan has no API access."}, "no API access"),
         (422, {"title": "The contact is opted out."}, "opted out"),
+        (422, {"detail": f"Bad key {KEY}"}, r"Bad key \[hidden\]"),
+        (400, {"title": "x" * 290 + KEY}, "HTTP 400"),
         (429, {}, "Try again in 30 seconds"),
         (503, {"detail": KEY}, "HTTP 503"),
     ],
