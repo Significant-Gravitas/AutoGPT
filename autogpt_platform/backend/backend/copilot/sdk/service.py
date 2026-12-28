@@ -42,6 +42,7 @@ from claude_agent_sdk import (
     ResultError,
     ResultMessage,
     StreamEvent,
+    SystemMessage,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
@@ -316,6 +317,7 @@ from ..transcript import (
 from ..transcript_builder import TranscriptBuilder, TranscriptSnapshot
 from .cli_version import require_verbatim_prompts_cli
 from .compaction import (
+    CompactionResult,
     CompactionStats,
     CompactionTracker,
     filter_compaction_messages,
@@ -834,10 +836,26 @@ async def _consume_sdk_until_done(
 
             _record_result_usage(sdk_msg, state, ctx.log_prefix)
 
-        # Emit compaction end if SDK finished compacting.
-        # Sync TranscriptBuilder with the CLI's active context.
-        measured, compacted, end_stats = await _measure_sdk_compaction(ctx, state)
-        compact_result = await ctx.compaction.emit_end_if_ready(ctx.session, end_stats)
+        # Settle SDK-internal compaction once the CLI signals completion via
+        # ``compact_boundary``.  Other ``SystemMessage`` events (such as
+        # ``status`` when compaction begins) keep the cycle open; any
+        # non-system message arriving without a boundary means compaction did
+        # not succeed and retires the row without persisting a summary.
+        measured = False
+        compacted: list[dict] | None = None
+        if isinstance(sdk_msg, SystemMessage):
+            if sdk_msg.subtype == "compact_boundary":
+                measured, compacted, end_stats = await _measure_sdk_compaction(
+                    ctx, state
+                )
+                compact_result = await ctx.compaction.emit_end_if_ready(
+                    ctx.session, end_stats
+                )
+            else:
+                compact_result = CompactionResult()
+        else:
+            abort_events = ctx.compaction.abort_sdk_compaction()
+            compact_result = CompactionResult(events=abort_events)
         if compact_result.events:
             # Compaction events end with StreamFinishStep; open blocks must
             # close before it (see ``SDKResponseAdapter.end_open_blocks``).

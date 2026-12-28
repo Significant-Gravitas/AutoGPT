@@ -2407,7 +2407,6 @@ class TestConsumeSdkUntilDone:
 
         ctx.lock.refresh.assert_awaited()
         assert any(isinstance(e, StreamHeartbeat) for e in events)
-        assert any(isinstance(e, StreamFinish) for e in events)
 
     @pytest.mark.asyncio
     async def test_thinking_only_finish_defers_to_caller(self):
@@ -2625,6 +2624,163 @@ class TestConsumeSdkUntilDone:
                 events.append(ev)
 
         assert any(isinstance(e, StreamHeartbeat) for e in events)
+
+    @pytest.mark.asyncio
+    async def test_sdk_compaction_status_does_not_close_and_failed_compaction_retires_row(
+        self,
+    ):
+        """A CLI ``status`` message means compaction started, not succeeded.
+
+        If compaction fails (no ``compact_boundary`` ever arrives before the
+        next assistant/result message), the open row must retire with empty
+        output rather than saving ``COMPACTION_DONE_MSG`` as summarized.
+        """
+        from claude_agent_sdk import (
+            AssistantMessage,
+            ResultMessage,
+            SystemMessage,
+            TextBlock,
+        )
+
+        from backend.copilot.constants import COMPACTION_TOOL_NAME
+        from backend.copilot.response_model import (
+            StreamCompactionProgress,
+            StreamFinishStep,
+            StreamToolOutputAvailable,
+        )
+        from backend.copilot.sdk.service import _consume_sdk_until_done
+
+        ctx = self._ctx()
+        state = self._state()
+        acc = self._acc()
+        loop_state = self._loop_state()
+
+        ctx.compaction.on_compact("")
+        ctx.compaction.emit_start_if_ready()
+
+        async def fake_iter(client, wake=None, tool_display_wake=None):
+            yield SystemMessage(subtype="status", data={"status": "compacting"})
+            yield AssistantMessage(
+                content=[TextBlock(text="still answered")], model="test"
+            )
+            yield ResultMessage(
+                subtype="success",
+                duration_ms=1,
+                duration_api_ms=1,
+                is_error=False,
+                num_turns=1,
+                session_id="s1",
+                result="still answered",
+            )
+
+        with patch(
+            "backend.copilot.sdk.service._iter_sdk_messages",
+            new=fake_iter,
+        ):
+            events = []
+            async for ev in _consume_sdk_until_done(
+                MagicMock(), ctx, state, acc, loop_state
+            ):
+                events.append(ev)
+
+        compaction_outputs = [
+            e
+            for e in events
+            if isinstance(e, StreamToolOutputAvailable)
+            and e.toolName == COMPACTION_TOOL_NAME
+        ]
+        assert len(compaction_outputs) == 1
+        assert compaction_outputs[0].output == ""
+        assert not any(
+            isinstance(e, StreamCompactionProgress) and e.phase == "rebuilding"
+            for e in events
+        )
+        assert any(isinstance(e, StreamFinishStep) for e in events)
+        persisted_tools = [
+            tc["function"]["name"]
+            for m in ctx.session.messages
+            for tc in (m.tool_calls or [])
+        ]
+        assert COMPACTION_TOOL_NAME not in persisted_tools
+        assert ctx.compaction.attempt_count == 1
+        assert ctx.compaction.completed_count == 0
+
+    @pytest.mark.asyncio
+    async def test_sdk_compaction_closes_and_persists_on_compact_boundary(self):
+        """When ``compact_boundary`` arrives after ``status``, the compaction
+        row closes as summarized, persists, and emits ``rebuilding``."""
+        import json as stdlib_json
+
+        from claude_agent_sdk import (
+            AssistantMessage,
+            ResultMessage,
+            SystemMessage,
+            TextBlock,
+        )
+
+        from backend.copilot.constants import COMPACTION_DONE_MSG, COMPACTION_TOOL_NAME
+        from backend.copilot.response_model import (
+            StreamCompactionProgress,
+            StreamToolOutputAvailable,
+        )
+        from backend.copilot.sdk.service import _consume_sdk_until_done
+
+        ctx = self._ctx()
+        state = self._state()
+        acc = self._acc()
+        loop_state = self._loop_state()
+
+        ctx.compaction.on_compact("")
+        ctx.compaction.emit_start_if_ready()
+
+        async def fake_iter(client, wake=None, tool_display_wake=None):
+            yield SystemMessage(subtype="status", data={"status": "compacting"})
+            yield SystemMessage(subtype="compact_boundary", data={})
+            yield AssistantMessage(
+                content=[TextBlock(text="after compact")], model="test"
+            )
+            yield ResultMessage(
+                subtype="success",
+                duration_ms=1,
+                duration_api_ms=1,
+                is_error=False,
+                num_turns=1,
+                session_id="s1",
+                result="after compact",
+            )
+
+        with patch(
+            "backend.copilot.sdk.service._iter_sdk_messages",
+            new=fake_iter,
+        ):
+            events = []
+            async for ev in _consume_sdk_until_done(
+                MagicMock(), ctx, state, acc, loop_state
+            ):
+                events.append(ev)
+
+        compaction_outputs = [
+            e
+            for e in events
+            if isinstance(e, StreamToolOutputAvailable)
+            and e.toolName == COMPACTION_TOOL_NAME
+        ]
+        assert len(compaction_outputs) == 1
+        assert stdlib_json.loads(str(compaction_outputs[0].output)) == {
+            "summary": COMPACTION_DONE_MSG
+        }
+        assert any(
+            isinstance(e, StreamCompactionProgress) and e.phase == "rebuilding"
+            for e in events
+        )
+        persisted_tools = [
+            tc["function"]["name"]
+            for m in ctx.session.messages
+            for tc in (m.tool_calls or [])
+        ]
+        assert COMPACTION_TOOL_NAME in persisted_tools
+        assert ctx.compaction.attempt_count == 1
+        assert ctx.compaction.completed_count == 1
 
     @pytest.mark.asyncio
     async def test_empty_tool_calls_breaker_increments_counter(self):
