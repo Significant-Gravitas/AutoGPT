@@ -51,6 +51,7 @@ def test_every_service_is_on_a_list() -> None:
     [
         ("tavily", True, False),
         ("exa", True, True),
+        ("mcp_atomic_mail", False, True),
         ("mcp_monid", True, True),
         ("mcp_aimlapi", True, True),
         ("openai", True, False),
