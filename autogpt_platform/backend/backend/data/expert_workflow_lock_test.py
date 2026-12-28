@@ -3,15 +3,17 @@ the expert's schedules not to be paused."""
 
 import asyncio
 import re
+from enum import Enum
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from prisma.enums import ResourceVisibility
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.sql.util import find_tables
 
-from backend.data import expert_workflow_lock
+from backend.data import expert_access, expert_workflow_lock
 from backend.util.exceptions import ConflictError
 from backend.util.testing import DroppedCancel, cancel_left_running
 
@@ -364,3 +366,114 @@ def test_lease_held_reads_the_current_owner(
 
     assert expert_workflow_lock.lease_held(lock) is held
     redis.get.assert_called_once_with(lock.key)
+
+
+def test_the_installation_check_keeps_the_owner_access_private_hire_rule(
+    platform: MagicMock,
+):
+    """The check runs outside Prisma, so it must keep exactly the private-hire
+    part of ``owner_access_where``: a change there changes it here too, rather
+    than turning every resume and create into a 409."""
+    with _check():
+        pass
+    [statement], _ = platform.execute.call_args
+    # Unquoted: SQLAlchemy quotes only the mixed-case names.
+    sql = str(statement.compile(compile_kwargs={"literal_binds": True})).replace(
+        '"', ""
+    )
+
+    owner_access = expert_access.owner_access_where("user-1")
+    shared = {k: v for k, v in owner_access.items() if k != "ownerUserId"}
+    assert shared == expert_access.private_hire_fields()
+    for name, value in shared.items():
+        value = value.value if isinstance(value, Enum) else value
+        expected = (
+            f"Expert.{name} IS {str(value).lower()}"
+            if isinstance(value, bool)
+            else f"Expert.{name} = '{value}'"
+        )
+        assert expected in sql, f"{expected} missing from {sql}"
+
+
+def test_the_installation_check_follows_a_changed_private_hire_rule(
+    platform: MagicMock, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        expert_workflow_lock,
+        "private_hire_fields",
+        lambda: {"visibility": ResourceVisibility.TEAM, "isTemplate": True},
+    )
+    with _check():
+        pass
+    [statement], _ = platform.execute.call_args
+    # Unquoted: SQLAlchemy quotes only the mixed-case names.
+    sql = str(statement.compile(compile_kwargs={"literal_binds": True})).replace(
+        '"', ""
+    )
+
+    assert "Expert.visibility = 'TEAM'" in sql
+    assert "Expert.isTemplate IS true" in sql
+    assert "ownerType" not in sql
+
+
+def test_a_private_hire_rule_the_check_cannot_follow_is_refused(
+    platform: MagicMock, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        expert_workflow_lock,
+        "private_hire_fields",
+        lambda: {"Team": {"is": {"archivedAt": None}}},
+    )
+
+    with pytest.raises(TypeError, match="Team"):
+        with _check():
+            pytest.fail("the job write must not run")
+    platform.execute.assert_not_called()
+
+
+async def test_a_selected_resume_gives_up_at_once_while_a_removal_holds_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    held = MagicMock(
+        owner_id="me",
+        try_acquire=AsyncMock(return_value="removal:4f1c"),
+        release=AsyncMock(),
+        refresh=AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(expert_workflow_lock, "get_redis_async", AsyncMock())
+    monkeypatch.setattr(
+        expert_workflow_lock, "AsyncClusterLock", MagicMock(return_value=held)
+    )
+
+    with pytest.raises(ConflictError, match="Please retry"):
+        async with expert_workflow_lock.workflow_trigger_lock(
+            "user", "expert", 60, yield_to_removal=True
+        ):
+            pytest.fail("the resume must not go ahead")
+
+    assert held.try_acquire.await_count == 1
+    held.release.assert_not_awaited()
+
+
+async def test_a_lease_that_yields_still_waits_for_a_create_or_resume(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    answers = iter(["someone-else", "me"])
+    held = MagicMock(
+        owner_id="me",
+        try_acquire=AsyncMock(side_effect=lambda: next(answers)),
+        release=AsyncMock(),
+        refresh=AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(expert_workflow_lock, "get_redis_async", AsyncMock())
+    monkeypatch.setattr(
+        expert_workflow_lock, "AsyncClusterLock", MagicMock(return_value=held)
+    )
+
+    async with expert_workflow_lock.workflow_trigger_lock(
+        "user", "expert", 5, yield_to_removal=True
+    ):
+        pass
+
+    assert held.try_acquire.await_count == 2
+    held.release.assert_awaited_once()

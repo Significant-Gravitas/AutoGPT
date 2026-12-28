@@ -798,7 +798,10 @@ async def get_expert_detach_preview(
     responses={
         402: {"description": "The plan of the organization the expert is in"},
         404: {"description": "Expert or schedule not found"},
-        409: {"description": "The expert's schedules are paused"},
+        409: {
+            "description": "The expert's schedules are paused or being changed; "
+            "it is safe to retry"
+        },
     },
 )
 async def resume_expert_workflow_schedule(

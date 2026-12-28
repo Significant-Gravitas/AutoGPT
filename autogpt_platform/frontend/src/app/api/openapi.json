@@ -10832,7 +10832,9 @@
             "description": "The plan of the organization the expert is in"
           },
           "404": { "description": "Expert or schedule not found" },
-          "409": { "description": "The expert's schedules are paused" },
+          "409": {
+            "description": "The expert's schedules are paused or being changed; it is safe to retry"
+          },
           "422": {
             "description": "Validation Error",
             "content": {

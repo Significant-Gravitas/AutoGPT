@@ -171,6 +171,7 @@ def _make_raised_expert(
         ("uninstalled", 404),
         ("installed", 404),  # The schedule changed since the owner saw it.
         ("installed", 409),  # The hire paused during the resume.
+        ("installed", 409),  # A removal holds the expert's lease: retry.
     ],
 )
 def test_resume_one_expert_schedule(
@@ -184,7 +185,9 @@ def test_resume_one_expert_schedule(
     get_expert = mocker.patch.object(experts_db, "get_expert", return_value=expert)
     scheduler = AsyncMock()
     if expected == 409:
-        scheduler.resume_expert_schedule.side_effect = ConflictError("Workflow changed")
+        scheduler.resume_expert_schedule.side_effect = ConflictError(
+            "Could not lock this workflow. Please retry."
+        )
     elif expected == 404 and workflow_id == "installed":
         scheduler.resume_expert_schedule.side_effect = NotFoundError("changed")
     mocker.patch(

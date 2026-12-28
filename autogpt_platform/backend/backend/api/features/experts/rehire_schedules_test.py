@@ -11,6 +11,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from time import monotonic
 
 import prisma.models
 import pytest
@@ -372,3 +373,46 @@ async def test_a_removal_that_fails_between_a_rehires_commit_and_its_sweep(
     assert await prisma.models.ExpertWorkflow.prisma().find_unique(
         where={"id": installed.id}
     )
+
+
+# Generous for a stalled CI runner, yet below the 15 s lease wait.
+_FAIL_FAST_SECONDS = 10
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_selected_resume_fails_fast_while_a_removal_holds_the_lease(
+    hire: _Hire,
+):
+    """A selected resume waits on one of the Scheduler's shared RPC threads,
+    and a removal can hold the expert's lease for minutes. So the resume
+    gives up at once with the retryable conflict, leaving the schedule
+    paused, and the retry once the removal is done resumes it."""
+    library_agent = await prisma.models.LibraryAgent.prisma().find_first(
+        where={"userId": hire.owner_id, "agentGraphId": hire.graph_id}
+    )
+    assert library_agent is not None
+    installed = await experts_db.install_workflow(
+        hire.owner_id, hire.expert_id, library_agent_id=library_agent.id
+    )
+    assert _FAIL_FAST_SECONDS < expert_workflow_lock.LEASE_WAIT_SECONDS
+    schedule = await _schedule(hire, "Morning report")
+    assert await get_scheduler_client().pause_schedule(schedule, user_id=hire.owner_id)
+    expert = await experts_db.get_expert(hire.owner_id, hire.expert_id)
+    assert expert is not None
+    shown = (await _schedules(hire))[schedule]
+    assert shown.fingerprint
+
+    async with workflow_trigger_lock(hire.owner_id, hire.expert_id, removal=True):
+        started = monotonic()
+        with pytest.raises(ConflictError):
+            await scheduling.resume_expert_workflow_schedule(
+                hire.owner_id, expert, installed.id, schedule, shown.fingerprint
+            )
+        # Well short of the lease wait the resume used to hold its thread for.
+        assert monotonic() - started < _FAIL_FAST_SECONDS
+    assert not (await _schedules(hire))[schedule].next_run_time
+
+    await scheduling.resume_expert_workflow_schedule(
+        hire.owner_id, expert, installed.id, schedule, shown.fingerprint
+    )
+    assert (await _schedules(hire))[schedule].next_run_time

@@ -90,7 +90,7 @@ async def test_delayed_resume_checks_the_current_installation(
         guard.__aenter__.return_value.refresh = mocker.AsyncMock(
             return_value=state != "expired"
         )
-        mocker.patch(
+        trigger_lock = mocker.patch(
             "backend.executor.scheduler.workflow_trigger_lock", return_value=guard
         )
         held = mocker.patch(
@@ -154,6 +154,14 @@ async def test_delayed_resume_checks_the_current_installation(
             assert engine.call_args.args[0] == "postgresql://db/platform"
             assert "tenant." in str(connection.execute.call_args.args[0])
             held.assert_called_once_with(guard.__aenter__.return_value)
+            # It waits on a Scheduler RPC thread: only as long as a create,
+            # and not at all for a removal.
+            trigger_lock.assert_called_once_with(
+                USER,
+                selected.expert_id,
+                expert_workflow_lock.CREATE_LEASE_WAIT_SECONDS,
+                yield_to_removal=True,
+            )
         else:
             with pytest.raises(ConflictError):
                 await resume

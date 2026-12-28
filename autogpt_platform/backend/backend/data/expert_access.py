@@ -213,3 +213,10 @@ _PRIVATE_HIRES: ExpertWhereInput = {
     "isTemplate": False,
     "visibility": ResourceVisibility.PRIVATE,
 }
+
+
+def private_hire_fields() -> dict[str, object]:
+    """The column values that make an expert a person's private hire: the
+    part of `owner_access_where` that is not about who owns it. For checks
+    written outside Prisma, so they follow any change to it."""
+    return dict(_PRIVATE_HIRES.items())

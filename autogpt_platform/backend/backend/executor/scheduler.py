@@ -139,6 +139,7 @@ from backend.data.db_accessors import LiveResourceAccessRevoked, experts_db
 from backend.data.entitlement import org_plan_has_ended
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
 from backend.data.expert_workflow_lock import (
+    CREATE_LEASE_WAIT_SECONDS,
     active_installation,
     lease_held,
     workflow_creation_lock,
@@ -5176,8 +5177,16 @@ class Scheduler(AppService):
         self, user_id: str, schedule_id: str, selection: "_ExpertSelection"
     ) -> bool:
         # Acquire at the writer. An RPC delayed past an uninstall must inspect
-        # the current installation, even when the caller has timed out.
-        async with workflow_trigger_lock(user_id, selection.expert_id) as lock:
+        # the current installation, even when the caller has timed out. The
+        # wait holds one of the Scheduler's shared RPC threads, so it is as
+        # short as a create's and gives up at once on a removal's lease: the
+        # owner retries the ConflictError (a 409).
+        async with workflow_trigger_lock(
+            user_id,
+            selection.expert_id,
+            CREATE_LEASE_WAIT_SECONDS,
+            yield_to_removal=True,
+        ) as lock:
             expert = await experts_db().get_expert(user_id, selection.expert_id)
             workflow = (
                 next(
