@@ -1316,6 +1316,21 @@ async def test_the_last_job_to_go_leaves_its_filter_on_the_row(
     assert (written.data if written is not None else None) == kept
 
 
+async def test_a_last_job_removed_without_word_of_its_filter_marks_it_lost():
+    """A scheduler still on the previous release doesn't say what the job ran
+    under. Taking that for "none" would switch it on again with no limits."""
+    row = _row()
+    row.scheduleIds, row.permissions = ["job-1"], None
+    table = MagicMock(
+        find_unique=AsyncMock(return_value=row), update_many=AsyncMock(return_value=1)
+    )
+    with patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table):
+        await mark_routine_unscheduled("routine-1", "job-1")
+
+    written = table.update_many.await_args.kwargs["data"]["permissions"]
+    assert written.data == LOST_FILTER
+
+
 async def test_a_job_going_leaves_a_switch_on_that_lands_meanwhile_alone():
     """The routine was switched on again, with limits, between the read and the
     write. It stays on, on its new job, under those limits."""

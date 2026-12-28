@@ -10,6 +10,7 @@ minted, the one-shot it spent, the job it lost).
 import hashlib
 import logging
 from datetime import datetime, timezone
+from typing import Literal
 
 import prisma
 import prisma.models
@@ -143,7 +144,7 @@ _UNSCHEDULE_ATTEMPTS = 3
 async def mark_routine_unscheduled(
     routine_id: str,
     schedule_id: str,
-    job_permissions: CopilotPermissions | None = None,
+    job_permissions: CopilotPermissions | Literal["lost"] | None = "lost",
 ) -> None:
     """Drop a job the fire path removed, and switch the routine off if it was
     the last one.
@@ -160,7 +161,8 @@ async def mark_routine_unscheduled(
 
     *job_permissions* is the filter the job ran under. The last job of a
     routine switched on before the row kept one holds the only copy, so it is
-    saved here for the next switch-on.
+    saved here for the next switch-on. A scheduler from before it was sent
+    leaves it out, which says nothing about the filter, so that counts as lost.
 
     Written only over the job list it read: a switch-on landing in between
     names new jobs and saves its own filter, and neither is this job's to undo.
@@ -178,7 +180,11 @@ async def mark_routine_unscheduled(
         if not remaining:
             data["enabledAt"] = None
             if row.permissions is None:
-                data["permissions"] = stored_filter(job_permissions)
+                data["permissions"] = (
+                    prisma.Json(LOST_FILTER)
+                    if job_permissions == LOST_FILTER
+                    else stored_filter(job_permissions)
+                )
         if await prisma.models.ExpertRoutine.prisma().update_many(
             where=names_same_jobs(row), data=data
         ):

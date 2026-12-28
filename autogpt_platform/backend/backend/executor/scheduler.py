@@ -1489,12 +1489,13 @@ async def _reschedule_one_shot_before_its_routine_names_it(
     args: "CopilotTurnJobArgs",
 ) -> None:
     """Try again once the job is too old to be waited for (`_NEW_ROUTINE_JOB`):
-    it then runs if its routine names it, and is removed if not."""
+    it then runs if its routine names it, and is removed if not. That bounds
+    it, so it spends none of the retries kept for other failures."""
     await _reschedule_one_shot(
         args,
         reason="its routine not naming it yet",
         name_suffix="routine-retry",
-        retry_kind="expert_lookup",
+        retry_kind=None,
     )
 
 
@@ -1551,7 +1552,7 @@ async def _reschedule_one_shot(
     *,
     reason: str,
     name_suffix: str,
-    retry_kind: _RetryKind,
+    retry_kind: _RetryKind | None,
     run_at: datetime | None = None,
 ) -> bool:
     """Re-create a one-shot copilot-turn schedule after a transient failure,
@@ -1561,13 +1562,16 @@ async def _reschedule_one_shot(
     retried the limit for this failure kind are dropped to avoid loops. Retry
     depths round-trip independently through APScheduler's persisted kwargs so
     a transient expert lookup does not consume the concurrency-cap budget.
-    The retry fires a few minutes out, or at *run_at* when given.
+    The retry fires a few minutes out, or at *run_at* when given. With no
+    *retry_kind* it is not counted: the caller asks only once per job.
     """
     counts = args.model_dump(include=set(_RETRY_COUNT_FIELDS.values()))
-    field = _RETRY_COUNT_FIELDS[retry_kind]
-    retry_count = counts[field]
-    max_retries = _MAX_RETRIES[retry_kind]
-    counts[field] = retry_count + 1
+    retry_count, max_retries = 0, 1
+    if retry_kind is not None:
+        field = _RETRY_COUNT_FIELDS[retry_kind]
+        retry_count = counts[field]
+        max_retries = _MAX_RETRIES[retry_kind]
+        counts[field] = retry_count + 1
 
     if retry_count >= max_retries:
         logger.log(

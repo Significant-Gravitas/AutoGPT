@@ -3711,12 +3711,13 @@ async def test_a_one_shot_its_routine_does_not_name_yet_is_tried_once_more():
     assert retry["routine_schedule_id"] == "sched-1"
     # Old enough by then to be judged for good.
     assert retry["run_at"] - now > timedelta(minutes=2)
+    # A later expert lookup that fails still has its own retry.
+    assert retry["expert_lookup_retry_count"] == 0
 
     later = _args(
         schedule_id="retry",
         routine_id="routine-1",
         routine_schedule_id="sched-1",
-        expert_lookup_retry_count=1,
         created_at=now - timedelta(minutes=5),
     )
     turn, removed = await _fire_for(later, _routine_on("sched-1"))
