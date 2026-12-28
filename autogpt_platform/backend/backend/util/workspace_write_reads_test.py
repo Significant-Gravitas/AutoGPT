@@ -72,7 +72,13 @@ async def test_the_file_at_the_path_is_read_beside_the_quota(
             filename="test.txt", content=b"hello", overwrite=overwrite
         )
 
-    db.get_workspace_file_by_path.assert_awaited_once_with("ws-123", "/test.txt")
+    db.get_workspace_file_by_path.assert_awaited_once_with(
+        "ws-123",
+        "/test.txt",
+        organization_id=None,
+        team_id=None,
+        user_global_config=False,
+    )
 
 
 async def test_a_renamed_write_looks_the_path_up_only_to_find_a_free_name(
@@ -83,7 +89,13 @@ async def test_a_renamed_write_looks_the_path_up_only_to_find_a_free_name(
             filename="test.txt", content=b"hello", rename_on_conflict=True
         )
 
-    db.get_workspace_file_by_path.assert_awaited_once_with("ws-123", "/test.txt")
+    db.get_workspace_file_by_path.assert_awaited_once_with(
+        "ws-123",
+        "/test.txt",
+        organization_id=None,
+        team_id=None,
+        user_global_config=False,
+    )
 
 
 async def test_an_existing_path_is_refused_before_the_quota_and_the_scan(
@@ -109,7 +121,7 @@ async def test_a_failed_quota_read_is_raised_before_a_failed_path_read(
     """The path read fails first, but it ran after the quota reads, so the
     quota read's error is the one the caller sees."""
 
-    async def limit_fails_later(_user_id):
+    async def limit_fails_later(_user_id, *_scope):
         for _ in range(3):
             await asyncio.sleep(0)
         raise RuntimeError("tier read failed")

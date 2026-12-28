@@ -1,7 +1,8 @@
 import { InformationCircleIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { useFocusEffect, useLocalSearchParams } from "expo-router";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, BackHandler, Text, View } from "react-native";
 import { Drawer } from "react-native-drawer-layout";
+import type { LegacyPanGesture } from "react-native-gesture-handler";
 
 import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
@@ -14,6 +15,13 @@ import { ExpertPanel } from "@/features/expertPanel/components/ExpertPanel";
 import { FilesPanel } from "@/features/files/components/FilesPanel";
 import { setForegroundPathname } from "@/features/push/pushSetup";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
+
+// A drag left in the open panel belongs to its rows, where it reveals Delete.
+// The drawer builds its pan with the older API, which its types don't say.
+function onlyDragRight<T>(pan: T) {
+  (pan as LegacyPanGesture).activeOffsetX([-Number.MAX_SAFE_INTEGER, 5]);
+  return pan;
+}
 
 export default function ChatScreen() {
   const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
@@ -30,6 +38,9 @@ export default function ChatScreen() {
     isFilesOpen,
     openFiles,
     closeFiles,
+    draft,
+    compose,
+    clearDraft,
   } = useChatScreen(sessionId);
   const styles = useStyles();
   const colors = useColors();
@@ -38,6 +49,16 @@ export default function ChatScreen() {
   useFocusEffect(() => {
     setForegroundPathname(`/chat/${sessionId}`);
     return () => setForegroundPathname(null);
+  });
+
+  // The open panel covers the chat, so Android's back button closes it first.
+  useFocusEffect(() => {
+    if (!isFilesOpen) return;
+    const backPress = BackHandler.addEventListener("hardwareBackPress", () => {
+      closeFiles();
+      return true;
+    });
+    return () => backPress.remove();
   });
 
   function handleRetry() {
@@ -54,6 +75,8 @@ export default function ChatScreen() {
           detail={detail}
           isCached={isCached}
           recipientName={recipientName}
+          draft={draft}
+          onDraftSent={clearDraft}
         />
       );
     }
@@ -108,6 +131,8 @@ export default function ChatScreen() {
     if (expertID) {
       return (
         <ExpertPanel
+          // A fresh panel per expert, so a late reply for one never lands on another.
+          key={expertID}
           sessionID={sessionID}
           expertID={expertID}
           name={identity?.name ?? "Expert"}
@@ -116,11 +141,17 @@ export default function ChatScreen() {
           tint={identity?.tint ?? null}
           isOpen={isFilesOpen}
           onClose={closeFiles}
+          onCompose={compose}
         />
       );
     }
     return (
-      <FilesPanel sessionID={sessionID} isOpen={isFilesOpen} onClose={closeFiles} />
+      <FilesPanel
+        sessionID={sessionID}
+        isOpen={isFilesOpen}
+        onClose={closeFiles}
+        onCompose={compose}
+      />
     );
   }
 
@@ -130,10 +161,12 @@ export default function ChatScreen() {
       onOpen={openFiles}
       onClose={closeFiles}
       drawerPosition="right"
-      // Pushes the chat aside, as the menu does from the other side.
+      // Pushes the chat off screen, as the menu pushes it aside.
       drawerType="slide"
-      // The app's menu drawer owns the swipe; this panel opens from the name pill.
-      swipeEnabled={false}
+      // Closed, the app's menu owns the swipe and the name pill opens this panel;
+      // open, it covers the chat, and a swipe right closes it.
+      swipeEnabled={isFilesOpen}
+      configureGestureHandler={onlyDragRight}
       overlayAccessibilityLabel={expertID ? "Close details" : "Close files"}
       // PageFrame draws the wash; this overlay only takes the closing tap.
       overlayStyle={styles.overlay}
@@ -164,8 +197,8 @@ export default function ChatScreen() {
 
 const useStyles = createStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
-  // See-through, so the chat's shadow falls on the panel.
-  panel: { width: "85%", backgroundColor: "transparent" },
+  // Opaque: the chat rests just off its edge, and its shadow would show here.
+  panel: { width: "100%", backgroundColor: colors.panelBackground },
   overlay: { backgroundColor: "transparent" },
   backdrop: { backgroundColor: colors.panelBackground },
   center: {

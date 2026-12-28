@@ -1,0 +1,118 @@
+import {
+  ACME,
+  PERSONAL,
+  PlanStateProbe,
+  planStatus,
+  READ_ONLY_REASON,
+  workInAcme,
+} from "@/tests/integrations/org-plan-status";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { CopilotPage } from "../CopilotPage";
+
+// The plan banner above a chat tells of the chat's own organization, as its
+// composer does, whichever organization is open in the app.
+
+const chat = vi.hoisted(() => ({ organizationId: "" }));
+
+// The chat itself is stubbed: the page only needs its organization.
+vi.mock("../components/ChatContainer/ChatContainer", () => ({
+  ChatContainer: () => <div data-testid="chat-container" />,
+}));
+vi.mock("../components/NotificationBanner/NotificationBanner", () => ({
+  NotificationBanner: () => null,
+}));
+vi.mock(
+  "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner",
+  () => ({ LowCreditBanner: () => null }),
+);
+vi.mock("../components/RateLimitResetDialog/RateLimitGate", () => ({
+  RateLimitGate: () => null,
+}));
+vi.mock("../useIsMobile", () => ({
+  useIsMobile: () => false,
+}));
+vi.mock("../components/ArtifactPanel/ArtifactPanel", () => ({
+  ArtifactPanel: () => null,
+}));
+vi.mock("@/components/molecules/Sidebar/Sidebar", () => ({
+  SidebarProvider: ({ children }: { children: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
+}));
+vi.mock("../useCopilotPage", () => ({
+  useCopilotPage: () => ({
+    sessionId: "chat-1",
+    sessionOrganizationId: chat.organizationId,
+    sessionTeamId: null,
+    messages: [],
+    status: "ready",
+    error: undefined,
+    stop: vi.fn(),
+    isReconnecting: false,
+    createSession: vi.fn(),
+    onSend: vi.fn(),
+    isLoadingSession: false,
+    isSessionError: false,
+    isCreatingSession: false,
+    isUploadingFiles: false,
+    hasMoreMessages: false,
+    isLoadingMore: false,
+    loadMore: vi.fn(),
+    turnStats: new Map(),
+    rateLimitMessage: null,
+    dismissRateLimit: vi.fn(),
+    sessionDryRun: false,
+  }),
+}));
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-a" },
+    isUserLoading: false,
+    isLoggedIn: true,
+  }),
+}));
+// Flags off, so the chat host is the one that reads the stubbed page hook.
+vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
+  ...(await importActual<
+    typeof import("@/services/feature-flags/use-get-flag")
+  >()),
+  useGetFlag: () => false,
+}));
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function openChatIn(organizationId: string) {
+  chat.organizationId = organizationId;
+  render(
+    <>
+      <CopilotPage />
+      <PlanStateProbe />
+    </>,
+  );
+}
+
+describe("the plan banner above a chat", () => {
+  test("tells of Acme, whose plan ended, for Acme's chat opened from the personal organization", async () => {
+    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+    openChatIn(ACME.id);
+
+    expect(
+      await screen.findByText(`${READ_ONLY_REASON} Ask Dana to renew.`),
+    ).toBeDefined();
+  });
+
+  test("says nothing over a personal chat while Acme, whose plan ended, is open", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    openChatIn(PERSONAL.id);
+
+    // Acme's status is in, so a banner asking about Acme would show by now.
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    expect(await screen.findByTestId("chat-container")).toBeDefined();
+    expect(screen.queryByTestId("org-plan-banner")).toBeNull();
+  });
+});

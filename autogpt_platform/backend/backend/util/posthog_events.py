@@ -58,6 +58,13 @@ class PostHogEvent(StrEnum):
     CHAT_BLOCKED = "chat_blocked"
     # backend/copilot/gate/shadow.py
     CHAT_READ_SCREEN_SHADOW_DECISION = "chat_read_screen_shadow_decision"
+    # backend/copilot/gate/action_shadow.py
+    CHAT_GATE_SHADOW_DECISION = "chat_gate_shadow_decision"
+    # backend/copilot/gate/shadow_arms.py
+    CHAT_GATE_SHADOW_ARM_DECISION = "chat_gate_shadow_arm_decision"
+    # backend/copilot/gate/decision_events.py
+    CHAT_GATE_DECISION = "chat_gate_decision"
+    CHAT_GATE_CARD_ANSWERED = "chat_gate_card_answered"
 
     # Billing: backend/data/credit.py
     TOPUP_COMPLETED = "topup_completed"

@@ -15,6 +15,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.block import BlockInput
 from backend.data.model import (
     APIKeyCredentials,
@@ -28,6 +29,7 @@ from backend.integrations.claude_code_relay import (
     relay_base_url,
     revoke_relay_token,
 )
+from backend.integrations.credential_scope import acting_team_expert_id
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.util.e2b_network import (
@@ -112,6 +114,9 @@ class ClaudeCodeBlock(Block):
     Claude Code can create files, install tools, run commands, and perform complex
     coding tasks autonomously within a secure sandbox environment.
     """
+
+    # Goes back to a box only when it was made for the same expert.
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
@@ -359,6 +364,7 @@ class ClaudeCodeBlock(Block):
 
         sandbox = None
         sandbox_id = ""
+        force_dispose = False
         # The box this run is counted on (``hold_sandbox``) while it keeps it.
         held = ""
         token = ""
@@ -370,7 +376,7 @@ class ClaudeCodeBlock(Block):
 
         try:
             anthropic_env, token = await _anthropic_access(
-                anthropic_credentials, execution_context.user_id, timeout
+                anthropic_credentials, execution_context, timeout
             )
             # Either reconnect to existing sandbox or create a new one
             if existing_sandbox_id:
@@ -384,7 +390,10 @@ class ClaudeCodeBlock(Block):
                     existing_sandbox_id, api_key=e2b_api_key
                 )
                 if not owned_by_user(
-                    info.metadata, execution_context.user_id, kind="claude_code"
+                    info.metadata,
+                    execution_context.user_id,
+                    kind="claude_code",
+                    teams_expert=acting_team_expert_id(),
                 ):
                     raise PermissionError(
                         f"Sandbox {existing_sandbox_id} does not belong to this "
@@ -564,14 +573,19 @@ class ClaudeCodeBlock(Block):
             )
 
         except Exception as e:
+            force_dispose = True
             # Wrap exception with sandbox_id so caller can access/cleanup
             # the preserved sandbox when dispose_sandbox=False
             raise ClaudeCodeExecutionError(str(e), sandbox_id) from e
 
+        except BaseException:
+            force_dispose = True
+            raise
+
         finally:
             if token:
                 await revoke_relay_token(token)
-            if dispose_sandbox and sandbox:
+            if (dispose_sandbox or force_dispose) and sandbox:
                 await kill_sandbox(sandbox)
             elif held:
                 await release_sandbox(held, sandbox, api_key=e2b_api_key)
@@ -646,18 +660,21 @@ class ClaudeCodeBlock(Block):
 
 
 async def _anthropic_access(
-    credentials: APIKeyCredentials, user_id: str | None, timeout: int
+    credentials: APIKeyCredentials,
+    execution_context: "ExecutionContext",
+    timeout: int,
 ) -> tuple[dict[str, str], str]:
     """The sandbox's Anthropic settings, and the relay token to revoke when the
     run ends ("" when there is none)."""
     if Settings().config.claude_code_key_in_sandbox:
         return {"ANTHROPIC_API_KEY": credentials.api_key.get_secret_value()}, ""
     base_url = relay_base_url()
-    if not user_id:
+    if not execution_context.user_id:
         raise ValueError("Claude Code runs only for a signed-in user")
     token = await mint_relay_token(
-        user_id,
+        execution_context.user_id,
         credentials.id,
         ttl_seconds=max(timeout, 0) + _RELAY_TOKEN_GRACE_SECONDS,
+        organization_id=execution_context.organization_id,
     )
     return {"ANTHROPIC_BASE_URL": base_url, "ANTHROPIC_API_KEY": token}, token

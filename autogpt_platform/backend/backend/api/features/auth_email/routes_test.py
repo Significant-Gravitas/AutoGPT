@@ -1,5 +1,6 @@
 import os
 import re
+from datetime import UTC, datetime
 from html import unescape
 from unittest.mock import MagicMock
 
@@ -8,10 +9,13 @@ import fastapi.testclient
 import pytest
 from autogpt_libs.auth import config as auth_config
 from autogpt_libs.auth.config import Settings as AuthSettings
+from fakeredis import FakeServer
+from fakeredis.aioredis import FakeRedis
 from pytest_mock import MockerFixture
 
 from backend.api.features.auth_email import routes as auth_email_routes
 from backend.api.rest_api import app as rest_app
+from backend.api.utils import rate_limit
 from backend.notifications.renderer import build_urls
 from backend.util.exceptions import EmailUndeliverableError
 
@@ -28,8 +32,31 @@ VALID_BODY = {
 }
 
 
+class _FrozenDatetime(datetime):
+    """Mid-minute, so a test's sends can't straddle a limit window."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 1, 1, 12, 0, 30, tzinfo=UTC)
+
+
 @pytest.fixture
-def send_mock(monkeypatch):
+def redis_server(monkeypatch) -> FakeServer:
+    """The send limits count in an in-memory Redis of each test's own, at a
+    fixed time. TestClient runs each request on a new event loop, so each call
+    gets its own client onto the shared server."""
+    server = FakeServer()
+
+    async def get_redis():
+        return FakeRedis(server=server)
+
+    monkeypatch.setattr(rate_limit, "get_redis_async", get_redis)
+    monkeypatch.setattr(rate_limit, "datetime", _FrozenDatetime)
+    return server
+
+
+@pytest.fixture
+def send_mock(monkeypatch, redis_server):
     """Bypass service-token auth (covered by autogpt_libs service_test) and
     capture the send forwarded to the notification service."""
     app.dependency_overrides[auth_email_routes.requires_auth_email_service] = (
@@ -82,6 +109,73 @@ def test_an_undeliverable_address_answers_422_and_logs_the_type_not_the_address(
     assert res.json() == {"detail": "email_undeliverable"}
     assert "Mail provider won't deliver reset_password auth email" in caplog.text
     assert VALID_BODY["to"] not in caplog.text
+
+
+def _post_to(to: str):
+    return _post({**VALID_BODY, "to": to})
+
+
+def test_past_20_emails_an_hour_to_one_address_answers_429(send_mock):
+    sent = [_post_to("user@example.com").status_code for _ in range(20)]
+
+    refused = _post_to("User@Example.com")
+
+    assert sent == [204] * 20
+    assert refused.status_code == 429
+    assert "20 requests per 3600s" in refused.json()["detail"]
+    assert int(refused.headers["Retry-After"]) > 0
+    assert send_mock.call_count == 20
+    assert _post_to("other@example.com").status_code == 204
+
+
+def test_spellings_that_reach_one_inbox_share_its_limit(send_mock):
+    spellings = ["user+a@gmail.com", "u.ser+b@gmail.com", "User@Gmail.com"]
+    sent = [_post_to(spellings[i % 3]).status_code for i in range(20)]
+
+    refused = _post_to("us.er+c@gmail.com")
+
+    assert sent == [204] * 20
+    assert refused.status_code == 429
+    assert _post_to("user2@gmail.com").status_code == 204
+
+
+def test_past_300_emails_a_minute_overall_answers_429(send_mock):
+    sent = [_post_to(f"user{i}@example.com").status_code for i in range(300)]
+
+    refused = _post_to("one-more@example.com")
+
+    assert sent == [204] * 300
+    assert refused.status_code == 429
+    assert "300 requests per 60s" in refused.json()["detail"]
+    assert send_mock.call_count == 300
+
+
+def test_send_limits_keep_addresses_out_of_redis(send_mock, redis_server):
+    _post_to("user@example.com")
+
+    keys = sorted(key.decode() for key in redis_server.dbs[0].keys())
+
+    assert len(keys) == 2
+    assert re.fullmatch(r"rl:auth-email:all:\d+", keys[0])
+    assert re.fullmatch(r"rl:auth-email:to:[0-9a-f]{64}:\d+", keys[1])
+
+
+def test_sends_when_redis_is_unreachable(send_mock, monkeypatch):
+    async def unreachable():
+        raise ConnectionError("Redis is down")
+
+    monkeypatch.setattr(rate_limit, "get_redis_async", unreachable)
+
+    responses = [_post_to("user@example.com").status_code for _ in range(25)]
+
+    assert responses == [204] * 25
+    assert send_mock.call_count == 25
+
+
+def test_a_refused_link_counts_toward_no_limit(send_mock, redis_server):
+    _post({**VALID_BODY, "url": "https://evil.example/reset"})
+
+    assert list(redis_server.dbs[0].keys()) == []
 
 
 def test_suppression_lookup_answers_from_the_mailer(send_mock, monkeypatch):

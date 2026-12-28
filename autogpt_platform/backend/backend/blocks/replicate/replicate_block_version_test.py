@@ -2,8 +2,8 @@
 
 Replicate's model-level endpoint (``POST /v1/models/{owner}/{name}/predictions``)
 only serves official models; community models answer 404 there. The HTTP
-layer is mocked with an ``httpx.MockTransport`` so the real Replicate SDK
-builds the requests:
+layer is mocked with an ``httpx.MockTransport`` under the real request code,
+and official models answer ``"version": null`` as Replicate does:
 
 1. Community model, no version → resolves ``latest_version`` and runs it
 2. Official model, no version → runs through the model endpoint, no lookup
@@ -16,7 +16,6 @@ import json
 
 import httpx
 import pytest
-from replicate.client import Client as RealReplicateClient
 
 from backend.blocks.replicate._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.replicate.replicate_block import ReplicateModelBlock
@@ -57,7 +56,7 @@ def _model_json(name: str, latest_version: str | None) -> dict:
     }
 
 
-def _prediction_json(model: str, version: str) -> dict:
+def _prediction_json(model: str, version: str | None) -> dict:
     return {
         "id": "pred-1",
         "model": model,
@@ -90,7 +89,7 @@ class FakeReplicate:
                 return httpx.Response(201, json=_prediction_json("", body["version"]))
             name = path.removeprefix("/v1/models/").removesuffix("/predictions")
             if name in self.official:
-                return httpx.Response(201, json=_prediction_json(name, ""))
+                return httpx.Response(201, json=_prediction_json(name, None))
             return httpx.Response(404, json=NOT_FOUND)
 
         if request.method == "GET" and path.startswith("/v1/models/"):
@@ -104,13 +103,9 @@ class FakeReplicate:
 
 
 def _patch_client(monkeypatch, fake: FakeReplicate):
-    def build(**kwargs):
-        return RealReplicateClient(
-            transport=httpx.MockTransport(fake.handler), **kwargs
-        )
-
     monkeypatch.setattr(
-        "backend.blocks.replicate.replicate_block.ReplicateClient", build
+        "backend.blocks.replicate._helper._transport",
+        lambda: httpx.MockTransport(fake.handler),
     )
 
 

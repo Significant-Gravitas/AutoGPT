@@ -16,24 +16,37 @@ at-least-once and the service can run more than one replica.
 """
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from zoneinfo import available_timezones
 
-from backend.data.notifications import PassWorkEvent, PassWorkKind
+from backend.data.notifications import (
+    NotificationEventModel,
+    NotificationScope,
+    PassWorkEvent,
+    PassWorkKind,
+)
 from backend.data.user import BriefingCandidate
 from backend.notifications import alerts, briefing, lifecycle
 from backend.notifications.briefing_period import (
     BRIEFING_HOUR,
     is_briefing_due,
+    period_window,
     resolve_zone,
 )
 from backend.notifications.dedupe import (
     PASS_CLAIM_TTL_SECONDS,
+    claim_alert_send,
     claim_once,
+    release_alert_send,
     release_claim,
 )
-from backend.notifications.queue import queue_notification_async, queue_pass_work
+from backend.notifications.queue import RunAgain, queue_pass_work
+from backend.notifications.tenancy import (
+    authorized_notification_scopes,
+    normalize_scopes,
+    scope_keys,
+)
 from backend.util.clients import get_database_manager_async_client
 from backend.util.logging import TruncatedLogger
 
@@ -48,6 +61,7 @@ def _db():
 # Page size for the candidate walk. Bounds how many users are held in memory
 # at once; it does not bound how many are considered.
 CANDIDATE_PAGE_SIZE = 5000
+DeliverNotification = Callable[[NotificationEventModel], Awaitable[bool]]
 
 
 async def flush_matured_alerts() -> None:
@@ -101,7 +115,9 @@ async def send_due_briefings() -> None:
 # ── the work itself, run by the queue consumer ──────────────────────────
 
 
-async def run_pass_work(event: PassWorkEvent) -> None:
+async def run_pass_work(
+    event: PassWorkEvent, deliver_notification: DeliverNotification
+) -> None:
     """Do one user's share of a scheduled pass.
 
     Claimed first: delivery is at-least-once and there may be several
@@ -115,11 +131,13 @@ async def run_pass_work(event: PassWorkEvent) -> None:
 
     try:
         if event.kind is PassWorkKind.ALERT_FLUSH:
-            await _flush_user_alerts(event.user_id)
+            await _flush_user_alerts(event.user_id, key, deliver_notification)
         elif event.kind is PassWorkKind.WELCOME:
             await lifecycle.send_welcome_for_session(event.context["session_id"])
         else:
-            await _build_and_queue_briefing(event.user_id, event.scheduled_for)
+            await _build_and_send_briefing(
+                event.user_id, event.scheduled_for, key, deliver_notification
+            )
     except Exception:
         # The consumer retries this message. Holding the claim would make the
         # retry find its own claim, return early, and drop the work for the
@@ -146,49 +164,162 @@ def _claim_key(event: PassWorkEvent) -> str:
     return f"{event.kind.value}:{event.user_id}:{slot.isoformat()}"
 
 
-async def _flush_user_alerts(user_id: str) -> None:
+async def _flush_user_alerts(
+    user_id: str, delivery_id: str, deliver_notification: DeliverNotification
+) -> None:
     # Raises for an unknown user rather than returning None, and that is left
     # to propagate — a transient database failure is what the retry is for.
     preference = await _db().get_user_notification_preference(user_id)
-    built = await alerts.build_alert_email(user_id, preference.alerts_enabled)
+    candidates = await _db().get_pending_alert_condition_scopes(user_id)
+    authorized = await authorized_notification_scopes(user_id, candidates)
+    await _resolve_denied(user_id, candidates, authorized)
+    built = await alerts.build_alert_email(
+        user_id, preference.alerts_enabled, authorized
+    )
     if built is None:
-        # Deferred into the next briefing, or nothing left to say.
         return
-    result = await queue_notification_async(alerts.alert_event(user_id, built.data))
-    if not result.success:
-        raise RuntimeError(f"Could not queue the alert for user {user_id}")
-    await alerts.mark_alert_sent(built.condition_ids)
+    # Sent holding nothing: a membership change, or a change to a condition,
+    # never waits for an email. A condition changed before the send drops it;
+    # one changed during it is left as the change made it, since finalizing
+    # marks only conditions still pending, under their locks.
+    if await _db().get_stale_alert_condition_ids(
+        user_id, built.condition_ids, built.authorization_scopes, False
+    ):
+        logger.info("Dropping alert whose source condition changed")
+        return
+    if not await _still_authorized(user_id, built.authorization_scopes):
+        logger.info("Dropping alert for a scope the user may no longer be told about")
+        return
+    # The daily cap, claimed as the email goes: the conditions it stamps can't
+    # count it, since one whose conditions were all raised again while it was
+    # sent stamps none (`build_alert_email` still counts the stamps too).
+    on_day = alerts.alert_cap_day()
+    if not await claim_alert_send(
+        user_id, alerts.MAX_ALERT_EMAILS_PER_DAY, on_day, delivery_id
+    ):
+        logger.info(
+            f"User {user_id} hit the {alerts.MAX_ALERT_EMAILS_PER_DAY}-alert daily "
+            f"cap; folding {len(built.condition_ids)} conditions into the next "
+            "briefing"
+        )
+        await _db().mark_alert_conditions_deferred(built.condition_ids)
+        return
+    delivered = False
+    try:
+        delivered = await deliver_notification(
+            alerts.alert_event(
+                user_id, built.data, built.authorization_scopes, delivery_id
+            )
+        )
+    finally:
+        # A send that raised, or that delivered nothing, gives its claim back.
+        if not delivered:
+            await release_alert_send(user_id, on_day, delivery_id)
+    if not delivered:
+        return
+    await _db().finalize_alert_delivery(
+        user_id,
+        built.condition_ids,
+        built.authorization_scopes,
+        datetime.now(tz=timezone.utc),
+        revisions=built.revisions,
+    )
 
 
-async def _build_and_queue_briefing(user_id: str, now: datetime) -> None:
+class BriefingScopeLost(RunAgain):
+    """A briefing dropped just before its send: the user lost a scope it
+    speaks for while it was built. Raised, not returned, so `run_pass_work`
+    gives its claim back and the consumer runs the pass again, which builds
+    it for the scopes left, logged at info (`RunAgain`). No other pass would
+    come for it this period: `send_due_briefings` publishes once an hour, and
+    only in the user's briefing hour (`is_briefing_due`)."""
+
+
+async def _build_and_send_briefing(
+    user_id: str,
+    now: datetime,
+    delivery_id: str,
+    deliver_notification: DeliverNotification,
+) -> None:
     # No preference read here: `send_due_briefings` already gated on frequency
     # via `is_briefing_due`, and a user who has since vanished falls out on the
     # candidate lookup below rather than raising.
     user = await _db().get_briefing_candidate(user_id)
     if user is None:
         return
-
+    window = period_window(user.briefing_frequency, user.timezone, now)
+    resource_scopes = await _db().get_briefing_resource_scopes(
+        user_id, window.start, window.end
+    )
+    alert_scopes = await _db().get_briefing_alert_condition_scopes(user_id)
+    candidates = normalize_scopes([*resource_scopes, *alert_scopes])
+    authorized = await authorized_notification_scopes(user_id, candidates)
+    await _resolve_denied(user_id, alert_scopes, authorized)
     built = await briefing.build_briefing(
-        user_id, user.briefing_frequency, user.timezone, now
+        user_id,
+        user.briefing_frequency,
+        user.timezone,
+        now,
+        authorized,
     )
     if built is None:
-        # Never sent empty: a period with nothing to say produces no email.
         logger.debug(f"Nothing to brief for user {user_id}")
         return
-
-    result = await queue_notification_async(
-        briefing.briefing_event(user_id, built.data)
+    # Sent holding nothing, as an alert is (`_flush_user_alerts`).
+    if built.attention_condition_ids and await _db().get_stale_alert_condition_ids(
+        user_id, built.attention_condition_ids, built.authorization_scopes, True
+    ):
+        logger.info("Dropping briefing whose attention condition changed")
+        return
+    if not await _still_authorized(user_id, built.authorization_scopes):
+        raise BriefingScopeLost(
+            "Dropped a briefing for a scope the user may no longer be told "
+            "about; its pass runs again for the scopes left"
+        )
+    delivered = await deliver_notification(
+        briefing.briefing_event(
+            user_id, built.data, built.authorization_scopes, delivery_id
+        )
     )
-    if not result.success:
-        # Raise so the consumer retries; the claim is period-scoped, so a
-        # redelivery inside the same period is still suppressed and only a
-        # genuine retry of *this* message gets through.
-        raise RuntimeError(f"Could not queue the briefing for user {user_id}")
+    if delivered:
+        await _db().finalize_briefing_delivery(
+            user_id,
+            built.attention_condition_ids,
+            built.authorization_scopes,
+            datetime.now(tz=timezone.utc),
+            now,
+            revisions=built.revisions,
+        )
 
-    # Only the conditions this briefing actually reported are marked, so one
-    # raised while it was being built still gets its turn next period.
-    await briefing.mark_attention_reported(built.attention_condition_ids)
-    await _db().set_last_briefing_at(user_id, now)
+
+async def _still_authorized(user_id: str, scopes: list[NotificationScope]) -> bool:
+    """Whether the user may still be told about every scope an email speaks
+    for: the plain read again (`authorized_notification_scopes`), just before
+    the send, holding nothing. A removal that commits while the email is built
+    drops it, and the next pass resolves that scope's conditions and sends for
+    the rest: the next alert flush, or the briefing's own pass run again
+    (`BriefingScopeLost`). One that commits while it is sent doesn't stop
+    it."""
+    still = await authorized_notification_scopes(user_id, scopes)
+    return scope_keys(still) >= scope_keys(scopes)
+
+
+async def _resolve_denied(
+    user_id: str,
+    candidates: list[NotificationScope],
+    authorized: list[NotificationScope],
+) -> None:
+    """Resolve the live conditions in the scopes of *candidates* the user may
+    no longer be told about: a close-out, which lands whatever their access."""
+    denied_keys = scope_keys(candidates) - scope_keys(authorized)
+    if denied_keys:
+        await _db().resolve_alert_conditions_for_scopes(
+            user_id,
+            [
+                NotificationScope(organization_id=org_id, team_id=team_id)
+                for org_id, team_id in denied_keys
+            ],
+        )
 
 
 async def _matured_alert_user_ids() -> AsyncIterator[str]:

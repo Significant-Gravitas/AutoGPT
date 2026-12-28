@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any, Iterator, Literal, Optional
 
 from bs4 import BeautifulSoup
@@ -20,6 +19,7 @@ from forge.agent.protocols import CommandProvider, DirectiveProvider
 from forge.command import Command, command
 from forge.content_processing.html import extract_hyperlinks, format_hyperlinks
 from forge.content_processing.text import extract_information, summarize_text
+from forge.file_storage.base import FileStorage
 from forge.llm.providers import MultiProvider
 from forge.llm.providers.multi import ModelName
 from forge.llm.providers.openai import OpenAIModelName
@@ -61,7 +61,7 @@ def _ensure_playwright_imported():
         except ImportError:
             raise ImportError(
                 "Playwright is not installed. Install it with: "
-                "poetry install && playwright install chromium"
+                "uv sync && uv run playwright install chromium"
             )
 
 
@@ -72,7 +72,7 @@ class BrowsingError(CommandExecutionError):
 class WebPlaywrightConfiguration(BaseModel):
     """Configuration for the Playwright-based web browsing component."""
 
-    llm_name: ModelName = OpenAIModelName.GPT3
+    llm_name: ModelName = OpenAIModelName.GPT6_LUNA
     """Name of the LLM model used to read websites"""
 
     browser_type: Literal["chromium", "firefox", "webkit"] = "chromium"
@@ -139,12 +139,12 @@ class WebPlaywrightComponent(
     def __init__(
         self,
         llm_provider: MultiProvider,
-        data_dir: Path,
+        workspace: FileStorage,
         config: Optional[WebPlaywrightConfiguration] = None,
     ):
         ConfigurableComponent.__init__(self, config)
         self.llm_provider = llm_provider
-        self.data_dir = data_dir
+        self.workspace = workspace
         self._playwright = None
         self._browser = None
         self._context = None
@@ -269,8 +269,7 @@ class WebPlaywrightComponent(
 
         # Wait for DOM to stabilize
         try:
-            await page.evaluate(
-                """
+            await page.evaluate("""
                 () => new Promise(resolve => {
                     let timer;
                     const observer = new MutationObserver(() => {
@@ -289,8 +288,7 @@ class WebPlaywrightComponent(
                         resolve();
                     }, 500);
                 })
-            """
-            )
+            """)
         except Exception as e:
             logger.debug(f"DOM stability check failed (non-critical): {e}")
 
@@ -559,13 +557,13 @@ class WebPlaywrightComponent(
         try:
             page = await self._open_page(url)
 
-            # Save screenshot
-            screenshot_path = self.data_dir / filename
-            screenshot_path.parent.mkdir(parents=True, exist_ok=True)
+            is_jpeg = filename.lower().endswith((".jpg", ".jpeg"))
+            image = await page.screenshot(
+                type="jpeg" if is_jpeg else "png", full_page=full_page
+            )
+            await self.workspace.write_file(filename, image)
 
-            await page.screenshot(path=str(screenshot_path), full_page=full_page)
-
-            return f"Screenshot saved to {screenshot_path}"
+            return f"Screenshot saved to {filename}"
 
         except Exception as e:
             raise CommandExecutionError(f"Screenshot failed: {e}")

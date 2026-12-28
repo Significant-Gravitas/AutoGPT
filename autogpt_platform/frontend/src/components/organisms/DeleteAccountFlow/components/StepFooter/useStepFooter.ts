@@ -10,8 +10,10 @@ export function useStepFooter() {
   useEffect(() => {
     const sentinel = sentinelRef.current;
     if (!sentinel || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => {
-      setHasContentBelow(!entry.isIntersecting);
+    // Several queued reports can arrive in one call, oldest first, and none
+    // repeats while the sentinel stays put, so only the newest is current.
+    const observer = new IntersectionObserver((entries) => {
+      setHasContentBelow(!entries.at(-1)?.isIntersecting);
     });
     observer.observe(sentinel);
     return () => observer.disconnect();

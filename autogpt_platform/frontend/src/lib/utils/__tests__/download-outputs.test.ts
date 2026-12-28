@@ -4,6 +4,7 @@ import {
   getUniqueFilename,
   downloadOutputs,
 } from "../download-outputs";
+import { workspaceFileRenderer } from "@/components/contextual/OutputRenderers/renderers/WorkspaceFileRenderer";
 import type { DownloadItem } from "../download-outputs";
 
 describe("sanitizeFilename", () => {
@@ -335,6 +336,26 @@ describe("downloadOutputs", () => {
 
     expect(mockZipFile).toHaveBeenCalledWith("image1.png", mockBlob);
     expect(mockZipFile).toHaveBeenCalledWith("image2.jpg", mockBlob);
+  });
+
+  it("includes every file of a list of workspace files", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        headers: new Headers(),
+        blob: () => Promise.resolve(new Blob(["image"])),
+      }),
+    );
+
+    await downloadOutputs([
+      {
+        value: ["workspace://a#image/png", "workspace://b#image/png"],
+        renderer: workspaceFileRenderer,
+      },
+    ]);
+
+    expect(Object.keys(mockZipFiles)).toEqual(["file.png", "file_1.png"]);
   });
 
   it("fetches public share endpoint URLs for workspace files", async () => {

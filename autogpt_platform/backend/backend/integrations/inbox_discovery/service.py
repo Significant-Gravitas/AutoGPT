@@ -9,6 +9,7 @@ import httpx
 
 from backend.data import redis_client
 from backend.data.model import OAuth2Credentials
+from backend.integrations.credential_scope import credential_organization_id
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.inbox_discovery.catalog import SUPPORTED_TOOL_CATALOG
 from backend.integrations.inbox_discovery.classifier import classify_inbox_headers
@@ -68,16 +69,48 @@ _creds_manager = IntegrationCredentialsManager()
 _active_scans: set[asyncio.Task[None]] = set()
 
 
-def _cache_key(user_id: str) -> str:
-    return f"{CACHE_KEY_PREFIX}{user_id}"
+def _cache_key(owner: str) -> str:
+    return f"{CACHE_KEY_PREFIX}{owner}"
 
 
-def _lock_key(user_id: str, provider: MailProvider) -> str:
-    return f"{LOCK_KEY_PREFIX}{user_id}:{provider}"
+def _lock_key(owner: str, provider: MailProvider) -> str:
+    return f"{LOCK_KEY_PREFIX}{owner}:{provider}"
 
 
-def _dismissed_key(user_id: str) -> str:
-    return f"{DISMISSED_KEY_PREFIX}{user_id}"
+def _dismissed_key(owner: str) -> str:
+    return f"{DISMISSED_KEY_PREFIX}{owner}"
+
+
+async def _results_owner(
+    user_id: str, *, timeout_s: float = REDIS_READ_TIMEOUT_S
+) -> str | None:
+    """Whose discovery the keys above hold: the person, in the organization
+    whose connections the scan reads (`credential_organization_id`). None
+    when it can't be told whether that organization is their personal one.
+
+    Connections are kept per person and organization, so what one
+    organization's mailbox shows stays in that organization. The person's
+    personal organization keeps the key every discovery had before
+    organizations, the person alone, so their cache and dismissals still
+    apply. With None nothing is read or written: a guessed key could file a
+    result or a dismissal where the next read doesn't look.
+    """
+    organization_id = credential_organization_id()
+    if organization_id is None:
+        return user_id
+    try:
+        async with asyncio.timeout(timeout_s):
+            personal = await _creds_manager.store.is_personal_scope(user_id)
+    except Exception:
+        logger.debug(
+            "Inbox discovery could not tell whether organization %s is user %s's "
+            "personal one",
+            organization_id,
+            user_id,
+            exc_info=True,
+        )
+        return None
+    return user_id if personal else f"{user_id}:{organization_id}"
 
 
 async def get_dismissed_tool_slugs(
@@ -86,20 +119,33 @@ async def get_dismissed_tool_slugs(
     redis: AsyncKVClient | redis_client.AsyncRedisClient | None = None,
     timeout_s: float = REDIS_READ_TIMEOUT_S,
 ) -> set[str]:
-    """Read tool slugs the user dismissed during onboarding. Never raises."""
+    """Read tool slugs the user dismissed during onboarding, in the
+    organization this runs in. Never raises."""
     if not user_id:
         return set()
+    owner = await _results_owner(user_id, timeout_s=timeout_s)
+    if owner is None:
+        return set()
+    return await _read_dismissed_tool_slugs(owner, redis=redis, timeout_s=timeout_s)
+
+
+async def _read_dismissed_tool_slugs(
+    owner: str,
+    *,
+    redis: AsyncKVClient | redis_client.AsyncRedisClient | None,
+    timeout_s: float,
+) -> set[str]:
     try:
         client = redis or await asyncio.wait_for(
             redis_client.get_redis_async(), timeout=timeout_s
         )
         members = await asyncio.wait_for(
-            client.smembers(_dismissed_key(user_id)), timeout=timeout_s
+            client.smembers(_dismissed_key(owner)), timeout=timeout_s
         )
     except Exception:
         logger.debug(
-            "Inbox discovery dismissed slugs read failed for user %s",
-            user_id,
+            "Inbox discovery dismissed slugs read failed for %s",
+            owner,
             exc_info=True,
         )
         return set()
@@ -118,18 +164,23 @@ async def dismiss_detected_tool(
     redis: AsyncKVClient | None = None,
     timeout_s: float = REDIS_READ_TIMEOUT_S,
 ) -> bool:
-    """Persist dismissal of a detected tool slug for this user. Never raises.
+    """Persist dismissal of a detected tool slug for this user, in the
+    organization this runs in. Never raises.
 
-    False, storing nothing, for a slug the catalog cannot detect.
+    False, storing nothing, for a slug the catalog cannot detect, or when it
+    can't be told whose dismissals these are (`_results_owner`).
     """
     normalized = slug.strip().lower()
     if not user_id or normalized not in _DISMISSABLE_SLUGS:
+        return False
+    owner = await _results_owner(user_id, timeout_s=timeout_s)
+    if owner is None:
         return False
     try:
         client = redis or await asyncio.wait_for(
             redis_client.get_redis_async(), timeout=timeout_s
         )
-        key = _dismissed_key(user_id)
+        key = _dismissed_key(owner)
         await asyncio.wait_for(client.sadd(key, normalized), timeout=timeout_s)
         await asyncio.wait_for(client.expire(key, CACHE_TTL_SECONDS), timeout=timeout_s)
         return True
@@ -162,22 +213,30 @@ async def get_cached_inbox_discovery(
     redis: AsyncKVClient | None = None,
     timeout_s: float = REDIS_READ_TIMEOUT_S,
 ) -> InboxDiscoveryResult | None:
-    """Read the user's cached PII-free inbox discovery result. Never raises."""
+    """Read the user's cached PII-free inbox discovery result, in the
+    organization this runs in. Never raises."""
     if not user_id:
         return None
+    owner = await _results_owner(user_id, timeout_s=timeout_s)
+    if owner is None:
+        return None
+    return await _get_cached_inbox_discovery(owner, redis=redis, timeout_s=timeout_s)
+
+
+async def _get_cached_inbox_discovery(
+    owner: str, *, redis: AsyncKVClient | None, timeout_s: float
+) -> InboxDiscoveryResult | None:
     try:
         return await _read_cached_inbox_discovery(
-            user_id, redis=redis, timeout_s=timeout_s
+            owner, redis=redis, timeout_s=timeout_s
         )
     except _CacheUnreadable:
-        logger.debug(
-            "Inbox discovery cache read failed for user %s", user_id, exc_info=True
-        )
+        logger.debug("Inbox discovery cache read failed for %s", owner, exc_info=True)
         return None
 
 
 async def _read_cached_inbox_discovery(
-    user_id: str,
+    owner: str,
     *,
     redis: AsyncKVClient | None = None,
     timeout_s: float = REDIS_READ_TIMEOUT_S,
@@ -191,7 +250,7 @@ async def _read_cached_inbox_discovery(
         client = redis or await asyncio.wait_for(
             redis_client.get_redis_async(), timeout=timeout_s
         )
-        raw = await asyncio.wait_for(client.get(_cache_key(user_id)), timeout=timeout_s)
+        raw = await asyncio.wait_for(client.get(_cache_key(owner)), timeout=timeout_s)
     except Exception as exc:
         raise _CacheUnreadable from exc
     if not raw:
@@ -200,12 +259,12 @@ async def _read_cached_inbox_discovery(
         text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
         return InboxDiscoveryResult.model_validate_json(text)
     except Exception:
-        logger.warning("Corrupt inbox discovery cache entry for user %s", user_id)
+        logger.warning("Corrupt inbox discovery cache entry for %s", owner)
         return None
 
 
 async def _write_cached_inbox_discovery(
-    user_id: str,
+    owner: str,
     result: InboxDiscoveryResult,
     *,
     redis: AsyncKVClient | None = None,
@@ -216,7 +275,7 @@ async def _write_cached_inbox_discovery(
         )
         await asyncio.wait_for(
             client.set(
-                _cache_key(user_id),
+                _cache_key(owner),
                 result.model_dump_json(),
                 ex=CACHE_TTL_SECONDS,
             ),
@@ -224,14 +283,14 @@ async def _write_cached_inbox_discovery(
         )
     except Exception:
         logger.warning(
-            "Failed to cache inbox discovery result for user %s",
-            user_id,
+            "Failed to cache inbox discovery result for %s",
+            owner,
             exc_info=True,
         )
 
 
 async def _try_acquire_scan_lock(
-    user_id: str,
+    owner: str,
     provider: MailProvider,
     *,
     redis: AsyncKVClient | None = None,
@@ -241,7 +300,7 @@ async def _try_acquire_scan_lock(
             redis_client.get_redis_async(), timeout=REDIS_READ_TIMEOUT_S
         )
         acquired = await asyncio.wait_for(
-            client.set(_lock_key(user_id, provider), "1", ex=LOCK_TTL_SECONDS, nx=True),
+            client.set(_lock_key(owner, provider), "1", ex=LOCK_TTL_SECONDS, nx=True),
             timeout=REDIS_READ_TIMEOUT_S,
         )
         return bool(acquired)
@@ -251,7 +310,7 @@ async def _try_acquire_scan_lock(
 
 
 async def _release_scan_lock(
-    user_id: str,
+    owner: str,
     provider: MailProvider,
     *,
     redis: AsyncKVClient | None = None,
@@ -261,7 +320,7 @@ async def _release_scan_lock(
             redis_client.get_redis_async(), timeout=REDIS_READ_TIMEOUT_S
         )
         await asyncio.wait_for(
-            client.delete(_lock_key(user_id, provider)), timeout=REDIS_READ_TIMEOUT_S
+            client.delete(_lock_key(owner, provider)), timeout=REDIS_READ_TIMEOUT_S
         )
     except Exception:
         pass
@@ -352,7 +411,9 @@ async def discover_inbox_tools(
     already scanned in full unless *force_refresh*. A scan that was cut
     short keeps the tools it found, and its provider is scanned again on
     the next discovery. Merges smoothly with existing cached results from
-    the other provider. Never raises.
+    the other provider. Results are kept per person and organization, as the
+    connections they come from are (`_results_owner`), and no scan runs
+    while it can't be told where to keep them. Never raises.
     """
     if not user_id:
         return None
@@ -368,7 +429,12 @@ async def discover_inbox_tools(
     if not enabled:
         return None
 
-    cached = await get_cached_inbox_discovery(user_id, redis=redis)
+    owner = await _results_owner(user_id)
+    if owner is None:
+        return None
+    cached = await _get_cached_inbox_discovery(
+        owner, redis=redis, timeout_s=REDIS_READ_TIMEOUT_S
+    )
     target_providers: list[MailProvider] = (
         [provider] if provider is not None else list(_ALL_MAIL_PROVIDERS)
     )
@@ -384,7 +450,7 @@ async def discover_inbox_tools(
     scans: list[InboxDiscoveryResult] = []
 
     for mail_provider in target_providers:
-        if not await _try_acquire_scan_lock(user_id, mail_provider, redis=redis):
+        if not await _try_acquire_scan_lock(owner, mail_provider, redis=redis):
             continue
         try:
             cred: OAuth2Credentials | None
@@ -435,7 +501,7 @@ async def discover_inbox_tools(
                 exc_info=True,
             )
         finally:
-            await _release_scan_lock(user_id, mail_provider, redis=redis)
+            await _release_scan_lock(owner, mail_provider, redis=redis)
 
     if not scans:
         return cached
@@ -446,7 +512,7 @@ async def discover_inbox_tools(
     # before the scans, so nothing is written over it; this provider is
     # scanned again on its next connect.
     try:
-        latest = await _read_cached_inbox_discovery(user_id, redis=redis)
+        latest = await _read_cached_inbox_discovery(owner, redis=redis)
         is_cached = True
     except _CacheUnreadable:
         latest = cached
@@ -455,7 +521,7 @@ async def discover_inbox_tools(
     for scan_result in scans[1:]:
         merged = merged.merge(scan_result)
     if is_cached:
-        await _write_cached_inbox_discovery(user_id, merged, redis=redis)
+        await _write_cached_inbox_discovery(owner, merged, redis=redis)
     _track_discovery(user_id, merged, trigger=trigger)
     logger.info(
         "Inbox tool discovery %s (user=%s providers=%s trigger=%s "
@@ -480,12 +546,18 @@ async def get_detected_tools(
     redis: AsyncKVClient | None = None,
     timeout_s: float = REDIS_READ_TIMEOUT_S,
 ) -> tuple[InboxDiscoveryResult | None, list[DetectedTool]]:
-    """Fast cached lookup of non-dismissed detected supported tools."""
-    result = await get_cached_inbox_discovery(user_id, redis=redis, timeout_s=timeout_s)
+    """Fast cached lookup of non-dismissed detected supported tools, in the
+    organization this runs in."""
+    if not user_id:
+        return None, []
+    owner = await _results_owner(user_id, timeout_s=timeout_s)
+    if owner is None:
+        return None, []
+    result = await _get_cached_inbox_discovery(owner, redis=redis, timeout_s=timeout_s)
     if result is None:
         return None, []
-    dismissed = await get_dismissed_tool_slugs(
-        user_id, redis=redis, timeout_s=timeout_s
+    dismissed = await _read_dismissed_tool_slugs(
+        owner, redis=redis, timeout_s=timeout_s
     )
     min_rank = 2 if min_confidence == "high" else 1
     out: list[DetectedTool] = []
@@ -597,6 +669,8 @@ def trigger_inbox_discovery_in_background(
                 exc_info=True,
             )
 
+    # The task runs in a copy of this context, so the scan reads connections
+    # and keeps what it finds in the organization this is called in.
     task = loop.create_task(_run())
     _active_scans.add(task)
     task.add_done_callback(_active_scans.discard)
