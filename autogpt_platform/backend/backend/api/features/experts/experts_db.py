@@ -1698,9 +1698,16 @@ async def _resume_revived_hire(row: prisma.models.Expert) -> prisma.models.Exper
         await _rollback_revive(owner_user_id, row.id)
         raise
 
+    # The lease comes first: lifting the pause resets the spend counters,
+    # which the rollback can't put back, so a removal holding the lease
+    # refuses the re-hire before anything but the archive flag has changed.
+    # Nothing under it runs in a database transaction.
     try:
-        await scheduling.resume_expert_schedules(owner_user_id, row.id)
-        await scheduling.reattach_expert_triggers(owner_user_id, row.id)
+        async with workflow_trigger_lock(owner_user_id, row.id) as lease:
+            await scheduling.resume_expert_schedules(owner_user_id, row.id)
+            await scheduling.reattach_expert_triggers(
+                owner_user_id, row.id, lease=lease
+            )
     except Exception as e:
         logger.exception(f"Failed to reattach triggers while reviving expert #{row.id}")
         await _rollback_revive(owner_user_id, row.id)

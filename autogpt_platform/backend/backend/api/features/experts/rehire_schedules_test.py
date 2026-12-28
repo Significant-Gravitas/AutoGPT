@@ -23,6 +23,9 @@ from backend.copilot.tools.manage_schedules import (
     PauseScheduleTool,
     ScheduleToggledResponse,
 )
+from backend.data import expert_workflow_lock
+from backend.data.expert_spend import ALL_WINDOWS, add_weekly_spend, get_spend
+from backend.data.expert_workflow_lock import workflow_trigger_lock
 from backend.data.user import get_or_create_user
 from backend.executor.scheduler import GraphExecutionJobInfo
 from backend.usecases.sample import create_test_graph
@@ -269,3 +272,39 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
         )
     remaining = await _schedules(hire)
     assert not remaining[first].next_run_time and not remaining[second].next_run_time
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_rehire_a_removal_holds_off_leaves_the_spend_counters_alone(
+    hire: _Hire, monkeypatch: pytest.MonkeyPatch
+):
+    """Re-hiring resets the expert's spend counters, which a failed re-hire
+    can't put back, so it takes the expert's lease before that. A removal
+    holding the lease past the wait refuses the re-hire with every counter
+    as it was and the expert still let go; the retry after it resets them."""
+    schedule = await _schedule(hire, "Morning report")
+    await experts_db.archive_expert(hire.owner_id, hire.expert_id)
+    await add_weekly_spend(hire.expert_id, 40)
+    before = {window: await get_spend(hire.expert_id, window) for window in ALL_WINDOWS}
+    assert all(spent == 40 for spent in before.values())
+    monkeypatch.setattr(expert_workflow_lock, "LEASE_WAIT_SECONDS", 0.2)
+
+    async with workflow_trigger_lock(hire.owner_id, hire.expert_id, removal=True):
+        with pytest.raises(experts_db.ExpertHireUnavailableError):
+            await experts_db.hire_expert(hire.owner_id, hire.template_id, None)
+
+    assert {
+        window: await get_spend(hire.expert_id, window) for window in ALL_WINDOWS
+    } == before
+    row = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": hire.expert_id}
+    )
+    assert row.isArchived and row.schedulesPausedAt is not None
+    assert not (await _schedules(hire))[schedule].next_run_time
+
+    await _hire_again(hire)
+
+    assert {
+        window: await get_spend(hire.expert_id, window) for window in ALL_WINDOWS
+    } == dict.fromkeys(ALL_WINDOWS, 0)
+    assert (await _schedules(hire))[schedule].next_run_time

@@ -582,7 +582,9 @@ async def resume_paused_triggers(
             )
 
 
-async def reattach_expert_triggers(user_id: str, expert_id: str) -> None:
+async def reattach_expert_triggers(
+    user_id: str, expert_id: str, *, lease: "AsyncClusterLock | None" = None
+) -> None:
     """Reverse of ``detach_expert_triggers``, for re-hire revival:
     reactivate the presets archiving deactivated (never ones the user had
     turned off themselves) and resume the schedules archiving paused.
@@ -591,6 +593,11 @@ async def reattach_expert_triggers(user_id: str, expert_id: str) -> None:
     created them; an unmarked paused schedule stays paused. APScheduler
     recomputes the next fire from the trigger, so a long-archived expert
     resumes at her next cadence rather than replaying every run she missed.
+
+    Runs under the expert's ``workflow_trigger_lock``. A caller that already
+    holds it passes it as *lease*, as re-hire does: it takes the lease
+    before lifting the pause, so a removal holding it refuses the re-hire
+    before any counter is reset.
     """
     # Local import avoids the experts_db -> scheduling module cycle. Re-hire
     # may happen after a personal-org conversion, so restoring a trigger also
@@ -598,6 +605,9 @@ async def reattach_expert_triggers(user_id: str, expert_id: str) -> None:
     from backend.api.features.experts.experts_db import resolve_private_expert_tenancy
 
     organization_id, team_id = await resolve_private_expert_tenancy(user_id, expert_id)
+    if lease is not None:
+        await _reattach_expert_triggers(user_id, expert_id, organization_id, team_id)
+        return
     # Under the lease removal holds from its sweep to its unlink, so no
     # trigger restored here appears after removal has stopped its workflow.
     async with workflow_trigger_lock(user_id, expert_id):
