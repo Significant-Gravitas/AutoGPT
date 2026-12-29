@@ -1,6 +1,8 @@
 import type { UIMessage } from "ai";
 
 import { deduplicateMessages } from "../helpers";
+import { TURN_PAUSED_PART_TYPE } from "../turnPause";
+import { hasSpecialMarker } from "./messageMarkers";
 
 /**
  * Strip replayed leading text from assistant messages.
@@ -27,11 +29,18 @@ import { deduplicateMessages } from "../helpers";
  * a structural prefix match is unreliable. Claude only replays TEXT at the
  * top of the next turn in practice, so text-only comparison covers the
  * cases we see.
+ *
+ * A card (an error, a system note, a Paused card) is a row the backend
+ * writes, never replayed text. So a message carrying one is never dropped,
+ * only stripped of its replayed text, and a message ending on an error or a
+ * note is never the earlier text: a retried answer that opens with the same
+ * words as the failed reply keeps them.
  */
 export function stripReplayPrefix(raw: UIMessage[]): UIMessage[] {
   const deduped = withoutSeededCopies(deduplicateMessages(raw));
   const texts = deduped.map(concatText);
-  const matches = reuseReplayMatches(texts);
+  const sources = deduped.map((msg, i) => (hasMarker(msg) ? "" : texts[i]));
+  const matches = reuseReplayMatches(texts, sources);
   const out: UIMessage[] = [];
 
   for (let i = 0; i < deduped.length; i++) {
@@ -41,13 +50,14 @@ export function stripReplayPrefix(raw: UIMessage[]): UIMessage[] {
       continue;
     }
 
-    const match = (matches[i] ??= findLongestReplay(texts, i));
-    if (match.drop) continue;
-    if (match.stripLen === 0) {
+    const match = (matches[i] ??= findLongestReplay(texts[i], sources, i));
+    if (match.drop && !hasCard(msg)) continue;
+    const stripLen = match.drop ? texts[i].length : match.stripLen;
+    if (stripLen === 0) {
       out.push(msg);
       continue;
     }
-    const trimmed = stripLeadingTextChars(msg, match.stripLen);
+    const trimmed = stripLeadingTextChars(msg, stripLen);
     if (trimmed !== null) out.push(trimmed);
   }
   // Same array back when nothing changed, so memos keyed on it hold.
@@ -104,43 +114,83 @@ interface ReplayMatch {
 
 let previousReplayScan: {
   texts: string[];
+  sources: string[];
   matches: (ReplayMatch | undefined)[];
-} = { texts: [], matches: [] };
+} = { texts: [], sources: [], matches: [] };
 
 /**
- * The replay match of message `i` depends only on `texts[0..i]`. While a reply
- * streams, only the newest message's text changes, so the matches of the
- * longest text prefix shared with the previous call are carried over instead
- * of re-running the pairwise scan over the whole conversation. The returned
- * array is filled in by the caller and kept for the next call.
+ * The replay match of message `i` depends only on `texts[i]` and
+ * `sources[0..i)`. While a reply streams, only the newest message changes, so
+ * the matches of the longest prefix shared with the previous call are carried
+ * over instead of re-running the pairwise scan over the whole conversation.
+ * The returned array is filled in by the caller and kept for the next call.
  */
-function reuseReplayMatches(texts: string[]): (ReplayMatch | undefined)[] {
+function reuseReplayMatches(
+  texts: string[],
+  sources: string[],
+): (ReplayMatch | undefined)[] {
   const previous = previousReplayScan;
   const limit = Math.min(texts.length, previous.texts.length);
   let shared = 0;
-  while (shared < limit && texts[shared] === previous.texts[shared]) shared++;
+  while (
+    shared < limit &&
+    texts[shared] === previous.texts[shared] &&
+    sources[shared] === previous.sources[shared]
+  ) {
+    shared++;
+  }
   const matches = previous.matches.slice(0, shared);
-  previousReplayScan = { texts, matches };
+  previousReplayScan = { texts, sources, matches };
   return matches;
 }
 
 function concatText(msg: UIMessage): string {
   return (msg.parts ?? [])
-    .map((p) => ("text" in p && typeof p.text === "string" ? p.text : ""))
+    .map((p) => (isComparedText(p) ? p.text : ""))
     .join("");
+}
+
+// A marker (an error card, a system note) is a row the backend writes, never
+// text `--resume` replays: the same card after a retry is a second failure.
+function isComparedText(
+  part: UIMessage["parts"][number],
+): part is Extract<UIMessage["parts"][number], { text: string }> {
+  return "text" in part && typeof part.text === "string" && !isMarker(part);
+}
+
+function isMarker(part: UIMessage["parts"][number]): boolean {
+  return (
+    "text" in part &&
+    typeof part.text === "string" &&
+    hasSpecialMarker(part.text)
+  );
+}
+
+function hasMarker(msg: UIMessage): boolean {
+  return (msg.parts ?? []).some(isMarker);
+}
+
+function hasCard(msg: UIMessage): boolean {
+  return (msg.parts ?? []).some(
+    (part) => part.type === TURN_PAUSED_PART_TYPE || isMarker(part),
+  );
 }
 
 /**
  * Return either `{ drop: true }` if the current message should be removed,
  * or `{ stripLen }` with the number of leading text chars to strip (0 =
- * keep as-is).
+ * keep as-is). `sources` holds each earlier message's text, or "" for one
+ * that is never replayed.
  */
-function findLongestReplay(texts: string[], i: number): ReplayMatch {
-  const myText = texts[i];
+function findLongestReplay(
+  myText: string,
+  sources: string[],
+  i: number,
+): ReplayMatch {
   let stripLen = 0;
 
   for (let j = 0; j < i; j++) {
-    const earlier = texts[j];
+    const earlier = sources[j];
     if (!earlier) continue;
 
     if (myText.startsWith(earlier)) {
@@ -170,7 +220,7 @@ function stripLeadingTextChars(msg: UIMessage, n: number): UIMessage | null {
       trimmed.push(part);
       continue;
     }
-    if ("text" in part && typeof part.text === "string") {
+    if (isComparedText(part)) {
       if (part.text.length <= remaining) {
         remaining -= part.text.length;
         continue; // drop entire part

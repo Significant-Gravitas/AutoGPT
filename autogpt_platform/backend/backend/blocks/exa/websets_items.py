@@ -7,17 +7,8 @@ retrieving, listing, deleting, and bulk operations on webset items.
 
 import time
 from asyncio import sleep
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from exa_py import AsyncExa
-from exa_py.websets.types import WebsetItem as SdkWebsetItem
-from exa_py.websets.types import (
-    WebsetItemArticleProperties,
-    WebsetItemCompanyProperties,
-    WebsetItemCustomProperties,
-    WebsetItemPersonProperties,
-    WebsetItemResearchPaperProperties,
-)
 from pydantic import AnyUrl, BaseModel
 
 from backend.blocks._platform_credentials import refuse_platform_credentials
@@ -34,8 +25,11 @@ from backend.sdk import (
 )
 
 from ._config import exa
-from .helpers import merge_exa_cost
-from .websets_api import ExaWebsetsBlockBase
+from .helpers import merge_exa_cost, sdk_client
+from .websets_api import ExaWebsetsBlockBase, segment
+
+if TYPE_CHECKING:
+    from exa_py.websets.types import WebsetItem as SdkWebsetItem
 
 # GET /v0/websets/{id}/items returns at most this many items per page.
 ITEMS_PAGE_MAX = 100
@@ -91,8 +85,16 @@ class WebsetItemModel(BaseModel):
     source_id: str | None = None
 
     @classmethod
-    def from_sdk(cls, item: SdkWebsetItem) -> "WebsetItemModel":
+    def from_sdk(cls, item: "SdkWebsetItem") -> "WebsetItemModel":
         """Convert SDK WebsetItem to our stable model."""
+        from exa_py.websets.types import (
+            WebsetItemArticleProperties,
+            WebsetItemCompanyProperties,
+            WebsetItemCustomProperties,
+            WebsetItemPersonProperties,
+            WebsetItemResearchPaperProperties,
+        )
+
         # Extract properties from the union type
         properties_dict = {}
         url_value = None
@@ -196,10 +198,10 @@ class ExaGetWebsetItemBlock(Block):
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
         refuse_platform_credentials(self, credentials)
-        aexa = AsyncExa(api_key=credentials.api_key.get_secret_value())
+        aexa = sdk_client(credentials.api_key.get_secret_value())
 
         sdk_item = await aexa.websets.items.get(
-            webset_id=input_data.webset_id, id=input_data.item_id
+            webset_id=segment(input_data.webset_id), id=segment(input_data.item_id)
         )
         merge_exa_cost(self, sdk_item)
 
@@ -289,7 +291,7 @@ class ExaListWebsetItemsBlock(Block):
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
         refuse_platform_credentials(self, credentials)
-        aexa = AsyncExa(api_key=credentials.api_key.get_secret_value())
+        aexa = sdk_client(credentials.api_key.get_secret_value())
 
         if input_data.wait_for_items:
             start_time = time.time()
@@ -298,7 +300,7 @@ class ExaListWebsetItemsBlock(Block):
 
             while time.time() - start_time < input_data.wait_timeout:
                 response = await aexa.websets.items.list(
-                    webset_id=input_data.webset_id,
+                    webset_id=segment(input_data.webset_id),
                     cursor=input_data.cursor,
                     limit=input_data.limit,
                     source_id=input_data.source_id,
@@ -312,14 +314,14 @@ class ExaListWebsetItemsBlock(Block):
 
             if not response:
                 response = await aexa.websets.items.list(
-                    webset_id=input_data.webset_id,
+                    webset_id=segment(input_data.webset_id),
                     cursor=input_data.cursor,
                     limit=input_data.limit,
                     source_id=input_data.source_id,
                 )
         else:
             response = await aexa.websets.items.list(
-                webset_id=input_data.webset_id,
+                webset_id=segment(input_data.webset_id),
                 cursor=input_data.cursor,
                 limit=input_data.limit,
                 source_id=input_data.source_id,
@@ -374,10 +376,10 @@ class ExaDeleteWebsetItemBlock(Block):
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
         refuse_platform_credentials(self, credentials)
-        aexa = AsyncExa(api_key=credentials.api_key.get_secret_value())
+        aexa = sdk_client(credentials.api_key.get_secret_value())
 
         deleted_item = await aexa.websets.items.delete(
-            webset_id=input_data.webset_id, id=input_data.item_id
+            webset_id=segment(input_data.webset_id), id=segment(input_data.item_id)
         )
         merge_exa_cost(self, deleted_item)
 
@@ -442,12 +444,12 @@ class ExaBulkWebsetItemsBlock(Block):
     ) -> BlockOutput:
         # Use AsyncExa SDK
         refuse_platform_credentials(self, credentials)
-        aexa = AsyncExa(api_key=credentials.api_key.get_secret_value())
+        aexa = sdk_client(credentials.api_key.get_secret_value())
 
         all_items: list[WebsetItemModel] = []
         # list_all paginates internally; cost_dollars is not surfaced per-page
         item_iterator = aexa.websets.items.list_all(
-            webset_id=input_data.webset_id,
+            webset_id=segment(input_data.webset_id),
             limit=min(input_data.max_items, ITEMS_PAGE_MAX),
         )
 
@@ -520,7 +522,7 @@ class ExaWebsetItemsSummaryBlock(ExaWebsetsBlockBase):
     ) -> BlockOutput:
         # Use AsyncExa SDK
         refuse_platform_credentials(self, credentials)
-        aexa = AsyncExa(api_key=credentials.api_key.get_secret_value())
+        aexa = sdk_client(credentials.api_key.get_secret_value())
 
         webset = await self._get_webset(credentials, input_data.webset_id)
         entity_type = webset.first_entity_type or "unknown"
@@ -530,7 +532,7 @@ class ExaWebsetItemsSummaryBlock(ExaWebsetsBlockBase):
         sample_items: list[WebsetItemModel] = []
         if input_data.sample_size > 0:
             items_response = await aexa.websets.items.list(
-                webset_id=input_data.webset_id, limit=input_data.sample_size
+                webset_id=segment(input_data.webset_id), limit=input_data.sample_size
             )
             merge_exa_cost(self, items_response)
             # Convert to our stable models
@@ -599,14 +601,14 @@ class ExaGetNewItemsBlock(Block):
     ) -> BlockOutput:
         # Use AsyncExa SDK
         refuse_platform_credentials(self, credentials)
-        aexa = AsyncExa(api_key=credentials.api_key.get_secret_value())
+        aexa = sdk_client(credentials.api_key.get_secret_value())
 
         # Page through items after the cursor; Exa caps each page at 100.
         new_items: list[WebsetItemModel] = []
         cursor = input_data.since_cursor
         while True:
             response = await aexa.websets.items.list(
-                webset_id=input_data.webset_id,
+                webset_id=segment(input_data.webset_id),
                 cursor=cursor,
                 limit=min(input_data.max_items - len(new_items), ITEMS_PAGE_MAX),
             )

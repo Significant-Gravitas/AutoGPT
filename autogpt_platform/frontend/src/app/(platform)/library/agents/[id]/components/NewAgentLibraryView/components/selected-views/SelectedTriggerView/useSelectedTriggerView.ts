@@ -16,6 +16,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
+import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { retryUnlessClientError } from "../../../helpers";
 import {
   emptyRequiredDates,
@@ -25,9 +26,15 @@ import {
   withCalendarDates,
 } from "../../modals/RunAgentInputs/helpers";
 import { useSeedPresetForm } from "../shared/useSeedPresetForm";
-import { mergeTriggerPresetInputs, splitTriggerPresetInputs } from "./helpers";
+import {
+  hasLostLogin,
+  hasPickedLogins,
+  mergeTriggerPresetInputs,
+  splitTriggerPresetInputs,
+  withoutLostLogins,
+} from "./helpers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useContext, useState } from "react";
 
 type Args = {
   triggerId: string;
@@ -37,6 +44,7 @@ type Args = {
 export function useSelectedTriggerView({ triggerId, agent }: Args) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const allProviders = useContext(CredentialsProvidersContext);
   const organizationId = agent.organization_id ?? null;
   const teamId = agent.team_id ?? null;
   const graphId = agent.graph_id;
@@ -140,6 +148,17 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     },
   });
 
+  const lostLogin = query.data
+    ? hasLostLogin({
+        preset: query.data,
+        loginField: agent.trigger_setup_info?.credentials_input_name,
+        requiredFields:
+          (agent.credentials_input_schema?.required as string[] | undefined) ??
+          [],
+        allProviders,
+      })
+    : null;
+
   function handleSaveChanges() {
     if (!query.data) return;
 
@@ -188,13 +207,23 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     const inputsChanged =
       JSON.stringify(mergedInputs) !== JSON.stringify(query.data.inputs || {});
 
-    const credentialsChanged =
-      JSON.stringify(credentials) !==
-      JSON.stringify(query.data.credentials || {});
+    const credentialsChanged = query.data.webhook_id
+      ? JSON.stringify(credentials) !==
+        JSON.stringify(query.data.credentials || {})
+      : hasPickedLogins({
+          stored: query.data.credentials ?? {},
+          form: credentials,
+          allProviders,
+        });
 
-    if (inputsChanged || credentialsChanged) {
+    // One that stopped is set up again from both, unless a login it needs is gone,
+    // or may be: with a login that is gone, not even a new name would be saved.
+    const restarts = !query.data.webhook_id && lostLogin === false;
+    if (inputsChanged || credentialsChanged || restarts) {
       updateData.inputs = mergedInputs;
-      updateData.credentials = credentials;
+      updateData.credentials = query.data.webhook_id
+        ? credentials
+        : withoutLostLogins(credentials, allProviders);
     }
 
     updateMutation.mutate({
@@ -236,5 +265,6 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     setCredentialValue,
     handleSaveChanges,
     isSaving: updateMutation.isPending,
+    lostLogin,
   } as const;
 }

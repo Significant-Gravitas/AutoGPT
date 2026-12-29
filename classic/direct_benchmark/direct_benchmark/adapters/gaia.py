@@ -263,7 +263,7 @@ class GAIAAdapter(BenchmarkAdapter):
 
         Looks for:
         1. Content in answer.txt file
-        2. Final step result
+        2. What the agent said when it finished
         3. Any file with "answer" in the name
         """
         # Check for answer.txt
@@ -271,15 +271,8 @@ class GAIAAdapter(BenchmarkAdapter):
             if "answer" in filename.lower():
                 return content.strip()
 
-        # Check final step result
-        if result.steps:
-            last_step = result.steps[-1]
-            if last_step.tool_name == "finish":
-                # Try to extract answer from finish arguments
-                reason = last_step.tool_args.get("reason", "")
-                return reason.strip()
-
-        return ""
+        # Try to extract answer from finish arguments
+        return result.finish_reason
 
     def get_challenge_count(self) -> Optional[int]:
         """Get the number of challenges in the dataset."""

@@ -5,15 +5,18 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.copilot.background_task import BackgroundChildResult
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.session_waiter import SessionResult
 
+from ._test_data import mock_session
 from .delegate_to_expert import DelegateToExpertTool
 from .get_sub_session_result import GetSubSessionResultTool
+from .models import SubSessionStatusResponse
 from .sub_session_test import _session
 
 
 def _running_sub() -> MagicMock:
-    sub = MagicMock(
+    sub = mock_session(
         user_id="alice",
         organization_id=None,
         team_id=None,
@@ -65,12 +68,10 @@ async def test_only_the_launching_chat_is_told_it_will_be_woken(monkeypatch):
         wait_if_running=0,
     )
 
-    assert "wakes this chat" in (launcher.message or "")
+    assert "this chat is woken" in (launcher.message or "")
     assert "Nothing wakes this chat" not in (launcher.message or "")
     assert "Nothing wakes this chat" in (other.message or "")
-    assert "wakes this chat" not in (other.message or "").replace(
-        "Nothing wakes this chat", ""
-    )
+    assert "this chat is woken" not in (other.message or "")
 
 
 @pytest.mark.asyncio
@@ -285,3 +286,97 @@ def test_delegate_background_copy_asks_only_when_the_user_asked():
         "description"
     ]
     assert "wait_for_result" not in wait
+
+
+def _reused_teammate_thread() -> ChatSession:
+    """A teammate's thread with a task from this chat, then a message of the user's."""
+    thread = ChatSession.new(
+        "alice", dry_run=False, expert_id="expert-b", session_id="child-1"
+    )
+    thread.metadata.delegated_by_session_id = "launch-chat"
+    thread.messages = [
+        ChatMessage(
+            role="user",
+            content="Research it",
+            sequence=0,
+            metadata={"from_session_id": "launch-chat"},
+        ),
+        ChatMessage(role="user", content="And something else", sequence=1),
+        ChatMessage(role="assistant", content="Answer to the user", sequence=2),
+    ]
+    return thread
+
+
+def _patch_teammate_poll(monkeypatch, read: AsyncMock) -> None:
+    module = "backend.copilot.tools.get_sub_session_result"
+    for name, stub in (
+        ("get_chat_session", AsyncMock(return_value=_reused_teammate_thread())),
+        ("stream_registry.get_session", AsyncMock(return_value=None)),
+        ("reaches_chat", AsyncMock(return_value=True)),
+        ("still_reaches", AsyncMock(return_value=True)),
+        ("_delegated_expert_info", AsyncMock(return_value=None)),
+        ("_sub_workspace_files", AsyncMock(return_value=None)),
+        ("files_of_the_task", AsyncMock(return_value=None)),
+        ("background_task_db", lambda: MagicMock(background_child_result=read)),
+    ):
+        monkeypatch.setattr(f"{module}.{name}", stub)
+    # A task that isn't in the loaded rows is looked for in the saved copy.
+    monkeypatch.setattr(
+        "backend.copilot.tools.delegated_answer.get_saved_chat_session",
+        AsyncMock(return_value=None),
+    )
+
+
+@pytest.mark.parametrize("outcome", ["completed", "cancelled"])
+@pytest.mark.asyncio
+async def test_a_settled_background_record_answers_after_the_thread_moved_on(
+    monkeypatch, outcome
+):
+    """The record says how the task ended, so later rows in the teammate's
+    thread don't turn it into an unreadable task."""
+    record = BackgroundChildResult(
+        outcome=outcome,
+        response_text="Recorded answer" if outcome == "completed" else "",
+        parent_session_id="launch-chat",
+    )
+    _patch_teammate_poll(monkeypatch, AsyncMock(return_value=record))
+
+    polled = await GetSubSessionResultTool()._execute(
+        user_id="alice",
+        session=_session("alice", session_id="launch-chat"),
+        sub_session_id="child-1",
+        wait_if_running=0,
+    )
+
+    assert isinstance(polled, SubSessionStatusResponse)
+    assert "went on" not in (polled.message or "")
+    if outcome == "completed":
+        assert polled.status == "completed"
+        assert polled.response == "Recorded answer"
+    else:
+        assert "cancelled" in (polled.message or "")
+
+
+@pytest.mark.asyncio
+async def test_a_task_asked_for_by_name_is_not_read_from_a_background_record(
+    monkeypatch,
+):
+    """``task_id`` names a turn of the thread; a background task that ran there
+    later must not be handed back in its place."""
+    read = AsyncMock(
+        return_value=BackgroundChildResult(
+            outcome="completed", response_text="A later background answer"
+        )
+    )
+    _patch_teammate_poll(monkeypatch, read)
+
+    polled = await GetSubSessionResultTool()._execute(
+        user_id="alice",
+        session=_session("alice", session_id="launch-chat"),
+        sub_session_id="child-1",
+        task_id="an-earlier-task",
+        wait_if_running=0,
+    )
+
+    read.assert_not_awaited()
+    assert "A later background answer" not in polled.model_dump_json()

@@ -71,6 +71,9 @@ export function toDisplayName(provider: string): string {
     open_router: "Open Router",
     smtp: "SMTP",
     revid: "Rev.ID",
+    sam_gov: "SAM.gov",
+    callrail: "CallRail",
+    shipstation: "ShipStation",
   };
 
   if (specialCases[provider]) {

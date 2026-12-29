@@ -82,6 +82,7 @@ def setup_app_auth(mock_jwt_user, mocker):
             session_id=SESSION_ID,
             organization_id="test-org",
             team_id="test-team",
+            metadata=SimpleNamespace(team_expert=False),
         ),
     )
 
