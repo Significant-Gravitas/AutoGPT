@@ -51,7 +51,7 @@ export function InviteForm({ invite, teams, isOwner, ownerName }: Props) {
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between lg:gap-6">
         <Text variant="small" as="div" tone="secondary" aria-live="polite">
           {line.text}{" "}
-          {missingSeats > 0 ? (
+          {missingSeats > 0 && !isSending ? (
             <InlineLink href={`${ASK_FOR_SEATS_URL}&count=${missingSeats}`}>
               Ask for {missingSeats} more{" "}
               {missingSeats === 1 ? "seat" : "seats"}

@@ -97,6 +97,8 @@ export function InvitationPanel({
     <SidePanel
       isOpen={isOpen}
       onClose={onClose}
+      // The new link is in the answer, and the old one stops working.
+      isHeldOpen={panel.isSending}
       picture={<EnvelopeCircle isLarge />}
       title={invitation.email}
       detail={sentLine(invitation)}

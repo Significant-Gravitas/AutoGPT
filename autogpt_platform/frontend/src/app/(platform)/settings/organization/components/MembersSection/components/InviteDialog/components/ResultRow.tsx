@@ -52,7 +52,7 @@ export function ResultRow({
             onFailed={() => setIsLinkShown(true)}
           />
         ) : null}
-        {outcome.kind === "no-seat" ? (
+        {outcome.kind === "no-seat" && canRetry ? (
           <Button
             as="NextLink"
             href={ASK_FOR_SEATS_URL}

@@ -530,11 +530,11 @@ describe("Sending", () => {
     ).toHaveLength(1);
   });
 
-  it("tries one again at a time", async () => {
+  it("tries one again at a time, and can't be left meanwhile", async () => {
     let answer = () => {};
     const held = new Promise<void>((resolve) => (answer = resolve));
     let tries = 0;
-    mockOrg();
+    mockOrg({ plan: { ...TEAM_PLAN, seats: 4, seats_in_use: 2 } });
     server.use(
       http.post("*/api/orgs/:orgId/invitations", async ({ request }) => {
         const { email } = (await request.json()) as Sent;
@@ -545,10 +545,15 @@ describe("Sending", () => {
       }),
     );
     const dialog = await openInvite();
-    await userEvent.type(field(dialog), "hana@acme.test ravi@acme.test ");
+    await userEvent.type(
+      field(dialog),
+      "hana@acme.test ravi@acme.test lin@acme.test ",
+    );
     await userEvent.click(
       dialog.getByRole("button", { name: "Send 2 invitations" }),
     );
+    const askForSeats = () =>
+      dialog.queryByRole("link", { name: "Ask for more seats" });
     try {
       const [first] = await dialog.findAllByRole("button", {
         name: "Try again",
@@ -559,10 +564,13 @@ describe("Sending", () => {
           .getAllByRole<HTMLButtonElement>("button", { name: "Try again" })
           .forEach((button) => expect(button.disabled).toBe(true)),
       );
+      expect(askForSeats()).toBeNull();
+      expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
     } finally {
       answer();
     }
-    await screen.findByRole("dialog", { name: "1 sent, 1 not sent" });
+    await screen.findByRole("dialog", { name: "1 sent, 2 not sent" });
+    expect(askForSeats()).not.toBeNull();
     expect(tries).toBe(3);
   });
 
@@ -806,6 +814,32 @@ describe("An invitation, opened", () => {
         "Only mei@acme.test can use it, until Wed, Dec 30. This is the only time it is shown.",
       ),
     ).toBeDefined();
+  });
+
+  it("stays open while a new link is on its way", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    mockOrg({ orgInvitations: [MEI] });
+    server.use(
+      getPostV2ResendInvitationMockHandler(async () => {
+        await held;
+        return made(MEI.email);
+      }),
+    );
+    const panel = await openInvitation(MEI.email);
+    try {
+      await userEvent.click(panel.getByRole("button", { name: "Send again" }));
+      await userEvent.click(panel.getByRole("button", { name: "Close" }));
+      await userEvent.keyboard("{Escape}");
+    } finally {
+      answer();
+    }
+    const sent = within(
+      await screen.findByRole("dialog", { name: "New invitation sent" }),
+    );
+    expect(sent.getByText(linkFor(MEI.email))).toBeDefined();
+    await userEvent.click(sent.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("takes a waiting one back, which frees its seat", async () => {

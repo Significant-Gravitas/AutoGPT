@@ -16,6 +16,8 @@ import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 interface Props {
   isOpen: boolean;
   onClose: () => void;
+  /** It can't be left just now. */
+  isHeldOpen?: boolean;
   picture?: ReactNode;
   title: string;
   detail?: string;
@@ -28,6 +30,7 @@ interface Props {
 export function SidePanel({
   isOpen,
   onClose,
+  isHeldOpen = false,
   picture,
   title,
   detail,
@@ -38,6 +41,11 @@ export function SidePanel({
   // Radix gives focus back only to a trigger of its own; the drawer sees to it
   // itself.
   const [openers] = useState(getOpeners);
+
+  function handleOpenChange(open: boolean) {
+    if (!open && !isHeldOpen) onClose();
+  }
+
   const content = <div className="flex flex-col gap-5">{children}</div>;
   const heading = (
     <span className="flex min-w-0 items-center gap-3 pr-8 text-left">
@@ -64,19 +72,15 @@ export function SidePanel({
     return (
       <Dialog
         title={heading}
-        controlled={{
-          isOpen,
-          set: (open) => {
-            if (!open) onClose();
-          },
-        }}
+        forceOpen={isOpen && isHeldOpen}
+        controlled={{ isOpen, set: handleOpenChange }}
       >
         <Dialog.Content>{content}</Dialog.Content>
       </Dialog>
     );
 
   return (
-    <Sheet open={isOpen} onOpenChange={(open) => !open && onClose()}>
+    <Sheet open={isOpen} onOpenChange={handleOpenChange}>
       <SheetContent
         className="w-full overflow-y-auto sm:max-w-md"
         {...(detail ? null : { "aria-describedby": undefined })}
