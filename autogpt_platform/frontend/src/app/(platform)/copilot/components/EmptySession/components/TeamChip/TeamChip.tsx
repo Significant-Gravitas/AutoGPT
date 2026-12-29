@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown01Icon, LockIcon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, SquareLock01Icon } from "@hugeicons/core-free-icons";
 import { forwardRef, type ComponentPropsWithoutRef } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
@@ -125,7 +125,7 @@ const ChipButton = forwardRef<HTMLButtonElement, ChipButtonProps>(
       >
         <PlaceTile place={place} />
         {place.kind === "private" && (
-          <Icon icon={LockIcon} size={14} tone="secondary" />
+          <Icon icon={SquareLock01Icon} size={14} tone="secondary" />
         )}
         <span dir="auto" className="min-w-0 truncate">
           {place.name}
