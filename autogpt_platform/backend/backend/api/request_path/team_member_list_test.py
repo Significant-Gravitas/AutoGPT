@@ -143,19 +143,48 @@ async def test_reading_its_members_opens_nothing_else_of_the_team(
 ) -> None:
     clerk = company.people["clerk"]
     place = {"organizationId": company.org_id, "teamId": company.finance}
+    await prisma.team.update(
+        where={"id": company.finance}, data={"description": "Pays people."}
+    )
     chat = await prisma.chatsession.create(
         data={"userId": clerk.user_id, "title": "Salaries", **place}
     )
     workflow = await accounts.workflow(clerk, company.org_id, company.finance)
+    run = await prisma.agentgraphexecution.create(
+        data={
+            "userId": clerk.user_id,
+            "agentGraphId": workflow.graph_id,
+            "agentGraphVersion": 1,
+            "executionStatus": "COMPLETED",
+            **place,
+        }
+    )
+    file = await prisma.userworkspacefile.create(
+        data={
+            "Workspace": {"create": {"userId": clerk.user_id}},
+            "name": "payroll.csv",
+            "path": "/payroll.csv",
+            "storagePath": "local://payroll.csv",
+            "mimeType": "text/csv",
+            "sizeBytes": 1,
+            **place,
+        }
+    )
     person = company.people[name]
     assert isinstance(await _members(api, company, name), dict)
 
-    lists = [
-        "/api/chat/sessions",
-        "/api/workspace/files",
-        "/api/library/agents",
-        "/api/executions",
-    ]
+    lists = {
+        "/api/chat/sessions": chat.id,
+        "/api/workspace/files": file.id,
+        "/api/library/agents": workflow.library_agent_id,
+        "/api/executions": run.id,
+    }
+    # Each is there to be seen: the clerk's own lists have it.
+    for path, theirs in lists.items():
+        listed = await api.get(
+            path, headers=clerk.headers(company.org_id, company.finance)
+        )
+        assert theirs in listed.text, path
     in_finance = person.headers(company.org_id, company.finance)
     assert [
         (await api.get(path, headers=in_finance)).status_code for path in lists
@@ -164,8 +193,8 @@ async def test_reading_its_members_opens_nothing_else_of_the_team(
     for path in lists:
         listed = await api.get(path, headers=from_general)
         assert listed.status_code == 200, listed.text
-        for secret in ("Salaries", chat.id, workflow.graph_id):
-            assert secret not in listed.text
+        for theirs in ("Salaries", "payroll", workflow.graph_id, *lists.values()):
+            assert theirs not in listed.text, path
     opened = await api.get(f"/api/chat/sessions/{chat.id}", headers=from_general)
     assert opened.status_code == 404, opened.text
     # Nor does it put them in it.
