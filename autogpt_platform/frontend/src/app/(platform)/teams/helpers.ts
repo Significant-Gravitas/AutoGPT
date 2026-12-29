@@ -13,6 +13,25 @@ export function teamInSentence(name: string, instead = "this team") {
   return isLongTeamName(name) ? instead : name;
 }
 
+export const MAX_TEAM_NAME_LENGTH = 100;
+export const MAX_TEAM_PURPOSE_LENGTH = 500;
+
+/** Why a team can't be called this, or null: another team has the name, or it
+ *  is General's. `teamID`: the team being renamed. */
+export function teamNameProblem(
+  name: string,
+  teams: TeamResponse[],
+  teamID?: string,
+) {
+  const typed = name.trim();
+  if (typed.toLowerCase() === "general") {
+    return "General is the team everyone is in. Pick another name.";
+  }
+  return teams.some((team) => team.id !== teamID && team.name === typed)
+    ? `Another team is called ${typed}.`
+    : null;
+}
+
 /** General first, then by name. */
 export function sortTeams(teams: TeamResponse[]) {
   return [...teams].sort(

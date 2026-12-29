@@ -2,6 +2,7 @@ import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
@@ -11,9 +12,11 @@ import { describeTeamPlace } from "../../helpers";
 interface Props {
   team: TeamResponse;
   orgName: string;
+  // Opens the settings, for people who can change the team.
+  onEdit: (() => void) | null;
 }
 
-export function TeamPlaceHeader({ team, orgName }: Props) {
+export function TeamPlaceHeader({ team, orgName, onEdit }: Props) {
   const about = describeTeamPlace(team, orgName);
 
   return (
@@ -42,6 +45,16 @@ export function TeamPlaceHeader({ team, orgName }: Props) {
             <Text variant="body" tone="secondary" className="break-words">
               {about}
             </Text>
+          ) : onEdit ? (
+            <Button
+              variant="link"
+              size="inline"
+              tone="secondary"
+              className="self-start"
+              onClick={onEdit}
+            >
+              Say what it&apos;s for
+            </Button>
           ) : null}
         </div>
       </div>

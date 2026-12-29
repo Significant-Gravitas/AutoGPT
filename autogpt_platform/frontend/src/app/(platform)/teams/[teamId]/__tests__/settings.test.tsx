@@ -1,0 +1,343 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  getGetV2ListWorkspacesMockHandler,
+  getPatchV2UpdateWorkspaceMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import { expectTypingKept } from "@/tests/integrations/typing";
+
+import { DESIGN, GENERAL, OPS } from "../../__tests__/fixtures";
+import TeamPlacePage from "../page";
+import { GRACE, NADIA, NICHOLAS, serveTeam, signInAs, signOut } from "./place";
+
+vi.mock("next/navigation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("next/navigation")>();
+  return {
+    ...actual,
+    useParams: () => ({ teamId: "team-design" }),
+    useRouter: () => ({
+      push: vi.fn(),
+      replace: vi.fn(),
+      prefetch: vi.fn(),
+    }),
+    usePathname: () => "/teams/team-design",
+    useSearchParams: () => new URLSearchParams(),
+  };
+});
+
+const TEAM = { ...DESIGN, description: "Brand and launch work" };
+
+let sent: unknown[];
+let team: TeamResponse;
+
+/** Design's page, whose settings are saved as the server would. */
+function openPage(fields: Partial<TeamResponse> = {}) {
+  team = { ...TEAM, ...fields };
+  serveTeam({ team });
+  server.use(
+    http.get("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () =>
+      HttpResponse.json(team),
+    ),
+    getGetV2ListWorkspacesMockHandler(() => [GENERAL, team, OPS]),
+    getPatchV2UpdateWorkspaceMockHandler(async ({ request }) => {
+      const changes = (await request.json()) as Partial<TeamResponse>;
+      sent.push(changes);
+      team = { ...team, ...changes };
+      return team;
+    }),
+  );
+  render(
+    <>
+      <TeamPlacePage />
+      <Toaster />
+    </>,
+  );
+}
+
+async function openSettings() {
+  await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  return within(await screen.findByRole("dialog"));
+}
+
+async function replaceText(field: HTMLElement, text: string) {
+  await userEvent.clear(field);
+  if (text) await userEvent.type(field, text);
+}
+
+function isOff(button: HTMLElement) {
+  return (button as HTMLButtonElement).disabled;
+}
+
+beforeEach(() => {
+  sent = [];
+  signInAs(NICHOLAS);
+});
+
+afterEach(signOut);
+
+describe("A team's settings", () => {
+  it("sends only what changed, and the page and the sidebar follow", async () => {
+    openPage();
+    const dialog = await openSettings();
+    expect(
+      dialog.getByRole("heading", { name: "Design settings" }),
+    ).toBeDefined();
+    const save = dialog.getByRole("button", { name: "Save" });
+    expect(isOff(save)).toBe(true);
+
+    await replaceText(dialog.getByLabelText("Name"), "Brand");
+    await userEvent.click(save);
+
+    expect(await screen.findByText("Team updated")).toBeDefined();
+    expect(sent).toEqual([{ name: "Brand" }]);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Brand" }),
+    ).toBeDefined();
+    expect(useOrgTeamStore.getState().teams.map((each) => each.name)).toContain(
+      "Brand",
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("empties what the team is for, and then asks for it", async () => {
+    openPage();
+    const dialog = await openSettings();
+
+    await replaceText(dialog.getByLabelText("What is it for?"), "");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(sent).toEqual([{ description: "" }]));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Say what it's for" }),
+    );
+    expect(await screen.findByLabelText("What is it for?")).toBeDefined();
+  });
+
+  it("asks nobody else what the team is for", async () => {
+    signInAs(GRACE);
+    openPage({ description: null });
+
+    expect(
+      await screen.findByText("Team admin: Nadia. Ask Nadia to add someone."),
+    ).toBeDefined();
+    expect(screen.queryByText("Say what it's for")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+
+  it("keeps what is typed in both fields", async () => {
+    openPage();
+    const dialog = await openSettings();
+
+    await expectTypingKept(
+      dialog.getByLabelText<HTMLInputElement>("Name"),
+      "ab",
+      2,
+    );
+    await expectTypingKept(
+      dialog.getByLabelText<HTMLInputElement>("What is it for?"),
+      " and ",
+      5,
+    );
+  });
+
+  it.each([
+    ["Ops", "Another team is called Ops."],
+    ["general", "General is the team everyone is in. Pick another name."],
+  ])("doesn't save the name %s", async (name, reason) => {
+    openPage();
+    const dialog = await openSettings();
+
+    await replaceText(dialog.getByLabelText("Name"), name);
+
+    expect(await dialog.findByText(reason)).toBeDefined();
+    expect(isOff(dialog.getByRole("button", { name: "Save" }))).toBe(true);
+  });
+
+  it("says beside the name why the server refused it", async () => {
+    openPage();
+    server.use(
+      http.patch("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () =>
+        HttpResponse.json(
+          {
+            detail:
+              "Another team in this organization is already called Hidden.",
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const dialog = await openSettings();
+    const name = dialog.getByLabelText("Name");
+
+    await replaceText(name, "Hidden");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    const refusal = await dialog.findByText(/is already called Hidden/);
+    expect(refusal).toBeDefined();
+    await userEvent.type(name, "s");
+    expect(dialog.queryByText(/is already called Hidden/)).toBeNull();
+  });
+
+  it("stays open when saving fails", async () => {
+    openPage();
+    server.use(
+      http.patch("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () =>
+        HttpResponse.json({ detail: "Something broke" }, { status: 500 }),
+      ),
+    );
+    const dialog = await openSettings();
+
+    await replaceText(dialog.getByLabelText("Name"), "Brand");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Failed to update team")).toBeDefined();
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe("Brand");
+  });
+
+  it("asks before an open team goes private, counting who stops seeing it", async () => {
+    openPage();
+    const dialog = await openSettings();
+    const isPrivate = dialog.getByRole("radio", {
+      name: "Only people who are added",
+    });
+
+    await userEvent.click(isPrivate);
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(
+      await dialog.findByRole("heading", { name: "Make Design private?" }),
+    ).toBeDefined();
+    const [stay, stop] = dialog.getAllByRole("listitem");
+    expect(within(stay).getByText("Stay in it")).toBeDefined();
+    expect(within(stay).getByText("4")).toBeDefined();
+    // Priya. Elena isn't in the team either, but sees every team.
+    expect(within(stop).getByText("Stop seeing Design")).toBeDefined();
+    expect(within(stop).getByText("1")).toBeDefined();
+    expect(dialog.queryByText(/still see/)).toBeNull();
+    expect(sent).toEqual([]);
+
+    await userEvent.click(dialog.getByRole("button", { name: "Keep it open" }));
+    expect(
+      dialog.getByRole<HTMLInputElement>("radio", { name: "Anyone at Acme" })
+        .checked,
+    ).toBe(true);
+
+    await userEvent.click(
+      dialog.getByRole("radio", { name: "Only people who are added" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Make Design private" }),
+    );
+
+    await waitFor(() => expect(sent).toEqual([{ join_policy: "PRIVATE" }]));
+    expect(await screen.findByText("Private")).toBeDefined();
+  });
+
+  it("opens a private team up without asking", async () => {
+    openPage({ join_policy: "PRIVATE" });
+    const dialog = await openSettings();
+
+    await userEvent.click(
+      dialog.getByRole("radio", { name: "Anyone at Acme" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(sent).toEqual([{ join_policy: "OPEN" }]));
+  });
+
+  it("lets a team admin say who manages the team's experts", async () => {
+    signInAs(NADIA);
+    openPage({ is_team_admin: true });
+    const dialog = await openSettings();
+
+    await userEvent.click(
+      dialog.getByRole("combobox", { name: "Who can manage Design's experts" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Every member" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(sent).toEqual([{ expert_managers: "MEMBERS" }]));
+    expect(screen.queryByText(/always can/)).toBeNull();
+  });
+
+  it("asks before it drops what was changed", async () => {
+    openPage();
+    let dialog = await openSettings();
+    await replaceText(dialog.getByLabelText("Name"), "Brand");
+
+    await userEvent.click(dialog.getByRole("button", { name: "Close" }));
+    expect(
+      await dialog.findByRole("heading", {
+        name: "Discard your changes to Design?",
+      }),
+    ).toBeDefined();
+    await userEvent.click(dialog.getByRole("button", { name: "Keep editing" }));
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe("Brand");
+
+    await userEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Discard" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent).toEqual([]);
+
+    dialog = await openSettings();
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe(
+      "Design",
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("changes only what General is for", async () => {
+    openPage({ ...GENERAL, id: DESIGN.id });
+    const dialog = await openSettings();
+
+    expect(dialog.getByText("General keeps its name.")).toBeDefined();
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").disabled).toBe(true);
+    expect(
+      dialog.getByText(
+        "Everyone at Acme is in General. It can't be made private.",
+      ),
+    ).toBeDefined();
+    expect(dialog.queryByRole("radio")).toBeNull();
+    expect(dialog.queryByText(/experts/)).toBeNull();
+
+    await userEvent.type(
+      dialog.getByLabelText("What is it for?"),
+      "News for all",
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(sent).toEqual([{ description: "News for all" }]),
+    );
+  });
+
+  it("leaves a long name out of its sentences", async () => {
+    openPage({ name: "International Partnerships and Alliances" });
+    const dialog = await openSettings();
+
+    expect(
+      dialog.getByRole("heading", { name: "Team settings" }),
+    ).toBeDefined();
+    expect(
+      dialog.getByText("Who can manage this team's experts"),
+    ).toBeDefined();
+  });
+});
