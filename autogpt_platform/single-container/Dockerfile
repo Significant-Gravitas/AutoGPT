@@ -239,7 +239,7 @@ COPY --from=backend-code /app/autogpt_platform/backend /app/autogpt_platform/bac
 COPY --from=backend-code /app/autogpt_platform/catalog /app/autogpt_platform/catalog
 COPY --from=backend-code /app/docs /app/docs
 RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
-    UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 uv sync --frozen \
+    UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 UV_HTTP_RETRIES=8 uv sync --frozen \
     && rm -f /app/autogpt_platform/backend/config.json \
     && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json
 # Fails the build unless every tokenizer file loads with no network.

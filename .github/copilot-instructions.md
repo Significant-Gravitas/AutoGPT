@@ -13,7 +13,7 @@ This file provides comprehensive onboarding information for GitHub Copilot codin
 
 **Primary Languages & Frameworks:**
 
-- **Backend**: Python 3.10-3.13, FastAPI, Prisma ORM, PostgreSQL, RabbitMQ
+- **Backend**: Python 3.11-3.13, FastAPI, Prisma ORM, PostgreSQL, RabbitMQ
 - **Frontend**: TypeScript, Next.js 15, React, Tailwind CSS, Radix UI
 - **Development**: Docker, uv, pnpm, Playwright, Storybook
 
@@ -56,7 +56,7 @@ This file provides comprehensive onboarding information for GitHub Copilot codin
 cd autogpt_platform && docker compose --profile local up deps --build --detach
 ```
 
-**Python Version:** Use Python 3.11 (required; managed by uv via pyproject.toml)
+**Python Version:** 3.11, 3.12 or 3.13. uv picks one that fits `pyproject.toml`, and downloads it if there is none
 **Node.js Version:** Use Node.js 21+ with pnpm package manager
 
 ### Development Commands

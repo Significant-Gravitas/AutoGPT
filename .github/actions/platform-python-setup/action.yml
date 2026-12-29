@@ -42,6 +42,9 @@ runs:
       working-directory: ${{ inputs.project }}
       env:
         UV_NO_DEV: ${{ inputs.no-dev }}
+        # uv drops a connection that is silent for 30 s, and tries again. Its default
+        # of 3 retries can be over in 5 s, though; 8 of them last more than a minute.
+        UV_HTTP_RETRIES: "8"
       run: |
         uv sync --locked
         # Every later `uv run` uses these packages as they are.

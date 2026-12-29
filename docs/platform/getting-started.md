@@ -139,7 +139,8 @@ The manual setup needs [Git](https://git-scm.com/downloads), Docker with
 [Docker Compose](https://docs.docker.com/compose/install/), `make`, and
 Python 3, which `make init-env` uses to generate your secrets. Node.js is only
 needed to run the frontend outside Docker (see [Development](#development)) or
-to migrate an older Supabase-based install. Verify the rest before continuing:
+to migrate an older Supabase-based install, and [uv](https://docs.astral.sh/uv/)
+only to run the backend outside Docker. Verify the rest before continuing:
 
 ```console
 git --version
@@ -1139,9 +1140,10 @@ Go to the `autogpt_platform/backend` directory:
 cd backend
 ```
 
-Install the dependencies:
+Install the dependencies, and generate the database client:
 ```sh
 uv sync
+uv run prisma generate
 ```
 
 Run the backend server:
@@ -1178,6 +1180,21 @@ To run the tests:
 ```sh
 uv run pytest -s
 ```
+
+#### Changing dependencies
+
+These commands change `pyproject.toml` and `uv.lock`. Commit both files.
+
+```sh
+uv add "some-package>=1.2,<2"            # add a package
+uv add --dev "some-package>=1.2,<2"      # add one that only development needs
+uv remove some-package                   # remove a package
+uv lock --upgrade-package some-package   # upgrade one package in uv.lock
+```
+
+If you edit `pyproject.toml` yourself, run `uv lock` afterwards. After a change in `autogpt_libs/pyproject.toml`, run it in both `autogpt_libs` and `backend`. CI fails when a lock file is out of date.
+
+If you used Poetry here before, its old environments are no longer used, and you can delete them. `uv sync` creates a new one in `.venv`.
 
 ## Adding a New Agent Block
 

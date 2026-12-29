@@ -11,6 +11,7 @@ python3 -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 14), sys.ve
 # own. Keep its version the same as in .github/actions/platform-python-setup.
 python3 -m venv "$WORK/uv"
 "$WORK/uv/bin/pip" install --no-cache-dir "uv==0.13.15"
+export UV_HTTP_RETRIES=8
 "$WORK/uv/bin/uv" export --quiet --locked --no-dev --no-emit-project --output-file "$WORK/requirements.txt"
 "$WORK/uv/bin/uv" pip install --system --python "$(command -v python3)" --requirements "$WORK/requirements.txt"
 export PYTHONPATH="$backend_dir:$backend_dir/../autogpt_libs${PYTHONPATH:+:$PYTHONPATH}"

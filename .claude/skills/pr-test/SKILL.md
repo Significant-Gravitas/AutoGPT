@@ -341,7 +341,7 @@ echo "$(date -u +%Y-%m-%dT%H:%MZ) [pr-${PR_NUMBER}] released lock (app may still
     >> $REPO_ROOT/.ign.testing.log
 # 3. Optionally leave the app running and note it so the user knows:
 echo "Native stack still running on :3000 / :8006 for manual poking. Kill with:"
-echo "  pkill -9 -f 'uv run app'; pkill -9 -f 'next-server|next dev'"
+echo "  pkill -f 'uv run app'; pkill -9 -f 'next-server|next dev'"
 ```
 
 If a sibling agent's `/pr-test` needs to take over, it'll do the kill+rebuild dance from Step 3c/3e-native on its own — your only job is to not hold the lock file past the end of your test.
@@ -510,7 +510,7 @@ Native mode runs infra (postgres, supabase, redis, rabbitmq, clamav) in docker b
 - Production-parity smoke tests (exact container env, networking, volumes)
 - CI-equivalent runs where you need the exact image that'll ship
 
-**Note on 3b (copilot auth):** no npm install anywhere. `uv sync` pulls in `claude_agent_sdk`, which ships its own Claude CLI binary — available on `PATH` whenever you run commands via `uv run` (native) OR whenever the copilot_executor container is built from its Poetry lockfile (docker). The OAuth token extraction still applies (same `refresh_claude_token.sh` call).
+**Note on 3b (copilot auth):** no npm install anywhere. `uv sync` pulls in `claude_agent_sdk`, which ships its own Claude CLI binary — available on `PATH` whenever you run commands via `uv run` (native) OR whenever the copilot_executor container is built from `uv.lock` (docker). The OAuth token extraction still applies (same `refresh_claude_token.sh` call).
 
 **Preamble:** before starting native, run the kill-stray + free-ports block from 3c's "Native mode also" subsection.
 
@@ -528,7 +528,7 @@ This brings up postgres/supabase/redis/rabbitmq/clamav and skips all app service
 cd $BACKEND_DIR && (uv run app 2>&1 | tee .ign.application.logs) &
 ```
 
-`uv run app` spawns **all** app subprocesses — `rest_server`, `executor`, `copilot_executor`, `websocket`, `scheduler`, `notification_server`, `database_manager` — inside ONE parent process. No separate containers, no separate terminals. The `.ign.application.logs` prefix is already gitignored.
+`uv run app` spawns **all** app subprocesses — `rest_server`, `executor`, `copilot_executor`, `websocket`, `scheduler`, `notification_server`, `database_manager` — inside ONE parent process. Stop it with a plain `kill` or Ctrl+C, which uv passes on to the app; `kill -9` on `uv run` leaves the app running. No separate containers, no separate terminals. The `.ign.application.logs` prefix is already gitignored.
 
 **3. Wait for the backend on :8006 BEFORE starting the frontend.** This ordering matters — the frontend's `pnpm dev` startup invokes `generate-api-queries`, which fetches `/openapi.json` from the backend. If the backend isn't listening yet, `pnpm dev` fails immediately.
 

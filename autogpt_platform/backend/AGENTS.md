@@ -39,6 +39,15 @@ uv run lint    # ruff
 
 More details can be found in @TESTING.md
 
+### Dependencies
+
+- Add or remove packages with `uv add` and `uv remove`. After you edit `pyproject.toml` yourself, run `uv lock`. Commit `uv.lock` with it. CI installs with `--locked`, which fails when the two don't fit.
+- `backend/uv.lock` also covers what `autogpt_libs` needs, so a change in `autogpt_libs/pyproject.toml` needs `uv lock` in both projects.
+- On a merge conflict in `uv.lock`, take the file from `dev` and run `uv lock`. Never merge it by hand.
+- `uv sync` removes packages that aren't in `uv.lock`, such as ones you installed with `uv pip install`.
+- When a new `prisma` version is installed, run `uv run prisma generate` again.
+- To stop something you started with `uv run`, use a plain `kill`, which uv passes on. `kill -9` leaves the program running.
+
 ### Creating/Updating Snapshots
 
 When you first write a test or when the expected output changes:

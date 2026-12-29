@@ -52,6 +52,8 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/bin/npm \
 ENV UV_PYTHON=/usr/bin/python3.13
 ENV UV_PYTHON_DOWNLOADS=never
 ENV UV_NO_CACHE=1
+# Keep trying for more than a minute when the network fails.
+ENV UV_HTTP_RETRIES=8
 ENV PATH=/app/autogpt_platform/backend/.venv/bin:$PATH
 
 COPY --from=uv /uv /usr/local/bin/uv
@@ -216,7 +218,7 @@ COPY --from=docs-filter /docs /app/docs
 # (e.g., rest, executor, ws, db, scheduler, notification - see [project.scripts]).
 # uv is only there for this step, not in the image.
 RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
-    UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 uv sync --frozen
+    UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 UV_HTTP_RETRIES=8 uv sync --frozen
 # Fails the build unless every tokenizer file loads with no network.
 RUN --network=none python -B -m backend.util.tokenizer
 

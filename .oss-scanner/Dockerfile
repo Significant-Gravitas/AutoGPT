@@ -33,6 +33,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_PYTHON=/usr/bin/python3.13 \
     UV_PYTHON_DOWNLOADS=never \
     UV_NO_CACHE=1 \
+    UV_HTTP_RETRIES=8 \
     UV_NO_SYNC=1 \
     COREPACK_HOME=/opt/corepack \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
