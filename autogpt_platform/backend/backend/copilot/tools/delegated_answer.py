@@ -449,10 +449,10 @@ def _last_words(rows: list[ChatMessage], actor: str) -> list[str] | None:
     return None
 
 
-def is_approval_card(output: str) -> bool:
-    """Whether a call gave back a card for the user to answer."""
-    result = json.loads(output, fallback=None)
-    return isinstance(result, dict) and _is_card(result)
+def waits_on_a_card(rows: list[ChatMessage]) -> bool:
+    """Whether a call in *rows* still has a card for the user to answer."""
+    results = (json.loads(out or "", fallback=None) for out in _outputs(rows).values())
+    return any(isinstance(result, dict) and _is_card(result) for result in results)
 
 
 def _is_card(result: dict[str, Any]) -> bool:

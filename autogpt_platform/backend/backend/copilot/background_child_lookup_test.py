@@ -120,11 +120,12 @@ async def test_in_flight_poll_reports_the_launching_parent():
 @pytest.mark.asyncio
 async def test_the_record_carries_what_the_turns_calls_gave_back():
     """A held call's approval card is a tool row, which can come after the row
-    that holds the answer."""
+    that holds the answer; its late result is a user row naming the card."""
     done = _task(task_id="old", outcome="completed", result_sequence=4)
     rows = [
         _row(role="assistant", content="I need approval."),
-        _row(role="tool", content="the card"),
+        _row(role="tool", content="the card", tool_call_id="c"),
+        _row(role="user", content="the result", metadata='{"held_call": {}}'),
     ]
     queries = AsyncMock(return_value=rows)
     with (
@@ -141,9 +142,27 @@ async def test_the_record_carries_what_the_turns_calls_gave_back():
 
     assert recorded is not None
     assert recorded.response_text == "I need approval."
-    assert recorded.tool_outputs == ["the card"]
-    assert "'tool'" in queries.await_args.args[0]
+    assert [
+        (row.role, row.content, row.tool_call_id, row.metadata)
+        for row in recorded.turn_results
+    ] == [
+        ("tool", "the card", "c", None),
+        ("user", "the result", None, {"held_call": {}}),
+    ]
+    assert "'tool','user'" in queries.await_args.args[0]
 
 
-def _row(*, role: str, content: str) -> _RecordedRow:
-    return _RecordedRow(role=role, content=content, written_from=datetime.now(UTC))
+def _row(
+    *,
+    role: str,
+    content: str,
+    tool_call_id: str | None = None,
+    metadata: str | None = None,
+) -> _RecordedRow:
+    return _RecordedRow(
+        role=role,
+        content=content,
+        tool_call_id=tool_call_id,
+        metadata=metadata,
+        written_from=datetime.now(UTC),
+    )

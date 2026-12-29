@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.copilot.background_task import BackgroundChildResult
+from backend.copilot.gate.held import HeldCall, _result_row
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.session_waiter import SessionResult
 
@@ -382,9 +383,9 @@ async def test_a_task_asked_for_by_name_is_not_read_from_a_background_record(
     assert "A later background answer" not in polled.model_dump_json()
 
 
-@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("card_state", ["waiting", "answered", "none"])
 @pytest.mark.asyncio
-async def test_a_task_that_stopped_on_an_approval_card_says_so(monkeypatch, held):
+async def test_a_task_that_stopped_on_an_approval_card_says_so(monkeypatch, card_state):
     """The record reads ``completed``, and what follows an approval neither
     joins it nor wakes this chat."""
     card = ApprovalRequiredResponse(
@@ -393,10 +394,30 @@ async def test_a_task_that_stopped_on_an_approval_card_says_so(monkeypatch, held
         tool_name="send_email",
         reason="Sends an email.",
     ).model_dump_json()
+    rows = [
+        ChatMessage(role="tool", content='{"type": "error"}', tool_call_id="a"),
+        ChatMessage(role="tool", content="plain text", tool_call_id="b"),
+    ]
+    if card_state != "none":
+        rows.append(ChatMessage(role="tool", content=card, tool_call_id="c"))
+    if card_state == "answered":
+        sent = _result_row(
+            HeldCall(
+                review_id="card-1",
+                tool_name="send_email",
+                tool_call_id="sdk-1",
+                args={},
+            ),
+            "Sent",
+            "approved",
+        )
+        rows.append(
+            ChatMessage(role="user", content=sent.content, metadata=sent.metadata)
+        )
     record = BackgroundChildResult(
         outcome="completed",
         response_text="Before the email.",
-        tool_outputs=[card] if held else ['{"type": "error"}', "plain text"],
+        turn_results=rows,
         parent_session_id="launch-chat",
     )
     _patch_teammate_poll(monkeypatch, AsyncMock(return_value=record))
@@ -410,4 +431,5 @@ async def test_a_task_that_stopped_on_an_approval_card_says_so(monkeypatch, held
 
     assert isinstance(polled, SubSessionStatusResponse)
     assert (polled.response or "").startswith("Before the email.")
-    assert ("approval in that chat" in (polled.response or "")) is held
+    noted = "approval in that chat" in (polled.response or "")
+    assert noted is (card_state == "waiting")

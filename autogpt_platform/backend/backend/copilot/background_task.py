@@ -9,6 +9,7 @@ from pydantic.alias_generators import to_camel
 
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.credential_selection import CredentialPins
+from backend.copilot.model import ChatMessage
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.tree import ENVELOPE_KEY, TREE_KEY, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
@@ -83,8 +84,9 @@ class BackgroundChildResult(BaseModel):
     outcome: BackgroundOutcome | None = None
     response_text: str = ""
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
-    # What the turn's calls gave back, an approval card among them.
-    tool_outputs: list[str] = Field(default_factory=list)
+    # What the turn's calls gave back, an approval card among them, and the
+    # late results of the cards answered within it.
+    turn_results: list[ChatMessage] = Field(default_factory=list)
     # The turn's window: from its launch row to the next user row after its
     # answer, if any. The files the sub wrote in it are the result's.
     written_from: datetime | None = None

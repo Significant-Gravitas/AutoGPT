@@ -70,9 +70,9 @@ from .delegated_answer import (
     files_of_the_task,
     has_last_words,
     has_spoken,
-    is_approval_card,
     refusal_in,
     tool_call_entries,
+    waits_on_a_card,
 )
 from .delegated_turn import delegated_turn, task_message, task_name
 from .models import (
@@ -603,7 +603,7 @@ def _recorded_result(
         result = SessionResult()
         result.response_text = recorded.response_text
         result.tool_calls = tool_call_entries(recorded.tool_calls)
-        if any(is_approval_card(output) for output in recorded.tool_outputs):
+        if waits_on_a_card(recorded.turn_results):
             # Approving runs a later turn, which this record does not cover.
             note = (
                 f"{actor} held an action for the user's approval in that chat. "

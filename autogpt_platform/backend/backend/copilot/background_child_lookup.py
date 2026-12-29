@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from backend.copilot.background_task import BackgroundChildResult, BackgroundTask
+from backend.copilot.model import ChatMessage
 from backend.data import db
 
 
@@ -25,11 +26,13 @@ class _TurnWindow(BaseModel):
 
 
 class _RecordedRow(_TurnWindow):
-    """An assistant or tool row of the recorded turn, with the turn's window."""
+    """A row of the recorded turn, with the turn's window."""
 
     role: str
     content: str | None = None
     tool_calls: Any = None
+    tool_call_id: str | None = None
+    metadata: Any = None
 
 
 def _tool_calls_of(raw: Any) -> list[dict[str, Any]]:
@@ -37,6 +40,16 @@ def _tool_calls_of(raw: Any) -> list[dict[str, Any]]:
     returned the JSON column."""
     calls = json.loads(raw) if isinstance(raw, str) else raw
     return [call for call in (calls or []) if isinstance(call, dict)]
+
+
+def _result_of(row: _RecordedRow) -> ChatMessage:
+    metadata = row.metadata
+    return ChatMessage(
+        role=row.role,
+        content=row.content,
+        tool_call_id=row.tool_call_id,
+        metadata=json.loads(metadata) if isinstance(metadata, str) else metadata,
+    )
 
 
 async def _later_delegation_after(task: BackgroundTask, session_id: str) -> bool:
@@ -157,13 +170,14 @@ async def background_child_result(
         )
     rows = await db.query_raw_with_schema(
         """SELECT message.role, message.content, message."toolCalls",
+          message."toolCallId", message.metadata,
           launch."createdAt" AS "writtenFrom", (
             SELECT min(next."createdAt") FROM {schema_prefix}"ChatMessage" next
             WHERE next."sessionId"=$1 AND next.role='user' AND next.sequence>$3
           ) AS "writtenUntil"
         FROM {schema_prefix}"ChatMessage" message
         JOIN {schema_prefix}"ChatMessage" launch ON launch.id=$2
-        WHERE message."sessionId"=$1 AND message.role IN ('assistant','tool')
+        WHERE message."sessionId"=$1 AND message.role IN ('assistant','tool','user')
           AND message.sequence>launch.sequence
           -- The results of the answer row's own calls follow it.
           AND (message.sequence<=$3 OR (message.role='tool' AND NOT EXISTS (
@@ -182,7 +196,7 @@ async def background_child_result(
         outcome=task.outcome,
         response_text=(said[-1].content or "") if said else "",
         tool_calls=[call for row in said for call in _tool_calls_of(row.tool_calls)],
-        tool_outputs=[row.content or "" for row in rows if row.role == "tool"],
+        turn_results=[_result_of(row) for row in rows if row.role != "assistant"],
         written_from=rows[0].written_from if rows else None,
         written_until=rows[0].written_until if rows else None,
         parent_session_id=task.parent_session_id,
