@@ -543,7 +543,7 @@ test("a personal organization, open, is nobody's in particular until it is known
   expect(within(card()).queryByRole("link")).toBeNull();
 });
 
-test("the only personal organization in the list is the person's own, with nothing asked", async () => {
+test("the only personal organization in the list, with nobody else in it, is the person's own, with nothing asked", async () => {
   inPlaces(OWN, [OWN, ACME]);
   useOrgTeamStore.setState({ personalOrgID: null });
   await openMenu();
@@ -551,6 +551,23 @@ test("the only personal organization in the list is the person's own, with nothi
   expect(within(card()).getByText("Personal · just you")).toBeDefined();
   expect(card().getAttribute("aria-current")).toBe("true");
   expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(false);
+});
+
+test("the only personal organization in the list, with somebody else in it, is whose the server says", async () => {
+  const shared = { ...THEIRS, memberCount: 2 };
+  inPlaces(shared, [shared, ACME]);
+  useOrgTeamStore.setState({ personalOrgID: null });
+  await openMenu();
+
+  expect(within(card()).getByText(shared.name)).toBeDefined();
+  expect(within(card()).queryByText("Personal · just you")).toBeNull();
+  expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
+
+  act(() => useOrgTeamStore.getState().setPersonalOrgID(OWN.id));
+
+  expect(await within(card()).findByText("You're the owner")).toBeDefined();
+  expect(within(card()).getByText(shared.name)).toBeDefined();
+  expect(within(card()).queryByText("Personal · just you")).toBeNull();
 });
 
 test("a menu opened before the list loaded places the person once it has", async () => {
