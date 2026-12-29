@@ -1,0 +1,46 @@
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import { formatPlanDay } from "@/services/org-team/plan-status";
+
+interface Mail {
+  to: string;
+  subject: string;
+  lines: string[];
+}
+
+export function mailtoHref({ to, subject, lines }: Mail) {
+  const body = encodeURIComponent(lines.join("\r\n\r\n"));
+  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${body}`;
+}
+
+interface PlanMailArgs {
+  plan: OrgPlanResponse;
+  orgName: string;
+  ownerEmail: string;
+  ownerName: string;
+  senderName: string;
+}
+
+// What a member asks the owner for once the plan no longer counts.
+export function planMailHref({
+  plan,
+  orgName,
+  ownerEmail,
+  ownerName,
+  senderName,
+}: PlanMailArgs) {
+  const endedOn = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";
+  const hasEnded = plan.state === "ended";
+  return mailtoHref({
+    to: ownerEmail,
+    subject: hasEnded
+      ? `${orgName}'s plan on AutoGPT ended${endedOn}`
+      : `${orgName} has no plan on AutoGPT right now`,
+    lines: [
+      `Hi ${ownerName},`,
+      hasEnded
+        ? `${orgName}'s plan on AutoGPT ended${endedOn}, so our workflows and chats are read-only. Could you renew it? The button is in Settings, under Billing.`
+        : `${orgName} has no plan on AutoGPT right now, so chats and workflows can't start. Could you ask AutoGPT for one? The button is in Settings, under Billing.`,
+      `Thanks,\r\n${senderName}`,
+    ],
+  });
+}
