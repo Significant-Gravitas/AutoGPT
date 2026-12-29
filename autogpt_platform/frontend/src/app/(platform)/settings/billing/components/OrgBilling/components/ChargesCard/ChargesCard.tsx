@@ -41,8 +41,9 @@ export function ChargesCard({ scrollsIntoView }: Props) {
   return (
     <section
       ref={cardRef}
+      tabIndex={-1}
       aria-label={heading}
-      className="flex scroll-mt-4 flex-col rounded-2xl border border-border-base bg-surface px-5 pt-4 pb-1 sm:px-6"
+      className="flex scroll-mt-4 flex-col rounded-2xl border border-border-base bg-surface px-5 pt-4 pb-1 focus:outline-none sm:px-6"
     >
       <div className="flex items-baseline justify-between gap-3 border-b border-separator pb-3">
         <Text variant="body" weight="medium" as="h2">

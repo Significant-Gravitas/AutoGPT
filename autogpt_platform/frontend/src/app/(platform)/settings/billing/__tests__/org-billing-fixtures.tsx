@@ -1,6 +1,6 @@
 import { http, HttpResponse, type RequestHandler } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 
 import {
   getGetV2GetOrganizationDetailsMockHandler,
@@ -16,7 +16,7 @@ import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
-import { cleanup, render } from "@/tests/integrations/test-utils";
+import { cleanup, render, waitFor } from "@/tests/integrations/test-utils";
 
 import SettingsBillingPage from "../page";
 
@@ -112,7 +112,7 @@ interface OpenArgs {
   handlers?: RequestHandler[];
 }
 
-export const addressChanged = vi.fn<(event: UrlUpdateEvent) => void>();
+const addressChanged = vi.fn<(event: UrlUpdateEvent) => void>();
 
 const { initialize } = useAuthStore.getState();
 
@@ -183,10 +183,18 @@ export function openOrgBilling({
   );
 }
 
+// The address follows a click a moment later.
+export async function expectAddress(query: string) {
+  await waitFor(() =>
+    expect(addressChanged.mock.lastCall?.[0].queryString).toBe(query),
+  );
+}
+
 export function closeOrgBilling() {
   // First, or resetting the stores shows the open page a personal plan.
   cleanup();
   addressChanged.mockClear();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   useAuthStore.setState({ user: null, isUserLoading: false, initialize });
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });

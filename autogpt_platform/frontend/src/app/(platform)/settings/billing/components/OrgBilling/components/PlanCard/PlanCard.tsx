@@ -6,6 +6,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
+import { useOrgPeople } from "../../../../useOrgPeople";
 import { emailButton, needsAttention } from "../../../PlanContact/email-button";
 import { useEmailAddress } from "../../../PlanContact/useEmailAddress";
 import { PlanFacts } from "./PlanFacts";
@@ -19,7 +20,9 @@ interface Props {
 
 export function PlanCard({ plan, orgName, updatedAt }: Props) {
   const now = useNowMinute();
-  const { openEmail } = useEmailAddress();
+  const { need, openEmail } = useEmailAddress();
+  // The email names the people, so it opens once they are here.
+  const isEmailComing = useOrgPeople().isLoading && need !== null;
   const { title, badge, message } = describePlan(plan, orgName, new Date(now));
   const email = emailButton(plan);
 
@@ -53,6 +56,7 @@ export function PlanCard({ plan, orgName, updatedAt }: Props) {
             size="small"
             leadingIcon={Mail01Icon}
             className="max-sm:w-full"
+            loading={isEmailComing}
             onClick={() => openEmail(email.need)}
           >
             {email.label}

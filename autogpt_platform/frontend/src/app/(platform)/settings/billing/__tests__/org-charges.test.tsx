@@ -301,6 +301,11 @@ describe("The charges of an organization, by who reads them", () => {
     server.use(chargesOf("org", [granted]).handler);
     await userEvent.setup().click(retry);
     expect(await screen.findByText("Credits granted")).toBeDefined();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("region", { name: "Latest charges" }),
+      ),
+    );
   });
 
   it("goes to a related charge past the first five", async () => {

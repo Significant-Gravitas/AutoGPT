@@ -13,7 +13,7 @@ export function useOrgPlan() {
       state.orgs.find((org) => org.id === state.activeOrgID)?.name ??
       "Your organization",
   );
-  const { data, isLoading, isError, refetch, dataUpdatedAt } =
+  const { data, isLoading, refetch, dataUpdatedAt } =
     useGetV2GetOrganizationPlan(organizationID ?? "", {
       request: getTenantRequestInit(organizationID, null),
       query: {
@@ -34,7 +34,6 @@ export function useOrgPlan() {
     orgName,
     updatedAt: dataUpdatedAt,
     isLoading,
-    isError,
     retry: refetch,
   };
 }

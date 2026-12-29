@@ -6,7 +6,7 @@ import { firstName } from "../PlanContact/message";
 import type { BillingSide } from "./helpers";
 
 export function useOrgBilling() {
-  const { plan, orgName, updatedAt, isLoading, isError, retry } = useOrgPlan();
+  const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
   const people = useOrgPeople();
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
@@ -20,7 +20,9 @@ export function useOrgBilling() {
     orgName,
     updatedAt,
     isPlanLoading: isLoading,
-    isPlanError: isError || (!isLoading && !plan),
+    // A plan already read stays when reading it again fails: its card says how
+    // old it is.
+    isPlanError: !isLoading && !plan,
     retryPlan: () => void retry(),
     ownerName: firstName(plan?.owner_name) || null,
     // Whether the viewer looks after the plan, which decides the page's shape.

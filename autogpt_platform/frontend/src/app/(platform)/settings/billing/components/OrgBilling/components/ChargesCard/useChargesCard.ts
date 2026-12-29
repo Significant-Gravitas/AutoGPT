@@ -31,6 +31,25 @@ export function useChargesCard({ scrollsIntoView }: Args) {
     [scrollsIntoView, history.isLoading],
   );
 
+  // The retry button leaves with the error, and would take the focus along.
+  const isRetryingRef = useRef(false);
+  const hasFailed = history.isError || history.isRefreshError;
+  useEffect(
+    function focusChargesAfterRetry() {
+      const card = cardRef.current;
+      if (!isRetryingRef.current || !card || hasFailed) return;
+      isRetryingRef.current = false;
+      card.focus({ preventScroll: true });
+    },
+    [history.isLoading, hasFailed],
+  );
+
+  async function retry() {
+    isRetryingRef.current = true;
+    const { isError } = await history.refetch();
+    if (isError) isRetryingRef.current = false;
+  }
+
   function showMore() {
     if (!isExpanded && history.transactions.length > FIRST_SHOWN)
       setIsExpanded(true);
@@ -54,7 +73,7 @@ export function useChargesCard({ scrollsIntoView }: Args) {
     isLoading: history.isLoading,
     isError: history.isError,
     isRefreshError: history.isRefreshError,
-    retry: () => void history.refetch(),
+    retry: () => void retry(),
     canShowMore: history.hasMore || shown.length < history.transactions.length,
     isLoadingMore: history.isLoadingMore,
     isLoadMoreError: history.isLoadMoreError,
