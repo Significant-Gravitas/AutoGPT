@@ -10,7 +10,7 @@ export function isPrivateTeam(team: Pick<Team, "isDefault" | "joinPolicy">) {
 }
 
 /** A team's size as every list says it, such as "Private · 3 members". The
- *  padlock before it is `TeamRow`'s own. */
+ *  lock before it is `TeamRow`'s own. */
 export function formatTeamSize(team: RowTeam, organizationName: string) {
   const count = team.memberCount ?? null;
   return [

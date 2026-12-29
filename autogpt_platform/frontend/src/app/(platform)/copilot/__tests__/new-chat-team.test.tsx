@@ -303,7 +303,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(scopes[0].team || null).toBeNull();
   });
 
-  it("says under each team who is in it, with a padlock on a private one", async () => {
+  it("says under each team who is in it, with a lock on a private one", async () => {
     useOrgTeamStore.setState({
       teams: [
         { ...TEAMS[0], memberCount: 12 },
@@ -322,7 +322,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(within(finance).getByText("Private · 3 members")).toBeDefined();
     expect(
       [general, research, finance].map(
-        (row) => row.querySelector('[data-slot="team-padlock"]') !== null,
+        (row) => row.querySelector('[data-slot="team-private-mark"]') !== null,
       ),
     ).toEqual([false, false, true]);
   });

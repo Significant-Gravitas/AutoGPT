@@ -84,7 +84,7 @@
   "molecules/Table": "Use for a small editable table of string cells with add and delete row buttons, such as key-value pairs; readOnly shows it without editing.",
   "molecules/TabsLine": "Use for tabs that swap one panel at a time, as an underline (default, compact) or pill segmented control. Not for scroll-to-section tabs (use ScrollableTabs).",
   "molecules/TallyPoup": "Use for opening the Tally feedback form in a popup via useTallyFeedback, or its loadTallyEmbed and FEEDBACK_FORM_URL helpers; it renders no UI itself.",
-  "molecules/TeamRow": "Use for a team wherever teams are listed or chosen: its square, name, padlock if private, and a grey line that starts from formatTeamSize. TeamChoice makes a row one choice of a radiogroup, greyed with isDisabled; NamedRow is for a row there that isn't a team, such as Just you. Not for a table of teams.",
+  "molecules/TeamRow": "Use for a team wherever teams are listed or chosen: its square, name, lock if private, and a grey line that starts from formatTeamSize. TeamChoice makes a row one choice of a radiogroup, greyed with isDisabled; NamedRow is for a row there that isn't a team, such as Just you. Not for a table of teams.",
   "molecules/TimePicker": "Use for picking a time of day from hour, minute and AM/PM selects; value is a 24-hour HH:mm string. Not for a typed time field (use TimeInput).",
   "molecules/Toast": "Use for brief notifications: call toast, useToast or useToastOnFail from Toast/use-toast; Toaster is mounted once in the root layout. Not for inline notices (use Alert).",
   "molecules/TypingText": "Use for revealing a string character by character with a blinking caret while active is true.",

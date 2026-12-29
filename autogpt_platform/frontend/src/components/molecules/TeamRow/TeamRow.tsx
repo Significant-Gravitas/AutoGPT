@@ -13,7 +13,7 @@ interface TeamRowProps {
   detail: string;
 }
 
-/** One team in a list: its square, its name, a padlock if it's private, and a
+/** One team in a list: its square, its name, a lock if it's private, and a
  *  grey line. To press it, put it in a `TeamChoice`. */
 export function TeamRow({ team, detail }: TeamRowProps) {
   return (
@@ -74,7 +74,7 @@ export function NamedRow({
               <Icon
                 icon={LockIcon}
                 size={12}
-                data-slot="team-padlock"
+                data-slot="team-private-mark"
                 className="mt-0.5 shrink-0"
               />
             )}
