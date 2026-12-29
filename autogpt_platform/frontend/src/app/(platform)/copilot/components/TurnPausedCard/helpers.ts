@@ -116,7 +116,7 @@ function notStartedBody(
   }
   if (!isBudgetPause(pause)) return `${name} didn't start this.`;
   if (isExpertLimit(pause)) {
-    return expertNotStartedBody(pause, name, now);
+    return expertNotStartedBody(pause, name, budgetBack, now);
   }
   if (neverResets(pause)) {
     return `${name} didn't start this because you're out of budget.`;
@@ -133,8 +133,13 @@ function notStartedBody(
 function expertNotStartedBody(
   pause: BudgetPause,
   name: string,
+  budgetBack: boolean,
   now: Date,
 ): string {
+  if (budgetBack) {
+    const limit = pause.reason === "weekly" ? "weekly budget" : "credit limit";
+    return `${name} didn't start this because this expert's ${limit} was used up. It has reset since.`;
+  }
   if (pause.reason === "weekly") {
     return `${name} didn't start this because this expert's weekly budget is used up. Resume the expert or reset the weekly budget. Chat can also start again when the week rolls over.`;
   }

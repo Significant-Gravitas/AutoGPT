@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { pauseBody } from "../../helpers";
 import { pauseAfterRefusal, primaryAction } from "./helpers";
 
 describe("pauseAfterRefusal", () => {
@@ -48,5 +49,29 @@ describe("primaryAction", () => {
     expect(
       primaryAction({ pause, budgetBack: false, resume: { resumesAt: null } }),
     ).toBe("resume");
+  });
+});
+
+describe("an expert limit that has reset since", () => {
+  it.each([
+    ["daily" as const, "this expert's credit limit was used up"],
+    ["weekly" as const, "this expert's weekly budget was used up"],
+  ])("is described in the past tense (%s)", (reason, was) => {
+    const body = pauseBody({
+      pause: {
+        reason,
+        resets_at: "2026-12-23T01:00:00.000Z",
+        steps: null,
+        checkpoint_saved: false,
+        started: false,
+        expert_id: "expert-1",
+      },
+      name: "Maria",
+      budgetBack: true,
+    });
+
+    expect(body).toBe(
+      `Maria didn't start this because ${was}. It has reset since.`,
+    );
   });
 });

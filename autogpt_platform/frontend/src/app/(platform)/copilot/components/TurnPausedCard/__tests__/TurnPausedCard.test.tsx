@@ -495,6 +495,30 @@ describe("TurnPausedCard — Keep going", () => {
     expect(screen.getByRole("button", { name: "Keep going" })).toBeDefined();
   });
 
+  it("says which expert limit refused Keep going", async () => {
+    backend();
+    const message = "Maria hit her daily credit limit (300/300).";
+    server.use(
+      http.post("*/api/chat/sessions/:id/continue", () =>
+        HttpResponse.json(
+          { detail: { code: "expert_spend_limit", message } },
+          { status: 429 },
+        ),
+      ),
+    );
+    renderCard(pause({ reason: "task", resets_at: null }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Keep going" }));
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({
+        title: "Couldn't pick this back up",
+        description: message,
+        variant: "destructive",
+      }),
+    );
+  });
+
   it("passes on the server's reason when too many tasks are running", async () => {
     backend();
     const tooMany =

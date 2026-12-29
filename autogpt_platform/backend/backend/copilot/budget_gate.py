@@ -162,9 +162,17 @@ async def expert_refusal_for(
     if not user_id or not expert_id:
         return None
     from backend.util.exceptions import ExpertRunPausedError
+    from backend.util.service import MissingRouteError
 
     try:
         await _check_expert_chat_budget(user_id, expert_id, short_windows=short_windows)
+    except MissingRouteError:
+        # A database manager still on the previous release mid-rollout.
+        logger.warning(
+            f"Expert #{expert_id} spend limits not checked: the database "
+            "manager has no route for them yet"
+        )
+        return None
     except ExpertRunPausedError as exc:
         reason, window = _expert_limit(str(exc))
         # The gate names the window it checked. Recomputing the reset from a

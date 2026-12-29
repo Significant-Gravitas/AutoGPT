@@ -1,5 +1,6 @@
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 
+import { expertLimitMessage } from "../../../../expertLimit";
 import {
   parseProviderFailure,
   type ProviderFailure,
@@ -91,6 +92,10 @@ export function continueOutcome(error: unknown): ContinueOutcome {
   }
   // One turn per chat: the one already running is the one to follow.
   if (failure?.status === 409) return { kind: "running" };
+  const expertLimit = error instanceof Error ? expertLimitMessage(error) : null;
+  if (expertLimit !== null) {
+    return { kind: "failed", description: expertLimit };
+  }
   const limit =
     failure?.status === 429 ? parseProviderFailure(failure.detail) : null;
   if (limit?.kind === "usage_limit") {

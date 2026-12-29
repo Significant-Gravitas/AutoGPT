@@ -19,6 +19,7 @@ from backend.copilot.rate_limit import (
 )
 from backend.copilot.turn_pause import TurnPause, pause_of
 from backend.util.exceptions import ExpertRunPausedError
+from backend.util.service import MissingRouteError
 
 _MOD = "backend.copilot.budget_gate"
 WEEKLY_RESET = datetime(2026, 10, 19, tzinfo=UTC)
@@ -446,6 +447,23 @@ async def test_a_chatgpt_expert_turn_still_checks_the_expert_budget(allowance, q
     assert not gate.proceed
     assert gate.pause == pause
     limits.assert_not_awaited()
+
+
+async def test_a_manager_without_the_expert_gate_yet_lets_the_turn_run() -> None:
+    """A database manager on the previous release has no route for the check:
+    a rolling deploy must not fail every expert chat turn."""
+    manager = MagicMock()
+    manager.enforce_expert_chat_budget = AsyncMock(
+        side_effect=MissingRouteError("enforce_expert_chat_budget", "http://db")
+    )
+    with (
+        patch("backend.data.db.is_connected", return_value=False),
+        patch(
+            "backend.util.clients.get_database_manager_async_client",
+            return_value=manager,
+        ),
+    ):
+        assert await expert_refusal_for("u-1", "expert-1") is None
 
 
 def test_a_saved_message_with_a_new_id_is_not_added_twice() -> None:
