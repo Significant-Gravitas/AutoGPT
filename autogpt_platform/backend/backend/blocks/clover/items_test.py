@@ -153,7 +153,7 @@ async def test_low_stock_is_judged_by_the_items_own_level(clover):
 
 
 async def test_low_stock_comes_a_page_at_a_time(clover):
-    clover.on_list(ITEMS, *[item(f"LOW-{n}") for n in range(5)])
+    clover.on_list(ITEMS, *[item(f"LOW-{n}", itemStock=None) for n in range(5)])
 
     first = await find(low_stock_only=True, page_size=2)
 
