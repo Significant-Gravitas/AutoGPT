@@ -4,7 +4,7 @@ import {
   BubbleChatIcon,
   Calendar03Icon,
   Clock01Icon,
-  FlowIcon,
+  FlowConnectionIcon,
   Folder01Icon,
   PlayCircleIcon,
   UserMultiple02Icon,
@@ -53,7 +53,16 @@ export function RemoveMemberDialog({
 
   return (
     <Dialog
-      title={`Remove ${personName(member)}?`}
+      title={
+        <span className="flex flex-col gap-2 pr-10">
+          <span>Remove {personName(member)}?</span>
+          {member.name ? (
+            <Text variant="small" as="span" tone="muted" className="break-all">
+              {member.email}
+            </Text>
+          ) : null}
+        </span>
+      }
       styling={{ maxWidth: "35rem" }}
       controlled={{
         isOpen,
@@ -63,11 +72,6 @@ export function RemoveMemberDialog({
       }}
     >
       <Dialog.Content>
-        {member.name ? (
-          <Text variant="small" tone="muted" className="-mt-4 mb-4 break-all">
-            {member.email}
-          </Text>
-        ) : null}
         {teamsToHandOver.length > 0 ? (
           <OnlyTeamAdmin name={name} teams={teamsToHandOver} />
         ) : (
@@ -165,7 +169,7 @@ function removalOutcomes(name: string, ownerForReader: string): Outcome[] {
     { icon: Clock01Icon, title: `Schedules only ${name} uses`, ...deleted },
     { icon: UserMultiple02Icon, title: `${name}'s own experts`, ...deleted },
     {
-      icon: FlowIcon,
+      icon: FlowConnectionIcon,
       title: "Workflows other people here use",
       detail: `Handed to ${ownerForReader} or a teammate`,
       badge: "Kept",

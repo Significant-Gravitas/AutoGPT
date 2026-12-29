@@ -83,7 +83,11 @@ async function askToRemove(name: string) {
   await userEvent.click(
     panel.getByRole("button", { name: `Remove ${name} from Acme Inc` }),
   );
-  return within(await screen.findByRole("dialog", { name: `Remove ${name}?` }));
+  return within(
+    await screen.findByRole("dialog", {
+      name: new RegExp(`^Remove ${name}\\?`),
+    }),
+  );
 }
 
 beforeEach(() => {
@@ -404,7 +408,7 @@ describe("Everyone else opens a person", () => {
     await userEvent.click(
       panel.getByRole("button", { name: "Remove Bob from Acme Inc" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "Remove Bob?" });
+    const dialog = await screen.findByRole("dialog", { name: /^Remove Bob\?/ });
     expect(
       within(dialog).getByText("Handed to Olivia or a teammate"),
     ).toBeDefined();
