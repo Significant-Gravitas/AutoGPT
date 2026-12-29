@@ -10,7 +10,7 @@ layout:
 Compare what the carriers connected to ShipStation would charge.
 <!-- END MANUAL -->
 
-## Ship Station Compare Rates
+## ShipStation Compare Rates
 
 ### What it is
 Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size. Buys nothing.
@@ -45,7 +45,7 @@ Gets each connected carrier's price for a shipment that is in ShipStation, cheap
 
 ---
 
-## Ship Station Estimate Rates
+## ShipStation Estimate Rates
 
 ### What it is
 Estimate what carriers charge to send a parcel today, from its weight, size and postal codes. An estimate leaves out insurance and may leave out surcharges.

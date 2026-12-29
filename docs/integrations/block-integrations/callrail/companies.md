@@ -10,7 +10,7 @@ layout:
 Look up the companies and tracking numbers in a CallRail account, with the IDs the other CallRail blocks take.
 <!-- END MANUAL -->
 
-## Call Rail Find Companies
+## CallRail Find Companies
 
 ### What it is
 Find the companies in a CallRail account. A company is one business, location or client; its ID narrows calls and forms to it.
@@ -47,7 +47,7 @@ Lists the companies the API key can see, with their IDs, by part of a name if gi
 
 ---
 
-## Call Rail Find Trackers
+## CallRail Find Trackers
 
 ### What it is
 Find a CallRail account's trackers: the phone numbers shown in each ad, listing or website, and the phone they ring. A tracker's ID narrows calls to it.
