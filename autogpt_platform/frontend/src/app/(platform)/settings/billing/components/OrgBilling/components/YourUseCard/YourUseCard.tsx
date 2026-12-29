@@ -32,7 +32,7 @@ export function YourUseCard({ hasAllowance, onOpen }: Props) {
         <span className="flex flex-col gap-x-8 gap-y-4 md:flex-row">
           {!hasAllowance ? null : unlimited || windows.length === 0 ? (
             <Text variant="body" as="span" className="md:flex-1">
-              {unlimited ? "No usage limit" : "Couldn't load"}
+              {unlimited ? "No usage limit" : "Couldn't load your allowance"}
             </Text>
           ) : (
             windows.map((window) => (

@@ -162,7 +162,10 @@ describe("Your own use on an organization's Billing", () => {
       "No usage limit",
       HttpResponse.json({ tier: "BUSINESS", daily: null, weekly: null }),
     ],
-    ["Couldn't load", HttpResponse.json({ detail: "down" }, { status: 503 })],
+    [
+      "Couldn't load your allowance",
+      HttpResponse.json({ detail: "down" }, { status: 503 }),
+    ],
   ])(
     "says %s in the bars' place",
     async (words, answer) => {
