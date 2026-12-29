@@ -19,7 +19,7 @@ from backend.util.cloud_storage import get_cloud_storage_handler
 from backend.util.filename import MAX_FILENAME_BYTES as MAX_FILENAME_BYTES
 from backend.util.filename import MAX_FILENAME_LENGTH as MAX_FILENAME_LENGTH
 from backend.util.filename import sanitize_filename as sanitize_filename
-from backend.util.media_download import download_media_url
+from backend.util.request import HTTPClientError, Requests, Response
 from backend.util.settings import Config
 from backend.util.type import MediaFileType
 from backend.util.virus_scanner import scan_content_safe
@@ -419,7 +419,7 @@ async def store_media_file(
 
     elif file.startswith(("http://", "https://")):
         # URL - download first to get Content-Type header
-        resp = await download_media_url(file)
+        resp = await _download(file)
 
         # Check file size limit
         if len(resp.content) > MAX_FILE_SIZE_BYTES:
@@ -521,6 +521,19 @@ async def store_media_file(
     else:
         raise ValueError(f"Invalid return_format: {return_format}")
 
+
+async def _download(url: str) -> Response:
+    """Fetch a media URL. One its site refuses (4xx) is a ``ValueError``, so a
+    block reports it as a bad input and not as an unknown error of ours."""
+    try:
+        return await Requests().get(url)
+    except HTTPClientError as e:
+        # Without the query, which can hold a signature, and without the
+        # refusal's body, which is often a whole web page.
+        refusal = str(e).partition(", Body:")[0]
+        raise ValueError(
+            f"Could not download the file from {url.partition('?')[0]}: {refusal}"
+        ) from e
 
 
 def get_dir_size(path: Path) -> int:
