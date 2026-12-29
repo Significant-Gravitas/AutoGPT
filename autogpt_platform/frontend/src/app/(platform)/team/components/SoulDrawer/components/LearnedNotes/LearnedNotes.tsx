@@ -69,7 +69,7 @@ function NotesList({
           >
             <div className="min-w-0 flex-1">
               <Text variant="small" as="p">
-                {fact.fact || `${fact.source} → ${fact.target}`}
+                {factText(fact)}
               </Text>
               <Text variant="small" as="span" tone="subtle">
                 <RelativeTime date={fact.created_at} />
@@ -83,6 +83,7 @@ function NotesList({
               className="h-7 shrink-0"
               loading={forgettingUuid === fact.uuid}
               onClick={() => onForget(fact.uuid)}
+              aria-label={`Forget "${factText(fact)}"`}
             >
               Forget
             </Button>
@@ -108,4 +109,8 @@ function NotesSkeleton() {
       <Skeleton className="h-5 w-2/3" />
     </div>
   );
+}
+
+function factText(fact: MemoryFact) {
+  return fact.fact || `${fact.source} → ${fact.target}`;
 }
