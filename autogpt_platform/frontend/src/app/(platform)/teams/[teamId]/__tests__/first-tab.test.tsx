@@ -114,7 +114,7 @@ describe("Only you", () => {
     expect(box.queryByText("With others")).toBeNull();
     const files = box.getByRole("link", { name: /Your files here/ });
     expect(within(files).getByText("2")).toBeDefined();
-    expect(files.getAttribute("href")).toBe("/artifacts");
+    expect(files.getAttribute("href")).toBe("/artifacts?teamId=team-design");
   });
 
   it("shows four chats, and the rest when asked", async () => {
@@ -146,6 +146,18 @@ describe("Only you", () => {
     );
 
     expect(box.getByText(/your most recent chats/)).toBeDefined();
+  });
+
+  it("doesn't say there is nothing while the server has older chats", async () => {
+    serveTeam({
+      chats: [chat({ id: "s", title: "With others", is_multiplayer: true })],
+      chatTotal: 140,
+    });
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(await box.findByText(/your most recent chats/)).toBeDefined();
+    expect(box.queryByText(/Nothing here yet/)).toBeNull();
   });
 
   it("is empty for a new member, with somebody to start a chat with", async () => {
@@ -388,7 +400,9 @@ describe("Everyone in the team", () => {
     render(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
-    expect(await box.findByRole("button", { name: "Edit" })).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Team settings" }),
+    ).toBeDefined();
     expect(await box.findByText(admins)).toBeDefined();
     expect(box.queryByText(/to add someone/)).toBeNull();
   });
@@ -405,7 +419,7 @@ describe("Everyone in the team", () => {
     expect(
       await box.findByText("Team admin: Nadia. Ask Nadia to add someone."),
     ).toBeDefined();
-    expect(box.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Team settings" })).toBeNull();
   });
 
   it("counts the people behind five initials, and opens Members", async () => {

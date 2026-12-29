@@ -51,7 +51,6 @@ export function useTeamBox({ orgID, orgName, team }: Args) {
 
   return {
     now,
-    mayChange,
     sharing: describeSharing(),
     workflows: workflows.workflows.slice(0, WORKFLOWS_SHOWN),
     workflowCount: workflows.total,

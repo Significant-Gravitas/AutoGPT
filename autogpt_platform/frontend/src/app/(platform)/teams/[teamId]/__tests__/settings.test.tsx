@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,7 +68,9 @@ function openPage(fields: Partial<TeamResponse> = {}) {
 }
 
 async function openSettings() {
-  await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Team settings" }),
+  );
   return within(await screen.findByRole("dialog"));
 }
 
@@ -133,7 +136,22 @@ describe("A team's settings", () => {
       await screen.findByText("Team admin: Nadia. Ask Nadia to add someone."),
     ).toBeDefined();
     expect(screen.queryByText("Say what it's for")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Team settings" })).toBeNull();
+  });
+
+  it("isn't changed by what somebody else saves meanwhile", async () => {
+    openPage();
+    const dialog = await openSettings();
+    team = { ...team, description: "Theirs", join_policy: "PRIVATE" };
+    // Coming back to the tab reads the team again.
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await screen.findByText("Theirs");
+
+    await replaceText(dialog.getByLabelText("Name"), "Brand");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(sent).toEqual([{ name: "Brand" }]));
   });
 
   it("keeps what is typed in both fields", async () => {
@@ -317,6 +335,9 @@ describe("A team's settings", () => {
     ).toBeDefined();
     expect(dialog.queryByRole("radio")).toBeNull();
     expect(dialog.queryByText(/experts/)).toBeNull();
+    expect(
+      dialog.getByLabelText("What is it for?").getAttribute("placeholder"),
+    ).toBe("The team everyone at Acme is in");
 
     await userEvent.type(
       dialog.getByLabelText("What is it for?"),

@@ -32,6 +32,7 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
   const { canChange } = useTeamRights(orgID);
+
   const [isEditing, setIsEditing] = useState(false);
 
   useRecordTeamUse({ orgID, teamID, isMember });

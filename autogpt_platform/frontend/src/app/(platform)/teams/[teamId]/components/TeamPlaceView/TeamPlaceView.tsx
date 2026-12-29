@@ -95,7 +95,6 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
               orgName={orgName}
               team={team}
               onOpenTab={(next) => void setTab(next)}
-              onEdit={() => setIsEditing(true)}
             />
           </TabsLineContent>
           <TabsLineContent value="workflows" className="mt-5">
