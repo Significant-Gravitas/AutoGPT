@@ -940,6 +940,7 @@ async def _resolve_project_start(
     presence: RelayPresence,
     user_id: str,
     target: LocalExecutionTargetRequest,
+    organization_id: str | None,
 ) -> tuple[LocalProject, list[FoundFolder], list[str]]:
     """The user's project and the folders of it the computer can open.
 
@@ -960,7 +961,9 @@ async def _resolve_project_start(
             ),
         )
     try:
-        found, missing = await find_project_folders(presence, project.folders)
+        found, missing = await find_project_folders(
+            presence, project.folders, organization_id=organization_id
+        )
     except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except MachineControlError as exc:
@@ -1048,7 +1051,7 @@ async def _create_local_chat_session(
     extra_directories = list(target.extra_directories)
     if target.project_id is not None:
         project, project_found, project_missing = await _resolve_project_start(
-            presence, user_id, target
+            presence, user_id, target, organization_id
         )
         first_browse_id = project_found[0].browse_id
         first_directory_ref = project_found[0].directory_ref

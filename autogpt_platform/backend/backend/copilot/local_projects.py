@@ -18,6 +18,7 @@ from typing import Any
 from prisma.models import LocalProject as PrismaLocalProject
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from backend.api.features.local_executor.organization import require_computers
 from backend.data import db
 from backend.util.json import SafeJson
 
@@ -331,9 +332,16 @@ async def find_folder(presence: RelayPresence, path: str) -> FoundFolder | None:
 
 
 async def find_project_folders(
-    presence: RelayPresence, folders: list[ProjectFolder]
+    presence: RelayPresence,
+    folders: list[ProjectFolder],
+    *,
+    organization_id: str | None,
 ) -> tuple[list[FoundFolder], list[str]]:
-    """The folders the computer can open, and the paths it cannot."""
+    """The folders the computer can open, and the paths it cannot.
+
+    *organization_id* is the chat's: it is asked before the computer is.
+    """
+    await require_computers(organization_id)
     found: list[FoundFolder] = []
     missing: list[str] = []
     for folder in folders:

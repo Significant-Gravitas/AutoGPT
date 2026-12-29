@@ -294,3 +294,93 @@ describe("LocalPCBadge and the Local PC rollout", () => {
     expect(statusRequests).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("LocalPCBadge and saved projects", () => {
+  beforeEach(() => {
+    serveRolloutFlag({ [Flag.LOCAL_PC_EXECUTOR]: true });
+    server.use(
+      getGetExperimentalGetSessionExecutorMockHandler200({
+        kind: "none",
+        computer_use_consent: "pending",
+      }),
+    );
+  });
+
+  async function openDetails(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(
+      await screen.findByRole("button", { name: /open local pc details/i }),
+    );
+  }
+
+  test("saves the chat's folders as a project", async () => {
+    const user = userEvent.setup();
+    let sent: unknown;
+    server.use(
+      http.post(
+        "http://localhost:3000/api/proxy/api/copilot/local-projects",
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json(sent as object, { status: 201 });
+        },
+      ),
+    );
+    render(
+      <LocalPCBadge
+        sessionID={SESSION_ID}
+        machineID="machine-1"
+        allowedRoot="/work/api"
+        folders={[
+          { folder_id: "f1", allowed_root: "/work/api" },
+          { folder_id: "f2", allowed_root: "/work/web" },
+        ]}
+      />,
+    );
+
+    await openDetails(user);
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Save these folders as a project",
+      }),
+    );
+    await user.type(await screen.findByLabelText("Name"), "Shop");
+    await user.click(screen.getByRole("button", { name: "Save project" }));
+
+    await vi.waitFor(() =>
+      expect(sent).toMatchObject({
+        name: "Shop",
+        machine_id: "machine-1",
+        folders: [{ path: "/work/api" }, { path: "/work/web" }],
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Save project" })).toBeNull(),
+    );
+  });
+
+  test("names the chat's project and the folders it started without", async () => {
+    const user = userEvent.setup();
+    render(
+      <LocalPCBadge
+        sessionID={SESSION_ID}
+        machineID="machine-1"
+        allowedRoot="/work/api"
+        project={{
+          project_id: "p1",
+          name: "Shop",
+          missing_folders: ["/work/web"],
+          environments: [],
+        }}
+      />,
+    );
+
+    await openDetails(user);
+
+    expect(await screen.findByText("Shop")).toBeDefined();
+    expect(
+      screen.getByText(/Folder not found on this computer: \/work\/web/),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: /save these folders/i }),
+    ).toBeNull();
+  });
+});

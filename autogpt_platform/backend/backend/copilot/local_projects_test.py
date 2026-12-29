@@ -300,10 +300,29 @@ async def test_found_and_missing_folders_are_told_apart(computer):
     found, missing = await find_project_folders(
         PRESENCE,
         [ProjectFolder(path="/work/api"), ProjectFolder(path="/work/gone")],
+        organization_id=None,
     )
 
     assert [f.path for f in found] == ["/work/api"]
     assert missing == ["/work/gone"]
+
+
+@pytest.mark.asyncio
+async def test_an_organization_that_refuses_computers_is_asked_first(
+    mocker: pytest_mock.MockerFixture,
+):
+    refused = mocker.patch.object(
+        local_projects, "require_computers", side_effect=PermissionError("off")
+    )
+    rpc = mocker.patch.object(local_projects, "machine_rpc")
+
+    with pytest.raises(PermissionError):
+        await find_project_folders(
+            PRESENCE, [ProjectFolder(path="/work/api")], organization_id="org-1"
+        )
+
+    refused.assert_awaited_once_with("org-1")
+    rpc.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -314,7 +333,9 @@ async def test_a_lost_connection_is_not_a_missing_folder(mocker):
     mocker.patch.object(local_projects, "machine_rpc", side_effect=_fail)
 
     with pytest.raises(MachineControlError):
-        await find_project_folders(PRESENCE, [ProjectFolder(path="/work/api")])
+        await find_project_folders(
+            PRESENCE, [ProjectFolder(path="/work/api")], organization_id=None
+        )
 
 
 # ---- what the expert is told ---- #

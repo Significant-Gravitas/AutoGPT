@@ -36,9 +36,6 @@ interface Props {
     directory: DirectoryEntry,
   ) => void;
   onStale: (message: string) => void;
-  // Replaces the advice to choose another computer, for a chat that is
-  // fixed to its own computer.
-  offlineText?: string;
 }
 
 export function LocalFolderPicker({
@@ -54,7 +51,6 @@ export function LocalFolderPicker({
   onRefreshMachines,
   onSelectDirectory,
   onStale,
-  offlineText,
 }: Props) {
   const machine =
     machines.find((item) => item.machine_id === selectedMachineID) ?? null;
@@ -123,8 +119,8 @@ export function LocalFolderPicker({
           ) : !machine ? (
             <>
               <Text role="status" variant="body" tone="secondary">
-                {offlineText ??
-                  `${computerName} is offline. Start it again on that computer, or choose another computer under Run on.`}
+                {computerName} is offline. Start it again on that computer, or
+                choose another computer under Run on.
               </Text>
               <LocalExecutorSetup
                 isRefreshing={isRefreshingMachines}

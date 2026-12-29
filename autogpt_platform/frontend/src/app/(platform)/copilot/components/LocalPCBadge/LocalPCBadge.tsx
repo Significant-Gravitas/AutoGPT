@@ -335,7 +335,6 @@ export function LocalPCBadge({
             description: message,
           });
         }}
-        offlineText="This chat's computer is offline. Restart autogpt-shim on that computer, then refresh this page to add a folder."
       />
     </>
   );
