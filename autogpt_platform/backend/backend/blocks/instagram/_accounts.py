@@ -35,13 +35,14 @@ def connected_accounts(credentials: OAuth2Credentials) -> list[InstagramAccount]
 
 
 def pick_account(accounts: list[InstagramAccount], wanted: str) -> InstagramAccount:
-    """The account with that handle or ID, or the only one when none is named.
-    Never a guess: a message from the wrong account can't be taken back."""
+    """The account with that handle, or the only one when none is named. Never a
+    guess: a message from the wrong account can't be taken back. IDs don't count,
+    as a handle can be all digits and equal another account's ID."""
     name = wanted.strip().removeprefix("@").casefold()
     if not name and len(accounts) == 1:
         return accounts[0]
     for account in accounts:
-        if name in (account.username.casefold(), account.id):
+        if name == account.username.casefold():
             return account
     handles = ", ".join(account.handle for account in accounts)
     if name:

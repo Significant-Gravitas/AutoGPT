@@ -123,7 +123,7 @@ class Page(ApiModel, Generic[Model]):
 
 class InstagramClient:
     """Calls for the professional accounts a connection covers. `account` is the
-    handle or ID of the one to act as, and can be empty when there is only one."""
+    handle of the one to act as, and can be empty when there is only one."""
 
     def __init__(self, credentials: OAuth2Credentials):
         self._accounts = connected_accounts(credentials)

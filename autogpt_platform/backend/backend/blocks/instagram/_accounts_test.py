@@ -42,9 +42,16 @@ ACTS_AS_ONE = [
 ]
 
 
-@pytest.mark.parametrize("wanted", ["maple.cafe", " @Maple.Cafe ", CAFE.id])
-def test_an_account_goes_by_its_handle_or_id(wanted: str):
+@pytest.mark.parametrize("wanted", ["maple.cafe", " @Maple.Cafe "])
+def test_an_account_goes_by_its_handle(wanted: str):
     assert pick_account([SHOP, CAFE], wanted) == CAFE
+
+
+@pytest.mark.parametrize("wanted", [SHOP.id, f"@{SHOP.id}"])
+def test_a_handle_of_digits_is_not_another_accounts_id(wanted: str):
+    digits = InstagramAccount(id="17841400000000003", username=SHOP.id)
+    assert pick_account([SHOP, digits], wanted) == digits
+    assert pick_account([digits, SHOP], wanted) == digits
 
 
 def test_the_only_account_needs_no_name():

@@ -35,4 +35,6 @@ Run a workflow on a schedule: Get Instagram Comments with `keywords`, `posted_af
 - Save the newest comment's time with Persist Information and use it as the next run's `posted_after`. Don't run the same period again with a higher limit: each run starts from the newest comment and gives the same ones again.
 - Take the public reply's `comment_id` from Send Instagram Private Reply, not from Get Instagram Comments. Instagram takes one private reply per comment, so a comment picked up twice stops there with an error.
 
+The saved time moves on even when a private reply fails, and the next run then leaves that comment out. Save the `comment_id` of each one that fails, for a retry or for somebody to answer by hand. If the error says to check Instagram first, the message may have arrived.
+
 A run reaches the 1,000 newest comments and there is no cursor to go further, so check a busy post more often.
