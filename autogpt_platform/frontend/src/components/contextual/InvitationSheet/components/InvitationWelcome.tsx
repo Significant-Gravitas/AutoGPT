@@ -163,7 +163,10 @@ function PeopleLine({
       <div className="flex items-center gap-3">
         <span className="flex shrink-0 -space-x-2">
           {people.faces.map((face) => (
-            <span key={face.id} className="rounded-full ring-2 ring-surface">
+            <span
+              key={face.id}
+              className="flex rounded-full ring-2 ring-surface"
+            >
               <Avatar className="size-8">
                 <AvatarFallback size={32}>{face.name}</AvatarFallback>
               </Avatar>
@@ -198,7 +201,10 @@ function LoadingLists() {
         <div className="flex items-center gap-3">
           <span className="flex shrink-0 -space-x-2">
             {[0, 1, 2, 3].map((face) => (
-              <span key={face} className="rounded-full ring-2 ring-surface">
+              <span
+                key={face}
+                className="flex rounded-full ring-2 ring-surface"
+              >
                 <Skeleton className="size-8 rounded-full" />
               </span>
             ))}

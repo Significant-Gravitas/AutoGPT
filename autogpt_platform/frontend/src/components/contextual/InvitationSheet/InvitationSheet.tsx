@@ -63,5 +63,7 @@ export function InvitationSheet() {
 function titleFor(orgName: string | undefined, isJoined: boolean) {
   if (orgName === undefined) return "Invitations for you";
   // The welcome brings its own heading.
-  return isJoined ? undefined : `Join ${orgName}?`;
+  if (isJoined) return undefined;
+  // Clear of the ✕, which lies over the header on a computer.
+  return <span className="break-words lg:pr-8">Join {orgName}?</span>;
 }

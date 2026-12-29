@@ -11,13 +11,15 @@ export function invitedRole({ is_admin, is_billing_manager }: InvitedRole) {
   return "a member";
 }
 
-/** An invitation's last day: "Mon, Dec 28". */
+/** An invitation's last day: "Mon, Dec 28", which stays on one line. */
 export function formatInvitationDay(day: Date | string) {
-  return new Date(day).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
+  return new Date(day)
+    .toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    })
+    .replaceAll(" ", "\u00a0");
 }
 
 /** The second line of an invitation's row: "As a member · until Mon, Dec 28". */

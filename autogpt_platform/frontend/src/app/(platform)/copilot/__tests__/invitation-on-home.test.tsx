@@ -19,6 +19,7 @@ import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpe
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  normalizeWhitespace,
   render,
   screen,
   waitFor,
@@ -258,7 +259,7 @@ describe("Home's bar for an invitation", () => {
       name: "Invitations for you",
     });
     const rows = within(dialog).getAllByRole("listitem");
-    expect(rows.map((row) => row.textContent)).toEqual([
+    expect(rows.map(normalizeWhitespace)).toEqual([
       expect.stringContaining(
         "Acme invited youAs a member · until Mon, Dec 28",
       ),
