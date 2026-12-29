@@ -1981,6 +1981,9 @@ describe("ExpertDetailPage", () => {
   });
 
   test("a held command without a summary is still approved on its card", async () => {
+    const user = userEvent.setup();
+    const review = realCard("Checked Command");
+    const answers: { reviews: Record<string, unknown>[] }[] = [];
     server.use(
       getGetHomeDashboardMockHandler(
         getGetHomeDashboardResponseMock200({
@@ -1988,19 +1991,28 @@ describe("ExpertDetailPage", () => {
             {
               ...attentionItem("att-1", "expert-maria", "Run a command"),
               kind: "approval",
-              review: realCard("Checked Command"),
+              review,
             },
           ],
         }),
       ),
+      http.post("*/api/review/action", async ({ request }) => {
+        answers.push((await request.json()) as (typeof answers)[number]);
+        return HttpResponse.json({ processed_count: 1, failed_count: 0 });
+      }),
     );
 
     render(<ExpertDetailPage />);
 
     const section = await screen.findByRole("region", { name: "Needs you" });
-    expect(
+    await user.click(
       within(section).getByRole("button", { name: "Approve: Run a command" }),
-    ).toBeDefined();
+    );
+
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect(answers[0].reviews).toMatchObject([
+      { node_exec_id: review.node_exec_id, approved: true },
+    ]);
   });
 
   test("leaves setup items to the Team page's Setup needed card", async () => {
