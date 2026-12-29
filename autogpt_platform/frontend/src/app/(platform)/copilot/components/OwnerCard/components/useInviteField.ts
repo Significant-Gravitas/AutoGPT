@@ -82,26 +82,28 @@ export function useInviteField({
       setIsFinished(false);
       await refresh();
     } catch (error) {
-      // Somebody else may have invited them, or taken the last seat: then the
-      // answer beside the address says so.
-      const fresh = await refresh();
-      const now = answerFor({
-        email,
-        isFinished: true,
-        members: fresh.members,
-        invitations: fresh.invitations,
-        free: fresh.plan ? seatsFree(fresh.plan) : null,
-      });
-      if (BLOCKING.has(now?.kind)) return;
-      toast({
-        title: "Couldn't create the invitation",
-        description:
-          error instanceof Error ? error.message : "Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsSending(false);
+      await explainRefusal(error);
     }
+    setIsSending(false);
+  }
+
+  // Somebody else may have invited them, or taken the last seat: then the
+  // answer beside the address says so.
+  async function explainRefusal(error: unknown) {
+    const fresh = await refresh();
+    const now = answerFor({
+      email,
+      isFinished: true,
+      members: fresh.members,
+      invitations: fresh.invitations,
+      free: fresh.plan ? seatsFree(fresh.plan) : null,
+    });
+    if (BLOCKING.has(now?.kind)) return;
+    toast({
+      title: "Couldn't create the invitation",
+      description: error instanceof Error ? error.message : "Please try again.",
+      variant: "destructive",
+    });
   }
 
   return {
