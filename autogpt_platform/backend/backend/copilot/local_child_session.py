@@ -77,6 +77,15 @@ RUNTIME_MISMATCH = (
     "folder, or the cloud), so it can't carry on this work. Start a new one."
 )
 ATTACH_FROM_PARENT_CAPABILITY = "attach_from_parent"
+# Refusals that are about one folder, not about the computer.
+_FOLDER_ONLY_CODES = frozenset(
+    {
+        "DIRECTORY_UNAVAILABLE",
+        "MACHINE_REQUEST_TIMEOUT",
+        "ROOT_GRANT_INVALID",
+        "SESSION_REVISION_MISMATCH",
+    }
+)
 
 
 class LocalRuntimeUnavailable(Exception):
@@ -116,8 +125,9 @@ class ChildRuntime(BaseModel):
 
 
 async def same_runtime(user_id: str, parent: ChatSession, child: ChatSession) -> bool:
-    """Whether a chat that exists already runs where *parent* does, with the
-    same folders."""
+    """Whether a chat that exists already runs where *parent* does: the same
+    first folder, and no added folder the parent doesn't hold now. It may hold
+    fewer, having opened while one couldn't be reached."""
     mine = parent.metadata.execution_target
     theirs = child.metadata.execution_target
     if not isinstance(mine, LocalExecutionTargetMetadata):
@@ -129,8 +139,8 @@ async def same_runtime(user_id: str, parent: ChatSession, child: ChatSession) ->
     ):
         return False
     added = await _current_folders(user_id, parent)
-    return {folder.root_fingerprint for folder in added} == {
-        folder.root_fingerprint for folder in child.metadata.local_folders
+    return {folder.root_fingerprint for folder in child.metadata.local_folders} <= {
+        folder.root_fingerprint for folder in added
     }
 
 
@@ -149,8 +159,9 @@ async def child_runtime(
     ``create_chat_session``.
 
     For a Local PC parent this attaches the child's session id on the
-    parent's computer and in each of its folders, stores the added folders on
-    the child once the block has created it, and detaches on exit (the child's
+    parent's computer, in its first folder and in each added one the computer
+    can give, stores the added ones on the child once the block has created it,
+    and detaches on exit (the child's
     turns restore from its stored grants). Raises ``LocalRuntimeUnavailable``
     when that can't be done. Nothing falls back to the cloud.
     """
@@ -195,12 +206,13 @@ async def child_runtime(
                     presence, child_id, parent.session_id, target.root_grant
                 )
             )
-            added = [
+            inherited = [
                 await _inherit_folder(
                     attachments, presence, child_id, parent.session_id, folder
                 )
                 for folder in await _current_folders(user_id, parent)
             ]
+            added = [folder for folder in inherited if folder is not None]
             opened = True
             yield ChildRuntime(
                 session_id=child_id,
@@ -269,16 +281,32 @@ async def _inherit_folder(
     child_id: str,
     parent_session_id: str,
     folder: LocalFolderGrant,
-) -> LocalFolderGrant:
-    """The child's own grant for one of the parent's added folders."""
-    binding = await attachments.enter_async_context(
-        _attached_child(
-            presence,
-            folder_session_id(child_id, folder.folder_id),
-            folder_session_id(parent_session_id, folder.folder_id),
-            folder.root_grant,
+) -> LocalFolderGrant | None:
+    """The child's own grant for one of the parent's added folders, or None if
+    the computer can't give that folder: the child opens without it, as a
+    turn of the parent's does."""
+    try:
+        binding = await attachments.enter_async_context(
+            _attached_child(
+                presence,
+                folder_session_id(child_id, folder.folder_id),
+                folder_session_id(parent_session_id, folder.folder_id),
+                folder.root_grant,
+            )
         )
-    )
+    except LocalRuntimeUnavailable as unavailable:
+        cause = unavailable.__cause__
+        if not (
+            isinstance(cause, MachineControlError) and cause.code in _FOLDER_ONLY_CODES
+        ):
+            raise
+        logger.warning(
+            "[LocalPC] Helper chat %s opens without folder %s: %s",
+            child_id[:12],
+            folder.folder_id,
+            cause.code,
+        )
+        return None
     return LocalFolderGrant(
         folder_id=folder.folder_id,
         directory_ref=folder.directory_ref,

@@ -303,10 +303,13 @@ async def test_an_existing_chat_must_run_where_the_parent_runs(machine):
 
 
 @pytest.mark.asyncio
-async def test_an_existing_chat_must_hold_the_same_added_folders(machine):
+async def test_an_existing_chat_may_hold_no_folder_its_parent_does_not(machine):
     one = _chat(_local(), folders=[_extra()])
+    both = _chat(_local(), folders=[_extra(), _extra("f2", "d" * 64)])
     assert await _same(one, _chat(_local(), folders=[_extra("f2")]))
-    assert not await _same(one, _chat(_local()))
+    assert await _same(both, one)
+    assert await _same(one, _chat(_local()))
+    assert not await _same(one, both)
     assert not await _same(_chat(_local()), one)
     assert not await _same(one, _chat(_local(), folders=[_extra("f1", "d" * 64)]))
 
@@ -373,17 +376,56 @@ async def test_a_child_gets_its_own_grant_for_every_added_folder(machine):
 
 
 @pytest.mark.asyncio
-async def test_a_refused_added_folder_opens_no_child(machine):
+@pytest.mark.parametrize(
+    ("code", "refused"),
+    [
+        ("ROOT_GRANT_INVALID", True),
+        ("DIRECTORY_UNAVAILABLE", True),
+        ("MACHINE_REQUEST_TIMEOUT", False),
+    ],
+)
+async def test_an_added_folder_the_computer_cannot_give_is_left_out(
+    machine, code, refused
+):
     def attach(*_args, **kwargs):
         if kwargs["session_id"].endswith("-f1"):
-            raise MachineControlError("ROOT_GRANT_INVALID", "moved", refused=True)
+            raise MachineControlError(code, "gone", refused=refused)
+        return _binding(kwargs["session_id"])
+
+    machine.attach.side_effect = attach
+    store = AsyncMock(side_effect=lambda _id, _user, change: change([]))
+    parent = _chat(_local(), folders=[_extra("f1"), _extra("f2", "d" * 64)])
+    with patch(f"{_MOD}.update_session_local_folders", store):
+        async with child_runtime("user-1", parent) as runtime:
+            pass
+
+    assert store.await_args is not None
+    assert [f.folder_id for f in store.await_args.args[2]([])] == ["f2"]
+    machine.delete.assert_not_awaited()
+    # An attach that went unanswered may have happened, so it is undone too.
+    detached = {c.args[1] for c in machine.detach.await_args_list}
+    child = runtime.session_id
+    assert detached == {child, f"{child}-f2"} | (set() if refused else {f"{child}-f1"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        MachineNotConnectedError("X", "off"),
+        MachineControlError("SHIM_OVERLOADED", "busy", refused=True),
+    ],
+)
+async def test_a_computer_that_fails_at_an_added_folder_opens_no_child(machine, error):
+    def attach(*_args, **kwargs):
+        if kwargs["session_id"].endswith("-f1"):
+            raise error
         return _binding(kwargs["session_id"])
 
     machine.attach.side_effect = attach
     with pytest.raises(LocalRuntimeUnavailable):
         async with child_runtime("user-1", _chat(_local(), folders=[_extra()])):
             pytest.fail("a child must not be created")
-    machine.detach.assert_awaited_once()
 
 
 @pytest.mark.asyncio
