@@ -40,7 +40,7 @@ export function describePlan(
               label: `Ends ${formatPlanDay(plan.ends_at, now)}`,
               variant: "warning",
             },
-            message: `${orgName}'s plan ends ${countdown(daysToLastDay(plan.ends_at, now))}. After ${formatComingPlanDay(plan.ends_at, now)}, workflows and chats are read-only until it's renewed. Nothing is deleted.`,
+            message: `${orgName}'s plan ends ${countdown(daysToLastDay(plan.ends_at, now))}. After ${formatComingPlanDay(plan.full_access_until ?? plan.ends_at, now)}, workflows and chats are read-only until it's renewed. Nothing is deleted.`,
           }
         : {
             title,

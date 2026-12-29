@@ -20,9 +20,11 @@ export function ChargesCard({ scrollsIntoView }: Props) {
   const {
     cardRef,
     charges,
+    loadedCharges,
     view,
     isLoading,
     isError,
+    isRefreshError,
     retry,
     canShowMore,
     isLoadingMore,
@@ -30,7 +32,7 @@ export function ChargesCard({ scrollsIntoView }: Props) {
     showMore,
     selectedID,
     toggleReceipt,
-    selectRelated,
+    openRelated,
   } = useChargesCard({ scrollsIntoView });
 
   if (isLoading) return <Skeleton className="h-96 w-full rounded-2xl" />;
@@ -78,13 +80,27 @@ export function ChargesCard({ scrollsIntoView }: Props) {
                 view={view}
                 isOpen={selectedID === charge.id}
                 onToggle={() => toggleReceipt(charge.id)}
-                loadedCharges={charges}
-                onSelectRelated={selectRelated}
+                loadedCharges={loadedCharges}
+                onSelectRelated={openRelated}
               />
             ))}
           </ul>
         </>
       )}
+      {isRefreshError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-separator py-2"
+        >
+          <Text variant="small" tone="secondary">
+            History couldn&apos;t be refreshed. Showing previously loaded
+            activity.
+          </Text>
+          <Button variant="ghost" size="small" onClick={retry}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
       {canShowMore ? (
         <div className="flex flex-wrap items-center gap-3 border-t border-separator py-2">
           <Button

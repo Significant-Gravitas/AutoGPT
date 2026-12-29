@@ -15,16 +15,18 @@ export function useChargesCard({ scrollsIntoView }: Args) {
   const shown = isExpanded
     ? history.transactions
     : history.transactions.slice(0, FIRST_SHOWN);
-  const receipts = useReceiptSelection(shown);
+  const { selectRelated, ...receipts } = useReceiptSelection(
+    history.transactions,
+  );
 
   const cardRef = useRef<HTMLElement>(null);
   const hasScrolledRef = useRef(false);
   useEffect(
     function scrollToCharges() {
-      if (!scrollsIntoView || history.isLoading || hasScrolledRef.current)
-        return;
+      const card = cardRef.current;
+      if (!scrollsIntoView || !card || hasScrolledRef.current) return;
       hasScrolledRef.current = true;
-      cardRef.current?.scrollIntoView({ block: "start" });
+      card.scrollIntoView({ block: "start" });
     },
     [scrollsIntoView, history.isLoading],
   );
@@ -38,17 +40,26 @@ export function useChargesCard({ scrollsIntoView }: Args) {
     }
   }
 
+  // The related charge may be past the first few.
+  function openRelated(executionID: string) {
+    setIsExpanded(true);
+    selectRelated(executionID);
+  }
+
   return {
     cardRef,
     charges: shown,
+    loadedCharges: history.transactions,
     view: history.view,
     isLoading: history.isLoading,
     isError: history.isError,
+    isRefreshError: history.isRefreshError,
     retry: () => void history.refetch(),
     canShowMore: history.hasMore || shown.length < history.transactions.length,
     isLoadingMore: history.isLoadingMore,
     isLoadMoreError: history.isLoadMoreError,
     showMore,
+    openRelated,
     ...receipts,
   };
 }
