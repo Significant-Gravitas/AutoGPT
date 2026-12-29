@@ -4,6 +4,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
 import { cn } from "@/lib/utils";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import type { ReactNode } from "react";
 import { useOnboardingWizardStore } from "../../../../store";
 import {
@@ -48,6 +49,7 @@ export function PlanPanel({
   isPageTitle = standalone,
   footer,
 }: Props) {
+  const expertsLabels = useExpertsLabels();
   return (
     <div
       data-testid="plan-panel"
@@ -68,7 +70,7 @@ export function PlanPanel({
         id={PLAN_HEADING_ID}
         className="text-balance"
       >
-        Here&apos;s what your team does first
+        {expertsLabels.planHeading}
       </Text>
       {/* Outside the busy skeleton, so the plan landing is announced. */}
       <span className="sr-only" role="status">

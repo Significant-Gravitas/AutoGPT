@@ -24,6 +24,19 @@ async def local_executor_turned_off(user_id: str) -> bool:
     return authoritative and not enabled
 
 
+async def local_executor_flag(user_id: str) -> bool | None:
+    """Whether the rollout flag has the Local PC executor on for this user,
+    or None when the flag could not be read: a failed read returns its
+    default, which says nothing either way. For a renewal on a connection
+    already open, which only a confirmed off may end; the handshake reads
+    the flag with ``is_local_executor_enabled``, which takes no answer as
+    off."""
+    enabled, authoritative = await evaluate_feature_flag(
+        Flag.LOCAL_PC_EXECUTOR, user_id, default=False
+    )
+    return enabled if enabled or authoritative else None
+
+
 async def is_computer_use_enabled(user_id: str) -> bool:
     """Whether this user may let Otto drive their Local PC's apps. The shim
     must still offer computer use, and the user consent for the machine."""

@@ -66,6 +66,7 @@ def _mock_session(*, auto_share_executions: bool = False) -> PrismaChatSession:
         shareToken="token-A",
         sharedAt=now,
         autoShareExecutions=auto_share_executions,
+        organizationId="org-1",
     )
 
 
@@ -85,6 +86,7 @@ def _mock_execution(
         shareToken="token-exec",
         sharedAt=now,
         sharedVia=shared_via,
+        organizationId="org-1",
     )
 
 
@@ -108,6 +110,7 @@ class _TxStub:
 
     def __init__(self) -> None:
         self.tx = MagicMock(name="tx")
+        self.tx.query_raw = AsyncMock(return_value=[{"id": "locked"}])
 
     async def __aenter__(self):
         return self.tx
@@ -222,6 +225,9 @@ def mock_prisma_calls():
     ):
         msg_prisma.return_value.count = AsyncMock(return_value=0)
         msg_prisma.return_value.find_many = AsyncMock(return_value=[])
+        session_prisma.return_value.find_unique = AsyncMock(
+            return_value=_mock_session()
+        )
         workspace_prisma.return_value.find_unique = AsyncMock(return_value=None)
         workspace_file_prisma.return_value.find_many = AsyncMock(return_value=[])
         # Default no-op for the execution-file allowlist so tests that
@@ -808,7 +814,11 @@ class TestSharedExecutionFileAllowlist:
             },
             Input=None,
         )
-        execution = SimpleNamespace(NodeExecutions=[hidden_node, output_node])
+        execution = SimpleNamespace(
+            NodeExecutions=[hidden_node, output_node],
+            organizationId="org-1",
+            teamId=None,
+        )
 
         mock_prisma_calls["execution"].return_value.find_unique = AsyncMock(
             return_value=execution

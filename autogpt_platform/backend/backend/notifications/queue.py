@@ -24,6 +24,14 @@ from backend.util.settings import Config
 
 logger = TruncatedLogger(logging.getLogger(__name__), "[NotificationQueue]")
 
+
+class RunAgain(Exception):
+    """Raised by a message's work that is to run again, as it was meant to,
+    such as a briefing dropped for a scope lost while it was built: the
+    consumer retries it as it does a failure, but logs it at info, since
+    nothing went wrong (`NotificationManager._process_message_with_retry`)."""
+
+
 NOTIFICATION_EXCHANGE = Exchange(name="notifications", type=ExchangeType.TOPIC)
 DEAD_LETTER_EXCHANGE = Exchange(name="dead_letter", type=ExchangeType.TOPIC)
 EXCHANGES = [NOTIFICATION_EXCHANGE, DEAD_LETTER_EXCHANGE]

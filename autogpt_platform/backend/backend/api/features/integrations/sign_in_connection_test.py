@@ -21,6 +21,7 @@ from backend.integrations.oauth.google import GoogleOAuthHandler
 from backend.integrations.oauth.sign_in import SignInConnectionError
 from backend.util import encryption
 from backend.util.posthog_test_helpers import sent_distinct_ids, sent_properties
+from backend.util.request import UnresolvableHostError
 
 app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
 # Mirror the prefix rest_api.py mounts it under.
@@ -236,7 +237,7 @@ def test_a_google_check_that_cant_resolve_google_is_refused(store, google, monke
 
         async def post(self, url, *args, **kwargs):
             # What Requests raises before sending when DNS fails.
-            raise ValueError("Unable to resolve IP address for hostname")
+            raise UnresolvableHostError()
 
     monkeypatch.setattr(google_oauth, "Requests", DNSFails)
 

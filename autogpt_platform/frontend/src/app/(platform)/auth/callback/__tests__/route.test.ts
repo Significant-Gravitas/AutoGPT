@@ -79,7 +79,13 @@ function makeCallbackRequest(
   path = "/auth/callback",
   headers: Record<string, string> = {},
 ): Request {
-  return new Request(`${origin}${path}`, { headers });
+  const request = new Request(`${origin}${path}`);
+  // Set afterwards: the test DOM's Request drops the headers only a browser
+  // may send.
+  for (const [name, value] of Object.entries(headers)) {
+    request.headers.set(name, value);
+  }
+  return request;
 }
 
 // Shape of the backend provisioning call the route feeds to wasAccountCreated.
@@ -143,6 +149,28 @@ describe("auth callback GET — session handling", () => {
 
     expect(response.headers.get("location")).toBe(`${origin}/onboarding`);
     expect(revalidatePathMock).toHaveBeenCalledWith("/onboarding", "layout");
+  });
+
+  it("answers only a page load", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    loggedInWithCompletedSetup();
+
+    const notOpened: Record<string, string>[] = [
+      { "Sec-Fetch-Dest": "image" },
+      { "Sec-Fetch-Dest": "document", "Sec-Purpose": "prefetch;prerender" },
+    ];
+    for (const headers of notOpened) {
+      const refused = await GET(makeCallbackRequest("/auth/callback", headers));
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(postV1GetOrCreateUserMock).not.toHaveBeenCalled();
+    expect(rollbackSessionMock).not.toHaveBeenCalled();
+
+    const followed = await GET(
+      makeCallbackRequest("/auth/callback", { "Sec-Fetch-Dest": "document" }),
+    );
+    expect(followed.headers.get("location")).toBe(`${origin}/copilot`);
   });
 
   it("sends already-onboarded users to copilot", async () => {

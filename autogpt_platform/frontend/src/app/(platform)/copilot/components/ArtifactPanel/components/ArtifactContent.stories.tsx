@@ -433,12 +433,13 @@ export const LoadingSkeleton: Story = {
 };
 
 export const DownloadOnly: Story = {
-  name: "Download Only (Binary)",
+  name: "Download Only (Word file)",
   args: {
     artifact: makeArtifact({
       id: "bin-001",
-      title: "archive.zip",
-      mimeType: "application/zip",
+      title: "Besluit.docx",
+      mimeType:
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       sourceUrl: `${PROXY_BASE}/bin-001/download`,
     }),
     isSourceView: false,
@@ -450,10 +451,19 @@ export const DownloadOnly: Story = {
     }),
   },
   parameters: {
+    msw: {
+      handlers: [
+        http.get(`${PROXY_BASE}/bin-001/download`, () => {
+          return new HttpResponse("PK\u0003\u0004[Content_Types].xml", {
+            status: 200,
+          });
+        }),
+      ],
+    },
     docs: {
       description: {
         story:
-          "Download-only files (binary, video, etc.) are not rendered inline. The ArtifactPanel shows nothing for these — they are handled by ArtifactCard with a download button.",
+          "A file the panel can't preview (an Office file, an archive, a text file over 10 MB) says so and offers the download, without fetching it.",
       },
     },
   },

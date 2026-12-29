@@ -13,6 +13,8 @@ export function toDisplayName(provider: unknown): string {
     open_router: "Open Router",
     smtp: "SMTP",
     revid: "Rev.ID",
+    sam_gov: "SAM.gov",
+    shipstation: "ShipStation",
   };
 
   if (specialCases[provider]) {

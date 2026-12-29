@@ -24,7 +24,10 @@ from backend.data.llm_registry.catalog_model import CatalogModel, CatalogModelCo
 # names, so a new tier or gate model is guarded without editing this file.
 _PRICED_ROLES = ("standard", "advanced", "title", "gate")
 # Role-named fields that are not LLMs from the catalog.
-_NOT_CATALOG_LLMS = {"gate_jev_model": "Typesafe's Jev classifier"}
+_NOT_CATALOG_LLMS = {
+    "gate_jev_model": "Typesafe's Jev classifier",
+    "gate_tuned_jev_model": "Typesafe's Jev classifier, for a shadow judge",
+}
 
 
 def _copilot_default_models() -> dict[str, str]:

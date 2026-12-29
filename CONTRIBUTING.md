@@ -31,6 +31,9 @@ All contributions to [the autogpt_platform folder](https://github.com/Significan
   scope, such as `fix(backend): handle empty block input`.
 - Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 - Run the linters and tests for the part you changed before you push.
+- [CodeRabbit](https://coderabbit.link/autogpt) reviews your PR within a few minutes, or a draft
+  once you mark it **Ready for review**. Fix what it finds, or reply to say why not. Thanks to
+  CodeRabbit for reviewing our pull requests.
 
 ## Guides
 | To | Read |

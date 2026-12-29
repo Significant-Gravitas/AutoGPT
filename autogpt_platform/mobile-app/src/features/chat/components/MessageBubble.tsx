@@ -9,11 +9,13 @@ import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 import { messageFiles } from "../attachmentHelpers";
 import { messageNotice } from "../notice";
 import { groupParts, splitLiveTail } from "../steps";
+import { DesktopCard } from "./DesktopCard/DesktopCard";
 import { Markdown } from "./Markdown";
 import { NoticeCard } from "./NoticeCard/NoticeCard";
 import { OnboardingCard } from "./OnboardingCard/OnboardingCard";
 import { SetupCard } from "./SetupCard/SetupCard";
 import { StepsBlock } from "./StepsBlock";
+import { VisualAnswer } from "./VisualAnswer/VisualAnswer";
 
 interface Props {
   message: UIMessage;
@@ -94,6 +96,20 @@ export function MessageBubble({
               sessionID={sessionID}
               toolCallID={block.key}
               setup={block.setup}
+              replyText={replyText}
+              isBusy={isBusy}
+              onSend={onSend}
+            />
+          );
+        }
+        if (block.kind === "desktop") {
+          return <DesktopCard key={block.key} link={block.link} expertID={expertID} />;
+        }
+        if (block.kind === "visual") {
+          return (
+            <VisualAnswer
+              key={block.key}
+              blocks={block.blocks}
               replyText={replyText}
               isBusy={isBusy}
               onSend={onSend}

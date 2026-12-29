@@ -96,8 +96,8 @@ def _race(
             race.first_stopped.set()
             race.first_may_go.wait(_HANG_SECONDS)
 
-    def read(schedule_id: str, user_id: str, *, action: str):
-        found = authorized_job(schedule_id, user_id, action=action)
+    def read(schedule_id: str, user_id: str, *, action: str, **scope: Any):
+        found = authorized_job(schedule_id, user_id, action=action, **scope)
         stop_first("read")
         return found
 

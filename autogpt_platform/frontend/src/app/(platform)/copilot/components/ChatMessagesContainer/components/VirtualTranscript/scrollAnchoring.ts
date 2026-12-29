@@ -3,7 +3,8 @@ import type { TranscriptRow } from "./helpers";
 
 /** Where the first row sat before older history landed above it. */
 export interface Prepend {
-  firstRowID: string;
+  /** The row's `renderKey`, which the virtualizer keys its rows by. */
+  firstRowKey: string;
   scrollTop: number;
   firstRowOffset: number;
 }
@@ -49,19 +50,19 @@ export function keepRowsBelowStill({
 export function shiftOffsetForPrepend({
   virtualizer,
   rows,
-  previousFirstID,
+  previousFirstKey,
   scrollMargin,
 }: {
   virtualizer: Virtualizer<HTMLElement, Element>;
   rows: TranscriptRow[];
-  previousFirstID: string | undefined;
+  previousFirstKey: string | undefined;
   scrollMargin: number;
 }): Prepend | null {
   const scrollTop = virtualizer.scrollOffset;
-  if (!previousFirstID || scrollTop === null) return null;
+  if (!previousFirstKey || scrollTop === null) return null;
   if (scrollTop === Number.MAX_SAFE_INTEGER) return null;
   const previousIndex = rows.findIndex(
-    (row) => row.message.id === previousFirstID,
+    (row) => row.renderKey === previousFirstKey,
   );
   if (previousIndex <= 0) return null;
   virtualizer.getTotalSize();
@@ -69,7 +70,7 @@ export function shiftOffsetForPrepend({
   if (previousStart === undefined) return null;
   virtualizer.scrollOffset = scrollTop + previousStart - scrollMargin;
   return {
-    firstRowID: previousFirstID,
+    firstRowKey: previousFirstKey,
     scrollTop,
     firstRowOffset: scrollMargin,
   };
@@ -91,7 +92,7 @@ export function keepReadingRowAfterPrepend({
   scroller: HTMLElement;
   prepend: Prepend;
 }) {
-  const node = virtualizer.elementsCache.get(prepend.firstRowID);
+  const node = virtualizer.elementsCache.get(prepend.firstRowKey);
   if (!node?.isConnected) return;
   const rowOffset =
     node.getBoundingClientRect().top -

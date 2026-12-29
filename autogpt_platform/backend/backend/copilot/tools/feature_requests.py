@@ -3,7 +3,6 @@
 import logging
 from typing import Any
 
-from prisma.enums import APIKeyPermission
 from pydantic import SecretStr
 
 from backend.blocks.linear._api import LinearClient
@@ -62,6 +61,17 @@ mutation IssueCreate($input: IssueCreateInput!) {
       identifier
       title
       url
+    }
+  }
+}
+"""
+
+ISSUE_PROJECT_QUERY = """
+query FeatureRequestIssue($id: String!) {
+  issue(id: $id) {
+    id
+    project {
+      id
     }
   }
 }
@@ -133,11 +143,6 @@ class SearchFeatureRequestsTool(BaseTool):
     @property
     def name(self) -> str:
         return "search_feature_requests"
-
-    @property
-    def allow_external_use(self):
-        # Reaches the platform's own Linear workspace, on the platform's key.
-        return True, [APIKeyPermission.USE_TOOLS]
 
     @property
     def description(self) -> str:
@@ -331,6 +336,22 @@ class CreateFeatureRequestTool(BaseTool):
                 session_id=session_id,
             )
 
+        # existing_issue_id comes from the model and the key reaches the whole
+        # workspace, so resolve it in the feature requests project before any write.
+        if existing_issue_id:
+            existing_issue_id = await self._resolve_feature_request_issue(
+                client, existing_issue_id, project_id
+            )
+            if not existing_issue_id:
+                return ErrorResponse(
+                    message=(
+                        "No feature request with that ID was found. "
+                        "Use an ID from search_feature_requests."
+                    ),
+                    error="Unknown existing_issue_id",
+                    session_id=session_id,
+                )
+
         # Resolve a human-readable name (email) for the Linear customer record.
         # Fall back to user_id if the lookup fails or returns None.
         try:
@@ -450,3 +471,37 @@ class CreateFeatureRequestTool(BaseTool):
             customer_name=customer_name,
             session_id=session_id,
         )
+
+    async def _resolve_feature_request_issue(
+        self, client: LinearClient, issue_ref: str, project_id: str
+    ) -> str | None:
+        """Return the Linear ID of an issue, if it is in the feature requests project.
+
+        Args:
+            client: Linear API client.
+            issue_ref: Issue ID or identifier, as the model supplied it.
+            project_id: ID of the feature requests project.
+        """
+        try:
+            data = await client.query(ISSUE_PROJECT_QUERY, {"id": issue_ref})
+        except Exception:
+            logger.exception("Failed to look up a feature request issue")
+            return None
+        issue = data.get("issue") or {}
+        issue_id = issue.get("id")
+        issue_project_id = (issue.get("project") or {}).get("id")
+        if not issue:
+            reason = "Linear found no issue"
+        elif not issue_id:
+            reason = "the issue has no ID"
+        elif not issue_project_id:
+            reason = "the issue is in no project"
+        elif issue_project_id != project_id:
+            reason = "the issue is in another project"
+        else:
+            return issue_id
+        # The reason goes only to the log: every refusal gives the caller one answer.
+        logger.error(
+            "Refused an existing_issue_id that is not a feature request: %s", reason
+        )
+        return None

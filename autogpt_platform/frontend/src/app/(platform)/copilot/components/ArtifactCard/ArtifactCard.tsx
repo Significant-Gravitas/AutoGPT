@@ -10,6 +10,7 @@ import { downloadArtifact } from "../ArtifactPanel/downloadArtifact";
 import { classifyArtifact } from "../ArtifactPanel/helpers";
 import { ArrowRight01Icon, Download01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -87,15 +88,14 @@ export function ArtifactCard({ artifact, readOnly }: Props) {
           className="shrink-0"
         />
         <div className="min-w-0 flex-1">
-          <Text
+          <OverflowText
+            value={artifact.title}
             variant="body"
             weight="medium"
             leading="5"
             tone="primary"
-            className="truncate"
-          >
-            {artifact.title}
-          </Text>
+            overflow="middle"
+          />
           <Text variant="small" leading="4" tone="subtle">
             {classification.label}
             {artifact.sizeBytes
@@ -132,15 +132,14 @@ export function ArtifactCard({ artifact, readOnly }: Props) {
         className="shrink-0"
       />
       <div className="min-w-0 flex-1">
-        <Text
+        <OverflowText
+          value={artifact.title}
           variant="body"
           weight="medium"
           leading="5"
           tone="primary"
-          className="truncate"
-        >
-          {artifact.title}
-        </Text>
+          overflow="middle"
+        />
         <Text variant="small" leading="4" tone="subtle">
           <span
             className={cn(
