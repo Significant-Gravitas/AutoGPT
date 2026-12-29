@@ -227,7 +227,6 @@ class StreamToolDisplayAvailable(StreamBaseResponse):
 
 
 MAX_TOOL_OUTPUT_SIZE = 100_000  # ~100 KB; truncate to avoid bloating SSE/DB
-_MAX_TOOL_OUTPUT_SIZE = MAX_TOOL_OUTPUT_SIZE
 
 
 class StreamToolOutputAvailable(StreamBaseResponse, ImageCarrier):

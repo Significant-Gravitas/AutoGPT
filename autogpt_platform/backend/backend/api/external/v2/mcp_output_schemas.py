@@ -150,6 +150,15 @@ def output_schema(tool_name: str) -> dict[str, Any] | None:
 
 
 @lru_cache(maxsize=None)
+def expected_response_types(tool_name: str) -> frozenset[str] | None:
+    """Return the declared non-error ``type`` values for ``tool_name``, or None."""
+    models = MCP_TOOL_RESPONSE_MODELS.get(tool_name)
+    if not models:
+        return None
+    return frozenset(_response_type_value(model) for model in models)
+
+
+@lru_cache(maxsize=None)
 def _cached_output_schema(tool_name: str) -> dict[str, Any] | None:
     models = MCP_TOOL_RESPONSE_MODELS.get(tool_name)
     if not models:

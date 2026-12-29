@@ -56,6 +56,7 @@ from backend.api.external.v2.mcp_calls import (
 )
 from backend.api.external.v2.mcp_idempotency import ToolReply, run_with_retry_key
 from backend.api.external.v2.mcp_output_schemas import (
+    expected_response_types,
     output_schema,
     parse_structured_content,
 )
@@ -572,7 +573,7 @@ def _create_tool_handler(
         return _success_result(
             reply,
             tool_name=tool.name,
-            has_output_schema=output_schema(tool.name) is not None,
+            expected_types=expected_response_types(tool.name),
         )
 
     return handler
@@ -582,15 +583,22 @@ def _success_result(
     reply: ToolReply,
     *,
     tool_name: str,
-    has_output_schema: bool,
+    expected_types: frozenset[str] | None,
 ) -> CallToolResult:
     """Build a non-error CallToolResult carrying both text JSON and structuredContent."""
     if (structured := parse_structured_content(reply.text)) is not None:
+        if expected_types is not None and structured.get("type") not in expected_types:
+            logger.warning(
+                "MCP tool %s returned response type %r outside declared outputSchema %s",
+                tool_name,
+                structured.get("type"),
+                sorted(expected_types),
+            )
         return CallToolResult(
             content=[TextContent(type="text", text=reply.text)],
             structured_content=structured,
         )
-    if has_output_schema:
+    if expected_types is not None:
         logger.warning(
             "MCP tool %s returned non-JSON output despite outputSchema", tool_name
         )

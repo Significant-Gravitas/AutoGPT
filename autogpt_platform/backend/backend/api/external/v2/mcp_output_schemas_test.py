@@ -20,14 +20,21 @@ from prisma.enums import APIKeyPermission
 from referencing import Registry
 
 from backend.api.external.v2.mcp_calls import TOOL_LIMITERS
+from backend.api.external.v2.mcp_idempotency import ToolReply
 from backend.api.external.v2.mcp_output_schemas import (
     MCP_TOOL_RESPONSE_MODELS,
+    expected_response_types,
     output_schema,
     parse_structured_content,
 )
-from backend.api.external.v2.mcp_server import TenantedAccessToken, create_mcp_server
+from backend.api.external.v2.mcp_server import (
+    TenantedAccessToken,
+    _success_result,
+    create_mcp_server,
+)
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.execution_utils import NodeFailureSummary
+from backend.copilot.tools.external_truncate import fit_external_json
 from backend.copilot.tools.get_agent_building_guide import AgentBuildingGuideResponse
 from backend.copilot.tools.list_agent_triggers import (
     AgentTriggerInfo,
@@ -1292,20 +1299,174 @@ async def test_protected_urls_preserved_while_freeform_text_shrinks(
     assert len(_text(result)) <= 100_000
 
 
-def test_truncate_external_json_handles_deep_recursion_and_non_json() -> None:
-    from backend.api.external.v2.mcp_idempotency import ToolReply
-    from backend.api.external.v2.mcp_server import _success_result
-    from backend.copilot.tools.base import _truncate_external_json
+async def test_nested_small_dicts_with_leaf_lists_returns_bounded_error(
+    mocker: pytest_mock.MockerFixture,
+    admitted_mcp: None,
+) -> None:
+    """A dict-only nested payload (<=25 keys per dict) with thousands of tiny
+    leaf lists just over the 100 KB cap stops in bounded work and returns a
+    bounded ErrorResponse instead of looping per leaf list."""
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
+    nested_inputs = {
+        f"a{i}": {f"b{j}": {f"c{k}": [k, k + 1] for k in range(20)} for j in range(20)}
+        for i in range(20)
+    }
+    response = AgentOutputResponse(
+        message="Run completed.",
+        agent_name="Digest",
+        agent_id="graph-1",
+        execution=ExecutionOutputInfo(
+            execution_id="exec-1",
+            status="COMPLETED",
+            started_at=now,
+            ended_at=now,
+            outputs={},
+            inputs_summary=nested_inputs,
+        ),
+        session_id="s-1",
+    )
+    assert len(response.model_dump_json(exclude_none=True)) > 100_000
+    mocker.patch.object(
+        type(TOOL_REGISTRY["view_agent_output"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=response,
+    )
 
-    assert _truncate_external_json("not json", 100) is None
-    assert _truncate_external_json("[1,2,3]", 100) is None
+    async with Client(create_mcp_server()) as client:
+        result = await client.call_tool("view_agent_output", {"execution_id": "exec-1"})
+
+    assert result.is_error
+    assert result.structured_content is None
+    err = json.loads(_text(result))
+    assert err["type"] == "error"
+    assert "size" in err["message"].lower()
+
+
+async def test_single_oversized_enum_option_returns_error_not_empty_enum(
+    mocker: pytest_mock.MockerFixture,
+    admitted_mcp: None,
+) -> None:
+    """A single enum option larger than the cap is never dropped to enum=[]."""
+    huge_option = "opt-" + ("z" * 110_000)
+    mocker.patch.object(
+        type(TOOL_REGISTRY["run_agent"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=AgentDetailsResponse(
+            message="Provide required inputs.",
+            agent=AgentDetails(
+                id="la-1",
+                name="Single Option Workflow",
+                description="Needs a choice.",
+                inputs={
+                    "type": "object",
+                    "properties": {
+                        "choice": {"type": "string", "enum": [huge_option]},
+                    },
+                },
+            ),
+            session_id="s-1",
+        ),
+    )
+
+    async with Client(create_mcp_server()) as client:
+        result = await client.call_tool("run_agent", {"library_agent_id": "la-1"})
+
+    assert result.is_error
+    assert result.structured_content is None
+    assert json.loads(_text(result))["type"] == "error"
+
+
+async def test_protected_links_and_paths_preserved_while_freeform_text_shrinks(
+    mocker: pytest_mock.MockerFixture,
+    admitted_mcp: None,
+) -> None:
+    """Long freeform text shrinks while *_link and path fields stay verbatim."""
+    long_link = "https://platform.agpt.co/library/agents/" + ("l" * 160)
+    long_page_link = "https://platform.agpt.co/build?flowID=" + ("p" * 160)
+    mocker.patch.object(
+        type(TOOL_REGISTRY["create_agent"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=AgentSavedResponse(
+            message="Saved: " + ("detail " * 20_000),
+            agent_id="g-1",
+            agent_name="Digest",
+            library_agent_id="la-1",
+            library_agent_link=long_link,
+            agent_page_link=long_page_link,
+            session_id="s-1",
+        ),
+    )
+
+    async with Client(create_mcp_server()) as client:
+        result = await client.call_tool(
+            "create_agent", {"agent_json": {"nodes": [], "links": []}, "save": True}
+        )
+
+    assert not result.is_error
+    assert result.structured_content is not None
+    assert result.structured_content["library_agent_link"] == long_link
+    assert result.structured_content["agent_page_link"] == long_page_link
+    assert len(_text(result)) <= 100_000
+
+    long_path = "platform/integrating/" + ("nested/" * 20) + "guide.md"
+    mocker.patch.object(
+        type(TOOL_REGISTRY["get_doc_page"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=DocPageResponse(
+            message="Retrieved doc page.",
+            title="Guide",
+            path=long_path,
+            content="body " * 25_000,
+            session_id="s-1",
+        ),
+    )
+
+    async with Client(create_mcp_server()) as client:
+        doc_result = await client.call_tool("get_doc_page", {"path": long_path})
+
+    assert not doc_result.is_error
+    assert doc_result.structured_content is not None
+    assert doc_result.structured_content["path"] == long_path
+    assert len(_text(doc_result)) <= 100_000
+
+
+def test_fit_external_json_handles_deep_recursion_non_json_and_drift_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert fit_external_json("not json", 100) is None
+    assert fit_external_json("[1,2,3]", 100) is None
+
+    # Deeply nested JSON triggers RecursionError and returns None cleanly.
+    depth = 1_500
+    deep_json = ('{"a":' * depth) + "1" + ("}" * depth)
+    assert fit_external_json(deep_json, 100) is None
 
     # Defense-in-depth: _success_result converts non-JSON on a schema tool into isError=True.
     res = _success_result(
         ToolReply(text='{"truncated": "mid-json...', is_error=False),
         tool_name="get_doc_page",
-        has_output_schema=True,
+        expected_types=expected_response_types("get_doc_page"),
     )
     assert res.is_error
     assert res.structured_content is None
     assert json.loads(_text(res))["type"] == "error"
+
+    # Drift detection: an unmapped response type logs a warning on the server.
+    with caplog.at_level("WARNING"):
+        drift_res = _success_result(
+            ToolReply(
+                text='{"type":"unexpected_variant","message":"hi"}', is_error=False
+            ),
+            tool_name="get_doc_page",
+            expected_types=expected_response_types("get_doc_page"),
+        )
+    assert not drift_res.is_error
+    assert drift_res.structured_content == {
+        "type": "unexpected_variant",
+        "message": "hi",
+    }
+    assert any("unexpected_variant" in rec.message for rec in caplog.records)

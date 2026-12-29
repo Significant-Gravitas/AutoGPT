@@ -65,6 +65,7 @@ from backend.util.truncate import truncate
 
 from .capability_gates import call_denied, gate_denied_error
 from .external_links import caller_strings
+from .external_truncate import fit_external_json
 from .models import (
     ApprovalRequiredResponse,
     ErrorResponse,
@@ -107,7 +108,7 @@ _AWAITING_THE_USER = frozenset(
 _CLI_SPILL_CHARS = 50_000
 
 # Persist full tool output to workspace when it exceeds this threshold.
-# Must be below _CLI_SPILL_CHARS (see above) and _MAX_TOOL_OUTPUT_SIZE (100K)
+# Must be below _CLI_SPILL_CHARS (see above) and MAX_TOOL_OUTPUT_SIZE (100K)
 # in response_model.py, so we keep the data before either discards it.
 _LARGE_OUTPUT_THRESHOLD = 45_000
 
@@ -926,9 +927,10 @@ class BaseTool:
                 )
             elif session.external_caller and len(raw_output) > MAX_TOOL_OUTPUT_SIZE:
                 fitted = await asyncio.to_thread(
-                    _truncate_external_json, raw_output, MAX_TOOL_OUTPUT_SIZE
+                    fit_external_json, raw_output, MAX_TOOL_OUTPUT_SIZE
                 )
                 if fitted is None:
+                    mark_tool_failed("response_too_large")
                     raw_output = ErrorResponse(
                         message=(
                             "The tool output exceeded the maximum response size "
@@ -1201,161 +1203,6 @@ class BaseTool:
 
         """
         raise NotImplementedError
-
-
-_EXTERNAL_TRUNCATE_MIN_STR = 64
-_EXTERNAL_TRUNCATE_STEP2_STR = 512
-_FREEFORM_DICT_MIN_KEYS = 25
-_PROTECTED_STRING_KEYS = frozenset(
-    {"id", "url", "share_url", "webhook_url", "content_base64", "enum"}
-)
-
-
-def _is_protected_string_key(key: str, *, is_root: bool) -> bool:
-    return (
-        (is_root and key == "type")
-        or key in _PROTECTED_STRING_KEYS
-        or key.endswith(("_id", "_url"))
-    )
-
-
-def _truncate_external_json(raw_output: str, max_chars: int) -> str | None:
-    """Shorten an oversized external JSON reply while keeping it valid JSON
-    that still conforms to the tool's output schema.
-
-    Shrinks unprotected string values first (leaving machine-readable values
-    such as ``type``, ``enum`` options, IDs, URLs, and base64 payloads intact).
-    If still over budget, iteratively trims the largest list or oversized
-    nested freeform dictionary instead of emptying unrelated lists. Returns
-    ``None`` when the reply cannot be fitted under ``max_chars`` safely.
-    """
-    try:
-        data = json.loads(raw_output)
-        if not isinstance(data, dict):
-            return None
-        return _fit_external_json_dict(data, max_chars)
-    except (ValueError, TypeError, RecursionError):
-        return None
-
-
-def _fit_external_json_dict(data: dict[str, Any], max_chars: int) -> str | None:
-    def dump(obj: Any) -> str:
-        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-
-    if len(dump(data)) <= max_chars:
-        return dump(data)
-
-    def shrink_strings(
-        node: Any,
-        str_limit: int,
-        *,
-        is_root: bool = False,
-        protected: bool = False,
-    ) -> Any:
-        if isinstance(node, str):
-            if protected or len(node) <= str_limit:
-                return node
-            return truncate(node, str_limit)
-        if isinstance(node, list):
-            return [
-                shrink_strings(item, str_limit, protected=protected) for item in node
-            ]
-        if isinstance(node, dict):
-            return {
-                k: shrink_strings(
-                    v,
-                    str_limit,
-                    protected=protected or _is_protected_string_key(k, is_root=is_root),
-                )
-                for k, v in node.items()
-            }
-        return node
-
-    # Step 1: shrink unprotected strings only.
-    smallest_str = dump(shrink_strings(data, _EXTERNAL_TRUNCATE_MIN_STR, is_root=True))
-    if len(smallest_str) <= max_chars:
-        lo, hi = _EXTERNAL_TRUNCATE_MIN_STR, max_chars
-        best = smallest_str
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            candidate = dump(shrink_strings(data, mid, is_root=True))
-            if len(candidate) <= max_chars:
-                best = candidate
-                lo = mid
-            else:
-                hi = mid - 1
-        return best
-
-    # Step 2: iteratively trim the largest list or oversized nested dict.
-    working: dict[str, Any] = shrink_strings(
-        data, _EXTERNAL_TRUNCATE_STEP2_STR, is_root=True
-    )
-    if isinstance(working.get("message"), str):
-        working["message"] = f"{working['message']} … (omitted items)"
-
-    freeform_dict_ids: set[int] = set()
-
-    def mark_freeform(node: Any, depth: int) -> None:
-        if isinstance(node, dict):
-            if depth >= 1 and len(node) > _FREEFORM_DICT_MIN_KEYS:
-                freeform_dict_ids.add(id(node))
-            for v in node.values():
-                mark_freeform(v, depth + 1)
-        elif isinstance(node, list):
-            for item in node:
-                mark_freeform(item, depth + 1)
-
-    mark_freeform(working, 0)
-
-    def find_culprit(node: Any) -> tuple[int, list[Any] | dict[str, Any] | None, int]:
-        if isinstance(node, str):
-            return len(node) + 2, None, 0
-        if isinstance(node, list):
-            total = 2
-            best_child: list[Any] | dict[str, Any] | None = None
-            best_child_size = 0
-            for item in node:
-                sz, child, child_sz = find_culprit(item)
-                total += sz + 1
-                if child is not None and child_sz > best_child_size:
-                    best_child, best_child_size = child, child_sz
-            if best_child is not None and best_child_size * 2 >= total:
-                return total, best_child, best_child_size
-            if len(node) > 0:
-                return total, node, total
-            return total, best_child, best_child_size
-        if isinstance(node, dict):
-            total = 2
-            best_child = None
-            best_child_size = 0
-            for k, v in node.items():
-                sz, child, child_sz = find_culprit(v)
-                total += len(k) + sz + 4
-                if child is not None and child_sz > best_child_size:
-                    best_child, best_child_size = child, child_sz
-            if best_child is not None and best_child_size * 2 >= total:
-                return total, best_child, best_child_size
-            if id(node) in freeform_dict_ids and len(node) > 0:
-                return total, node, total
-            return total, best_child, best_child_size
-        return 8, None, 0
-
-    while len(dump(working)) > max_chars:
-        _, culprit, _ = find_culprit(working)
-        if culprit is None:
-            break
-        new_len = len(culprit) // 2
-        if isinstance(culprit, list):
-            del culprit[new_len:]
-        else:
-            for key in list(culprit)[new_len:]:
-                del culprit[key]
-
-    fitted = dump(working)
-    if len(fitted) <= max_chars:
-        return fitted
-    shrunk = dump(shrink_strings(working, _EXTERNAL_TRUNCATE_MIN_STR, is_root=True))
-    return shrunk if len(shrunk) <= max_chars else None
 
 
 # Read by the approval card (gate/review.py, gate/references.py), never by the
