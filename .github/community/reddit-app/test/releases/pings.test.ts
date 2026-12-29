@@ -1,8 +1,8 @@
 import { redis } from "@devvit/web/server";
 import { createDevvitTest } from "@devvit/test/server/vitest";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, onTestFinished, vi } from "vitest";
 import { DAY, HOUR, MINUTE } from "../../src/env";
-import { forgetReads, readRecords, saveRecord, type ReleaseRecord } from "../../src/releases/store";
+import { forgetReads, postedByItself, readRecords, saveRecord, type ReleaseRecord } from "../../src/releases/store";
 import { ENDPOINTS } from "../../src/router";
 import {
   ACTIONS_BOT,
@@ -320,6 +320,7 @@ describe("a ping record", () => {
   test("leaves the app with its id, its time and the word pinged or unpinged, and nothing else of it is kept or logged", async () => {
     const world = onSchedule();
     const log = vi.spyOn(console, "log");
+    onTestFinished(() => log.mockRestore());
     // The app posted by itself a moment ago, so a pinged release waits.
     await redis.set("releases:posted-by-itself", String(world.clock.now));
     world.github.add(TAG, { hoursAgo: 2 });
@@ -334,7 +335,6 @@ describe("a ping record", () => {
     });
     const kept = JSON.stringify(await redis.hGetAll("releases:records"));
     const logged = log.mock.calls.map((call) => call.join(" ")).join("\n");
-    log.mockRestore();
     for (const text of [MESSAGE_ID, "Role ping", "github-actions", "someone-else", "release_id", "inactive", "actions/runs"]) {
       expect(kept, text).not.toContain(text);
       expect(logged, text).not.toContain(text);
@@ -552,6 +552,32 @@ describe("the floor", () => {
     }
   });
 
+  test("a post whose answer is lost still starts the day's limit, and isn't posted again", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 2 });
+    world.github.ping(TAG);
+    world.reddit.failures.add("submit-lost");
+    await tick(world);
+    world.reddit.failures.delete("submit-lost");
+    expect(world.reddit.own()).toHaveLength(1);
+    expect(await record()).toMatchObject({ status: "unknown" });
+    expect(subjects(world)).toEqual(["Check the release post for AutoGPT Platform v0.12.5"]);
+
+    // Another release, pinged within the day, waits.
+    world.clock.now += 45 * MINUTE;
+    world.github.add(TAG_2, { hoursAgo: 0.5 });
+    world.github.ping(TAG_2);
+    for (let i = 0; i < 4; i++) await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+
+  test("a stored slot that isn't a time reads as none", async () => {
+    for (const stored of ["not a time", "Infinity", "NaN"]) {
+      await redis.set("releases:posted-by-itself", stored);
+      expect(await postedByItself(), stored).toBeNull();
+    }
+  });
+
   test("a moderator's sync starts no floor", async () => {
     const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 3 });
@@ -605,6 +631,22 @@ describe("the reads", () => {
     expect(await runsThatRead(world, 8)).toEqual([]);
     expect(world.reddit.own()).toEqual([]);
     expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("the run at :07 still reads when it starts late, up to :21, and a run at :22 doesn't", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 5 });
+    const cases: [number, boolean][] = [
+      [10, true],
+      [21, true],
+      [22, false],
+    ];
+    for (const [minute, reads] of cases) {
+      world.clock.now = Date.parse(`2026-12-19T12:${minute}:00Z`);
+      const before = pageReads(world);
+      await tick(world, 0);
+      expect(pageReads(world) > before, `:${minute}`).toBe(reads);
+    }
   });
 
   test("four records first read at the release's 26 hours leave the oldest unread, and the next run at :07 reads it and posts", async () => {

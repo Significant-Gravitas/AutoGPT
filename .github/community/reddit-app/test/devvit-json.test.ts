@@ -1,12 +1,16 @@
 import { readFileSync } from "node:fs";
+import { createDevvitTest } from "@devvit/test/server/vitest";
 import { describe, expect, it } from "vitest";
 import { DEFAULTS, EVERY_RELEASE, PINGED_RELEASES } from "../src/releases/config";
 import { ENDPOINTS, REMOVE_FORM, SYNC_FORM } from "../src/router";
+import { TAG, makeWorld, tick } from "./world";
 
 // devvit.json is what Reddit runs and reviews; the code has to agree with it.
 
 const config = JSON.parse(readFileSync(new URL("../devvit.json", import.meta.url), "utf8"));
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+// r/AutoGPT's install, for the check that needs a run.
+const home = createDevvitTest({ subredditName: "AutoGPT", subredditId: "t5_autogpt", settings: { releasesAutoPost: true } });
 
 describe("devvit.json", () => {
   it("names the app autogpt-official-bot, a name Devvit accepts", () => {
@@ -22,6 +26,21 @@ describe("devvit.json", () => {
     expect(config.scheduler.tasks).toEqual({
       "check-releases": { endpoint: ENDPOINTS.schedule, cron: "7,22,37,52 * * * *" },
     });
+  });
+
+  home("runs the check at the minutes where the hourly reads of a release's ping records fall: its first run of the hour, until its next", async () => {
+    const minutes = String(config.scheduler.tasks["check-releases"].cron).split(" ")[0].split(",").map(Number);
+    const world = makeWorld();
+    // Over 2 hours old, so its records are read once an hour.
+    world.github.add(TAG, { hoursAgo: 5 });
+    const read: number[] = [];
+    for (const minute of [minutes[0], minutes[1] - 1, ...minutes.slice(1)]) {
+      world.clock.now = Date.UTC(2026, 11, 19, 12, minute);
+      const before = world.github.requests.length;
+      await tick(world, 0);
+      if (world.github.requests.slice(before).some((request) => request.url.includes("/deployments?"))) read.push(minute);
+    }
+    expect(read).toEqual([minutes[0], minutes[1] - 1]);
   });
 
   it("names only endpoints the server answers, and every one it answers", () => {

@@ -181,9 +181,11 @@ export async function markBotFlairSet(): Promise<void> {
   await redis.set(BOT_FLAIR_SET, "1");
 }
 
+// A stored value that isn't a time reads as none.
 export async function postedByItself(): Promise<number | null> {
   const value = await redis.get(POSTED_BY_ITSELF);
-  return value ? Number(value) : null;
+  const time = Number(value);
+  return value && Number.isFinite(time) ? time : null;
 }
 
 export async function markPostedByItself(time: number | null): Promise<void> {
