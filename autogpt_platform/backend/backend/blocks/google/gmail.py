@@ -1407,7 +1407,11 @@ async def _build_reply_message(
         reply_to = headers.get("reply-to", "")
         from_addr = headers.get("from", "")
         if input_data.replyAll:
-            recipients = parse_email_recipients(reply_to)
+            recipients = [
+                addr
+                for addr in parse_email_recipients(reply_to)
+                if _is_valid_email(addr)
+            ]
             if not recipients:
                 recipients = parse_email_recipients(from_addr)
             recipients += parse_email_recipients(headers.get("to", ""))

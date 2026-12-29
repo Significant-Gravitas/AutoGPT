@@ -336,6 +336,14 @@ def _sent_subject(raw: str) -> str:
         ({}, "noreply@example.com, me@example.com, team@example.com"),
         ({"Reply-To": "<>"}, "noreply@example.com, me@example.com, team@example.com"),
         ({"Reply-To": "   "}, "noreply@example.com, me@example.com, team@example.com"),
+        (
+            {"Reply-To": "not-an-address"},
+            "noreply@example.com, me@example.com, team@example.com",
+        ),
+        (
+            {"Reply-To": "not-an-address, case@example.com"},
+            "case@example.com, me@example.com, team@example.com",
+        ),
         ({"Reply-To": "team@example.com"}, "team@example.com, me@example.com"),
     ],
 )
