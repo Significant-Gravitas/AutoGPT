@@ -25,8 +25,10 @@ from backend.data.credit import (
     get_credit_model,
     set_auto_top_up,
 )
+from backend.data.credit_history.charge_filter import ChargeFilter
 from backend.data.spend_view import SpendView
 from backend.util.product_analytics import track_checkout_started
+from backend.util.text_limits import IDText
 
 # All nine routes carry tags=["credits"] and only Security(requires_user), so
 # both live at the mount and the router rather than on each route.
@@ -257,12 +259,36 @@ async def get_credit_history(
     transaction_type: str | None = None,
     transaction_count_limit: int = 100,
     cursor: str | None = None,
+    from_time: Annotated[
+        datetime | None,
+        Query(
+            alias="from",
+            description="Only charges whose latest entry is from then on",
+        ),
+    ] = None,
+    team_id: Annotated[
+        IDText | None, Query(description="Only charges for work in this team")
+    ] = None,
+    in_no_team: Annotated[
+        bool,
+        Query(description="Only charges for the organization's own work, in no team"),
+    ] = False,
+    initiated_by_user_id: Annotated[
+        IDText | None, Query(description="Only charges for this person's work")
+    ] = None,
 ) -> TransactionHistory:
     """The active wallet's history. In a team organization every member reads
     it, each seeing the charges their role covers, unlike its balance; a
-    personal wallet's history is its owner's."""
+    personal wallet's history is its owner's.
+
+    A team or person leaves the charges that aren't theirs out, and credits
+    added, of those the caller's role covers: one whose charges the caller
+    can't see gives an empty list, as one that doesn't exist does. Only a team
+    organization's charges have either."""
     if transaction_count_limit < 1 or transaction_count_limit > 1000:
         raise ValueError("Transaction count limit must be between 1 and 1000")
+    if team_id is not None and in_no_team:
+        raise HTTPException(422, detail="Ask for one team or for none, not both")
 
     credit_model = await get_credit_model(user_id, view.organization_id)
     return await credit_model.get_transaction_history(
@@ -273,6 +299,12 @@ async def get_credit_history(
         cursor=cursor,
         viewer_organization_id=view.organization_id,
         spend_view=view,
+        charges=ChargeFilter(
+            team_id=team_id,
+            in_no_team=in_no_team,
+            person_id=initiated_by_user_id,
+            since=from_time,
+        ),
     )
 
 
