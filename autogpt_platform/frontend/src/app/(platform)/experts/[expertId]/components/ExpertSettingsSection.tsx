@@ -59,8 +59,8 @@ export function ExpertSettingsSection({ expert, onFire }: Props) {
             Fire {expert.name}
           </Text>
           <Text variant="body-md" tone="secondary" className="mt-0.5">
-            {words.firingMeans(expert.name)} Here is what that means for what you
-            have set up.
+            {words.firingMeans(expert.name)} Here is what that means for what
+            you have set up.
           </Text>
         </div>
       </div>
