@@ -19,12 +19,12 @@ interface Props {
 
 /** The top of the menu: where the person is, then where else they can go. */
 export function AccountMenuPlaces({ person, onSwitch }: Props) {
-  const { active, organizations, isActiveKnown } = useOrganizationPlaces();
-  const isInOrganization = active !== null && !active.isPersonal;
+  const { active, organizations, isActiveKnown, isInOrganization } =
+    useOrganizationPlaces();
 
   return (
     <div className="px-2">
-      {isInOrganization ? (
+      {active && isInOrganization ? (
         <OrganizationCard
           key={active.id}
           org={active}

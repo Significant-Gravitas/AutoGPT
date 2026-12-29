@@ -885,6 +885,19 @@ describe("OrgTeamProvider", () => {
     return fetchMock;
   }
 
+  it("learns which personal organization is the person's own though the saved one opens without it", async () => {
+    window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
+    mockLoggedIn();
+    mockStartup([COMPANY_ORG_API, PERSONAL_ORG_API], null);
+
+    renderProvider();
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
+    );
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+  });
+
   it("opens the organization whose plan covers them on a device with nothing saved", async () => {
     mockLoggedIn();
     mockStartup([PERSONAL_ORG_API, COMPANY_ORG_API], COMPANY_ORG.id);

@@ -1,3 +1,4 @@
+import { getGetV2GetPersonalOrganizationContextQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import {
   getGetV2GetOrganizationPlanMockHandler,
   getGetV2GetOrganizationPlanStatusMockHandler,
@@ -21,6 +22,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AccountMenu } from "../AccountMenu";
 
@@ -48,12 +50,13 @@ const OWN: Org = {
   memberCount: 1,
 };
 const ME = "user-nicholas";
+let queryClient: QueryClient;
 const TODAY = new Date("2026-12-23T12:00:00Z");
 
 function inPlaces(active: Org | null, orgs: Org[], isLoaded = true) {
   useOrgTeamStore.setState({
     activeOrgID: active?.id ?? null,
-    personalOrgID: null,
+    personalOrgID: OWN.id,
     orgs,
     isLoaded,
   });
@@ -122,6 +125,9 @@ function mayCreate(can_create_organization: boolean) {
 }
 
 async function openMenu() {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <AccountMenu
       userName="Nicholas"
@@ -129,6 +135,7 @@ async function openMenu() {
       userEmail="nicholas@acme.com"
       menuItemGroups={getAccountMenuItems("user")}
     />,
+    { queryClient },
   );
   await userEvent.click(
     screen.getByRole("button", { name: "Open profile menu" }),
@@ -208,7 +215,7 @@ test("an owner sees their organization first, then where else they can go, then 
   for (const name of ["Profile", "Settings", "Billing"]) {
     expect(within(menu).getByRole("link", { name })).toBeDefined();
   }
-  // The list no longer flies out beside the menu.
+  // Everything is in this one menu.
   expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
 });
 
@@ -267,6 +274,11 @@ test.each([
     plan: { state: "ended", ends_at: new Date("2026-12-21T00:00:00Z") },
     line: "Plan ended Dec 20 · 12 members",
     canInvite: false,
+  },
+  {
+    plan: { state: "grace", ends_at: new Date("2026-12-21T00:00:00Z") },
+    line: "Plan ended Dec 20 · 12 members",
+    canInvite: true,
   },
   {
     plan: { state: "none", tier: null },
@@ -389,7 +401,7 @@ test("picking a place opens it and closes the menu", async () => {
   inPlaces(ACME, [OWN, ACME, NORTHWIND]);
   await openMenu();
 
-  await userEvent.click(screen.getByRole("button", { name: /Northwind/ }));
+  await userEvent.click(screen.getByRole("button", { name: /^Northwind/ }));
 
   expect(useOrgTeamStore.getState().activeOrgID).toBe(NORTHWIND.id);
   await waitFor(() =>
@@ -422,26 +434,21 @@ test("names that start alike get two letters, and namesakes say when each was ma
   expect(within(card()).getByText("AC")).toBeDefined();
 });
 
-test("offers no organization to somebody the server would refuse one", async () => {
-  let isAsked = false;
-  server.use(
-    http.get("*/api/orgs/default", () => {
-      isAsked = true;
-      return HttpResponse.json(
-        getGetV2GetPersonalOrganizationContextResponseMock({
-          can_create_organization: false,
-        }),
-      );
-    }),
-  );
+test("offers to create an organization only while the server lets them", async () => {
   inPlaces(ACME, [OWN, ACME]);
   await openMenu();
+  await screen.findByRole("button", { name: "Create organization" });
 
-  await waitFor(() => expect(isAsked).toBe(true));
-  await within(card()).findByText("You're the owner");
-  expect(
-    screen.queryByRole("button", { name: "Create organization" }),
-  ).toBeNull();
+  mayCreate(false);
+  await queryClient.invalidateQueries({
+    queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
+  });
+
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Create organization" }),
+    ).toBeNull(),
+  );
 });
 
 test("Create organization opens its dialog", async () => {
@@ -479,7 +486,7 @@ test("says when the organizations couldn't load, and asks again", async () => {
 
   expect(useOrgTeamStore.getState().lookupRetries).toBe(retries + 1);
   expect(
-    screen.getByRole("status", { name: "Loading your organizations" }),
+    await screen.findByRole("status", { name: "Loading your organizations" }),
   ).toBeDefined();
 });
 
@@ -493,16 +500,36 @@ test("doesn't place somebody in their own account while requests name an organiz
   expect(within(card()).queryByText("Personal · just you")).toBeNull();
 });
 
-test("lists somebody else's personal organization the person belongs to", async () => {
-  const theirs = { ...OWN, id: "org-theirs", name: "Priya's organization" };
-  inPlaces(ACME, [theirs, OWN, ACME]);
-  useOrgTeamStore.setState({ personalOrgID: OWN.id });
+const THEIRS: Org = { ...OWN, id: "org-theirs", name: "Priya's organization" };
+
+test("lists somebody else's personal organization under its own name", async () => {
+  inPlaces(ACME, [THEIRS, OWN, ACME]);
   await openMenu();
 
   expect(rows().slice(0, 2)).toEqual([
     "PPriya's organization1 member",
     expect.stringMatching(/NicholasPersonal · just you$/),
   ]);
+});
+
+test("somebody else's personal organization, open, is not called the person's own", async () => {
+  inPlaces(THEIRS, [THEIRS, OWN]);
+  await openMenu();
+
+  expect(
+    within(card()).getByRole("link", { name: `${THEIRS.name} settings` }),
+  ).toBeDefined();
+  expect(await within(card()).findByText("You're the owner")).toBeDefined();
+  expect(within(card()).queryByText("Personal · just you")).toBeNull();
+});
+
+test("takes no personal organization for the person's own until the server names it", async () => {
+  inPlaces(ACME, [THEIRS, OWN, ACME, NORTHWIND]);
+  useOrgTeamStore.setState({ personalOrgID: null });
+  await openMenu();
+
+  await screen.findByRole("button", { name: "Create organization" });
+  expect(rows()).toEqual(["NNorthwind7 members", "Create organization"]);
 });
 
 test("someone in no organization keeps today's menu", async () => {
