@@ -7,24 +7,31 @@ from typing import Annotated
 
 from autogpt_libs.auth import get_user_id, requires_user
 from fastapi import APIRouter, HTTPException, Security
-from prisma.models import OrgInvitation, User
+from prisma.models import OrgInvitation
 
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.db import prisma
 from backend.data.proven_email import has_proven_email
 from backend.util.exceptions import NotFoundError
 
+from .invitation_refusal import (
+    REFUSED,
+    InvitationRefusal,
+    InvitationRefusedError,
+)
 from .invitation_routes import (
     decline_loaded_invitation,
     invitation_expired,
     join_from_invitation,
+    require_open_to_invitee,
+    sender_label,
 )
 from .model import (
     InvitationAcceptResponse,
     InvitationDetailsResponse,
     InvitationStatus,
 )
-from .rollout import org_collaboration_enabled, require_org_collaboration
+from .rollout import org_collaboration_enabled
 
 router = APIRouter()
 
@@ -77,7 +84,7 @@ async def get_invitation_details(
         and status == "pending"
         and not await org_collaboration_enabled(user_id, recheck_refusal=True)
     ):
-        raise HTTPException(403, detail=ORG_CLOSED_TO_INVITEES)
+        raise InvitationRefusedError(403, ORG_CLOSED_TO_INVITEES, "not_open_to_account")
     member, inviter = await asyncio.gather(
         prisma.orgmember.find_unique(
             where={"orgId_userId": {"orgId": invitation.orgId, "userId": user_id}}
@@ -101,7 +108,7 @@ async def get_invitation_details(
     return InvitationDetailsResponse(
         org_id=invitation.orgId,
         org_name=invitation.Org.name,
-        invited_by=_inviter_label(inviter),
+        invited_by=sender_label(inviter) if inviter is not None else None,
         email=invitation.email,
         email_matches=True,
         status=status,
@@ -117,7 +124,10 @@ async def get_invitation_details(
     summary="Accept invitation by id",
     dependencies=[Security(requires_user)],
     responses={
-        403: {"description": "The account hasn't proved its email is its own"},
+        **{
+            status: {"model": InvitationRefusal, "description": REFUSED}
+            for status in (400, 403, 409)
+        },
         404: {"description": "No invitation with this id was sent to this account"},
     },
 )
@@ -125,7 +135,7 @@ async def accept_invitation_by_id(
     invitation_id: str,
     user_id: Annotated[str, Security(get_user_id)],
 ) -> InvitationAcceptResponse:
-    await require_org_collaboration(user_id, recheck_refusal=True)
+    await require_open_to_invitee(user_id)
     invitation = await _own_invitation(invitation_id, user_id)
     return await join_from_invitation(invitation, user_id)
 
@@ -165,7 +175,7 @@ async def _own_invitation(invitation_id: str, user_id: str) -> OrgInvitation:
     ):
         raise NotFoundError("Invitation not found")
     if not await has_proven_email(user_id, invitation.email):
-        raise HTTPException(403, detail=EMAIL_NOT_PROVEN)
+        raise InvitationRefusedError(403, EMAIL_NOT_PROVEN, "email_not_proven")
     return invitation
 
 
@@ -177,14 +187,6 @@ def _status(invitation: OrgInvitation) -> InvitationStatus:
     if invitation_expired(invitation):
         return "expired"
     return "pending"
-
-
-def _inviter_label(inviter: User | None) -> str | None:
-    """Who sent the invitation, as the invitee sees them: their name, or else
-    their address."""
-    if inviter is None:
-        return None
-    return inviter.name or inviter.email
 
 
 def _partly_hidden(email: str) -> str:
