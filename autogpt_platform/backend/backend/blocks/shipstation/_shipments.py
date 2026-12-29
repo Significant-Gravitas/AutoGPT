@@ -57,8 +57,8 @@ class ShipmentRecord(DatedRecord):
     shipment_number: str = ""
     shipment_status: str = ""
     requested_shipment_service: str = ""
-    ship_by_date: Moment | None = None
-    hold_until_date: Moment | None = None
+    ship_by_date: Moment = None
+    hold_until_date: Moment = None
     ship_to: Address = Field(default_factory=Address)
     items: list[ShipmentItem] = Field(default_factory=list)
     total_weight: Weight | None = None

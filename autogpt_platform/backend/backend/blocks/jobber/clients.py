@@ -687,6 +687,7 @@ def _same_number(phone: str, other: str) -> bool:
     return (
         len(full) - 1 > len(national) >= _NATIONAL_DIGITS
         and local.startswith("0")
+        and not full.startswith("0")
         and full.endswith(national)
     )
 

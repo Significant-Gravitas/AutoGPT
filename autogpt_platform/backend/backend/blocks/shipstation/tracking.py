@@ -60,7 +60,7 @@ class ShipStationTracking(BaseModel):
 
 
 class _Event(Address):
-    occurred_at: Moment | None = None
+    occurred_at: Moment = None
     description: str = ""
     status_description: str = ""
 
@@ -78,9 +78,9 @@ class TrackingReply(Record):
     status_code: str = ""
     status_description: str = ""
     carrier_status_description: str = ""
-    ship_date: Moment | None = None
-    estimated_delivery_date: Moment | None = None
-    actual_delivery_date: Moment | None = None
+    ship_date: Moment = None
+    estimated_delivery_date: Moment = None
+    actual_delivery_date: Moment = None
     exception_description: str = ""
     events: list[_Event] = Field(default_factory=list)
 

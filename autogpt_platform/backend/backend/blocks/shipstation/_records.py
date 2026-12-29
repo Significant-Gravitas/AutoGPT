@@ -14,11 +14,14 @@ from pydantic import (
 )
 
 
-def _utc_unless_said(moment: datetime) -> datetime:
+def _known_moment(moment: datetime | None) -> datetime | None:
+    """In UTC unless said. A date in the year 1 stands for none."""
+    if moment is None or moment.year == 1:
+        return None
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-Moment = Annotated[datetime, AfterValidator(_utc_unless_said)]
+Moment = Annotated[datetime | None, AfterValidator(_known_moment)]
 # More than zero, and neither infinity nor "not a number".
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 CountryCode = Annotated[
@@ -33,23 +36,18 @@ CurrencyCode = Annotated[
 
 class Record(BaseModel):
     """Part of a reply. ShipStation sends null for many fields it documents
-    without it, which is read here as the field left out. So is the first day of
-    the calendar, which stands for no date."""
+    without it, which is read here as the field left out."""
 
     @model_validator(mode="before")
     @classmethod
     def _null_is_missing(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        return {
-            name: value
-            for name, value in data.items()
-            if value is not None and not str(value).startswith("0001-01-01T")
-        }
+        return {name: value for name, value in data.items() if value is not None}
 
 
 class DatedRecord(Record):
-    created_at: Moment | None = None
+    created_at: Moment = None
 
 
 Dated = TypeVar("Dated", bound=DatedRecord)
