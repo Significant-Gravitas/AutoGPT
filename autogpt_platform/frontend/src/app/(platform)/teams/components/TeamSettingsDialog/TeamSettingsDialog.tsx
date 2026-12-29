@@ -100,7 +100,7 @@ export function TeamSettingsDialog({ orgID, orgName, team, onClose }: Props) {
               disabled={team.is_default}
               hint={team.is_default ? `${team.name} keeps its name.` : null}
               error={nameError ?? undefined}
-              wrapperClassName="!mb-0"
+              wrapperClassName={nameError ? "!mb-3" : "!mb-0"}
             />
             {isPurposeHidden ? (
               <Text variant="small" tone="secondary">
