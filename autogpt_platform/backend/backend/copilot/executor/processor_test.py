@@ -32,6 +32,7 @@ from backend.copilot.ai_spans import current_span_id
 from backend.copilot.background_task import BACKGROUND_TIMEOUT_MESSAGE
 from backend.copilot.constants import EMPTY_COMPLETION_NOTICE, STREAM_INCOMPLETE_MARKER
 from backend.copilot.engine import resolve_use_sdk
+from backend.copilot.executor import stopped_reply as stopped_reply_module
 from backend.copilot.executor.processor import (
     _CODEX_CREDENTIAL_ACQUIRE_TIMEOUT_SECONDS,
     CoPilotProcessor,
@@ -2716,6 +2717,105 @@ async def test_codex_route_uses_claude_sdk_for_builder_and_releases_lease():
     assert sdk_stream.call_args.kwargs["credential_lease"] is lease
     assert sdk_stream.call_args.kwargs["session"].session_id == "sess-codex"
     baseline_stream.assert_not_called()
+
+
+async def _stop_a_codex_turn(
+    *,
+    on_aclose,
+    release,
+    extend_saved,
+    complete,
+    notify,
+) -> tuple[MagicMock, AsyncMock, list[asyncio.Task]]:
+    """Run a stopped Codex turn on the SDK engine, with the marker step's
+    save, the credential release and the completion supplied by the test.
+    Returns the engine mock, the completion mock and the notifier tasks."""
+    lease = MagicMock()
+    lease.credentials = SimpleNamespace(type="oauth2", id="cred-1")
+    lease.release = AsyncMock(side_effect=release)
+    transport = MagicMock()
+    transport.acquire_runtime_lease = AsyncMock(return_value=lease)
+    sdk_stream = MagicMock(return_value=MagicMock())
+    spawned: list[asyncio.Task] = []
+    spawn = turn_save.spawn_background_task
+
+    def capture(coro, *, name: str) -> asyncio.Task:
+        task = spawn(coro, name=name)
+        spawned.append(task)
+        return task
+
+    class StoppedStream(_TrackedStream):
+        async def aclose(self) -> None:
+            await on_aclose(sdk_stream.call_args.kwargs["on_turn_saved"])
+            await super().aclose()
+
+    cancel = threading.Event()
+    cancel.set()
+    with (
+        patch(
+            "backend.copilot.model.get_chat_session",
+            new=AsyncMock(return_value=_codex_session()),
+        ),
+        patch(
+            "backend.integrations.codex.transport.get_codex_transport",
+            return_value=transport,
+        ),
+        patch("backend.integrations.codex.credential_codec.bundle_from_credentials"),
+        patch("backend.copilot.sdk.service.stream_chat_completion_sdk", sdk_stream),
+        patch(
+            "backend.copilot.executor.processor.wrap_stream_with_heartbeat",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_registry.stream_and_publish",
+            return_value=StoppedStream(events=[MagicMock()]),
+        ),
+        patch(
+            "backend.copilot.executor.processor.stream_registry.mark_session_completed",
+            new=AsyncMock(side_effect=complete),
+        ) as mark,
+        patch(
+            "backend.copilot.executor.processor.stream_registry.publish_chunk",
+            new=AsyncMock(),
+        ),
+        patch.object(stream_registry, "notify_stopped_turn_saved", new=notify),
+        patch.object(stopped_reply_module, "extend_saved_session", new=extend_saved),
+        patch.object(turn_save, "spawn_background_task", side_effect=capture),
+    ):
+        await CoPilotProcessor()._execute_async(
+            _codex_entry(), cancel, MagicMock(), _make_log()
+        )
+        await asyncio.gather(*spawned)
+    lease.release.assert_awaited_once()
+    return sdk_stream, mark, spawned
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_turns_refresh_goes_out_after_the_credential_checkpoint():
+    """The refresh is a read hint. Sent first, a stalled publish could use up
+    the held cancel's cleanup time and cost the Codex credential checkpoint."""
+    order: list[str] = []
+
+    async def save_during_the_turn(on_turn_saved) -> None:
+        await on_turn_saved()
+
+    async def checkpoint() -> None:
+        order.append("checkpoint")
+
+    async def notify(*_args) -> bool:
+        order.append("refresh")
+        return True
+
+    sdk_stream, _, _ = await _stop_a_codex_turn(
+        on_aclose=save_during_the_turn,
+        release=checkpoint,
+        extend_saved=AsyncMock(return_value=True),
+        complete=AsyncMock(return_value=True),
+        notify=AsyncMock(side_effect=notify),
+    )
+
+    sdk_stream.assert_called_once()
+    assert order == ["checkpoint", "refresh"]
 
 
 @pytest.mark.asyncio

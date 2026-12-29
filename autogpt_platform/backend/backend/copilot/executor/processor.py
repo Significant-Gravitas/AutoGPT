@@ -1442,14 +1442,6 @@ class CoPilotProcessor:
             try:
                 if stopped_reply is not None and cancel.is_set():
                     await deferred.finish(stopped_reply.save_marker())
-                if stopped_refresh is not None:
-                    try:
-                        await deferred.finish(stopped_refresh.release())
-                    except Exception as refresh_err:
-                        log.warning(
-                            f"Failed to refresh readers of a stopped turn: "
-                            f"{refresh_err}"
-                        )
                 if credential_lease is not None:
                     try:
                         await deferred.finish(credential_lease.release())
@@ -1460,6 +1452,16 @@ class CoPilotProcessor:
                         )
                     except Exception as release_err:
                         log.error(f"Failed to release chat credential: {release_err}")
+                # A read hint, so after the credential checkpoint: a stalled
+                # publish must not use up the held cancel's cleanup time first.
+                if stopped_refresh is not None:
+                    try:
+                        await deferred.finish(stopped_refresh.release())
+                    except Exception as refresh_err:
+                        log.warning(
+                            f"Failed to refresh readers of a stopped turn: "
+                            f"{refresh_err}"
+                        )
             finally:
                 # After the release, which can still fail the turn.
                 turn.set_outcome(
