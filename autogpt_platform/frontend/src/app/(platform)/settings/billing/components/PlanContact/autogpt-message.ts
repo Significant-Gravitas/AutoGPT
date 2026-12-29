@@ -172,7 +172,7 @@ function creditsSentence({ credits, amounts }: Args) {
   const dollars = parseDollars(amounts.credits);
   const amount = dollars ? wholeDollars(dollars) : amounts.credits.trim();
   const perDay = credits?.centsPerDay
-    ? ` and use about ${wholeDollars(credits.centsPerDay)} a day`
+    ? ` and use about ${roundDollars(credits.centsPerDay)} a day`
     : "";
   const left = credits
     ? `We have ${formatCents(credits.balanceCents)} in credits left${perDay}. `
@@ -223,8 +223,13 @@ function parseDollars(text: string) {
   return Math.round(Number(digits) * 100) || null;
 }
 
+// "$1,000", not "$1,000.00".
 function wholeDollars(cents: number) {
-  if (cents < 100) return formatCents(cents);
-  const isWhole = cents % 100 === 0;
-  return isWhole ? formatCents(cents).replace(/\.00$/, "") : formatCents(cents);
+  return formatCents(cents).replace(/\.00$/, "");
+}
+
+function roundDollars(cents: number) {
+  return cents < 100
+    ? formatCents(cents)
+    : wholeDollars(Math.round(cents / 100) * 100);
 }

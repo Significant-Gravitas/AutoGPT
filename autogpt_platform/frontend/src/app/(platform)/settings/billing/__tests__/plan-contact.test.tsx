@@ -115,7 +115,7 @@ describe("Emailing AutoGPT about an organization's plan", () => {
       plan: planOf(),
       spend: {
         view: "org",
-        total_spent: 177_000,
+        total_spent: 177_123,
         transaction_count: 9,
         teams: [],
       },
