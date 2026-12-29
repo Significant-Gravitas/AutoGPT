@@ -17,7 +17,8 @@ import {
   roleToFlags,
   type OrgRole,
 } from "../OrgRoleSelect/roleAccess";
-import { refreshPeople } from "./refreshPeople";
+import { refreshPeople } from "../../refreshPeople";
+import { personName } from "./helpers";
 
 interface PendingRole {
   userId: string;
@@ -74,7 +75,7 @@ export function useMemberActions(orgId: string) {
       setPendingRole(null);
     }
     toast({
-      title: `${member.name || member.email} is now ${roleLabel(role)}`,
+      title: `${personName(member)} is now ${roleLabel(role)}`,
       variant: "success",
     });
     void refreshPeople(queryClient, orgId);
@@ -108,7 +109,7 @@ export function useMemberActions(orgId: string) {
       return;
     }
     toast({
-      title: `Removed ${memberToRemove.name || memberToRemove.email}`,
+      title: `Removed ${personName(memberToRemove)}`,
       variant: "success",
     });
     setMemberToRemove(null);

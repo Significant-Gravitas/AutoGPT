@@ -14,7 +14,6 @@ import { GroupHeading } from "./components/GroupHeading";
 import { InvitationGroups } from "./components/InvitationGroups";
 import { MemberRow } from "./components/MemberRow";
 import { MembersLine } from "./components/MembersLine";
-import { MembersSkeleton } from "./components/MembersSkeleton";
 import { PlanAction } from "./components/PlanAction";
 import { RemoveMemberDialog } from "./components/RemoveMemberDialog";
 import { memberActions, membersHeading } from "./helpers";
@@ -43,9 +42,10 @@ export function MembersSection({
   const actions = useMemberActions(org.id);
   const { plan } = list;
   const canInviteNow = canTakeInvitations(plan);
-  const isAlone = members.length === 1 && list.invitedCount === 0;
-
-  if (list.isLoading) return <MembersSkeleton />;
+  const isAlone =
+    members.length === 1 &&
+    list.invitedCount === 0 &&
+    !list.isLoadingInvitations;
 
   return (
     <section className="flex flex-col gap-5" data-testid="org-members-section">
@@ -105,6 +105,7 @@ export function MembersSection({
         waiting={list.waiting}
         expired={list.expired}
         teams={list.teams}
+        isLoading={list.isLoadingInvitations}
         hasFailed={list.hasInvitationsFailed}
         isRetrying={list.isRetryingInvitations}
         onRetry={() => void list.refetchInvitations()}

@@ -1,24 +1,18 @@
-"use client";
-
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
-
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
-import { Icon } from "@/components/atoms/Icon/Icon";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { EnvelopeCircle } from "./EnvelopeCircle";
 import { GroupHeading } from "./GroupHeading";
-import { InvitationRow } from "./InvitationRow";
-
-const FIRST_SHOWN = 5;
+import { InvitationGroup } from "./InvitationGroup";
 
 interface Props {
   waiting: InvitationResponse[];
   expired: InvitationResponse[];
   teams: TeamResponse[];
+  isLoading: boolean;
   hasFailed: boolean;
   isRetrying: boolean;
   onRetry: () => void;
@@ -30,13 +24,22 @@ export function InvitationGroups({
   waiting,
   expired,
   teams,
+  isLoading,
   hasFailed,
   isRetrying,
   onRetry,
   showAll,
 }: Props) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const shown = isExpanded || showAll ? waiting : waiting.slice(0, FIRST_SHOWN);
+  if (isLoading)
+    return (
+      <div role="status" aria-label="Loading invitations">
+        <GroupHeading title="Invited" />
+        <div className="flex items-center gap-3 py-3">
+          <Skeleton className="size-8 rounded-full" />
+          <Skeleton className="h-4 w-44" />
+        </div>
+      </div>
+    );
 
   if (hasFailed)
     return (
@@ -61,53 +64,18 @@ export function InvitationGroups({
 
   return (
     <>
-      {waiting.length > 0 ? (
-        <div className="flex flex-col gap-1">
-          <GroupHeading title="Invited" />
-          <ul
-            aria-label="Invited"
-            className="flex flex-col divide-y divide-separator"
-          >
-            {shown.map((invitation) => (
-              <InvitationRow
-                key={invitation.id}
-                invitation={invitation}
-                teams={teams}
-              />
-            ))}
-          </ul>
-          {shown.length < waiting.length ? (
-            <div className="border-t border-separator pt-3">
-              <Button
-                variant="link-quiet"
-                size="inline"
-                tone="secondary"
-                rightIcon={<Icon icon={ArrowDown01Icon} size={16} />}
-                onClick={() => setIsExpanded(true)}
-              >
-                Show all {waiting.length} invitations
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      {expired.length > 0 ? (
-        <div className="flex flex-col gap-1">
-          <GroupHeading title="Expired" />
-          <ul
-            aria-label="Expired"
-            className="flex flex-col divide-y divide-separator"
-          >
-            {expired.map((invitation) => (
-              <InvitationRow
-                key={invitation.id}
-                invitation={invitation}
-                teams={teams}
-              />
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      <InvitationGroup
+        title="Invited"
+        invitations={waiting}
+        teams={teams}
+        showAll={showAll}
+      />
+      <InvitationGroup
+        title="Expired"
+        invitations={expired}
+        teams={teams}
+        showAll={showAll}
+      />
     </>
   );
 }

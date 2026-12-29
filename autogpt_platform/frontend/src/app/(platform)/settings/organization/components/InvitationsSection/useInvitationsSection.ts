@@ -18,7 +18,7 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-import { refreshPeople } from "../MembersSection/refreshPeople";
+import { refreshPeople } from "../../refreshPeople";
 import { ORG_ROLE_VALUES, roleToFlags } from "../OrgRoleSelect/roleAccess";
 import {
   getSeatRefusal,

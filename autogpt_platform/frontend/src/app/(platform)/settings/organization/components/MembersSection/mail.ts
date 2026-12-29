@@ -9,7 +9,7 @@ interface Mail {
 
 export function mailtoHref({ to, subject, lines }: Mail) {
   const body = encodeURIComponent(lines.join("\r\n\r\n"));
-  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${body}`;
+  return `mailto:${encodeURIComponent(to).replace("%40", "@")}?subject=${encodeURIComponent(subject)}&body=${body}`;
 }
 
 interface PlanMailArgs {
