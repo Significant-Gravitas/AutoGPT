@@ -53,7 +53,7 @@ async def calls_from(
     batch, skipped = divmod(page - 1, at_once)
     # Keyed by ID, since a new call moves the ones before it along a page.
     found: dict[str, CallRailCall] = {}
-    upcoming = page
+    upcoming = page  # counts the workflow's pages, not requests to CallRail
     try:
         async with timeout(MAX_SCAN_SECONDS):
             for number in range(batch + 1, batch + 1 + MAX_SCAN_PAGES):
