@@ -22,7 +22,7 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeTeam } from "@/services/org-team/normalize";
 import { useQueryClient } from "@tanstack/react-query";
@@ -38,7 +38,7 @@ import {
  *  get it. */
 export function useShareBox(orgId: string, graphId: string) {
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const userId = useAuthStore((state) => state.user?.id ?? null);
 
   const grantsQuery = useGetV2ListGrantsOnAGraph(orgId, graphId, {
     query: {
@@ -86,7 +86,7 @@ export function useShareBox(orgId: string, graphId: string) {
     teams,
     teamToJoin: listing?.team_to_join ?? null,
     members: membersQuery.data ?? [],
-    userId: user?.id ?? null,
+    userId,
   });
 
   function refresh() {
