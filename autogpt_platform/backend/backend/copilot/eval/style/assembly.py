@@ -175,8 +175,7 @@ async def resolve_chat_model(config: ChatConfig) -> RoutedModel:
     router's ``(mode, standard)`` cell. No user id, so the per-user flag is
     skipped and this is the catalog/env layer; a proposed flag value is
     checked by hand with ``--model``."""
-    use_sdk = await resolve_use_sdk(
-        None,
+    use_sdk = resolve_use_sdk(
         use_claude_code_subscription=config.use_claude_code_subscription,
         config_default=config.use_claude_agent_sdk,
         thinking_available=config.thinking_available,

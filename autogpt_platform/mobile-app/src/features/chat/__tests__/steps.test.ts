@@ -125,6 +125,24 @@ describe("groupParts", () => {
     expect(blocks[1].key).toBe("b");
   });
 
+  it("gives start_desktop's live screen a card of its own", () => {
+    const link = "/api/proxy/api/desktop-preview?token=abc";
+    const output = {
+      type: "desktop_stream",
+      desktop_stream: { kind: "desktop_stream", url: link, sandbox_id: "box" },
+    };
+    const parts = [
+      tool("a"),
+      tool("b", "start_desktop", { output } as Partial<StepPart>),
+      tool("c", "start_desktop", { state: "input-available" } as Partial<StepPart>),
+    ] as Parts;
+
+    const blocks = groupParts(parts);
+
+    expect(blocks.map((block) => block.kind)).toEqual(["steps", "desktop", "steps"]);
+    expect(blocks[1]).toEqual({ kind: "desktop", key: "b", link });
+  });
+
   it("keeps a setup result with nothing missing, or still running, as a step", () => {
     const connected = {
       type: "setup_requirements",
@@ -216,5 +234,41 @@ describe("splitLiveTail", () => {
     expect(tail.visibleBlocks.map((block) => block.kind)).toEqual(["steps"]);
     expect(tail.isThinking).toBe(false);
     expect(tail.activeKind).toBeNull();
+  });
+});
+
+describe("groupParts with a visual answer", () => {
+  const cards = {
+    type: "ui_blocks",
+    blocks: [{ type: "stats", items: [{ label: "Runs", value: "12" }] }],
+  };
+
+  it("gives the cards a block of their own between steps", () => {
+    const blocks = groupParts([
+      tool("a"),
+      tool("ui", "render_ui", { output: cards } as Partial<StepPart>),
+      tool("b"),
+    ] as Parts);
+    expect(blocks.map((block) => block.kind)).toEqual(["steps", "visual", "steps"]);
+  });
+
+  it("shows a call still running as a step", () => {
+    const blocks = groupParts([
+      tool("ui", "render_ui", { state: "input-available", output: undefined } as Partial<StepPart>),
+    ] as Parts);
+    expect(blocks).toEqual([
+      { kind: "steps", key: "ui", steps: [expect.objectContaining({ id: "ui", state: "running" })] },
+    ]);
+  });
+
+  it("leaves no trace of a call that showed nothing", () => {
+    const refused = tool("ui", "render_ui", {
+      output: { type: "error", message: "Invalid blocks." },
+    } as Partial<StepPart>);
+    const cut = tool("cut", "render_ui", {
+      state: "output-error",
+      errorText: "Stopped before it finished",
+    } as Partial<StepPart>);
+    expect(groupParts([refused, cut] as Parts)).toEqual([]);
   });
 });

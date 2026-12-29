@@ -1,5 +1,6 @@
 "use client";
 
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 import Avatar, {
   AvatarFallback,
@@ -14,9 +15,9 @@ import {
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { cn } from "@/lib/utils";
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import { useRef, useState } from "react";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 
 interface Props {
   agent: StoreAgent;
@@ -72,9 +73,9 @@ export function FeaturedAgentCard({ agent, backgroundColor }: Props) {
             )}
             <Image
               src={agent.agent_image}
-              unoptimized={isLocalStoreMediaUrl(agent.agent_image)}
               alt={`${agent.agent_name} preview image`}
               fill
+              unoptimized={shouldBypassImageOptimization(agent.agent_image)}
               className="object-cover"
               onLoad={() => setImageLoaded(true)}
               onError={() => setImageError(true)}
@@ -129,7 +130,7 @@ export function FeaturedAgentCard({ agent, backgroundColor }: Props) {
         <span className="text-caption text-foreground-tertiary">
           {agent.runs === 0
             ? "No runs"
-            : `${(agent.runs ?? 0).toLocaleString()} runs`}
+            : `${formatMarketplaceCount(agent.runs ?? 0)} runs`}
         </span>
       </div>
       {agent.creator && agent.slug && agent.agent_graph_id && (

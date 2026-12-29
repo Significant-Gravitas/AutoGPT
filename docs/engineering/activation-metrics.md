@@ -73,15 +73,17 @@ Every event carries `environment` and `source: "platform"`.
 | agent_fail | `agent_run_finished` with `status: failed` | A run reaches FAILED. | `via`, `failure_reason`, `expert_id` |
 | — | `agent_run_finished` with `status: completed` | A run reaches COMPLETED. | `via`, `cost_cents`, `duration_seconds` |
 | — | `expert_hired` | A user hires an expert from a template, from any surface. | `expert_id`, `template_id`, `surface` |
-| — | `integration_connected` | A user connects a credential, by OAuth or by pasting a key. | `provider`, `credential_type`, `method` |
+| — | `integration_connected` | A user connects a credential: by OAuth, by pasting a key, with a Google or Microsoft sign-in (`method: sign_in`), to an MCP server, or through the external API (`surface: api`). | `provider`, `credential_type`, `method`, `surface`, `mcp_server_host` |
 | — | `credential_oauth_started` | The backend issues an OAuth login URL (`GET /api/integrations/{provider}/login`). Not Codex, which signs in with a device login. | `provider` |
 | — | `credential_oauth_exchange_failed` | `POST /api/integrations/{provider}/callback` returns an error, on any path. Not Codex. | `provider`, `status_code` (unset for an unexpected error), `failure_class`, `detail` (error message or class, secrets removed, at most 200 characters) |
 | agent_idle, stale account | *(not events)* | Computed states, see `agent_health` and `user_lifecycle`. | — |
 
 `credential_oauth_started`, `integration_connected` (`method: oauth`) and
 `credential_oauth_exchange_failed` give started / connected / failed per
-provider. They are sent by the backend so they are not held back by the
-browser's analytics consent. `failure_class` says where the callback failed:
+provider, for the Connect flow: leave out `surface: api` and `provider: mcp`,
+whose OAuth sends neither of the other two. They are sent by the backend so
+they are not held back by the browser's analytics consent. `failure_class`
+says where the callback failed:
 
 | `failure_class` | Status | Cause |
 | --- | --- | --- |
@@ -190,7 +192,8 @@ the client.
    `user_lifecycle`, `user_task_daily` or `unit_economics_monthly`.
 
 The onboarding paywall experiment (`subscription-pricing-page-initial-state`)
-is already wired this way.
+was removed in December 2026. Its stored assignments stay in
+`ExperimentAssignment` for past analysis.
 
 The onboarding interview experiment (`onboarding-interview-experiment`, arms
 `control` for the brain dump and `interview` for the interview with Otto) is

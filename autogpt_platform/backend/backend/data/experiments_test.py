@@ -18,8 +18,8 @@ from backend.util.feature_flag import (
     get_feature_flag_value,
 )
 
-PRICING = Experiment.SUBSCRIPTION_PRICING.value
-ARMS = ("control", "yearly-pro")
+NO_CHARGE_COPY = Experiment.TRIAL_CHECKOUT_NO_CHARGE_COPY.value
+ARMS = ("control", "no-charge-copy")
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def posthog_client(mocker, monkeypatch):
     client.feature_flags = [
         {
             "id": 1,
-            "key": PRICING,
+            "key": NO_CHARGE_COPY,
             "active": True,
             "filters": {
                 "groups": [{"properties": [], "rollout_percentage": 100}],
@@ -59,7 +59,7 @@ async def test_the_arm_is_read_locally_and_tells_posthog_nothing(
     capture = mocker.spy(posthog_client, "capture")
     remote = _remote_flags_request(mocker)
 
-    arm = await evaluate_experiment_variant(PRICING, "u-1")
+    arm = await evaluate_experiment_variant(NO_CHARGE_COPY, "u-1")
 
     assert arm in ARMS
     capture.assert_not_called()
@@ -92,7 +92,7 @@ async def test_without_local_definitions_nobody_is_enrolled_rather_than_asking_p
     load = mocker.spy(posthog_client, "load_feature_flags")
     remote = _remote_flags_request(mocker)
 
-    assert await evaluate_experiment_variant(PRICING, "u-1") is None
+    assert await evaluate_experiment_variant(NO_CHARGE_COPY, "u-1") is None
     load.assert_not_called()
     remote.assert_not_called()
 
@@ -104,22 +104,26 @@ async def test_a_failed_user_lookup_enrols_nobody(mocker, posthog_client):
         ff, "_fetch_user_context", AsyncMock(side_effect=ConnectionError("db down"))
     )
 
-    assert await evaluate_experiment_variant(PRICING, str(uuid.uuid4())) is None
+    assert await evaluate_experiment_variant(NO_CHARGE_COPY, str(uuid.uuid4())) is None
 
 
 async def test_a_stored_arm_wins_over_posthogs_current_bucket(mocker):
     _stored_row(mocker, variant="control")
     evaluate = mocker.patch.object(
-        experiments, "evaluate_experiment_variant", AsyncMock(return_value="yearly-pro")
+        experiments,
+        "evaluate_experiment_variant",
+        AsyncMock(return_value="no-charge-copy"),
     )
 
-    assignment = await experiments.assign("u-1", Experiment.SUBSCRIPTION_PRICING)
+    assignment = await experiments.assign(
+        "u-1", Experiment.TRIAL_CHECKOUT_NO_CHARGE_COPY
+    )
 
     assert assignment is not None and assignment.variant == "control"
     evaluate.assert_not_awaited()
 
 
-@pytest.mark.parametrize("arm", ["yearly-pro", None])
+@pytest.mark.parametrize("arm", ["no-charge-copy", None])
 async def test_the_first_read_stores_posthogs_arm_and_nothing_when_not_enrolled(
     mocker, arm
 ):
@@ -129,19 +133,19 @@ async def test_the_first_read_stores_posthogs_arm_and_nothing_when_not_enrolled(
     )
     record = mocker.patch.object(experiments, "record_assignment", AsyncMock())
 
-    await experiments.assign("u-1", Experiment.SUBSCRIPTION_PRICING)
+    await experiments.assign("u-1", Experiment.TRIAL_CHECKOUT_NO_CHARGE_COPY)
 
     if arm is None:
         record.assert_not_awaited()
     else:
-        record.assert_awaited_once_with("u-1", PRICING, arm, source="backend")
+        record.assert_awaited_once_with("u-1", NO_CHARGE_COPY, arm, source="backend")
 
 
 def _stored_row(mocker, variant: str | None) -> None:
     row = None
     if variant is not None:
         row = mocker.Mock(
-            experimentKey=PRICING,
+            experimentKey=NO_CHARGE_COPY,
             variant=variant,
             source="backend",
             createdAt=datetime(2026, 10, 11, tzinfo=UTC),

@@ -60,7 +60,9 @@ async def test_upsert_single_provider_preserves_id_and_removes_duplicates(mocker
 
     assert updated.id == "existing"
     assert updated.title == "My account"
-    persist.assert_awaited_once_with("user-a", [github, updated])
+    persist.assert_awaited_once_with(
+        "user-a", [github, updated], replaced_provider="codex"
+    )
 
 
 @pytest.mark.asyncio

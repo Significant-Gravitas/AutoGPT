@@ -1,0 +1,51 @@
+name: AutoGPT Platform - Feature Flags CI
+
+# Fails a pull request whose code declares a feature flag that PostHog doesn't
+# define in both projects, Prod and Dev. Such a flag is never answered, so the
+# code quietly runs on its call-site default and nobody can change it.
+#
+# This job holds no secret and never reads PostHog itself. It compares the
+# code with the newest snapshot that platform-feature-flags-snapshot.yml wrote
+# on dev or master, which holds only SHA-256 digests of flag keys. When that
+# snapshot lacks a declared flag, the job asks the snapshot workflow for a
+# fresh read, waits for it and checks again, at most once every 10 minutes
+# (flag_snapshot_check.sh). A pull request from a fork gets a read-only
+# token, so there the newest snapshot decides. With no snapshot under two
+# days old, it warns and passes.
+# Runbook: docs/engineering/feature-flags.md, "Adding a flag".
+
+on:
+  pull_request:
+    branches: [master, dev]
+    paths:
+      - "autogpt_platform/backend/**"
+      - "autogpt_platform/catalog/experts/**"
+      - ".github/workflows/scripts/feature_flag_check.py"
+      - ".github/workflows/scripts/flag_snapshot_check.sh"
+      - ".github/workflows/platform-feature-flags-ci.yml"
+      - ".github/workflows/platform-feature-flags-snapshot.yml"
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: PostHog defines every declared flag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write # find and download the snapshot, and ask for a fresh read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check PostHog defines every flag the code declares
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/scripts/flag_snapshot_check.sh

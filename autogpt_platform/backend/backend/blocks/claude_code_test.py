@@ -24,6 +24,7 @@ from backend.integrations.claude_code_relay import (
     RELAY_UNREACHABLE,
     RelayUnreachableError,
 )
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 from backend.integrations.credentials_store import (
     anthropic_credentials,
     e2b_credentials,
@@ -66,9 +67,15 @@ def relay():
     [(True, False), (False, True)],
     ids=["disposed", "kept-on-platform-key"],
 )
+@pytest.mark.parametrize("whose", ["another user's", "the user's own"])
 async def test_resuming_another_users_sandbox_is_refused(
-    dispose_sandbox, pause_when_kept
+    dispose_sandbox, pause_when_kept, whose
 ):
+    """The user's own too, for an expert their team owns."""
+    own = whose == "the user's own"
+    actor = TeamExpertActor(
+        expert_id="ada", organization_id="org", team_id="team", user_id="user-b"
+    )
     block = ClaudeCodeBlock()
     theirs = AsyncMock()
     theirs.get_info = AsyncMock(
@@ -79,12 +86,13 @@ async def test_resuming_another_users_sandbox_is_refused(
                 "autogpt_kind": "claude_code",
                 "autogpt_source": "block",
                 "autogpt_env": "dev",
-                "autogpt_user": "user-a",
+                "autogpt_user": "user-b" if own else "user-a",
             }
         )
     )
     hold = AsyncMock()
     with (
+        acting_as(actor if own else None),
         patch("backend.blocks.claude_code.BaseAsyncSandbox") as cls,
         patch("backend.blocks.claude_code.hold_sandbox", hold),
         patch("backend.util.e2b_network.AsyncSandbox") as by_id,
@@ -239,7 +247,10 @@ async def test_the_users_key_never_reaches_the_sandbox(relay):
     assert create.await_args.kwargs["envs"] == relay.env
     assert any(command == "make setup" for command, _ in commands)
     relay.mint.assert_awaited_once_with(
-        "user-a", TEST_ANTHROPIC_CREDENTIALS.id, ttl_seconds=360
+        "user-a",
+        TEST_ANTHROPIC_CREDENTIALS.id,
+        ttl_seconds=360,
+        organization_id="org-1",
     )
 
 
@@ -437,12 +448,8 @@ async def test_the_sandbox_is_killed_released_or_left_running(
     )
 
 
-@pytest.mark.parametrize(
-    "dispose_sandbox, outcome", [(True, "kill"), (False, "release")]
-)
-async def test_output_past_the_limit_still_kills_or_releases_the_sandbox(
-    dispose_sandbox, outcome
-):
+@pytest.mark.parametrize("dispose_sandbox, outcome", [(True, "kill"), (False, "kill")])
+async def test_output_past_the_limit_disposes_the_sandbox(dispose_sandbox, outcome):
     box = _claude_box("sb-new")
     m = "backend.blocks.claude_code"
     with (
@@ -540,7 +547,9 @@ async def _outputs_of_a_run(setup_commands: list[str] | None = None) -> list:
             ),
             e2b_credentials=TEST_E2B_CREDENTIALS,
             anthropic_credentials=TEST_ANTHROPIC_CREDENTIALS,
-            execution_context=ExecutionContext(user_id="user-a"),
+            execution_context=ExecutionContext(
+                user_id="user-a", organization_id="org-1"
+            ),
         )
     ]
 

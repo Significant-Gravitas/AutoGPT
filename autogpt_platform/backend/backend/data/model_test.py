@@ -426,6 +426,7 @@ def test_api_key_expired_error_names_key_and_date(expires_at: int, expired_on: s
         # Unset, or not a zone we know: UTC rather than no message at all.
         ("not-set", "2027-01-01 05:59 UTC"),
         ("../etc", "2027-01-01 05:59 UTC"),
+        ("America", "2027-01-01 05:59 UTC"),
     ],
 )
 def test_api_key_expired_error_is_dated_in_the_users_zone(zone: str, expired_on: str):

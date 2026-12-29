@@ -1,13 +1,14 @@
+import re
 from typing import Callable, Optional, overload
-from urllib.parse import urlparse
 
 from backend.blocks.github._auth import (
     GithubCredentials,
     GithubFineGrainedAPICredentials,
 )
-from backend.util.request import URL, Requests
+from backend.util.request import URL, Requests, parse_url
 
-GITHUB_API_URL = "https://api.github.com"
+_API_HOSTNAME = "api.github.com"
+GITHUB_API_URL = f"https://{_API_HOSTNAME}"
 
 
 @overload
@@ -25,11 +26,14 @@ def _convert_to_api_url(url: str | URL) -> str | URL:
     """
     original = url
     if url_as_str := isinstance(url, str):
-        url = urlparse(url)
+        url = parse_url(url)
 
-    # Already an API URL (e.g. GraphQL): nothing to rewrite.
-    if (url.hostname or "").lower() == "api.github.com":
-        return original
+    # Already an API URL (e.g. GraphQL): only the scheme is ever changed.
+    if _is_api_host(url):
+        if url.scheme == "https":
+            return original
+        secure = url._replace(scheme="https")
+        return secure.geturl() if url_as_str else secure
 
     path_parts = url.path.strip("/").split("/")
 
@@ -46,7 +50,7 @@ def _convert_to_api_url(url: str | URL) -> str | URL:
     else:
         raise ValueError("Invalid GitHub URL format.")
 
-    return api_url if url_as_str else urlparse(api_url)
+    return api_url if url_as_str else parse_url(api_url)
 
 
 def _get_headers(credentials: GithubCredentials) -> dict[str, str]:
@@ -56,6 +60,14 @@ def _get_headers(credentials: GithubCredentials) -> dict[str, str]:
     }
 
 
+_OWNER_AND_REPO = r"([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+)"
+_API_COMMENT_PATH_RE = re.compile(
+    rf"repos/{_OWNER_AND_REPO}/(issues|pulls)/comments/([0-9]+)"
+)
+_PAGE_PATH_RE = re.compile(rf"{_OWNER_AND_REPO}(?:/.*)?")
+_COMMENT_FRAGMENT_RE = re.compile(r"(issuecomment-|discussion_r)([0-9]+)")
+
+
 def convert_comment_url_to_api_endpoint(comment_url: str) -> str:
     """
     Converts a GitHub comment URL (web interface) to the appropriate API endpoint URL.
@@ -63,46 +75,41 @@ def convert_comment_url_to_api_endpoint(comment_url: str) -> str:
     Handles:
     1. Issue/PR comments: #issuecomment-{id}
     2. PR review comments: #discussion_r{id}
+    3. Direct GitHub comment API URLs:
+       - https://api.github.com/repos/{owner}/{repo}/issues/comments/{id}
+       - https://api.github.com/repos/{owner}/{repo}/pulls/comments/{id}
 
-    Returns the appropriate API endpoint path for the comment.
+    The result is built from the checked owner, repo, kind and id alone, so
+    nothing else in *comment_url* reaches GitHub.
+
+    Raises ValueError if the URL does not point to a specific GitHub comment.
     """
-    # First, check if this is already an API URL
-    parsed_url = urlparse(comment_url)
-    if parsed_url.hostname == "api.github.com":
-        return comment_url
+    # Read the host with the parser the client uses, so both agree on where the
+    # request goes.
+    url = parse_url(comment_url)
+    path = url.path.strip("/")
+    if _is_api_host(url):
+        if match := _API_COMMENT_PATH_RE.fullmatch(path):
+            return _comment_endpoint(*match.groups())
+    else:
+        page = _PAGE_PATH_RE.fullmatch(path)
+        comment = _COMMENT_FRAGMENT_RE.fullmatch(url.fragment)
+        if page and comment:
+            kind = "issues" if comment[1] == "issuecomment-" else "pulls"
+            return _comment_endpoint(page[1], page[2], kind, comment[2])
+    raise ValueError(_NOT_A_COMMENT_URL)
 
-    # Replace pull with issues for comment endpoints
-    if "/pull/" in comment_url:
-        comment_url = comment_url.replace("/pull/", "/issues/")
 
-    # Handle issue/PR comments (#issuecomment-xxx)
-    if "#issuecomment-" in comment_url:
-        base_url, comment_part = comment_url.split("#issuecomment-")
-        comment_id = comment_part
+def _comment_endpoint(owner: str, repo: str, kind: str, comment_id: str) -> str:
+    if not repo.strip("."):
+        raise ValueError(_NOT_A_COMMENT_URL)
+    return f"{GITHUB_API_URL}/repos/{owner}/{repo}/{kind}/comments/{comment_id}"
 
-        # Extract repo information from base URL
-        parsed_url = urlparse(base_url)
-        path_parts = parsed_url.path.strip("/").split("/")
-        owner, repo = path_parts[0], path_parts[1]
 
-        # Construct API URL for issue comments
-        return f"{GITHUB_API_URL}/repos/{owner}/{repo}/issues/comments/{comment_id}"
-
-    # Handle PR review comments (#discussion_r)
-    elif "#discussion_r" in comment_url:
-        base_url, comment_part = comment_url.split("#discussion_r")
-        comment_id = comment_part
-
-        # Extract repo information from base URL
-        parsed_url = urlparse(base_url)
-        path_parts = parsed_url.path.strip("/").split("/")
-        owner, repo = path_parts[0], path_parts[1]
-
-        # Construct API URL for PR review comments
-        return f"{GITHUB_API_URL}/repos/{owner}/{repo}/pulls/comments/{comment_id}"
-
-    # If no specific comment identifiers are found, use the general URL conversion
-    return _convert_to_api_url(comment_url)
+_NOT_A_COMMENT_URL = (
+    "comment_url must be a link to a GitHub comment, ending in "
+    "#issuecomment-<id> or #discussion_r<id>, or that comment's API URL"
+)
 
 
 def get_api(
@@ -111,9 +118,24 @@ def get_api(
 ) -> Requests:
     return Requests(
         trusted_origins=[GITHUB_API_URL, "https://github.com"],
-        extra_url_validator=_convert_to_api_url if convert_urls else None,
+        extra_url_validator=_convert_to_api_url if convert_urls else _require_api_host,
         extra_headers=_get_headers(credentials),
     )
+
+
+def _require_api_host(url: URL) -> URL:
+    # Credential headers go to whichever host is connected to, so a client that
+    # keeps URLs reaches only https to the API; plain http is refused, not upgraded.
+    if url.scheme != "https" or not _is_api_host(url) or url.port not in (None, 443):
+        port = f":{url.port}" if url.port else ""
+        raise ValueError(
+            f"Refusing a GitHub API request to {url.scheme}://{url.hostname}{port}"
+        )
+    return url
+
+
+def _is_api_host(url: URL) -> bool:
+    return (url.hostname or "").lower() == _API_HOSTNAME
 
 
 async def get_paginated(

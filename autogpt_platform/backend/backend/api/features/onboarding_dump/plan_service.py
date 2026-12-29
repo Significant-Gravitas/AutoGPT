@@ -15,7 +15,7 @@ import logging
 import re
 from typing import Literal
 
-from prisma.enums import BrainDumpStatus
+from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.models import OnboardingBrainDump
 
 from backend.api.features.experts.experts_db import list_all_templates
@@ -52,13 +52,14 @@ _INVITATION = re.compile(
 )
 
 
-async def get_plan(user_id: str) -> PlanResponse:
+async def get_plan(user_id: str, *, organization_id: str) -> PlanResponse:
     """The plan for the plan step; ``ready=false`` only while the pipeline runs.
 
     While it runs the answer carries the role plan, unstored, so a client
     that stops waiting still has a true plan to show, and how far the jobs
     have got. A take whose tasks are already a plan (the plan job ranked
-    them, or the step settled on them) is ready at once.
+    them, or the step settled on them) is ready at once. Each task's expert
+    is the owner's hire in *organization_id*.
     """
     dump = await db.get_dump(user_id)
     # A plan stored while the jobs still run: the step settled on one, or
@@ -70,18 +71,24 @@ async def get_plan(user_id: str) -> PlanResponse:
             user_id,
             suggested_tasks.as_tasks(prompts),
             team,
+            organization_id=organization_id,
             ready=False,
             source="fallback",
-            skipped_dump=False,
+            skipped_dump=dump.inputMode == BrainDumpInputMode.skipped,
         )
         response.progress = PlanProgress(
-            tasks_written=bool((dump.greeting or "").strip()),
+            tasks_written=bool((dump.greeting or "").strip())
+            or bool(suggested_tasks.stored_tasks(dump.suggestedPrompts)),
             team_chosen=dump.recommendedExperts is not None,
         )
         return response
     # A take settled while still being transcribed has no transcript yet,
     # but it was recorded, not skipped.
-    skipped = dump is None or (service.nothing_to_reflect(dump) and not early)
+    skipped = (
+        dump is None
+        or dump.inputMode == BrainDumpInputMode.skipped
+        or (service.nothing_to_reflect(dump) and not early)
+    )
     stored = suggested_tasks.stored_tasks(dump.suggestedPrompts if dump else None)
     if (
         dump is not None
@@ -97,19 +104,42 @@ async def get_plan(user_id: str) -> PlanResponse:
             user_id,
             stored,
             (await _pipeline_team(user_id, dump)).experts,
+            organization_id=organization_id,
             ready=True,
             source="llm" if wrote_tasks else "fallback",
             skipped_dump=False,
             heard=heard_from(dump.greeting or "") if wrote_tasks else None,
         )
+    if (
+        dump is not None
+        and skipped
+        and stored
+        and not role_tasks.is_default_set(stored)
+    ):
+        return await _response(
+            user_id,
+            stored,
+            (await _pipeline_team(user_id, dump)).experts,
+            organization_id=organization_id,
+            ready=True,
+            source="llm",
+            skipped_dump=True,
+            heard=None,
+        )
     prompts, team = await _role_plan(user_id)
     tasks = stored or await suggested_tasks.store_if_empty(user_id, prompts)
     return await _response(
-        user_id, tasks, team, ready=True, source="fallback", skipped_dump=skipped
+        user_id,
+        tasks,
+        team,
+        organization_id=organization_id,
+        ready=True,
+        source="fallback",
+        skipped_dump=skipped,
     )
 
 
-async def settle_plan(user_id: str) -> PlanResponse:
+async def settle_plan(user_id: str, *, organization_id: str) -> PlanResponse:
     """The plan the step shows once it stops waiting, made the take's plan.
 
     While the pipeline is still running and has not written a plan, what
@@ -117,7 +147,8 @@ async def settle_plan(user_id: str) -> PlanResponse:
     the greeting and team jobs then leave both alone (``db.store_greeting``,
     ``service._store_team``) and the plan job finds nothing to rank, so the
     trial hires, and Home lists, what the step showed. Otherwise there is
-    nothing to settle, and this answers like ``get_plan``.
+    nothing to settle, and this answers like ``get_plan``, with each task's
+    expert read from *organization_id*.
     """
     for _ in range(_SETTLE_ATTEMPTS):
         dump = await db.get_dump(user_id)
@@ -140,7 +171,7 @@ async def settle_plan(user_id: str) -> PlanResponse:
                 f"greeting's tasks={not role_tasks.is_default_set(prompts)}"
             )
             break
-    return await get_plan(user_id)
+    return await get_plan(user_id, organization_id=organization_id)
 
 
 def heard_from(greeting: str) -> str | None:
@@ -174,6 +205,7 @@ async def _response(
     tasks: list[SuggestedTask],
     team: list[RecommendedExpert],
     *,
+    organization_id: str,
     ready: bool,
     source: Literal["llm", "fallback"],
     skipped_dump: bool,
@@ -191,7 +223,7 @@ async def _response(
         # Onboarding names owners from ``team``: a roster blip must not fail
         # the plan, or the hire that settles it.
         tasks=await suggested_tasks.with_expert_ids(
-            user_id, tasks, roster_required=False
+            user_id, tasks, organization_id=organization_id, roster_required=False
         ),
     )
 
@@ -241,9 +273,16 @@ def _pending(dump: OnboardingBrainDump) -> bool:
     """Whether the pipeline is still working on ``dump``.
 
     A voice take still being transcribed has no transcript yet, so it would
-    read as skipped; it is pending like any take the pipeline has.
+    read as skipped; it is pending like any take the pipeline has. A skipped
+    take whose tool-aware plan is still generating (``extracting``) is also
+    pending until that job marks it completed.
     """
     if dump.status == BrainDumpStatus.transcribing:
+        return True
+    if (
+        dump.inputMode == BrainDumpInputMode.skipped
+        and dump.status == BrainDumpStatus.extracting
+    ):
         return True
     return not service.nothing_to_reflect(dump) and dump.status not in _TERMINAL
 

@@ -4,6 +4,7 @@ import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
 import { AppState, Platform } from "react-native";
 
+import { refreshHomeWidget } from "@/features/homeWidget/homeWidget";
 import { registerDevice, removeDevice } from "@/lib/api/push";
 import { currentUserID } from "@/lib/auth/nativeSession";
 
@@ -50,6 +51,7 @@ jest.mock("expo-notifications", () => ({
   setBadgeCountAsync: jest.fn(async () => true),
   addPushTokenListener: jest.fn(),
   addNotificationResponseReceivedListener: jest.fn(),
+  addNotificationReceivedListener: jest.fn(() => ({ remove: jest.fn() })),
   getLastNotificationResponse: jest.fn(),
   clearLastNotificationResponse: jest.fn(),
 }));
@@ -58,6 +60,7 @@ jest.mock("@/lib/api/push", () => ({
   removeDevice: jest.fn(async () => undefined),
 }));
 jest.mock("@/lib/auth/nativeSession", () => ({ currentUserID: jest.fn() }));
+jest.mock("@/features/homeWidget/homeWidget", () => ({ refreshHomeWidget: jest.fn() }));
 
 const notifications = jest.mocked(Notifications);
 const foregroundHandler = notifications.setNotificationHandler.mock.calls[0][0]!;
@@ -187,6 +190,17 @@ it("opens a cold-launch tap once when it also reaches the listener", async () =>
 
   await act(async () => tap(responseFor(reply, "later-2")));
   expect(router.push).toHaveBeenCalledTimes(2);
+});
+
+it("brings the home-screen widget up to date when a push arrives or the app comes back", async () => {
+  await render(<PushGate />);
+  jest.mocked(refreshHomeWidget).mockClear();
+  const arrive = notifications.addNotificationReceivedListener.mock.calls[0][0];
+  await act(async () => arrive(notificationFor(reply)));
+  expect(refreshHomeWidget).toHaveBeenCalledTimes(1);
+
+  await act(async () => foreground());
+  expect(refreshHomeWidget).toHaveBeenCalledTimes(2);
 });
 
 function holdNextRegistration() {

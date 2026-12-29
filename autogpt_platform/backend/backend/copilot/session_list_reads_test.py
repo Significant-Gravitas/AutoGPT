@@ -24,7 +24,12 @@ async def test_a_sessions_page_and_its_total_are_read_side_by_side(
     mocker.patch.object(chat_model, "chat_db", return_value=db)
 
     sessions, total = await chat_model.get_user_sessions(
-        "user-1", 2, 0, organization_id="org-1", expert_id="expert-1"
+        "user-1",
+        2,
+        0,
+        organization_id="org-1",
+        team_id="team-1",
+        expert_id="expert-1",
     )
 
     assert (sessions, total) == (["s1", "s2"], 7)
@@ -33,6 +38,8 @@ async def test_a_sessions_page_and_its_total_are_read_side_by_side(
         2,
         0,
         organization_id="org-1",
+        team_id="team-1",
+        team_ids=None,
         title_contains=None,
         expert_id="expert-1",
         autopilot_only=False,
@@ -42,6 +49,8 @@ async def test_a_sessions_page_and_its_total_are_read_side_by_side(
     db.get_user_session_count.assert_awaited_once_with(
         "user-1",
         organization_id="org-1",
+        team_id="team-1",
+        team_ids=None,
         expert_id="expert-1",
         autopilot_only=False,
         pinned=None,
@@ -84,7 +93,13 @@ async def test_pinned_chats_are_read_beside_the_groups_and_kept_out_of_them(
 
     assert (groups, pinned) == (["group"], ["pinned"])
     db.get_user_chat_session_groups.assert_awaited_once_with(
-        "user-1", 3, 30, organization_id="org-1", pinned=False
+        "user-1",
+        3,
+        30,
+        organization_id="org-1",
+        team_id=None,
+        team_ids=None,
+        pinned=False,
     )
     assert db.get_user_chat_sessions.await_args.kwargs["pinned"] is True
 
@@ -103,6 +118,6 @@ async def test_without_a_pinned_section_the_groups_keep_every_chat(
 
     assert (groups, pinned) == (["group"], [])
     db.get_user_chat_session_groups.assert_awaited_once_with(
-        "user-1", 3, 30, organization_id=None
+        "user-1", 3, 30, organization_id=None, team_id=None, team_ids=None
     )
     db.get_user_chat_sessions.assert_not_awaited()

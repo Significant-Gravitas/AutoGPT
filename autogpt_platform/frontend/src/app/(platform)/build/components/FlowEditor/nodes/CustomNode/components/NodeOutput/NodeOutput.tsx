@@ -24,7 +24,7 @@ export const NodeDataRenderer = ({ nodeId }: { nodeId: string }) => {
     latestInputData,
   } = useNodeOutput(nodeId);
 
-  if (Object.keys(latestOutputData).length === 0) {
+  if (!executionResultId && Object.keys(latestOutputData).length === 0) {
     return null;
   }
 

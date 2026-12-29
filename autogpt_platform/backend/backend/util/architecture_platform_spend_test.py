@@ -36,6 +36,11 @@ _PLATFORM_KEY_MODEL_CALLS = {
     "api/features/experts/raise_profile.py draft_profile": (
         "one bounded call after a successful create, subject to the lifetime create cap"
     ),
+    "api/features/experts/avatar_generation.py _generate_with_gemini": (
+        "an Expert avatar candidate the person asks for, outside any AutoPilot "
+        "turn: at most ten per user per 24 hours, fifteen seconds apart, "
+        "failures count (avatar_jobs)"
+    ),
     "api/features/onboarding_dump/interview_details.py _read": (
         "the typed interview's details for its ending screen: the model is "
         "asked at most twice per turn of the person's (a Redis counter per "
@@ -44,6 +49,11 @@ _PLATFORM_KEY_MODEL_CALLS = {
         "call is on the platform cost log"
     ),
     "api/features/onboarding_dump/intro.py generate_intro": _OUTSIDE_TURNS,
+    "api/features/onboarding_dump/intro.py generate_role_tools_prompts": (
+        "a skipped take's plan from its role and inbox-detected tools: one call "
+        "per take, queued only once the onboarding personalization budget "
+        "admits it (service.finalize_skipped_dump)"
+    ),
     "api/features/onboarding_dump/quality.py _semantic_verdict": _OUTSIDE_TURNS,
     "api/features/onboarding_dump/recommend.py generate_recommendations": (
         _OUTSIDE_TURNS

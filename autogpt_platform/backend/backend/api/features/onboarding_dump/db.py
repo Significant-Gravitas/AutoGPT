@@ -50,7 +50,9 @@ SUPERSEDED_TAKE = "superseded"
 
 # A take still being processed. A new typed or skipped take cannot displace
 # one: unlike part 0 of a voice upload, they carry no earlier server-side
-# event that can establish which tab's request is newer.
+# event that can establish which tab's request is newer. A skipped take is
+# the exception: its only work is the plan from its role and detected tools,
+# which any later take supersedes.
 _PROCESSING_STATUSES = frozenset(
     {
         BrainDumpStatus.recording_uploaded,
@@ -137,9 +139,10 @@ async def start_dump(
     uploaded recording (typed, skipped, or a voice call's words, *call_take*,
     which are ``voice`` too) with a different id cannot displace one still
     being processed, unless it is a call's take and the take on the row
-    another call's (:func:`call_take_displaces`). Any other new id is a
-    deliberate new take, a re-take after a finished one included, and claims
-    the row, taking every take-owned column with it.
+    another call's (:func:`call_take_displaces`), or the take on the row is a
+    skipped one. Any other new id is a deliberate new take, a re-take after a
+    finished one included, and claims the row, taking every take-owned column
+    with it.
     """
     existing = await get_dump(user_id)
     if existing and (
@@ -150,6 +153,7 @@ async def start_dump(
         or (
             (input_mode != BrainDumpInputMode.voice or call_take)
             and existing.status in _PROCESSING_STATUSES
+            and existing.inputMode != BrainDumpInputMode.skipped
             and not call_take_displaces(
                 recording_id, existing.recordingId, call_take=call_take
             )

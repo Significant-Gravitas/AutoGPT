@@ -23,7 +23,10 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
-import { trialResponse } from "@/tests/integrations/trial-fixtures";
+import {
+  openPersonalOrg,
+  trialResponse,
+} from "@/tests/integrations/trial-fixtures";
 
 import SettingsBillingPage from "../page";
 
@@ -117,6 +120,7 @@ beforeEach(() => {
     isUserLoading: false,
     hasLoadedUser: true,
   });
+  openPersonalOrg();
 });
 
 afterEach(async () => {

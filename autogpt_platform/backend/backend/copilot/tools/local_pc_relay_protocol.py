@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
@@ -95,6 +95,44 @@ NONTERMINAL_RESPONSE_TYPES = frozenset({"LOCAL_LLM_COMPLETION_CHUNK"})
 # A control message the relay handles itself and never forwards: one of the
 # owner's tokens was revoked, so the connection rechecks its own token now.
 TOKEN_RECHECK = "TOKEN_RECHECK"
+# The companion's frame carrying a fresh access token for the connection it is
+# on (PROTOCOL.md, Token renewal). The relay hands the token to the
+# connection's owner, who decides, and answers ACK or ERROR; it is never
+# forwarded or stored, and the token never reaches a log.
+REAUTH = "REAUTH"
+# A REAUTH frame is a short token in an envelope; a frame this size that names
+# the type is looked at, so the common large frame is not parsed twice. Twice
+# the longest token the companion sends (8 KiB), so every REAUTH it can send
+# is looked at, envelope and all.
+MAX_REAUTH_BYTES = 16 * 1024
+# How long checking a REAUTH's token may take; one that takes longer says
+# nothing about the token, which the companion sends again.
+REAUTH_CHECK_SECONDS = 10.0
+# REAUTH frames that may wait while another is checked: checks run one at a
+# time beside the connection's reader. The companion has one REAUTH out at a
+# time and waits 30 seconds for its answer, so one past these is refused at
+# once, to be sent again.
+MAX_WAITING_REAUTHS = 2
+
+
+class ReauthRejected(Exception):
+    """The new token was refused; the message says why, for the companion.
+
+    ``retryable``: the token could not be checked, so the companion may send
+    it again shortly. ``close_code``: the connection may not go on at all,
+    and is closed with this code once the companion is told."""
+
+    def __init__(
+        self, message: str, *, retryable: bool = False, close_code: int | None = None
+    ) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+        self.close_code = close_code
+
+
+# Takes the new token and returns when it expires (epoch seconds), or raises
+# ReauthRejected.
+ReauthHandler = Callable[[str], Awaitable[int]]
 _REPLY_ID_PATTERN = r"^[0-9a-f]{32}$"
 
 
@@ -143,6 +181,7 @@ class RelayBackend(Protocol):
         client_id: str,
         connection_id: str | None = None,
         on_token_recheck: Callable[[], None] | None = None,
+        on_reauth: ReauthHandler | None = None,
     ) -> None: ...
 
     async def revoke_owner(

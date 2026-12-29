@@ -3,11 +3,25 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from autogpt_libs.auth import RequestContext
 
 from backend.api.features.local_executor import routes
 from backend.api.features.local_executor.models import RecordingStartRequest
 from backend.copilot.sdk import recording_tools
 from backend.copilot.tools.recording_models import RecordingSummary
+
+# The request's: the owner's own organization, whose plan these starts pass.
+_CONTEXT = RequestContext(
+    user_id="owner-1",
+    org_id="org-1",
+    team_id=None,
+    is_org_owner=True,
+    is_org_admin=True,
+    is_org_billing_manager=False,
+    is_team_admin=False,
+    is_team_billing_manager=False,
+    seat_status="ACTIVE",
+)
 
 
 def _shim(stop: AsyncMock) -> SimpleNamespace:
@@ -40,7 +54,7 @@ async def test_a_cancelled_start_still_stops_the_recording() -> None:
     ):
         with pytest.raises(asyncio.CancelledError):
             await routes.start_session_recording(
-                "session-1", RecordingStartRequest(), "owner-1"
+                "session-1", RecordingStartRequest(), "owner-1", _CONTEXT
             )
 
     stop.assert_awaited_once_with("rec-orphan")
@@ -71,7 +85,7 @@ async def test_the_stop_survives_a_second_cancellation() -> None:
     ):
         request = asyncio.create_task(
             routes.start_session_recording(
-                "session-1", RecordingStartRequest(), "owner-1"
+                "session-1", RecordingStartRequest(), "owner-1", _CONTEXT
             )
         )
         await asyncio.wait_for(stop_started.wait(), 5)

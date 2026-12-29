@@ -2,6 +2,7 @@ import {
   getGetV1GetExecutionDetailsMockHandler,
   getGetV1GetExecutionDetailsResponseMock,
 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import { server } from "@/mocks/mock-server";
 import { renderHook, waitFor } from "@/tests/integrations/test-utils";
@@ -48,7 +49,12 @@ test(
       );
     }
 
-    renderHook(() => useSelectedRunView("graph-1", "run-1"), { wrapper });
+    const agent = getGetV2GetLibraryAgentResponseMock({
+      graph_id: "graph-1",
+      organization_id: null,
+      team_id: null,
+    });
+    renderHook(() => useSelectedRunView(agent, "run-1"), { wrapper });
     await waitFor(() => expect(detailRequests).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(detailRequests).toHaveBeenCalledTimes(2), {
       timeout: POLL_MS * 2,

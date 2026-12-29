@@ -838,6 +838,7 @@ describe("buildSafeWorkspaceDownloadHeaders", () => {
       "Content-Disposition": 'attachment; filename="payload.html"',
       "Content-Security-Policy": "sandbox",
       "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store",
     });
   });
 
@@ -848,6 +849,7 @@ describe("buildSafeWorkspaceDownloadHeaders", () => {
       "Content-Disposition": "attachment",
       "Content-Security-Policy": "sandbox",
       "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store",
     });
   });
 });
