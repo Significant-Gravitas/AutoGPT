@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,11 +11,14 @@ from pathlib import Path
 import yaml
 
 ACTION = (
-    Path(__file__).resolve().parents[1] / "actions/platform-python-setup/action.yml"
+    Path(__file__).resolve().parents[2] / "actions/platform-python-setup/action.yml"
 )
 
 
-@unittest.skipIf(shutil.which("timeout") is None, "needs coreutils timeout")
+@unittest.skipIf(
+    sys.platform == "win32" or shutil.which("timeout") is None,
+    "needs coreutils timeout",
+)
 class InstallStepTests(unittest.TestCase):
     def run_step(self, *, hangs: int = 0, exit_code: int = 0):
         steps = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
