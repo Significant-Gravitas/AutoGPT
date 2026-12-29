@@ -64,7 +64,7 @@ export function RemoveMemberDialog({
     >
       <Dialog.Content>
         {member.name ? (
-          <Text variant="small" tone="muted" className="-mt-4 pb-4 break-all">
+          <Text variant="small" tone="muted" className="-mt-4 mb-4 break-all">
             {member.email}
           </Text>
         ) : null}
