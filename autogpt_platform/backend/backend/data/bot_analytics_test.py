@@ -188,6 +188,19 @@ async def test_a_workspace_keeps_one_hash_and_shares_it_with_no_other(
 
 
 @pytest.mark.asyncio
+async def test_a_workspace_hash_depends_on_the_key(
+    bot_event_create: AsyncMock, posthog: MagicMock, monkeypatch: pytest.MonkeyPatch
+):
+    """Without a key, hashing candidate ids would show which workspace it is."""
+    await _record()
+    monkeypatch.setattr(bot_analytics.settings.secrets, "encryption_key", "another key")
+    await _record()
+
+    first, second = (e["properties"]["workspace_hash"] for e in _sent(posthog))
+    assert first != second
+
+
+@pytest.mark.asyncio
 async def test_a_dms_workspace_is_not_stored(
     bot_event_create: AsyncMock, posthog: MagicMock
 ):

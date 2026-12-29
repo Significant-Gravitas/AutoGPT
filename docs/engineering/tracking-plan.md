@@ -640,11 +640,11 @@ active in the last 28 days, which the Slack Marketplace asks for.
 
 The event is about the workspace, not a person. It is sent with
 `capture_anonymous()`, like the [Account deletion](#account-deletion) events,
-so PostHog creates no person for it and nothing links it to an account. It
-carries no message content, name, user id or workspace id. `workspace_hash` is
+so PostHog creates no person for it and it carries no id of one. It has no
+message content, name or workspace id either. `workspace_hash` is
 an HMAC-SHA256 of the platform and the platform's own id for the workspace,
 keyed with `ENCRYPTION_KEY`: the same workspace always has the same hash, and
-the hash cannot be turned back into the id. A new `ENCRYPTION_KEY` gives every
+without the key the hash cannot be matched to an id. A new `ENCRYPTION_KEY` gives every
 workspace a new hash, so a count over a window that spans the change counts a
 workspace twice.
 
@@ -665,7 +665,8 @@ Not counted:
   its replies, refusals and errors. The message that led to one still counts,
   because a person used the bot;
 - a message the bot does not answer, including one from a person or workspace
-  not linked to an account yet;
+  not linked to an account yet. A Discord or Telegram command does count before
+  the link;
 - a message that only picks an expert or a mode, and a click that approves or
   rejects a held action;
 - a direct message outside Slack, because only Slack says which workspace a
