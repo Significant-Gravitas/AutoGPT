@@ -1,3 +1,4 @@
+import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
 import { z } from "zod";
 
 const SLUG_MIN_LENGTH = 3;
@@ -17,11 +18,7 @@ export const createOrgSchema = z.object({
       /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
       "Lowercase letters, numbers and dashes only",
     ),
-  description: z
-    .string()
-    .trim()
-    .max(500, "Description must be 500 characters or less")
-    .optional(),
+  description: companyAboutSchema.optional(),
 });
 
 // The slug to start from for a name the person can't change. One too short for

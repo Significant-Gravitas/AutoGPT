@@ -266,6 +266,36 @@ describe("handleStreamError", () => {
     expect(onReconnect).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "the backend's own message",
+      "[code:local_pc_executor_unavailable] Your Local PC executor isn't connected. Start it on your computer, then try again.",
+    ],
+    ["the code alone", "[code:local_pc_executor_unavailable]"],
+  ])(
+    "says a Local PC chat's computer isn't connected, given %s",
+    (_given, errorText) => {
+      const onRateLimit = vi.fn();
+      const onReconnect = vi.fn();
+      handleStreamError({
+        error: new Error(errorText),
+        onRateLimit,
+        onReconnect,
+        isUserStoppingRef: makeRef(false),
+      });
+
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Your computer isn't connected",
+          description:
+            "Your Local PC executor isn't connected. Start it on your computer, then try again.",
+        }),
+      );
+      expect(onRateLimit).not.toHaveBeenCalled();
+      expect(onReconnect).not.toHaveBeenCalled();
+    },
+  );
+
   it("names a platform provider outage without routing it to a usage limit", () => {
     const onRateLimit = vi.fn();
     handleStreamError({
@@ -519,18 +549,15 @@ describe("handleStreamError — structured detail from a pre-stream 429/etc.", (
     expect(onRateLimit.mock.calls[0][2]).toBe("provider");
   });
 
+  // The AI SDK hands on a bare Error carrying the body and no status.
   it("restores a send refused by an expert credit limit", () => {
     const onRateLimit = vi.fn();
     const onExpertLimit = vi.fn();
-    const refused = Object.assign(
-      new Error(
-        '{"detail":"Maria hit her daily credit limit (10/10); new chat turns and runs can start again when it resets."}',
-      ),
-      { status: 429 },
-    );
 
     handleStreamError({
-      error: refused,
+      error: new Error(
+        '{"detail":{"code":"expert_spend_limit","message":"Maria hit her daily credit limit (10/10)."}}',
+      ),
       onRateLimit,
       onExpertLimit,
       onReconnect: vi.fn(),
@@ -544,6 +571,24 @@ describe("handleStreamError — structured detail from a pre-stream 429/etc.", (
         title: "This expert's credit limit is used up",
       }),
     );
+  });
+
+  // A follow-up over the queue's call cap is stored before the 429, so it
+  // must not be put back in the composer or blamed on the allowance.
+  it("leaves another 429 out of the allowance path", () => {
+    const onRateLimit = vi.fn();
+
+    handleStreamError({
+      error: Object.assign(
+        new Error('{"detail":"Too many queued message requests."}'),
+        { status: 429 },
+      ),
+      onRateLimit,
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+
+    expect(onRateLimit).not.toHaveBeenCalled();
   });
 
   it("still handles a plain string `detail` the old way (backward compat)", () => {

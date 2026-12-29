@@ -8,11 +8,14 @@ Split out of ``experts_db`` to keep both files within the size guideline.
 """
 
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import prisma.models
 import prisma.types
+from prisma import Prisma
+from prisma.enums import OwnerType
 
 from backend.api.features.experts import routine_jobs
 from backend.api.features.experts.errors import (
@@ -20,15 +23,32 @@ from backend.api.features.experts.errors import (
     ExpertScheduleCleanupError,
 )
 from backend.api.features.experts.models import ExpertDetachPreview
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
+from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
+from backend.data.db import transaction
 from backend.data.db_accessors import experts_db as expert_data
-from backend.data.expert_access import owned_rows_where, owner_access_where
-from backend.data.expert_spend import reset_weekly_spend
+from backend.data.expert_access import (
+    owned_rows_where,
+    owner_access_where,
+    team_expert_at_work_where,
+)
+from backend.data.expert_spend import (
+    SpendWindow,
+    get_reset_count,
+    get_spend,
+    get_weekly_spend,
+    reset_weekly_spend,
+    spend_now,
+    window_end,
+    window_start,
+)
 from backend.data.model import CredentialsMetaInput
 from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import (
+    ExpertRunPausedError,
     NotFoundError,
     ScheduleCreatorAccessRevoked,
 )
@@ -40,6 +60,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 settings = Settings()
+
+# Documented in docs/platform/rate-limits.md: update it with any change here.
+_BUDGET_WARN_FRACTION = 0.8
+# Namespace for deterministic post ids: one warning / one pause message per
+# expert per ISO week, deduplicated by append_expert_run_message.
+_POST_NAMESPACE = uuid.UUID("6f9c1f6e-8f4b-4c6e-9be1-a1b2c3d4e5f6")
 
 
 def effective_weekly_budget(row: prisma.models.Expert) -> int | None:
@@ -525,11 +551,13 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
 WEEKLY_PAUSE_REASON_PREFIX = "Weekly credit budget reached"
 
 
-async def has_open_weekly_budget_pause(expert_id: str) -> bool:
+async def has_open_weekly_budget_pause(
+    expert_id: str, client: Prisma | None = None
+) -> bool:
     """True when the expert's open pause was caused by the weekly budget (as
     opposed to a manual pause), the only pause a weekly-counter reset can
     safely lift."""
-    event = await prisma.models.ExpertPauseEvent.prisma().find_first(
+    event = await prisma.models.ExpertPauseEvent.prisma(client).find_first(
         where={"expertId": expert_id, "clearedAt": None},
         order={"createdAt": "desc"},
     )
@@ -589,9 +617,356 @@ async def resume_expert_schedules(
     return True
 
 
-from backend.api.features.experts.scheduling_budget import (  # noqa: E402
-    enforce_expert_chat_budget as enforce_expert_chat_budget,
-)
-from backend.api.features.experts.scheduling_budget import (  # noqa: E402
-    enforce_expert_run_budget as enforce_expert_run_budget,
-)
+async def enforce_expert_run_budget(
+    user_id: str, expert_id: str, *, short_windows: bool = True
+) -> None:
+    """Run-start gate for expert-attributed executions: schedules, triggers,
+    and agent runs launched from an expert's chat (``run_agent`` passes the
+    session's expert_id). Chat turns are not executions, nor is ``run_block``, but a
+    paid block of a team's expert asks this too, and so does each run of its routines.
+
+    Raises ExpertRunPausedError when the expert is archived, paused, has
+    hit her weekly credit budget — breaching pauses her and posts an
+    in-thread message — or has spent a daily or 5-hour limit, which only
+    blocks the run. Approaching the budget posts a once-per-week warning.
+
+    A spent daily or 5-hour limit stops new runs only. A run already started,
+    resumed after its review or requeued, passes ``short_windows=False``: the
+    weekly budget and a pause still stop it, but those limits don't hold it up.
+
+    An expert a team owns has the same limits, for the runs of all its members
+    together (`_enforce_team_budget`).
+
+    The spend read is a snapshot, not an atomic reservation: N runs firing
+    in the same instant can each pass the check before any of them meters
+    cost. That overshoot is bounded by per-run cost × concurrent firings,
+    the next gate check pauses her, and the durable wallet (credit system)
+    is charged correctly regardless — this gate is a churn guardrail, not
+    the billing ledger, so the simpler check is the deliberate trade-off.
+    """
+    expert = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            "OR": [owner_access_where(user_id), team_expert_at_work_where(user_id)],
+        }
+    )
+    if expert is None:
+        raise ExpertRunPausedError("Expert is unavailable.", expert_id)
+    if expert.ownerType == OwnerType.TEAM:
+        await _enforce_team_budget(expert, short_windows=short_windows)
+        return
+    if expert.isArchived:
+        raise ExpertRunPausedError(
+            f"{expert.name} is archived; her schedules do not run.", expert_id
+        )
+    if expert.schedulesPausedAt is not None:
+        raise ExpertRunPausedError(f"{expert.name}'s schedules are paused.", expert_id)
+    # The weekly budget first: its breach pauses the schedules until the
+    # owner resumes them, which a spent daily or 5-hour limit, lifting on its
+    # own, must not hide.
+    await _enforce_weekly_budget(user_id, expert)
+    if short_windows:
+        await _enforce_short_windows(user_id, expert)
+
+
+async def enforce_expert_chat_budget(
+    user_id: str, expert_id: str, *, short_windows: bool = True
+) -> None:
+    """Turn-start gate for an expert's chat: the same weekly, daily and 5-hour
+    limits as ``enforce_expert_run_budget``, without its pause checks.
+
+    A chat turn spends the expert's credits like a run does, but a paused
+    schedule must not stop the owner from talking to her, so only the spend
+    limits apply here. Breaching the weekly budget still pauses her schedules
+    and posts the thread message (so the owner sees one reason in one place),
+    and Resume, which forgives the counters, lifts the block for chat too.
+
+    An AutoPilot block's turn belongs to a run that has already started, so it
+    passes ``short_windows=False``, as that run would.
+
+    Raises ExpertRunPausedError when a limit is spent. An expert that is gone
+    or archived is left to the route's own ownership check, and a team's
+    expert is not gated here: its limits count its runs and tools, while its
+    thinking in a chat counts toward the member's own allowance. The spend
+    read is a snapshot, as in ``enforce_expert_run_budget``: a turn already
+    running is not cut off, only the next one is refused.
+    """
+    expert = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            **owner_access_where(user_id),
+            "isArchived": False,
+        }
+    )
+    if expert is None:
+        return
+    await _enforce_weekly_budget(user_id, expert)
+    if short_windows:
+        await _enforce_short_windows(user_id, expert)
+
+
+async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> None:
+    budget = effective_weekly_budget(expert)
+    if budget is None:
+        return
+    now = spend_now()
+    spent = await get_weekly_spend(expert.id, now)
+    if spent >= budget:
+        await pause_expert_schedules(
+            user_id,
+            expert.id,
+            reason=f"{WEEKLY_PAUSE_REASON_PREFIX} ({spent}/{budget})",
+        )
+        await _post_budget_message(
+            user_id, expert, spent, budget, breached=True, now=now
+        )
+        raise ExpertRunPausedError(
+            f"{expert.name} hit her weekly credit budget ({spent}/{budget}); "
+            "schedules are paused and new chat turns are refused until you "
+            "resume or reset the weekly budget. Resetting the weekly budget "
+            "does not clear a daily or 5-hour limit.",
+            expert.id,
+            window_end("week", now),
+        )
+    if spent >= int(budget * _BUDGET_WARN_FRACTION):
+        await _post_budget_message(
+            user_id, expert, spent, budget, breached=False, now=now
+        )
+
+
+async def refuse_while_team_expert_is_stopped(user_id: str, expert_id: str) -> None:
+    """Raise what a run of the team's expert that is resumed now would be refused
+    with, for whoever is about to use up the one signal that resumes it. Nothing
+    for an expert of the person's own, or one they can't work with any more.
+
+    Raises:
+        ExpertRunPausedError: it is paused, or switched off for *user_id*.
+    """
+    expert = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            "ownerType": OwnerType.TEAM,
+            **team_expert_at_work_where(user_id),
+        }
+    )
+    if expert is not None:
+        await refuse_while_team_experts_are_off(user_id, expert_id)
+        await _enforce_team_budget(expert, short_windows=False)
+
+
+async def refuse_while_team_experts_are_off(user_id: str, expert_id: str) -> None:
+    """A run of a team's expert that waited goes on only where a chat with one would
+    (`team_expert_chats_enabled`).
+
+    Raises:
+        ExpertRunPausedError: they are switched off for *user_id*, or whether they
+            are can't be read.
+    """
+    if not await team_expert_chats_enabled(user_id):
+        raise ExpertRunPausedError(
+            "The team's expert isn't available to you right now.", expert_id
+        )
+
+
+async def _enforce_team_budget(
+    expert: prisma.models.Expert, *, short_windows: bool
+) -> None:
+    """The limits of an expert a team owns. Its runs are its members', so one
+    who starts a run may be refused for what the others spent, and reaching the
+    weekly budget pauses it for them all. The refusal says so in the chat that
+    asked; no message goes to anybody else's."""
+    if expert.schedulesPausedAt is not None:
+        raise ExpertRunPausedError(
+            f"{expert.name} is paused. {_MANAGERS} can resume it.", expert.id
+        )
+    budget = effective_weekly_budget(expert)
+    if budget is not None and (spent := await get_weekly_spend(expert.id)) >= budget:
+        await _pause_team_expert(
+            expert, f"{WEEKLY_PAUSE_REASON_PREFIX} ({spent}/{budget})"
+        )
+        raise ExpertRunPausedError(
+            f"{expert.name} has used its credits for this week ({spent}/{budget}), "
+            f"so it is paused. {_MANAGERS} can resume it.",
+            expert.id,
+        )
+    if not short_windows:
+        return
+    if (past := await short_window_used_up(expert)) is not None:
+        window, spent, cap = past
+        raise ExpertRunPausedError(
+            f"{expert.name} has used its {_WINDOW_LABELS[window]} credits "
+            f"({spent}/{cap}). New runs can start again at "
+            f"{window_end(window):%H:%M} UTC, or once someone who manages "
+            "the team's experts resets the limit.",
+            expert.id,
+        )
+
+
+async def short_window_used_up(
+    expert: prisma.models.Expert,
+) -> tuple[SpendWindow, int, int] | None:
+    """The daily or 5-hour limit it has used up, with what it spent and the limit."""
+    now = spend_now()
+    for window, cap in _short_caps(expert):
+        spent = await get_spend(expert.id, window, now)
+        if spent >= cap:
+            return window, spent, cap
+    return None
+
+
+_MANAGERS = "Someone who manages the team's experts"
+
+
+async def _pause_team_expert(expert: prisma.models.Expert, reason: str) -> None:
+    """Pause it, unless it already is, with the record of why. No audit row: one
+    names who acted, and nobody did."""
+    async with transaction() as tx:
+        paused = await tx.expert.update_many(
+            where={
+                "id": expert.id,
+                "ownerType": OwnerType.TEAM,
+                "isArchived": False,
+                "schedulesPausedAt": None,
+            },
+            data={"schedulesPausedAt": datetime.now(timezone.utc)},
+        )
+        if paused == 0:
+            return
+        await tx.expertpauseevent.create(data={"expertId": expert.id, "reason": reason})
+
+
+def _short_caps(expert: prisma.models.Expert) -> list[tuple[SpendWindow, int]]:
+    """The daily and 5-hour limits it has."""
+    caps: list[tuple[SpendWindow, int | None]] = [
+        ("fivehour", effective_five_hour_budget(expert)),
+        ("day", effective_daily_budget(expert)),
+    ]
+    return [(window, cap) for window, cap in caps if cap is not None]
+
+
+_WINDOW_LABELS: dict[SpendWindow, str] = {
+    "day": "daily",
+    "fivehour": "5-hour",
+}
+
+
+async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> None:
+    """Block a new run when a daily or 5-hour cap is spent. These caps never
+    pause the schedules: the counter restarts on its own when the window
+    rolls over, so runs resume then (or at once on the owner's reset), and
+    the blocked fires are simply skipped. A run already started isn't
+    checked here. One thread message per window, and one more each time the
+    owner resets it.
+
+    The spend and the message read one clock, taken before the reads, so a
+    read that runs past the end of a window is reported as that window's."""
+    now = spend_now()
+    for window, cap in _short_caps(expert):
+        spent = await get_spend(expert.id, window, now)
+        if spent < cap:
+            continue
+        await _post_window_message(user_id, expert, window, spent, cap, now)
+        label = _WINDOW_LABELS[window]
+        raise ExpertRunPausedError(
+            f"{expert.name} hit her {label} credit limit ({spent}/{cap}); "
+            "new chat turns and runs can start again when it resets. "
+            "Resetting the weekly budget does not clear this limit.",
+            expert.id,
+            window_end(window, now),
+        )
+
+
+async def _post_window_message(
+    user_id: str,
+    expert: prisma.models.Expert,
+    window: SpendWindow,
+    spent: int,
+    cap: int,
+    now: datetime,
+) -> None:
+    """Tell the owner a short limit stopped a run, in the window *now* falls
+    in, the one its spend was read from. Deduped via the deterministic
+    message id: once per expert per window, and once more each time the
+    owner resets it there, so a limit reset and used up again in the same
+    window is said again. Never raises."""
+    if expert.organizationId is None:
+        return
+    label = _WINDOW_LABELS[window]
+    bucket = window_start(window, now).isoformat()
+    resets_so_far = await get_reset_count(expert.id, window, now)
+    message_id = str(
+        uuid.uuid5(
+            _POST_NAMESPACE,
+            f"budget-{window}:{expert.id}:{bucket}:{resets_so_far}",
+        )
+    )
+    resets = window_end(window, now).strftime("%H:%M UTC")
+    content = (
+        f"I've reached my {label} credit limit ({spent} of {cap} credits), "
+        f"so new chat turns and runs are skipped until it resets at {resets}. "
+        "You can also reset it on my page, which you can open from the Team "
+        "page. Resetting the weekly budget does not clear this limit."
+    )
+    try:
+        await chat_db.append_expert_run_message(
+            user_id=user_id,
+            expert_id=expert.id,
+            content=content,
+            message_id=message_id,
+            organization_id=expert.organizationId,
+            team_id=expert.teamId,
+        )
+    except Exception as e:
+        logger.warning(
+            f"Failed to post {window} limit message for expert #{expert.id}: "
+            f"{type(e).__name__}: {e}"
+        )
+
+
+async def _post_budget_message(
+    user_id: str,
+    expert: prisma.models.Expert,
+    spent: int,
+    budget: int,
+    breached: bool,
+    now: datetime | None = None,
+) -> None:
+    """Post the warning/pause message into the expert's thread. Deduped to
+    once per expert per week per kind via the deterministic message id.
+    Never raises — a failed post must not affect the run decision."""
+    if expert.organizationId is None:
+        return
+    year, week, _ = (now or datetime.now(timezone.utc)).isocalendar()
+    kind = "pause" if breached else "warn"
+    message_id = str(
+        uuid.uuid5(_POST_NAMESPACE, f"budget-{kind}:{expert.id}:{year}-W{week:02d}")
+    )
+    if breached:
+        content = (
+            f"I've hit my weekly credit budget ({spent} of {budget} credits), "
+            "so my scheduled runs and triggers are paused, and new chat turns "
+            "are refused. Resume me or reset the weekly budget on my page to "
+            "chat and run again. Resetting the weekly budget does not clear a "
+            "daily or 5-hour limit."
+        )
+    else:
+        content = (
+            f"Heads up — I've used {spent} of my {budget} weekly credits. "
+            "If I reach the cap, my scheduled runs pause and new chat turns "
+            "are refused until you raise the budget, reset it, or resume me "
+            "from the Team page."
+        )
+    try:
+        await chat_db.append_expert_run_message(
+            user_id=user_id,
+            expert_id=expert.id,
+            content=content,
+            message_id=message_id,
+            organization_id=expert.organizationId,
+            team_id=expert.teamId,
+        )
+    except Exception as e:
+        logger.warning(
+            f"Failed to post budget {kind} message for expert #{expert.id}: "
+            f"{type(e).__name__}: {e}"
+        )

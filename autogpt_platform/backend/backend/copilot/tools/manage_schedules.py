@@ -172,8 +172,8 @@ class ListSchedulesTool(BaseTool):
     def description(self) -> str:
         return (
             "List the user's scheduled jobs (agent runs and copilot "
-            "follow-ups). Use before tool:delete_schedule. Pending follow-ups "
-            "for this session are already summarised in <session_context>."
+            "follow-ups). Use before tool:delete_schedule, and to say what is "
+            "pending: <session_context> is only a snapshot."
         )
 
     @property

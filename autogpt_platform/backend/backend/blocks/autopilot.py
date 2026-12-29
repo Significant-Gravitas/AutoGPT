@@ -20,6 +20,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.copilot.active_turns import (
     MAX_TURN_LIFETIME_SECONDS,
     ConcurrentTurnLimitError,
@@ -155,6 +156,8 @@ class AutoPilotBlock(Block):
     run blocks, and more. This block enables sub-agent patterns (autopilot calling
     autopilot) and scheduled autopilot execution via the agent executor.
     """
+
+    person_use = PersonUse.THEIR_ACCOUNT
 
     # Coordination block: an autopilot run is a multi-step agentic loop that
     # can dispatch sub-agents (recursively) and orchestrate platform tools.
@@ -465,6 +468,7 @@ class AutoPilotBlock(Block):
             # tools that restaff the user's team.
             origin="automation",
             text_only_result=True,
+            for_workflow=True,
             llm_auth_provider=llm_auth_provider,
             llm_credential_id=llm_credential_id,
         )
@@ -885,8 +889,15 @@ def _out_of_budget_message(pause: "TurnPause") -> str:
     used up, so a refusal means the balance can't pay for it either: the
     message says both and how to add credits. Elsewhere it says only that the
     allowance is used up. Either way it ends with when the allowance resets,
-    if it does.
+    if it does. An expert's own limit is another matter: credits don't lift
+    it, so the owner is sent to the expert's page instead.
     """
+    if pause.expert_id:
+        message = (
+            "Out of budget: this expert's credit limit is used up. Reset the "
+            "limit or resume the expert on its page."
+        )
+        return _with_reset_time(message, "limit", pause)
     allowance = "the trial's" if pause.reason == "trial" else "your plan's"
     credits_url = f"{Settings().config.frontend_base_url.rstrip('/')}/profile/credits"
     message = (
@@ -897,10 +908,14 @@ def _out_of_budget_message(pause: "TurnPause") -> str:
         if credits_can_pay_block_turns()
         else f"Out of budget: {allowance} allowance is used up."
     )
+    return _with_reset_time(message, "allowance", pause)
+
+
+def _with_reset_time(message: str, what: str, pause: "TurnPause") -> str:
     if pause.resets_at is None:
         return message
     resets_at = pause.resets_at.astimezone(UTC)
-    return f"{message} The allowance resets {resets_at:%Y-%m-%d %H:%M} UTC."
+    return f"{message} The {what} resets {resets_at:%Y-%m-%d %H:%M} UTC."
 
 
 # Task-scoped recursion depth counter & chain-wide limit.

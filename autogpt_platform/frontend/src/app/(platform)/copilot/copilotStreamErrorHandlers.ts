@@ -1,5 +1,6 @@
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { expertLimitMessage } from "./expertLimit";
 import {
   describeProviderFailure,
   parseProviderFailure,
@@ -81,6 +82,21 @@ const TOAST_BY_BACKEND_CODE: Record<
     title: "This chat's folder has changed",
     fallbackDescription:
       "The folder this chat uses on your computer was moved or replaced, or can't be reached. Start a new chat and pick the folder again.",
+  },
+  local_pc_executor_unavailable: {
+    title: "Your computer isn't connected",
+    fallbackDescription:
+      "Your Local PC executor isn't connected. Start it on your computer, then try again.",
+  },
+  local_pc_off_in_organization: {
+    title: "This chat can't reach your computer",
+    fallbackDescription:
+      "This organization doesn't allow members' own computers. An owner or admin can change that in the organization's settings.",
+  },
+  local_pc_organization_unchecked: {
+    title: "Couldn't check your organization's settings",
+    fallbackDescription:
+      "Whether this organization allows members' own computers could not be checked just now. Try again.",
   },
   max_budget_exhausted: {
     title: "Turn budget reached",
@@ -204,9 +220,9 @@ interface HandleStreamErrorArgs {
  *     reason as a toast, then `onConflict`, when the caller passes one.
  *  0. A typed provider-failure envelope → its own copy.
  *  1. `[code:<id>]` backend prefix → curated or generic backend toast.
- *  2. HTTP 429, or a legacy `usage limit` substring → rate-limit UI via
- *     `onRateLimit`, which restores the composer for a send the server
- *     refused before storing it.
+ *  2. An expert's credit limit → its own toast, then `onExpertLimit`, which
+ *     restores the composer.
+ *     A legacy `usage limit` substring → rate-limit UI via `onRateLimit`.
  *  3. Legacy 401 / auth failure → auth-error toast.
  *  4. TypeError / AbortError / "connection interrupted" → reconnect.
  *  5. Anything else silently falls through (the AI-SDK also surfaces
@@ -291,21 +307,19 @@ export function handleStreamError({
 
   // 2. An expert credit limit is not the account allowance. Restore the
   // composer, and leave the account-allowance dialog closed.
-  if (
-    (status === 429 || errorDetail.toLowerCase().includes("usage limit")) &&
-    /credit (budget|limit)/i.test(errorDetail)
-  ) {
+  const expertLimit = expertLimitMessage(error);
+  if (expertLimit !== null) {
     toast({
       title: "This expert's credit limit is used up",
-      description: errorDetail,
+      description: expertLimit,
       variant: "destructive",
     });
     onExpertLimit?.();
     return;
   }
 
-  // 3. Rate limit: any other 429, and the older "usage limit" wording.
-  if (status === 429 || errorDetail.toLowerCase().includes("usage limit")) {
+  // 3. Rate limit (FastAPI 429 body contains "usage limit")
+  if (errorDetail.toLowerCase().includes("usage limit")) {
     onRateLimit(
       errorDetail || "You've reached your usage limit. Please try again later.",
     );

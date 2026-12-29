@@ -401,7 +401,9 @@ async def test_the_executor_checks_the_expert_budget_through_the_database_manage
         ),
     ):
         assert await expert_refusal_for("u-1", "expert-1") is None
-    client.enforce_expert_chat_budget.assert_awaited_once_with("u-1", "expert-1")
+    client.enforce_expert_chat_budget.assert_awaited_once_with(
+        "u-1", "expert-1", short_windows=True
+    )
 
 
 @pytest.mark.asyncio

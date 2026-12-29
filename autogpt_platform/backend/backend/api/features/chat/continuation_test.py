@@ -11,10 +11,10 @@ import pytest_mock
 
 from backend.api.features.chat import admission
 from backend.api.features.chat import continuation as continuation_routes
-from backend.api.features.chat import routes as chat_routes
 from backend.copilot import model as chat_model
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
+from backend.copilot.chats import admission as chat_admission
 from backend.copilot.constants import COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.copilot.executor import utils as executor_utils
@@ -44,6 +44,7 @@ def setup_app_auth(mock_jwt_user):
 def _session(route: str = "platform") -> MagicMock:
     session = MagicMock()
     session.expert_id = None
+    session.metadata.team_expert = False
     session.organization_id = None
     session.team_id = None
     session.metadata.llm_auth_provider = route
@@ -59,7 +60,7 @@ def chat(mocker: pytest_mock.MockerFixture):
     mocks = MagicMock()
     mocks.session = mocker.patch.object(
         continuation_routes,
-        "_validate_and_get_writable_session",
+        "get_writable_chat",
         new=AsyncMock(return_value=_session()),
     )
     mocks.paywall = mocker.patch.object(
@@ -69,12 +70,12 @@ def chat(mocker: pytest_mock.MockerFixture):
         continuation_routes, "enforce_codex_access_http", new=AsyncMock()
     )
     mocker.patch.object(
-        chat_routes,
+        chat_admission,
         "get_global_rate_limits",
         new=AsyncMock(return_value=(1_000_000, 5_000_000, "PRO")),
     )
     mocks.check_rate_limit = mocker.patch.object(
-        chat_routes, "check_rate_limit", new=AsyncMock()
+        chat_admission, "check_rate_limit", new=AsyncMock()
     )
     mocks.busy = mocker.patch.object(
         continuation_routes, "is_turn_in_flight", new=AsyncMock(return_value=False)
@@ -361,7 +362,7 @@ def test_keep_going_is_refused_when_the_expert_is_over_budget(chat, mocker):
     session.expert_id = "expert-1"
     chat.session.return_value = session
     gate = mocker.patch.object(
-        chat_routes.expert_scheduling,
+        chat_admission.expert_scheduling,
         "enforce_expert_chat_budget",
         new=AsyncMock(
             side_effect=ExpertRunPausedError(
@@ -373,14 +374,16 @@ def test_keep_going_is_refused_when_the_expert_is_over_budget(chat, mocker):
     response = client.post(URL, json={"model": "standard"})
 
     assert response.status_code == 429
-    assert "weekly credit budget" in response.json()["detail"]
+    assert "weekly credit budget" in response.json()["detail"]["message"]
     gate.assert_awaited_once()
     chat.schedule.assert_not_awaited()
 
 
 def test_keep_going_skips_the_expert_gate_for_ottos_own_session(chat, mocker):
     gate = mocker.patch.object(
-        chat_routes.expert_scheduling, "enforce_expert_chat_budget", new=AsyncMock()
+        chat_admission.expert_scheduling,
+        "enforce_expert_chat_budget",
+        new=AsyncMock(),
     )
 
     response = client.post(URL, json={"model": "standard"})

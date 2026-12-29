@@ -7,6 +7,9 @@ CreditTransaction joined through AgentGraphExecution.expertId — these
 counters are a cache, safe to lose (a lost key under-counts one window's
 spend, which only ever errs in the user's favor).
 
+A chat turn's cost counts too, except for an expert a team owns: its limits are in
+the organization's credits, which thinking doesn't use.
+
 Every charge lands in three buckets: the ISO week the weekly budget
 enforces, the UTC day, and a 5-hour window. The 5-hour windows run back to
 back from the Unix epoch, so every one is exactly five hours long and their
@@ -200,6 +203,38 @@ async def reset_window_spend(expert_id: str, window: SpendWindow) -> bool:
     return not await _reset(expert_id, (window,))
 
 
+async def approve_spend(expert_id: str, window: SpendWindow) -> bool:
+    """Let an expert a team owns go on past the approval threshold for the rest
+    of the current window, whichever member it works for. False when it could
+    not be kept, so the caller can say to try again."""
+    key = _approved_key(spend_key(expert_id, window))
+    try:
+        redis = await get_redis_async()
+        await redis.set(key, "1", ex=_KEY_TTL_SECONDS[window])
+    except Exception as e:
+        logger.warning(
+            f"Failed to approve spend for expert #{expert_id}: "
+            f"{type(e).__name__}: {e}"
+        )
+        return False
+    return True
+
+
+async def spend_approved(expert_id: str, window: SpendWindow) -> bool:
+    """Whether more spend was approved in the current window; False when that
+    can't be read, as nobody is known to have said yes."""
+    try:
+        redis = await get_redis_async()
+        key = _approved_key(spend_key(expert_id, window))
+        return await redis.get(key) is not None
+    except Exception as e:
+        logger.warning(
+            f"Failed to read the spend approval of expert #{expert_id}: "
+            f"{type(e).__name__}: {e}"
+        )
+        return False
+
+
 async def get_weekly_spend(expert_id: str, now: datetime | None = None) -> int:
     return await get_spend(expert_id, "week", now)
 
@@ -302,6 +337,11 @@ async def _reset(expert_id: str, windows: tuple[SpendWindow, ...]) -> list[Spend
             )
             failed.append(window)
     return failed
+
+
+def _approved_key(counter_key: str) -> str:
+    """Where an approval to spend more in the counter's window lives."""
+    return f"{{{counter_key}}}:approved"
 
 
 def _resets_key(counter_key: str) -> str:

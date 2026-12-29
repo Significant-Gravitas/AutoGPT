@@ -124,7 +124,9 @@ def _expert_reset(window: SpendWindow | None) -> datetime | None:
     return window_end(window, spend_now())
 
 
-async def _check_expert_chat_budget(user_id: str, expert_id: str) -> None:
+async def _check_expert_chat_budget(
+    user_id: str, expert_id: str, *, short_windows: bool
+) -> None:
     """Run the chat-budget gate where this process can reach the database.
 
     The copilot executor has no Prisma connection, so it asks the database
@@ -137,29 +139,32 @@ async def _check_expert_chat_budget(user_id: str, expert_id: str) -> None:
             enforce_expert_chat_budget,
         )
 
-        await enforce_expert_chat_budget(user_id, expert_id)
+        await enforce_expert_chat_budget(
+            user_id, expert_id, short_windows=short_windows
+        )
         return
     from backend.util.clients import get_database_manager_async_client
 
     await get_database_manager_async_client().enforce_expert_chat_budget(
-        user_id, expert_id
+        user_id, expert_id, short_windows=short_windows
     )
 
 
 async def expert_refusal_for(
-    user_id: str | None, expert_id: str | None
+    user_id: str | None, expert_id: str | None, *, short_windows: bool = True
 ) -> TurnPause | None:
     """The not-started pause when this expert's chat limits are spent.
 
     Otto's own sessions have no expert budget. A missing or archived expert
     is left to the caller's ownership check, as the HTTP gate does.
+    ``short_windows=False`` checks the weekly budget alone.
     """
     if not user_id or not expert_id:
         return None
     from backend.util.exceptions import ExpertRunPausedError
 
     try:
-        await _check_expert_chat_budget(user_id, expert_id)
+        await _check_expert_chat_budget(user_id, expert_id, short_windows=short_windows)
     except ExpertRunPausedError as exc:
         reason, window = _expert_limit(str(exc))
         # The gate names the window it checked. Recomputing the reset from a

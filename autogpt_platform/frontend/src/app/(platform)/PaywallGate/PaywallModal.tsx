@@ -100,7 +100,10 @@ export function PaywallModal() {
             </>
           ) : teamPlan ? (
             <>
-              <TeamPlanNotice organizationName={teamPlan.organizationName} />
+              <TeamPlanNotice
+                organizationName={teamPlan.organizationName}
+                about={teamPlan.about}
+              />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
             </>
           ) : (

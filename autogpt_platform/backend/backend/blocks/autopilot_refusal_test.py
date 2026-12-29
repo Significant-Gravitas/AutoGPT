@@ -166,6 +166,21 @@ async def test_where_credits_cant_pay_the_refusal_doesnt_send_the_user_to_top_up
 
 
 @pytest.mark.asyncio
+async def test_a_spent_expert_limit_doesnt_send_the_owner_to_buy_credits(frontend):
+    pause = _OUT_OF_TODAY.model_copy(
+        update={"reason": "weekly", "expert_id": "expert-1"}
+    )
+    with _refused_for_budget(pause):
+        with pytest.raises(AutoPilotOutOfBudgetError) as raised:
+            await _execute()
+    assert str(raised.value) == (
+        "Out of budget: this expert's credit limit is used up. Reset the limit "
+        "or resume the expert on its page. The limit resets "
+        "2026-10-12 00:00 UTC."
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_recovery_run_is_still_the_blocks_turn():
     """So it may run on the credit balance as the first run could."""
     session = MagicMock()

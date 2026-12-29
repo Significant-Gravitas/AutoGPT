@@ -54,6 +54,12 @@ export interface McpConnectorRequest {
   id: string;
   service: string;
   serverUrl: string;
+  /** The catalog's logo for the server, when it is catalogued. */
+  iconId: string | null;
+  /** The server takes only a token: no sign-in page to open. */
+  tokenOnly: boolean;
+  /** The catalog's note on which token to create, for token-only servers. */
+  setupInstructions: string | null;
   connected: boolean;
   loading: boolean;
   error: string | null;

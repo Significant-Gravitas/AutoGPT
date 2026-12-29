@@ -23,7 +23,7 @@ from backend.copilot.model import ChatSessionInfo
 from backend.copilot.offers import EntitlementUnavailable
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.service import EmptyUserMessage
-from backend.copilot.tree import TreeRefusal, TurnEnvelope
+from backend.copilot.tree import TREE_KEY, TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
 from backend.copilot.turn_queue import TurnCheck
 from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
@@ -149,7 +149,7 @@ async def test_enqueue_turn_packs_metadata_into_metadata_payload() -> None:
             message="hello",
             message_id="msg-1",
             message_metadata={"hidden": True, "kind": "expert_kickoff"},
-            context={"url": "https://example.com"},
+            context={"url": "https://example.com", TREE_KEY: "somebody-elses"},
             file_ids=["f1", "f2"],
             model="advanced",
             permissions={"tool_filter": "allow"},
@@ -159,7 +159,12 @@ async def test_enqueue_turn_packs_metadata_into_metadata_payload() -> None:
     assert kwargs["session_id"] == "s1"
     assert kwargs["sequence"] == 42
     metadata = kwargs["metadata"]
-    assert metadata["context"] == {"url": "https://example.com"}
+    assert metadata["context"] == {
+        "url": "https://example.com",
+        TREE_KEY: "somebody-elses",
+    }
+    # The page's context is the sender's to fill. The turn's tree is not.
+    assert TREE_KEY not in metadata
     assert metadata["file_ids"] == ["f1", "f2"]
     assert "mode" not in metadata
     assert metadata["model"] == "advanced"
@@ -481,7 +486,7 @@ async def test_cancel_queued_turn_returns_false_when_not_owned_or_not_queued() -
 @pytest.mark.parametrize(
     "metadata, released",
     [
-        ({"envelope": _CHILD}, True),
+        ({"envelope": _CHILD, "envelope_tree_id": "t1"}, True),
         ({"envelope": {"depth": "deep"}, "envelope_tree_id": "t1"}, True),
         # A wake carries the node of the turn that held its call, not its own.
         ({"envelope": _CHILD, held._WAKE_KEY: True}, False),
@@ -512,7 +517,11 @@ async def test_cancelling_a_queued_turn_returns_only_a_childs_node(
             "assistant",
             turn_queue.TURN_CANCELLED,
         )
-        assert note["metadata"] == {turn_queue._REFUSED_KEY: True}
+        # Named, so whoever delegated the task can tell the note is about it.
+        assert note["metadata"] == {
+            turn_queue._REFUSED_KEY: True,
+            TREE_KEY: _CHILD["tree_id"],
+        }
     else:
         release.assert_not_awaited()
         db.add_chat_message.assert_not_awaited()
@@ -899,7 +908,7 @@ async def test_a_long_run_of_wakes_that_may_not_start_drains_without_recursing()
         return_value=_pyd_message(metadata={held._WAKE_KEY: True})
     )
 
-    async def closed(head, reason):
+    async def closed(head, reason, *, tree_id):
         queue.remove(head)
 
     with (
@@ -1367,6 +1376,53 @@ async def test_a_typed_message_behind_sub_work_that_does_not_fit_still_starts() 
         assert await turn_queue.dispatch_next_for_user("u1") is True
 
     assert dispatched.await_args.kwargs["session_id"] == "typed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"envelope": _CHILD},
+        {"envelope": {"depth": "deep"}},
+        {"background_task_id": "b1", "turn_id": "turn-b1"},
+        {held._WAKE_KEY: True},
+    ],
+    ids=["tree-refusal", "child-unreadable", "background-unreadable", "wake"],
+)
+async def test_the_note_of_a_queued_turn_that_may_not_start_names_its_tree(
+    metadata: dict,
+) -> None:
+    """Whoever gave the task tells by it that the note is about the task."""
+    head = _queued_row()
+    head.metadata.delegated_by_session_id = "parent"
+    head.metadata.llm_auth_provider = "codex"
+    pending = _pyd_message(metadata={**metadata, TREE_KEY: "t1"})
+    db = MagicMock()
+    db.update_chat_session_status = AsyncMock(return_value=True)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
+    saved = AsyncMock()
+    with (
+        patch.object(
+            turn_queue, "list_queued_sessions", new=AsyncMock(side_effect=[[head], []])
+        ),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "has_codex_access", new=AsyncMock(return_value=True)),
+        patch.object(
+            turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
+        ),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+        patch.object(turn_queue, "append_and_save_message", new=saved),
+        patch.object(turn_queue, "release_turn", new=AsyncMock()),
+        patch(
+            "backend.copilot.executor.utils.dispatch_turn",
+            new=AsyncMock(side_effect=TreeRefusal("This tree has closed.")),
+        ),
+    ):
+        await turn_queue.dispatch_next_for_user("u1")
+
+    note = saved.await_args.args[1]
+    assert turn_queue.is_refusal_note(note)
+    assert note.metadata[TREE_KEY] == "t1"
 
 
 @pytest.mark.asyncio
