@@ -1978,9 +1978,9 @@ async def _write_skill(
     if skill.parsed.version:
         metadata[_META_VERSION] = skill.parsed.version
     metadata[_META_INVOCATION] = invocation_frontmatter(skill.parsed.extra)
-    refs = used_shared(skill.parsed)
-    if refs:
-        metadata[_META_SHARED] = list(refs)
+    # Recorded even when empty: a root without it was not written with it, and
+    # has to be read to learn what it uses.
+    metadata[_META_SHARED] = list(used_shared(skill.parsed))
     metadata[_META_ALIASES] = sorted(skill_aliases(skill.parsed))
     if baseline is not None:
         metadata.update(_baseline_metadata(baseline))
@@ -3419,31 +3419,43 @@ async def copy_skill_to_expert(
     verbatim: str | None = None
     if origin == SKILL_ORIGIN_MARKETPLACE:
         verbatim = (await manager.read_file(_skill_md_path(slug))).decode("utf-8")
-    await _copy_shared_files(
-        user_id,
-        expert_id,
-        manager,
-        await _refs_to_carry(manager, source.extra, source.body),
-        organization_id=organization_id,
-    )
-    stored = await store_user_skill(
-        user_id,
-        name=slug,
-        description=source.description,
-        body=source.body,
-        triggers=list(source.triggers),
-        version=source.version,
-        extra=source.extra,
-        files=await _read_package_files(manager, SKILL_FOLDER, slug),
-        expert_id=expert_id,
-        origin=origin,
-        skill_markdown=verbatim,
-        baseline=_baseline_from_metadata(meta),
-        version_origin="imported",
-        actor_user_id=user_id,
-        summary="Copied from the personal skill library",
-        organization_id=organization_id,
-    )
+    refs = await _refs_to_carry(manager, source.extra, source.body)
+    added: dict[str, str] = {}
+    try:
+        await _copy_shared_files(
+            user_id,
+            expert_id,
+            manager,
+            refs,
+            added=added,
+            organization_id=organization_id,
+        )
+        stored = await store_user_skill(
+            user_id,
+            name=slug,
+            description=source.description,
+            body=source.body,
+            triggers=list(source.triggers),
+            version=source.version,
+            extra=source.extra,
+            files=await _read_package_files(manager, SKILL_FOLDER, slug),
+            expert_id=expert_id,
+            origin=origin,
+            skill_markdown=verbatim,
+            baseline=_baseline_from_metadata(meta),
+            version_origin="imported",
+            actor_user_id=user_id,
+            summary="Copied from the personal skill library",
+            organization_id=organization_id,
+        )
+    except Exception:
+        # A skill that did land keeps everything carried for it, including the
+        # unnamed files of a ``../_shared/`` folder.
+        if not await manager.get_file_info_by_path(_skill_md_path(slug, expert_id)):
+            await _remove_carried_files(
+                user_id, expert_id, added, organization_id=organization_id
+            )
+        raise
     return stored.name
 
 
@@ -3465,6 +3477,7 @@ async def _copy_shared_files(
     manager: WorkspaceManager,
     refs: Sequence[str],
     *,
+    added: dict[str, str],
     organization_id: str | None,
 ) -> None:
     """Give *expert_id* the shared files a skill being copied to it points at.
@@ -3472,10 +3485,19 @@ async def _copy_shared_files(
     A file the expert already has with the same content is kept. One with
     different content is never overwritten, since other skills of that expert
     may use it: the copy is refused instead of binding the skill to it.
+
+    Each file written is recorded in *added* as path to checksum, so a copy
+    refused later can take it away again.
     """
     if not refs:
         return
-    sources = await _resolve_shared_refs(manager, None, refs)
+    try:
+        sources = await _resolve_shared_refs(manager, None, refs)
+    except SharedFilesMissingError as exc:
+        raise SkillPackageError(
+            "the skill uses shared file(s) that do not exist: "
+            f"{', '.join(exc.paths)}; add them to the shared files first"
+        ) from exc
     prefix = f"{shared_folder(None)}/"
     missing: list[tuple[str, SkillFileInfo]] = []
     for source in sources:
@@ -3490,10 +3512,11 @@ async def _copy_shared_files(
         ):
             raise _different_shared_file(relative)
     for relative, source in missing:
+        content = await manager.read_file(source.path)
         await store_shared_file(
             user_id,
             relative,
-            await manager.read_file(source.path),
+            content,
             is_executable=source.is_executable,
             expert_id=expert_id,
             organization_id=organization_id,
@@ -3501,6 +3524,33 @@ async def _copy_shared_files(
             # with it, so it cannot overwrite what that upload stored.
             keep_existing=True,
         )
+        added[relative] = compute_file_checksum(content)
+
+
+async def _remove_carried_files(
+    user_id: str,
+    expert_id: str,
+    added: Mapping[str, str],
+    *,
+    organization_id: str | None,
+) -> None:
+    """Best-effort removal of the files a refused skill copy wrote. One that
+    another skill now uses, or that has been replaced since, stays."""
+    for relative, checksum in added.items():
+        try:
+            await delete_shared_file(
+                user_id,
+                relative,
+                expert_id=expert_id,
+                organization_id=organization_id,
+                only_checksum=checksum,
+            )
+        except Exception:
+            logger.warning(
+                "[skills] left shared file %s after a refused copy",
+                relative,
+                exc_info=True,
+            )
 
 
 def _different_shared_file(path: str) -> SkillPackageError:
@@ -4228,6 +4278,19 @@ class SkillPackageLoadError(Exception):
         self.message = message
 
 
+class SharedFilesMissingError(SkillPackageLoadError):
+    """Shared files a skill lists that are not in the shared folder."""
+
+    def __init__(self, paths: list[str]) -> None:
+        super().__init__(
+            "skill_shared_missing",
+            "This skill uses shared file(s) that do not exist: "
+            f"{', '.join(paths)}. The skill was not loaded. Add the file(s) back "
+            "to the shared files, or remove them from the skill's 'shared' list.",
+        )
+        self.paths = paths
+
+
 async def materialise_skill_package(
     manager: WorkspaceManager,
     *,
@@ -4358,12 +4421,6 @@ async def _sync_shared_folder(
     except Exception:
         logger.warning("[skills] failed to list shared files", exc_info=True)
         raise unavailable
-    if not files:
-        raise SkillPackageLoadError(
-            "skill_shared_missing",
-            "This skill uses ../_shared/ and there are no shared files. The "
-            "skill was not loaded. Add them to the shared files.",
-        )
     total = skill_bytes + sum(f.size_bytes for f in files)
     if total > MAX_PACKAGE_BYTES:
         raise SkillPackageLoadError(
@@ -4380,11 +4437,17 @@ async def _sync_shared_folder(
         complete=len(files) <= MAX_SHARED_FILES,
         version_files=None,
     )
-    if warning or not directory:
+    # With no files the sync only prunes what an earlier load copied.
+    if files and (warning or not directory):
         raise unavailable
     notes = [
-        f"`../_shared/` in this skill is {directory}/. Use that full path if a "
-        "relative one does not resolve."
+        (
+            f"`../_shared/` in this skill is {directory}/. Use that full path if a "
+            "relative one does not resolve."
+            if files
+            else "This skill uses ../_shared/ and there are no shared files. Tell "
+            "the user if the task needs them."
+        )
     ]
     prefix = f"{shared_folder(expert_id)}/"
     stored = [f.path[len(prefix) :] for f in files]
@@ -5242,13 +5305,7 @@ async def _resolve_shared_refs(
     by_path = {f.path[len(prefix) :]: f for f in listed if f.path.startswith(prefix)}
     missing = [ref for ref in wanted if ref not in by_path]
     if missing:
-        raise SkillPackageLoadError(
-            "skill_shared_missing",
-            "This skill uses shared file(s) that do not exist: "
-            f"{', '.join(missing)}. The skill was not loaded. Add the "
-            "file(s) back to the shared files, or remove them from the "
-            "skill's 'shared' list.",
-        )
+        raise SharedFilesMissingError(missing)
     return [by_path[ref] for ref in wanted]
 
 
@@ -5267,10 +5324,9 @@ async def _refs_for_skill_root(
 ) -> Sequence[str]:
     """Cached ``shared`` metadata, or the SKILL.md frontmatter when it is missing.
 
-    A workspace rename can turn a package sibling into SKILL.md without
-    writing ``_META_SHARED``. Loading reads the file, so delete must too. A
-    root the registry wrote records ``shared`` whenever it has any, so only
-    the others are read (one blob each, under the write lock).
+    A root stored before shared files existed, or a package sibling renamed
+    into SKILL.md, has no ``_META_SHARED``. Loading reads the file, so delete
+    must too (one blob each, until the skill is next saved).
 
     When the read fails, a strict caller gets
     :class:`SharedUsageUnavailableError`: treating the root as unused would let
@@ -5280,8 +5336,6 @@ async def _refs_for_skill_root(
     refs = meta.get(_META_SHARED)
     if isinstance(refs, list):
         return [ref for ref in refs if isinstance(ref, str)]
-    if meta.get(_META_KIND) == _META_KIND_VALUE:
-        return ()
     try:
         raw = await manager.read_file(row.path)
         parsed = parse_skill_markdown(raw.decode("utf-8"), fallback_name=slug)
@@ -5385,7 +5439,8 @@ async def list_shared_files(
     listed = await _list_package_files(
         manager, skill_folder(expert_id), SHARED_DIR, cap=MAX_SHARED_FILES
     )
-    usage = await _shared_usage(manager, expert_id, strict=False)
+    # Usage can mean reading skills, so it is skipped with nothing to report on.
+    usage = await _shared_usage(manager, expert_id, strict=False) if listed else {}
     files = [
         SharedFile(
             path=f.path[len(prefix) :],
@@ -5601,8 +5656,11 @@ async def delete_shared_file(
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
     organization_id: str | None = None,
+    only_checksum: str | None = None,
 ) -> str:
     """Delete one shared file, unless a skill still lists it.
+
+    With *only_checksum*, a file whose content is no longer that is left alone.
 
     Blocked rather than left dangling: a skill pointing at a deleted file
     would refuse to load. Raises :class:`SharedFileInUseError` naming the
@@ -5626,13 +5684,19 @@ async def delete_shared_file(
             "could not order the delete with other changes to these skills; try again"
         )
     try:
-        info = await manager.get_file_info_by_path(f"{shared_folder(expert_id)}/{path}")
-        if info is None:
-            raise SkillNotFoundError(f"Shared file '{path}' not found")
-        users = _skills_using(await _shared_usage(manager, expert_id), path)
-        if users:
-            raise SharedFileInUseError(path, users)
-        await manager.delete_file(info.id)
+        # Working out usage can read one blob per skill, so the lease is renewed.
+        async with _keeping_lease(lock):
+            info = await manager.get_file_info_by_path(
+                f"{shared_folder(expert_id)}/{path}"
+            )
+            if info is None:
+                raise SkillNotFoundError(f"Shared file '{path}' not found")
+            if only_checksum is not None and info.checksum != only_checksum:
+                return path
+            users = _skills_using(await _shared_usage(manager, expert_id), path)
+            if users:
+                raise SharedFileInUseError(path, users)
+            await manager.delete_file(info.id)
         return path
     finally:
         await _release_skill_write_lock(lock, user_id)

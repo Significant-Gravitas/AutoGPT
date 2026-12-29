@@ -846,16 +846,87 @@ async def test_a_removed_shared_file_leaves_the_folder_on_the_next_load(
     assert not os.path.exists(_on_disk(patched, "_shared", "old.md"))
 
 
+@pytest.mark.parametrize(
+    "body, named",
+    [("Read ../_shared/a.md", "a.md"), ("Helpers live in ../_shared/", None)],
+    ids=["a named file", "the folder alone"],
+)
 @pytest.mark.asyncio
-async def test_a_sibling_mention_with_no_shared_files_is_refused(
-    world, fake_learning_store
+async def test_a_sibling_mention_with_no_shared_files_is_noted_not_refused(
+    world, fake_learning_store, body, named
 ):
-    await _sibling_skill("alpha", "Read ../_shared/a.md")
+    await _sibling_skill("alpha", body)
 
     response = await _load("alpha")
 
-    assert isinstance(response, ErrorResponse)
-    assert response.error == "skill_shared_missing"
+    assert isinstance(response, skills.ReadSkillResponse)
+    assert "there are no shared files" in response.message
+    if named:
+        assert f"not in the shared files: {named}." in response.message
+
+
+@pytest.mark.asyncio
+async def test_emptying_the_shared_folder_removes_the_copies_on_the_next_load(
+    world, fake_learning_store
+):
+    _, patched = world
+    await skills.store_shared_file(USER, "a.md", b"a")
+    await _sibling_skill("alpha", "Helpers live in ../_shared/")
+    assert isinstance(await _load("alpha"), skills.ReadSkillResponse)
+
+    await skills.delete_shared_file(USER, "a.md")
+
+    assert isinstance(await _load("alpha"), skills.ReadSkillResponse)
+    assert not os.path.exists(_on_disk(patched, "_shared", "a.md"))
+
+
+@pytest.mark.asyncio
+async def test_a_root_stored_before_shared_files_still_blocks_the_delete(
+    world, fake_learning_store
+):
+    manager, _ = world
+    await skills.store_shared_file(USER, "scripts/fmt.py", b"fmt")
+    await _sibling_skill("alpha", "Run ../_shared/scripts/fmt.py")
+    # A root written before shared files existed has the kind marker and no list.
+    del manager.metadata["/skills/alpha/SKILL.md"]["shared"]
+
+    [listed] = await skills.list_shared_files(USER)
+    assert listed.used_by == ["alpha"]
+    with pytest.raises(skills.SharedFileInUseError):
+        await skills.delete_shared_file(USER, "scripts/fmt.py")
+
+
+@pytest.mark.asyncio
+async def test_copying_a_skill_whose_shared_file_is_missing_names_it(
+    world, fake_learning_store
+):
+    manager, _ = world
+    await skills.store_shared_file(USER, "here.md", b"here")
+    await _skill("alpha", ["here.md", "gone.md"])
+
+    with pytest.raises(skills.SkillPackageError, match="gone.md"):
+        await skills.copy_skill_to_expert(USER, "expert-1", "alpha")
+
+    assert not [p for p in manager.files if p.startswith("/experts/expert-1/")]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_skill_copy_leaves_no_shared_files_behind(
+    world, fake_learning_store, monkeypatch
+):
+    manager, _ = world
+    await skills.store_shared_file(USER, "new.md", b"new")
+    await skills.store_shared_file(USER, "kept.md", b"same")
+    await skills.store_shared_file(USER, "kept.md", b"same", expert_id="expert-1")
+    await _skill("alpha", ["new.md", "kept.md"])
+    monkeypatch.setattr(skills, "MAX_SKILLS_PER_EXPERT", 0)
+
+    with pytest.raises(skills.SkillLimitError):
+        await skills.copy_skill_to_expert(USER, "expert-1", "alpha")
+
+    assert [p for p in manager.files if p.startswith("/experts/expert-1/")] == [
+        "/experts/expert-1/skills/_shared/kept.md"
+    ]
 
 
 @pytest.mark.asyncio
