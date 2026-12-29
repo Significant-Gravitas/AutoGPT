@@ -2,7 +2,7 @@ import { redis } from "@devvit/web/server";
 import { createDevvitTest } from "@devvit/test/server/vitest";
 import { describe, expect, vi } from "vitest";
 import { DAY, HOUR, MINUTE } from "../../src/env";
-import { readRecords, type ReleaseRecord } from "../../src/releases/store";
+import { readRecords, saveRecord, type ReleaseRecord } from "../../src/releases/store";
 import { ENDPOINTS } from "../../src/router";
 import {
   ACTIONS_BOT,
@@ -41,12 +41,35 @@ const TAG_3 = "autogpt-platform-beta-v0.12.7";
 const NO_HIGHLIGHTS = "## 🔥 What's New?\n\n- **#3** - Fix a typo\n";
 const API = "https://api.github.com/repos/Significant-Gravitas/AutoGPT";
 const RELEASES = `${API}/releases?per_page=30`;
-const PAGE = `${API}/deployments?task=discord-release-ping&environment=discord-announcements-record&per_page=100`;
 const UNCONFIRMED = "Check whether AutoGPT Platform v0.12.5 should be posted";
 const MISSED = "AutoGPT Platform v0.12.5 wasn't posted";
 
+// A world whose runs fall when the schedule's do, at 7, 22, 37 and 52
+// minutes past the hour: its first is at 12:07.
+function onSchedule(repository?: string): World {
+  const world = makeWorld(repository);
+  world.clock.now = Date.parse("2026-12-19T11:52:00Z");
+  return world;
+}
+
+// The read of a tag's ping records.
+function recordsOf(tag = TAG, api = API): string {
+  return `${api}/deployments?ref=${tag}&task=discord-release-ping&environment=discord-announcements-record&per_page=100`;
+}
+
 function statusesOf(ping: FakeDeployment, api = API): string {
   return `${api}/deployments/${String(ping.id)}/statuses?per_page=100`;
+}
+
+// The times of the runs, as hh:mm, that read a tag's ping records.
+async function runsThatRead(world: World, runs: number): Promise<string[]> {
+  const times: string[] = [];
+  for (let i = 0; i < runs; i++) {
+    const before = pageReads(world);
+    await tick(world);
+    if (pageReads(world) > before) times.push(new Date(world.clock.now).toISOString().slice(11, 16));
+  }
+  return times;
 }
 
 function urls(world: World): string[] {
@@ -92,7 +115,7 @@ async function clean(): Promise<void> {
 
 describe("which releases post by themselves", () => {
   test("by default, a release posts at the app's next run after AutoGPT's Discord announcement pinged for it", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG);
     await tick(world);
     expect(world.reddit.own()).toEqual([]);
@@ -109,7 +132,7 @@ describe("which releases post by themselves", () => {
   });
 
   test("by default, a release Discord didn't ping for doesn't post by itself and nobody is told; a sync posts it", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG);
     for (let i = 0; i < 9; i++) await tick(world, 6 * 60);
     expect(world.reddit.own()).toEqual([]);
@@ -124,7 +147,7 @@ describe("which releases post by themselves", () => {
       await clean();
       if (value === undefined) mocks.settings.remove("releasesByThemselves");
       else mocks.settings.update({ releasesByThemselves: value });
-      const world = makeWorld();
+      const world = onSchedule();
       world.github.add(TAG);
       await tick(world);
       expect(world.reddit.own(), label).toEqual([]);
@@ -136,7 +159,7 @@ describe("which releases post by themselves", () => {
     for (const value of [["every"], "every"]) {
       await clean();
       mocks.settings.update({ releasesByThemselves: value });
-      const world = makeWorld();
+      const world = onSchedule();
       world.github.add(TAG);
       await tick(world);
       expect(world.reddit.own(), JSON.stringify(value)).toHaveLength(1);
@@ -175,7 +198,7 @@ describe("a ping record", () => {
     ];
     for (const [label, counts, change] of cases) {
       await clean();
-      const world = makeWorld();
+      const world = onSchedule();
       world.github.add(TAG);
       const ping = world.github.ping(TAG);
       const statuses = world.github.statuses.get(ping.id as number) ?? [];
@@ -192,7 +215,7 @@ describe("a ping record", () => {
   });
 
   test("that doesn't count never stops the run: the release's other record still counts", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 2 });
     world.github.ping(TAG, [PINGED], { minutesAgo: 90 });
     world.github.ping(TAG, [PINGED], { minutesAgo: 60 }).payload = '{"release_id": ';
@@ -236,7 +259,7 @@ describe("a ping record", () => {
     ];
     for (const [label, counts, change] of cases) {
       await clean();
-      const world = makeWorld();
+      const world = onSchedule();
       world.github.add(TAG);
       const ping = world.github.ping(TAG, []);
       change(world.github.status(ping, PINGED));
@@ -248,7 +271,7 @@ describe("a ping record", () => {
   test("has its newest known status decide: a newer status in another form, or by another account, is passed over", async () => {
     for (const newer of ["v1 cleared", "another"]) {
       await clean();
-      const world = makeWorld();
+      const world = onSchedule();
       world.github.add(TAG);
       const ping = world.github.ping(TAG, [PINGED]);
       const status = world.github.status(ping, newer === "another" ? UNPINGED : newer);
@@ -266,7 +289,7 @@ describe("a ping record", () => {
       ] as const) {
         const label = `${history.join(", ")}, listed ${oldestFirst ? "oldest" : "newest"} first`;
         await clean();
-        const world = makeWorld();
+        const world = onSchedule();
         world.github.statusesOldestFirst = oldestFirst;
         world.github.add(TAG);
         world.github.ping(TAG, [...history]);
@@ -277,7 +300,7 @@ describe("a ping record", () => {
   });
 
   test("leaves the app with its id, its time and the word pinged or unpinged, and nothing else of it is kept or logged", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     const log = vi.spyOn(console, "log");
     // The app posted by itself a moment ago, so a pinged release waits.
     await redis.set("releases:posted-by-itself", String(world.clock.now));
@@ -301,7 +324,7 @@ describe("a ping record", () => {
   });
 
   test("is read only at paths the app builds from the repository and the record's id, never at a URL in it", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG);
     const ping = world.github.ping(TAG);
     Object.assign(ping, {
@@ -310,21 +333,20 @@ describe("a ping record", () => {
     });
     await tick(world);
     expect(world.reddit.own()).toHaveLength(1);
-    expect(urls(world)).toEqual([RELEASES, PAGE, statusesOf(ping)]);
+    expect(urls(world)).toEqual([RELEASES, recordsOf(), statusesOf(ping)]);
   });
 });
 
 describe("the windows", () => {
-  test("a record counts when made in the 26 hours after the release was published, and not before or after them", async () => {
+  test("a record counts when made in the 26 hours after the release was published, and not before them", async () => {
     const cases: [string, number, number, boolean][] = [
       // The release's age and the record's, in minutes.
-      ["25 hours after", 27 * 60, 2 * 60, true],
-      ["26 hours and a minute after", 27 * 60, 59, false],
+      ["25 hours after", 25 * 60 + 30, 30, true],
       ["a minute before", 60, 61, false],
     ];
     for (const [label, released, made, counts] of cases) {
       await clean();
-      const world = makeWorld();
+      const world = onSchedule();
       world.github.add(TAG, { hoursAgo: released / 60 });
       world.github.ping(TAG, [PINGED], { minutesAgo: made });
       await tick(world);
@@ -332,19 +354,33 @@ describe("the windows", () => {
     }
   });
 
-  test("a release published over 48 hours ago doesn't post by itself, whatever its record says, and its records aren't read", async () => {
-    const world = makeWorld();
-    world.github.add(TAG, { hoursAgo: 48 });
-    // Made 25 hours after the release, and 23 hours ago.
-    world.github.ping(TAG, [PINGED], { minutesAgo: 23 * 60 });
-    await tick(world);
-    expect(world.reddit.own()).toEqual([]);
-    expect(pageReads(world)).toBe(0);
-    expect(world.reddit.notes).toEqual([]);
+  test("what's kept of a record counts only when the record was made in the 26 hours after the release was published", async () => {
+    const cases: [string, number, boolean][] = [
+      ["25 hours and 55 minutes after", 25 * 60 + 55, true],
+      ["26 hours and 5 minutes after", 26 * 60 + 5, false],
+    ];
+    for (const [label, after, counts] of cases) {
+      await clean();
+      const world = onSchedule();
+      const release = world.github.add(TAG, { hoursAgo: 30 });
+      const at = Date.parse(String(release.published_at)) + after * MINUTE;
+      await saveRecord(TAG, {
+        releaseId: release.id,
+        createdAt: release.created_at,
+        status: "seen",
+        digest: "",
+        missing: 0,
+        highlighted: false,
+        held: false,
+        pings: { "3512000001": { at, state: "pinged" } },
+      });
+      await tick(world);
+      expect(world.reddit.own(), label).toHaveLength(counts ? 1 : 0);
+    }
   });
 
   test("a ping record over 24 hours old doesn't post the release: modmail hears once, and a sync posts it", async ({ mocks }) => {
-    const world = makeWorld();
+    const world = onSchedule();
     mocks.settings.update({ releasesAutoPost: false });
     world.github.add(TAG);
     world.github.ping(TAG);
@@ -366,7 +402,7 @@ describe("the windows", () => {
       const label = JSON.stringify(off);
       await clean();
       mocks.settings.update(off);
-      const world = makeWorld();
+      const world = onSchedule();
       world.github.add(TAG);
       world.github.ping(TAG);
       for (let i = 0; i < 4; i++) await tick(world, 5 * 60);
@@ -377,25 +413,21 @@ describe("the windows", () => {
     }
   });
 
-  test("a release published while GitHub reads failed has no catch-up: it posts only on a record in its windows", async () => {
-    const world = makeWorld();
+  test("a release published while GitHub reads failed has no catch-up: it posts only on a record read in its first 26 hours", async () => {
+    const world = onSchedule();
     await tick(world);
     world.github.failing = 503;
     await tick(world);
-    world.clock.now += 2 * DAY;
-    world.github.add(TAG, { hoursAgo: 27 });
+    // The reads fail for a day, and the release comes out 15 minutes into it.
+    world.clock.now += DAY + 30 * MINUTE;
+    world.github.add(TAG, { hoursAgo: 24.25 });
     world.github.failing = null;
     await tick(world);
     expect(world.reddit.own()).toEqual([]);
 
-    // Made 26 hours and 45 minutes after the release.
-    world.github.ping(TAG, [PINGED], { minutesAgo: 30 });
-    await tick(world);
-    expect(world.reddit.own()).toEqual([]);
-
-    // Made 24 hours and 30 minutes after it.
-    world.github.ping(TAG, [PINGED], { minutesAgo: 3 * 60 });
-    await tick(world);
+    // A record made 2 hours after the release, read on the next run at :07.
+    world.github.ping(TAG, [PINGED], { minutesAgo: 22.5 * 60 });
+    await tick(world, 60);
     expect(world.reddit.own()).toHaveLength(1);
   });
 
@@ -403,7 +435,7 @@ describe("the windows", () => {
     for (const notes of [NOTES, highlightsNotes("**Other.** Text.")]) {
       const label = notes === NOTES ? "the same notes" : "other notes";
       await clean();
-      const world = makeWorld();
+      const world = onSchedule();
       // The app posted by itself 23 hours ago, so the release waits an hour.
       await redis.set("releases:posted-by-itself", String(world.clock.now - 23 * HOUR));
       world.github.add(TAG, { hoursAgo: 2 });
@@ -424,7 +456,7 @@ describe("the windows", () => {
 
 describe("the floor", () => {
   test("no release posts by itself within 24 hours of the last: the newer one posts when that passes, while its record is under 24 hours old", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 2 });
     world.github.ping(TAG);
     await tick(world);
@@ -444,7 +476,7 @@ describe("the floor", () => {
   });
 
   test("two pinged releases on one run: the older posts, and the newer, held past its record's 24 hours, is noted once", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 3 });
     world.github.add(TAG_2, { hoursAgo: 2 });
     world.github.ping(TAG);
@@ -460,7 +492,7 @@ describe("the floor", () => {
   });
 
   test("a release the floor holds until its 48 hours pass isn't posted, and modmail hears once", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 24 });
     world.github.add(TAG_2, { hoursAgo: 1 });
     world.github.ping(TAG_2);
@@ -478,7 +510,7 @@ describe("the floor", () => {
   });
 
   test("a moderator's sync starts no floor", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 3 });
     await menu(world, ENDPOINTS.syncForm, { tag: TAG });
     world.github.add(TAG_2);
@@ -489,7 +521,7 @@ describe("the floor", () => {
 
   test("a post by itself while every release posted counts once the setting goes back", async ({ mocks }) => {
     mocks.settings.update({ releasesByThemselves: ["every"] });
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG);
     await tick(world);
     expect(world.reddit.own()).toHaveLength(1);
@@ -503,10 +535,10 @@ describe("the floor", () => {
 });
 
 describe("the reads", () => {
-  test("the ping records are read only while a release with highlights and no post is under 48 hours old", async () => {
-    const world = makeWorld();
+  test("a release's ping records are read only while it has highlights and no post, and is under 26 hours old", async () => {
+    const world = onSchedule();
     world.github.add(TAG, { notes: NO_HIGHLIGHTS });
-    world.github.add(TAG_2, { hoursAgo: 48 });
+    world.github.add(TAG_2, { hoursAgo: 26 });
     await tick(world);
     world.github.add(TAG_3);
     await menu(world, ENDPOINTS.syncForm, { tag: TAG_3 });
@@ -518,12 +550,26 @@ describe("the reads", () => {
     expect(pageReads(world)).toBe(1);
   });
 
-  test("the usual case takes two more reads, once: the page of records, then the record's statuses", async () => {
-    const world = makeWorld();
+  test("a release's records are read on every run for its first 2 hours, then on the run at :07, until 26 hours after it came out", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 0 });
+    const hourly = Array.from({ length: 24 }, (_, hour) => `${String((14 + hour) % 24).padStart(2, "0")}:07`);
+    expect(await runsThatRead(world, 4 * 26)).toEqual(["12:07", "12:22", "12:37", "12:52", "13:07", "13:22", "13:37", ...hourly]);
+    expect(pageReads(world)).toBe(31);
+
+    // None after, so a record made then comes to nothing.
+    world.github.ping(TAG, [PINGED], { minutesAgo: 0 });
+    expect(await runsThatRead(world, 8)).toEqual([]);
+    expect(world.reddit.own()).toEqual([]);
+    expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("the usual case takes two more reads, once: the release's records, then the record's statuses", async () => {
+    const world = onSchedule();
     world.github.add(TAG);
     const ping = world.github.ping(TAG);
     await tick(world);
-    expect(urls(world)).toEqual([RELEASES, PAGE, statusesOf(ping)]);
+    expect(urls(world)).toEqual([RELEASES, recordsOf(), statusesOf(ping)]);
     expect(world.reddit.own()).toHaveLength(1);
     await tick(world);
     await tick(world);
@@ -531,10 +577,10 @@ describe("the reads", () => {
   });
 
   test("a known status is kept by the record's id and not read again; a record with none is read on each run", async () => {
-    const world = makeWorld();
-    world.github.add(TAG, { hoursAgo: 2 });
-    const known = world.github.ping(TAG, [UNPINGED], { minutesAgo: 90 });
-    const unknown = world.github.ping(TAG, [], { minutesAgo: 60 });
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    const known = world.github.ping(TAG, [UNPINGED], { minutesAgo: 50 });
+    const unknown = world.github.ping(TAG, [], { minutesAgo: 30 });
     for (let i = 0; i < 3; i++) await tick(world);
     expect(statusReads(world)).toEqual([statusesOf(unknown), statusesOf(known), statusesOf(unknown), statusesOf(unknown)]);
     expect(pageReads(world)).toBe(3);
@@ -542,11 +588,11 @@ describe("the reads", () => {
   });
 
   test("a record that says unpinged posts nothing and says nothing; a retry's record that says pinged posts", async () => {
-    const world = makeWorld();
-    world.github.add(TAG);
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 0.5 });
     world.github.ping(TAG, [UNPINGED]);
     await tick(world);
-    await tick(world, 60);
+    await tick(world, 30);
     expect(world.reddit.own()).toEqual([]);
     expect(world.reddit.notes).toEqual([]);
 
@@ -556,7 +602,7 @@ describe("the reads", () => {
   });
 
   test("a record with no status in a known form doesn't post: modmail hears once, 30 minutes after the record was made", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG);
     const ping = world.github.ping(TAG, [], { minutesAgo: 0 });
     await tick(world);
@@ -573,9 +619,9 @@ describe("the reads", () => {
   });
 
   test("the 30 minutes are counted only on a read that worked", async () => {
-    const world = makeWorld();
-    world.github.add(TAG, { hoursAgo: 2 });
-    world.github.ping(TAG, [], { minutesAgo: 60 });
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    world.github.ping(TAG, [], { minutesAgo: 45 });
     world.github.respond = (url) => (url.pathname.endsWith("/statuses") ? json({ message: "Bad Gateway" }, 502) : null);
     await tick(world);
     await tick(world);
@@ -586,24 +632,52 @@ describe("the reads", () => {
     expect(subjects(world)).toEqual([UNCONFIRMED]);
   });
 
-  test("a run reads the statuses of 3 records at most, newest first, and the rest wait for the next run", async () => {
-    const world = makeWorld();
-    world.github.add(TAG, { hoursAgo: 3 });
-    const oldest = world.github.ping(TAG, [PINGED], { minutesAgo: 150 });
-    const others = [120, 90, 60, 30].map((minutesAgo) => world.github.ping(TAG, [UNPINGED], { minutesAgo }));
+  test("the note waits until every one of the release's records has a known status or was read on the run", async () => {
+    // The older record's read fails, so it may say pinged.
+    let world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    const older = world.github.ping(TAG, [UNPINGED], { minutesAgo: 50 });
+    world.github.ping(TAG, [], { minutesAgo: 40 });
+    world.github.respond = (url) => (url.pathname.includes(`/deployments/${String(older.id)}/`) ? json({ message: "Bad Gateway" }, 502) : null);
     await tick(world);
-    expect(statusReads(world)).toEqual([others[3], others[2], others[1]].map((ping) => statusesOf(ping)));
+    expect(world.reddit.notes).toEqual([]);
+    world.github.respond = null;
+    await tick(world);
+    expect(subjects(world)).toEqual([UNCONFIRMED]);
+
+    // The older record's status is kept from the run before, when the newer was under 30 minutes old.
+    await clean();
+    world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    world.github.ping(TAG, [UNPINGED], { minutesAgo: 50 });
+    world.github.ping(TAG, [], { minutesAgo: 0 });
+    await tick(world);
+    expect(world.reddit.notes).toEqual([]);
+    await tick(world);
+    expect(subjects(world)).toEqual([UNCONFIRMED]);
+  });
+
+  test("a run makes 4 reads at most, of records and statuses together: the newest release first, and its newest record first", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    const pinged = world.github.ping(TAG, [PINGED], { minutesAgo: 50 });
+    const unpinged = world.github.ping(TAG, [UNPINGED], { minutesAgo: 40 });
+    world.github.add(TAG_2, { hoursAgo: 0.5 });
+    const retries = [25, 20, 15].map((minutesAgo) => world.github.ping(TAG_2, [UNPINGED], { minutesAgo }));
+    await tick(world);
+    expect(urls(world).slice(1)).toEqual([recordsOf(TAG_2), ...[retries[2], retries[1], retries[0]].map((ping) => statusesOf(ping))]);
     expect(world.reddit.own()).toEqual([]);
 
+    const before = urls(world).length;
     await tick(world);
-    expect(statusReads(world).slice(3)).toEqual([others[0], oldest].map((ping) => statusesOf(ping)));
-    expect(world.reddit.own()).toHaveLength(1);
+    expect(urls(world).slice(before + 1)).toEqual([recordsOf(TAG_2), recordsOf(TAG), statusesOf(unpinged), statusesOf(pinged)]);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out"]);
   });
 
   test("with more than 5 records for one release the app can't tell: it reads no statuses, posts nothing, and modmail hears once", async () => {
-    const world = makeWorld();
-    world.github.add(TAG, { hoursAgo: 2 });
-    for (let i = 0; i < 6; i++) world.github.ping(TAG, [PINGED], { minutesAgo: 90 - i });
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    for (let i = 0; i < 6; i++) world.github.ping(TAG, [PINGED], { minutesAgo: 50 - i });
     await tick(world);
     await tick(world);
     expect(statusReads(world)).toEqual([]);
@@ -611,36 +685,50 @@ describe("the reads", () => {
     expect(subjects(world)).toEqual([UNCONFIRMED]);
 
     // 50 records cost the same: one read a run, and the one note.
-    for (let i = 0; i < 44; i++) world.github.ping(TAG, [UNPINGED], { minutesAgo: 60 });
+    for (let i = 0; i < 44; i++) world.github.ping(TAG, [UNPINGED], { minutesAgo: 40 });
     const before = urls(world).length;
     await tick(world);
-    expect(urls(world).slice(before)).toEqual([RELEASES, PAGE]);
+    expect(urls(world).slice(before)).toEqual([RELEASES, recordsOf()]);
     expect(world.reddit.notes).toHaveLength(1);
   });
 
-  test("a full page of records with none for the release means the app can't tell, and one with its record on it reads on", async () => {
-    for (const own of [false, true]) {
+  test("a full page of records on the release's tag means the app can't tell, whatever's on it, and records on other tags don't fill it", async () => {
+    // Records on its tag for another GitHub release, such as one deleted since.
+    const others = (world: World, count: number) => {
+      for (let i = 0; i < count; i++) world.github.ping(TAG, [PINGED], { releaseId: 999, minutesAgo: 30 });
+    };
+    const cases: [string, (world: World) => void, boolean][] = [
+      ["100 for another release", (world) => others(world, 100), false],
+      ["99 for another release, and its own", (world) => (others(world, 99), world.github.ping(TAG)), false],
+      ["98 for another release, and its own", (world) => (others(world, 98), world.github.ping(TAG)), true],
+      [
+        "100 on other tags, and its own",
+        (world) => {
+          for (let i = 0; i < 100; i++) world.github.ping(`autogpt-platform-beta-v0.11.${i}`, [PINGED], { releaseId: 100 + i, minutesAgo: 30 });
+          world.github.ping(TAG);
+        },
+        true,
+      ],
+    ];
+    for (const [label, setUp, posts] of cases) {
       await clean();
-      const world = makeWorld();
+      const world = onSchedule();
       world.github.add(TAG);
-      for (let i = 0; i < (own ? 99 : 100); i++) {
-        world.github.ping(`autogpt-platform-beta-v0.11.${i}`, [UNPINGED], { releaseId: 100 + i, minutesAgo: 30 });
-      }
-      if (own) world.github.ping(TAG);
+      setUp(world);
       await tick(world);
       await tick(world);
-      if (own) {
-        expect(world.reddit.own()).toHaveLength(1);
+      if (posts) {
+        expect(world.reddit.own(), label).toHaveLength(1);
         continue;
       }
-      expect(world.reddit.own()).toEqual([]);
-      expect(statusReads(world)).toEqual([]);
-      expect(subjects(world)).toEqual([UNCONFIRMED]);
+      expect(world.reddit.own(), label).toEqual([]);
+      expect(statusReads(world), label).toEqual([]);
+      expect(subjects(world), label).toEqual([UNCONFIRMED]);
     }
   });
 
   test("one page of a record's statuses is read: a full page with no known form is no known form", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG);
     const ping = world.github.ping(TAG, [PINGED, ...Array.from({ length: 100 }, () => "v1 cleared")]);
     await tick(world);
@@ -663,10 +751,10 @@ describe("the reads", () => {
       for (const [failure, answer] of failures) {
         const label = `${read}: ${failure}`;
         await clean();
-        const world = makeWorld();
-        world.github.add(TAG);
-        // An hour old, so a note would be due.
-        world.github.ping(TAG, [PINGED], { minutesAgo: 60 });
+        const world = onSchedule();
+        world.github.add(TAG, { hoursAgo: 0.5 });
+        // Over 30 minutes old at the run, so a note would be due.
+        world.github.ping(TAG, [PINGED], { minutesAgo: 30 });
         world.github.respond = (url) => (url.pathname.endsWith(read) ? answer(world) : null);
         await tick(world);
         expect(world.reddit.own(), label).toEqual([]);
@@ -679,7 +767,7 @@ describe("the reads", () => {
         else expect(wait, label).toBeFalsy();
 
         world.github.respond = null;
-        world.clock.now += HOUR;
+        world.clock.now += 45 * MINUTE;
         await tick(world);
         expect(world.reddit.own(), label).toHaveLength(1);
       }
@@ -687,9 +775,9 @@ describe("the reads", () => {
   });
 
   test("a failed status read keeps what the run read before it", async () => {
-    const world = makeWorld();
-    world.github.add(TAG, { hoursAgo: 2 });
-    const older = world.github.ping(TAG, [PINGED], { minutesAgo: 60 });
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    const older = world.github.ping(TAG, [PINGED], { minutesAgo: 50 });
     const newer = world.github.ping(TAG, [UNPINGED], { minutesAgo: 30 });
     world.github.respond = (url) => (url.pathname.includes(`/deployments/${String(older.id)}/`) ? json({ message: "Bad Gateway" }, 502) : null);
     await tick(world);
@@ -703,7 +791,7 @@ describe("the reads", () => {
   });
 
   test("come after the run's edits and take-downs, and a refusal leaves those done", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 30 });
     world.github.add(TAG_2, { hoursAgo: 29 });
     await menu(world, ENDPOINTS.syncForm, { tag: TAG });
@@ -718,7 +806,7 @@ describe("the reads", () => {
     world.github.respond = (url) => (url.pathname.endsWith("/deployments") ? json({ message: "Bad Gateway" }, 502) : null);
     let before: string[] = [];
     world.github.during = async () => {
-      if (world.github.requests.at(-1)?.url === PAGE) before = [...world.reddit.calls];
+      if (world.github.requests.at(-1)?.url === recordsOf(TAG_3)) before = [...world.reddit.calls];
     };
     const calls = world.reddit.calls.length;
     await tick(world);
@@ -731,7 +819,7 @@ describe("the reads", () => {
 
 describe("after the first post", () => {
   test("a post follows its release, not the record: the record changing or going leaves the post, edits go on, and no record is read", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     world.github.add(TAG);
     const ping = world.github.ping(TAG);
     await tick(world);
@@ -748,7 +836,7 @@ describe("after the first post", () => {
   });
 
   test("a release that gets its highlights after 24 hours isn't noted", async () => {
-    const world = makeWorld();
+    const world = onSchedule();
     const release = world.github.add(TAG, { notes: NO_HIGHLIGHTS, hoursAgo: 2 });
     await tick(world);
     world.clock.now += DAY;
@@ -762,7 +850,7 @@ describe("after the first post", () => {
 
 describe("test mode", () => {
   inTestSubreddit("reads the test repository's records in the same environment, never the Discord job's test records", async () => {
-    const world = makeWorld("someone/scratch");
+    const world = onSchedule("someone/scratch");
     const tag = "autogpt-platform-v9.9.1";
     world.github.add(tag);
     world.github.ping(tag, [PINGED], { environment: "discord-announcements-test-record" });
@@ -773,7 +861,7 @@ describe("test mode", () => {
     await tick(world);
     expect(world.reddit.own().map((post) => post.subredditName)).toEqual(["TestSub"]);
     const scratch = "https://api.github.com/repos/someone/scratch";
-    const page = `${scratch}/deployments?task=discord-release-ping&environment=discord-announcements-record&per_page=100`;
-    expect(urls(world).filter((url) => url.includes("/deployments"))).toEqual([page, page, statusesOf(ping, scratch)]);
+    const records = recordsOf(tag, scratch);
+    expect(urls(world).filter((url) => url.includes("/deployments"))).toEqual([records, records, statusesOf(ping, scratch)]);
   });
 });

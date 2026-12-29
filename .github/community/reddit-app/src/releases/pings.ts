@@ -12,7 +12,7 @@ export const PING_ENVIRONMENT = "discord-announcements-record";
 export const PING_TASK = "discord-release-ping";
 // The account that makes every record and status that counts.
 const BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
-// One page of records a run, and one page of each record's statuses.
+// One page of a tag's records, and one page of each record's statuses.
 export const PING_PAGE_SIZE = 100;
 // A status in a known form, matched whole. Any other text isn't one.
 const KNOWN_STATUS_RE = /^v1 (?:pinged [0-9]{17,20}|unpinged)$/;
@@ -105,10 +105,10 @@ async function readList(deps: Deps, path: string, what: string, token: string): 
   return data;
 }
 
-// The newest page of ping records, on every tag, and whether GitHub filled
-// it, counted before any record is checked.
-export async function listPingRecords(deps: Deps, repository: string, token: string): Promise<{ items: unknown[]; full: boolean }> {
-  const query = new URLSearchParams({ task: PING_TASK, environment: PING_ENVIRONMENT, per_page: String(PING_PAGE_SIZE) });
+// The ping records on a release's tag, and whether GitHub filled the page,
+// counted before any record is checked.
+export async function listPingRecords(deps: Deps, repository: string, tag: string, token: string): Promise<{ items: unknown[]; full: boolean }> {
+  const query = new URLSearchParams({ ref: tag, task: PING_TASK, environment: PING_ENVIRONMENT, per_page: String(PING_PAGE_SIZE) });
   const items = await readList(deps, `/repos/${repository}/deployments?${query}`, "ping record list", token);
   return { items, full: items.length >= PING_PAGE_SIZE };
 }

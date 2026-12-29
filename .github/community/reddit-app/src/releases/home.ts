@@ -307,16 +307,19 @@ function agedOut(record: ReleaseRecord, releases: Release[]): boolean {
 // the release was published in the last 48 hours.
 const PINGED_WINDOW = 48 * HOUR;
 // A record counts only when GitHub made it this soon after the release was
-// published.
+// published, so the release's records are read until then.
 const RECORD_WINDOW = 26 * HOUR;
+// A release's records are read on every run this long after it was
+// published, and after that on the run at :07 only.
+const EVERY_RUN = 2 * HOUR;
 // No post by itself within this long of the last one.
 const FLOOR = 24 * HOUR;
 // A record with no status in a known form is noted this long after it was made.
 const UNCONFIRMED_AFTER = 30 * MINUTE;
 // With more records than this for one release, the app can't tell.
 const MOST_RECORDS = 5;
-// The status reads a run makes, newest record first. The rest wait.
-const STATUS_READS = 3;
+// The reads of records and of their statuses a run makes, in all. The rest wait.
+const PING_READS = 4;
 const PINGS_DOWN =
   "GitHub didn't answer when the app checked which releases AutoGPT's Discord announcement pinged for. It tries again by itself.";
 
@@ -329,6 +332,10 @@ interface Waiting {
   kept: Record<string, KeptPing>;
   // This run read a known status.
   read: boolean;
+  // The release's records on this run's page, or null when it wasn't read.
+  records: PingRecord[] | null;
+  // The records whose statuses this run read.
+  readIds: Set<number>;
   // GitHub's page of records says the app can't tell.
   cantTell: boolean;
   // When the oldest record read this run with no status in a known form was made.
@@ -337,6 +344,20 @@ interface Waiting {
 
 function inRecordWindow(at: number, published: number): boolean {
   return at >= published && at - published < RECORD_WINDOW;
+}
+
+// The run at :07 is the schedule's first of the hour (devvit.json), and still
+// is when it starts late.
+function recordsDue(published: number, now: number): boolean {
+  if (now - published < EVERY_RUN) return true;
+  const minute = new Date(now).getUTCMinutes();
+  return minute >= 7 && minute < 22;
+}
+
+// Every one of the release's records on this run's page has a known status
+// kept, or had its statuses read on this run.
+function allRead(item: Waiting): boolean {
+  return item.records !== null && item.records.every((record) => Object.hasOwn(item.kept, String(record.id)) || item.readIds.has(record.id));
 }
 
 // What the release's record keeps, for this GitHub release only.
@@ -362,63 +383,70 @@ async function postPinged(run: Home, live: Release[]): Promise<void> {
     if (record?.status !== "seen") continue;
     const published = Date.parse(release.publishedAt ?? "");
     const kept = keptPings(record, release, published);
-    // After its 48 hours, a release only hears whether its ping went unposted.
-    if (pingedAt(kept) === null && !(now - published < PINGED_WINDOW)) continue;
+    // A release with no ping kept can post by itself only while its records are read.
+    if (pingedAt(kept) === null && !(now - published < RECORD_WINDOW)) continue;
     const rendered = renderFor(run, release);
     if (!rendered.highlights) continue;
-    waiting.push({ release, rendered, published, kept, read: false, cantTell: false, unconfirmedSince: null });
+    waiting.push({ release, rendered, published, kept, read: false, records: null, readIds: new Set(), cantTell: false, unconfirmedSince: null });
   }
   await askGitHub(run, waiting.filter((item) => pingedAt(item.kept) === null));
   for (const item of waiting) await guard(run, item.release.tag, () => postIfPinged(run, item));
 }
 
-// The newest page of ping records, then up to STATUS_READS reads of records'
-// statuses, newest record first, for releases with no ping known yet. A read
-// that fails ends this run's reads, and is never taken as no ping.
+// For releases with no ping known yet, newest first: the ping records on the
+// release's tag when they're due, then the statuses of those with no known
+// status, newest record first, PING_READS reads in all. A read that fails
+// ends this run's reads, and is never taken as no ping.
 async function askGitHub(run: Home, asking: Waiting[]): Promise<void> {
-  if (!asking.length) return;
   const { deps, config } = run;
-  let page: { items: unknown[]; full: boolean };
-  try {
-    page = await listPingRecords(deps, config.repository, config.githubToken);
-  } catch (error) {
-    if (!(error instanceof GitHubError)) throw error;
-    await pingsRefused(run, error, "ping records");
-    return;
-  }
-  log("github_read", { read: "ping records", ...(await countRead(false)) });
-  const now = deps.now();
-  const records = page.items.map((item) => parsePingRecord(item, now)).filter((record): record is PingRecord => record !== null);
-  const unread: { item: Waiting; record: PingRecord }[] = [];
-  for (const item of asking) {
+  let reads = 0;
+  for (const item of [...asking].reverse()) {
     const { release, published } = item;
-    const own = records.filter((record) => record.tag === release.tag && record.releaseId === release.id && inRecordWindow(record.at, published));
-    // Too many records, or a full page that may have left them out.
-    item.cantTell = own.length > MOST_RECORDS || (page.full && own.length === 0);
+    if (!recordsDue(published, deps.now())) continue;
+    if (reads === PING_READS) return;
+    reads += 1;
+    let page: { items: unknown[]; full: boolean };
+    try {
+      page = await listPingRecords(deps, config.repository, release.tag, config.githubToken);
+    } catch (error) {
+      if (!(error instanceof GitHubError)) throw error;
+      await pingsRefused(run, error, "ping records");
+      return;
+    }
+    log("github_read", { read: "ping records", ...(await countRead(false)) });
+    const now = deps.now();
+    const own = page.items
+      .map((record) => parsePingRecord(record, now))
+      .filter((record): record is PingRecord => record !== null && record.tag === release.tag && record.releaseId === release.id && inRecordWindow(record.at, published));
+    // Too many records, or a full page that may have left some out.
+    item.cantTell = own.length > MOST_RECORDS || page.full;
     if (item.cantTell) {
       log("ping_unclear", { tag: release.tag, records: own.length, full: page.full });
       continue;
     }
-    for (const record of own) if (!Object.hasOwn(item.kept, String(record.id))) unread.push({ item, record });
-  }
-  unread.sort((a, b) => b.record.id - a.record.id);
-  for (const { item, record } of unread.slice(0, STATUS_READS)) {
-    let statuses: unknown[];
-    try {
-      statuses = await readPingStatuses(deps, config.repository, record.id, config.githubToken);
-    } catch (error) {
-      if (!(error instanceof GitHubError)) throw error;
-      await pingsRefused(run, error, "ping statuses");
-      return;
-    }
-    log("github_read", { read: "ping statuses", ...(await countRead(false)) });
-    const state = newestKnown(statuses);
-    log("ping_read", { tag: item.release.tag, record: record.id, state });
-    if (state) {
-      item.kept[String(record.id)] = { at: record.at, state };
-      item.read = true;
-    } else {
-      item.unconfirmedSince = Math.min(item.unconfirmedSince ?? record.at, record.at);
+    item.records = own;
+    const unread = own.filter((record) => !Object.hasOwn(item.kept, String(record.id))).sort((a, b) => b.id - a.id);
+    for (const record of unread) {
+      if (reads === PING_READS) return;
+      reads += 1;
+      let statuses: unknown[];
+      try {
+        statuses = await readPingStatuses(deps, config.repository, record.id, config.githubToken);
+      } catch (error) {
+        if (!(error instanceof GitHubError)) throw error;
+        await pingsRefused(run, error, "ping statuses");
+        return;
+      }
+      log("github_read", { read: "ping statuses", ...(await countRead(false)) });
+      const state = newestKnown(statuses);
+      log("ping_read", { tag: release.tag, record: record.id, state });
+      item.readIds.add(record.id);
+      if (state) {
+        item.kept[String(record.id)] = { at: record.at, state };
+        item.read = true;
+      } else {
+        item.unconfirmedSince = Math.min(item.unconfirmedSince ?? record.at, record.at);
+      }
     }
   }
 }
@@ -463,7 +491,8 @@ async function postIfPinged(run: Home, item: Waiting): Promise<void> {
     await note(run, tag, record, "missed", notes.missed(tag, run.config.repository));
     return;
   }
-  if (item.cantTell || (item.unconfirmedSince !== null && now - item.unconfirmedSince >= UNCONFIRMED_AFTER)) {
+  // A record not read this run may say pinged, so it holds the note back.
+  if (item.cantTell || (allRead(item) && item.unconfirmedSince !== null && now - item.unconfirmedSince >= UNCONFIRMED_AFTER)) {
     if (record.note !== "unconfirmed") {
       log("ping_unconfirmed", { tag });
       run.done.push(`The app couldn't tell whether AutoGPT's Discord announcement pinged for ${name(tag)}, so it hasn't posted it.`);
