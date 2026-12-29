@@ -105,10 +105,16 @@ def test_from_sdk_defaults_missing_format_to_text():
 
 @pytest.fixture
 def exa_requests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """What the real SDK sends Exa, as "METHOD path": only the network is faked."""
+    """What the real SDK sends Exa, as "METHOD path": only Exa's host is faked,
+    as the database client in the same process speaks httpx too."""
     sent: list[str] = []
+    really_send = httpx.AsyncHTTPTransport.handle_async_request
 
-    async def answer(_transport, request: httpx.Request) -> httpx.Response:
+    async def answer(
+        transport: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        if request.url.host != "api.exa.ai":
+            return await really_send(transport, request)
         path = request.url.raw_path.decode().partition("?")[0]
         sent.append(f"{request.method} {path}")
         body: dict[str, Any] = ENRICHMENT_ANSWER
