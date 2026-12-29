@@ -1,0 +1,33 @@
+import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
+
+/** "2 chats, with Otto", "5 chats, with Otto and 2 others". `names`: whom each
+ *  chat is with, the newest first. */
+export function describeChats(total: number, names: string[]) {
+  if (!total) return "No chats here";
+  const count = `${total} ${total === 1 ? "chat" : "chats"}`;
+  const [first, ...others] = [...new Set(names)];
+  if (!first) return count;
+  if (!others.length) return `${count}, with ${first}`;
+  return `${count}, with ${first} and ${others.length} ${others.length === 1 ? "other" : "others"}`;
+}
+
+export function describeFiles(count: number, isMore: boolean) {
+  if (isMore) return "100 or more files you made or added here";
+  if (!count) return "No files here";
+  return `${count} ${count === 1 ? "file" : "files"} you made or added here`;
+}
+
+/** Who could be the next team admin: whoever has been in the team longest
+ *  first, and the organization's owner, who can change it anyway, last. */
+export function sortCandidates(
+  members: TeamMemberResponse[],
+  ownerID: string | null,
+) {
+  return members
+    .filter((member) => !member.is_admin)
+    .sort(
+      (a, b) =>
+        Number(a.user_id === ownerID) - Number(b.user_id === ownerID) ||
+        new Date(a.joined_at).getTime() - new Date(b.joined_at).getTime(),
+    );
+}

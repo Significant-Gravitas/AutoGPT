@@ -15,17 +15,20 @@ import { isLongTeamName } from "../../../../../helpers";
 import { RowsSkeleton } from "../../../TeamPlaceSkeleton";
 import { BoxHeading } from "../BoxHeading";
 import { ChatRow } from "../ChatRow";
+import { LeaveFoot } from "./LeaveFoot";
 import { LoadFailed, ROW_CLASS, RowArrow, RowList } from "../RowList";
 import { StartChatRow } from "../StartChatRow/StartChatRow";
 import { useOnlyYouBox } from "./useOnlyYouBox";
 
 interface Props {
   orgID: string;
+  orgName: string;
   team: TeamResponse;
+  onLeave: () => void;
 }
 
 /** What only this person sees in the team: their chats and their files. */
-export function OnlyYouBox({ orgID, team }: Props) {
+export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
   const {
     now,
     ownExperts,
@@ -138,6 +141,12 @@ export function OnlyYouBox({ orgID, team }: Props) {
           in the sidebar.
         </Text>
       ) : null}
+      <LeaveFoot
+        orgID={orgID}
+        orgName={orgName}
+        team={team}
+        onLeave={onLeave}
+      />
     </section>
   );
 }

@@ -44,6 +44,11 @@ export function formatDay(value: Date | string, now: number) {
   });
 }
 
+/** The same at the start of a sentence. */
+export function teamAtStart(name: string) {
+  return isLongTeamName(name) ? "This team" : name;
+}
+
 /** General first, then by name. */
 export function sortTeams(teams: TeamResponse[]) {
   return [...teams].sort(
