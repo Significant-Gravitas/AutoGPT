@@ -1983,7 +1983,8 @@ async def extend_saved_session(
     cache. Without the lock nothing is saved: that could put old data back.
     The chat is read from the database, not the cache: a cached copy can
     predate the last save, and saving it would write its old usage totals
-    and run records back over the committed ones.
+    and run records back over the committed ones. Only the cached rows no
+    save numbered are taken from the cache, so they are saved with *extend*'s.
 
     Returns False only when the lock was not had, so *extend* never ran.
     """
@@ -1994,6 +1995,7 @@ async def extend_saved_session(
         session = await _get_session_from_db(session_id)
         if session is None:
             return True
+        session.messages.extend(await _cached_unsaved_rows(session_id))
         saved = len(session.messages)
         await extend(session)
         if len(session.messages) == saved:
@@ -2009,6 +2011,23 @@ async def extend_saved_session(
             logger.warning(f"Cache write failed for session {session_id}: {e}")
             await invalidate_session_cache(session_id)
     return True
+
+
+async def _cached_unsaved_rows(session_id: str) -> list[ChatMessage]:
+    """The rows a save cached but could not write to the database.
+
+    An ordinary save whose database write fails still caches its copy, its
+    new rows without a sequence. A save that did commit numbers them, or
+    drops the cached copy when it cannot rewrite it.
+    """
+    try:
+        cached = await _get_session_from_cache(session_id)
+    except Exception as e:
+        logger.warning(f"Cache read failed for session {session_id}: {e}")
+        return []
+    if cached is None:
+        return []
+    return [m for m in cached.messages if m.sequence is None]
 
 
 def _next_sequence_held(messages: list[ChatMessage]) -> int | None:

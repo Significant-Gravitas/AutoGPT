@@ -178,11 +178,61 @@ async def test_extend_saved_session_reads_the_database_not_the_cache(
     assert await chat_model.extend_saved_session(stale.session_id, extend)
 
     # A copy cached before the engine's last save must not be written back.
-    from_cache.assert_not_awaited()
+    from_cache.assert_awaited_once_with(stale.session_id)
     assert seen == [saved]
+    assert saved.successful_agent_runs == {"graph-1": 1}
     save.assert_awaited_once()
     assert save.await_args is not None
     assert save.await_args.args[0] is saved
+
+
+@pytest.mark.asyncio
+async def test_extend_saved_session_keeps_a_reply_only_the_cache_holds(
+    mocker: MockerFixture,
+) -> None:
+    """A final save whose database write failed still cached its reply, with
+    no sequence. The rows added under the lock are saved together with it,
+    and the cache is not overwritten without it."""
+
+    @asynccontextmanager
+    async def acquired_lock(_session_id: str):
+        yield True
+
+    saved = ChatSession.new(user_id="user-1", dry_run=False)
+    saved.messages = [ChatMessage(role="user", content="hello", sequence=0)]
+    saved.successful_agent_runs = {"graph-1": 1}
+    cached = saved.model_copy(deep=True)
+    cached.successful_agent_runs = {}
+    cached.messages.append(ChatMessage(role="assistant", content="partial"))
+
+    async def extend(session: ChatSession) -> None:
+        session.messages.append(ChatMessage(role="assistant", content="stopped"))
+
+    db = mocker.MagicMock(get_next_sequence=mocker.AsyncMock(return_value=1))
+    mocker.patch.object(chat_model, "chat_db", return_value=db)
+    mocker.patch.object(chat_model, "_get_session_lock", new=acquired_lock)
+    mocker.patch.object(
+        chat_model, "_get_session_from_cache", new=mocker.AsyncMock(return_value=cached)
+    )
+    mocker.patch.object(
+        chat_model, "_get_session_from_db", new=mocker.AsyncMock(return_value=saved)
+    )
+    save = mocker.patch.object(
+        chat_model, "_save_session_to_db", new=mocker.AsyncMock()
+    )
+    recache = mocker.patch.object(
+        chat_model, "cache_chat_session", new=mocker.AsyncMock()
+    )
+
+    assert await chat_model.extend_saved_session(saved.session_id, extend)
+
+    save.assert_awaited_once()
+    assert save.await_args is not None
+    written = save.await_args.args[0]
+    assert [m.content for m in written.messages] == ["hello", "partial", "stopped"]
+    # The committed fields stay the database's.
+    assert written.successful_agent_runs == {"graph-1": 1}
+    recache.assert_awaited_once_with(written)
 
 
 def test_legacy_session_metadata_defaults_to_cloud_execution() -> None:
