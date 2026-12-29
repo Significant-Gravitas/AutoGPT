@@ -130,6 +130,7 @@ _SENTRY_SENSITIVE_FIELDS = sorted(
         "browserbase_api_key",
         "e2b_api_key",
         "explicit_token",
+        "input_token",
         "model_api_key",
         "profile_key",
         "proxy_password",
