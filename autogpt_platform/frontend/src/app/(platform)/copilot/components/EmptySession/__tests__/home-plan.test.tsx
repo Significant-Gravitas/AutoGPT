@@ -318,9 +318,9 @@ describe("a plan that has ended", () => {
     expect(within(list).getByText("Open to read")).toBeDefined();
     const links = within(list).getAllByRole("link");
     expect(links.map((link) => link.textContent)).toEqual([
-      "Follow-ups for this week3d",
-      "Untitled chat3d",
-      "Notes from Tuesday3d",
+      "Follow-ups for this week3d ago",
+      "Untitled chat3d ago",
+      "Notes from Tuesday3d ago",
     ]);
     expect(links[0].getAttribute("href")).toBe(
       "/home?sessionId=c1&organizationId=org-acme&teamId=team-sales",
