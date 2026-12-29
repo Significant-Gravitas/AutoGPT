@@ -17,6 +17,8 @@ interface Props {
   // Which of the two a phone shows under the title.
   phoneShows: "role" | "when";
   onOpen?: () => void;
+  // The row's button, to give focus back to.
+  buttonId?: string;
 }
 
 // One person or invitation: on a computer in the columns GroupHeading names,
@@ -31,6 +33,7 @@ export function ListRow({
   when,
   phoneShows,
   onOpen,
+  buttonId,
 }: Props) {
   const row = (
     <span className="grid w-full grid-cols-[2rem_minmax(0,1fr)_1rem] items-center gap-x-3 py-2 text-left lg:grid-cols-[2rem_minmax(0,1fr)_10.75rem_8.75rem_1rem]">
@@ -82,6 +85,7 @@ export function ListRow({
   return (
     <button
       type="button"
+      id={buttonId}
       onClick={onOpen}
       className="block w-full rounded-sm transition-colors hover:bg-surface-hover/50 focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
     >

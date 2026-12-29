@@ -12,6 +12,10 @@ export function personName(member: OrgMemberResponse) {
   return member.name?.trim() || member.email;
 }
 
+export function memberRowId(member: OrgMemberResponse) {
+  return `org-member-${member.user_id}`;
+}
+
 export function firstName(member: OrgMemberResponse) {
   return personName(member).split(/\s+/)[0];
 }

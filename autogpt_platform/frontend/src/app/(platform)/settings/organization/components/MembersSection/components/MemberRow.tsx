@@ -2,7 +2,12 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import Avatar, { AvatarFallback } from "@/components/atoms/Avatar/Avatar";
 
 import { flagsToRole } from "../../OrgRoleSelect/roleAccess";
-import { formatDate, memberRoleLabel, personName } from "../helpers";
+import {
+  formatDate,
+  memberRoleLabel,
+  memberRowId,
+  personName,
+} from "../helpers";
 import { ListRow } from "./ListRow";
 
 interface Props {
@@ -18,6 +23,7 @@ export function MemberRow({ member, isSelf, onOpen }: Props) {
     <li data-testid="org-member-row">
       <ListRow
         onOpen={onOpen}
+        buttonId={memberRowId(member)}
         picture={
           <Avatar className="size-8">
             <AvatarFallback size={32}>{name}</AvatarFallback>

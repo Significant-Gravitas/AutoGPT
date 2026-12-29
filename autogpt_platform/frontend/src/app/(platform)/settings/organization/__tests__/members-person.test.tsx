@@ -358,6 +358,46 @@ describe("Removing someone", () => {
     ).toBeDefined();
   });
 
+  it("shows the refusal while the team is still being looked for", async () => {
+    let find = () => {};
+    const found = new Promise<void>((resolve) => (find = resolve));
+    mockOrg();
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces", async ({ request }) => {
+        if (new URL(request.url).searchParams.has("detail")) await found;
+        return HttpResponse.json([
+          {
+            ...MARKETING_TEAM,
+            admins: [
+              {
+                user_id: PLAIN_MEMBER.user_id,
+                name: "Bob",
+                email: "bob@acme.test",
+              },
+            ],
+          },
+        ]);
+      }),
+      http.delete("*/api/orgs/:orgId/members/:uid", () =>
+        HttpResponse.json(
+          { detail: "They are the last admin of a workspace." },
+          { status: 400 },
+        ),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Bob");
+    await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "They are the last admin of a workspace.",
+    );
+    find();
+    expect(
+      await dialog.findByText("Bob is the only team admin of Marketing"),
+    ).toBeDefined();
+  });
+
   it("removes nobody when they are kept", async () => {
     const removed = vi.fn();
     mockOrg();
@@ -475,6 +515,28 @@ it("shows another refusal as it is, though the person is a team's only admin", a
     "They would be locked out.",
   );
   expect(dialog.queryByRole("link", { name: "Go to Teams" })).toBeNull();
+});
+
+describe("Focus", () => {
+  const rowOfBob = () => screen.getByRole("button", { name: /^Bob/ });
+
+  it("goes back to the row when the panel closes", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+    await open("Bob");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(rowOfBob()));
+  });
+
+  it("goes back to the row when the removal is called off", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Bob");
+    await userEvent.click(dialog.getByRole("button", { name: "Keep Bob" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(rowOfBob()));
+  });
 });
 
 describe("Everyone else opens a person", () => {
