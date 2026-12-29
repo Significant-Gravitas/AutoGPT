@@ -82,7 +82,6 @@ ROAM_CHANGE_TOOLS = [
     "folder_create",
     "folder_rename",
     "group_join",
-    "meeting_link_create",
     "mention_handle_set",
     "reaction_add",
     "reaction_remove",
@@ -95,8 +94,8 @@ ROAM_CHANGE_TOOLS = [
 # Messages, invitations, On-Air event pages, points and an answer in a live
 # meeting reach other people. Share links, folder changes, adding people to a
 # group and webhook subscriptions give or take away access to Roam data, and
-# Roam's reference marks most of the folder changes destructive. Updating a
-# meeting link can change whether a guest's email is checked. A deleted emoji's
+# Roam's reference marks most of the folder changes destructive. A meeting link
+# sets how guests get in, and whether their email is checked. A deleted emoji's
 # image is gone.
 ROAM_IRREVERSIBLE_TOOLS = [
     "calendar_event_create",
@@ -111,6 +110,7 @@ ROAM_IRREVERSIBLE_TOOLS = [
     "folder_remove_members",
     "group_add",
     "magicast_share_link",
+    "meeting_link_create",
     "meeting_link_update",
     "meeting_prompt_reply",
     "meeting_share_link",
@@ -139,6 +139,7 @@ def test_roam_effect_map_names_the_published_tools_every_workspace_has():
         ("folder_rename", "external"),
         ("chat_post", "irreversible"),
         ("meeting_share_link", "irreversible"),
+        ("meeting_link_create", "irreversible"),
         ("meeting_link_update", "irreversible"),
         ("chat_draft", "read"),
         ("chat_mark_read", "external"),
