@@ -10,12 +10,16 @@ from multiprocessing import Process
 from unittest.mock import AsyncMock
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 
 from backend.api import rest_api
+from backend.data import api_activity
 from backend.data.db_manager import DatabaseManager
 from backend.executor import Scheduler
 from backend.util.process import AppProcess
+from backend.util.service_e2e_test_support import HANG_SECONDS
 from backend.util.test import SpinTestServer
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 
 class _HealthCheck:
@@ -311,6 +315,100 @@ async def test_a_service_that_dies_while_the_session_disconnects_is_named(
             pass
 
     assert not any(process.is_alive() for process in stand_ins.values())
+
+
+async def test_no_request_counts_are_written_once_the_session_disconnects(
+    stand_in_services, mocker
+):
+    """Writing them opens a Redis client again, just before the loop ends."""
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 0.01)
+    connected = True
+    written_connected: list[bool] = []
+    stopped_at_disconnect: list[bool] = []
+    first_write = asyncio.Event()
+
+    async def write(counts: dict) -> None:
+        written_connected.append(connected)
+        first_write.set()
+
+    def disconnect() -> None:
+        nonlocal connected
+        connected = False
+        flusher = api_activity._tally._flusher
+        stopped_at_disconnect.append(flusher is None or flusher.done())
+        # A request the disconnect waited for is counted too.
+        api_activity._tally._counts["api_requests:internal:day", "user"] += 1
+
+    mocker.patch.object(api_activity, "_write", write)
+    mocker.patch(
+        "backend.data.redis_client.disconnect_async",
+        AsyncMock(side_effect=disconnect),
+    )
+
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            await asyncio.wait_for(first_write.wait(), HANG_SECONDS)
+            api_activity._tally.add("api_requests:internal:day", "user")
+            flusher = api_activity._tally._flusher
+
+        assert stopped_at_disconnect == [True]
+        # One still running may write yet, whatever it has written so far.
+        assert flusher is not None and flusher.done()
+        assert all(written_connected)
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
+
+
+async def test_a_counter_task_that_drops_its_cancel_is_still_stopped(
+    stand_in_services, mocker
+):
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 0.01)
+    mocker.patch("backend.util.test._STOP_WRITING_SECONDS", 0.05)
+    dropped = DroppedCancel()
+    # The call the task awaits itself: inside it, wait_for passes a cancel on
+    # that the write drops. Left alone, the task then goes on for ever.
+    mocker.patch.object(api_activity._tally, "flush", dropped.call)
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with asyncio.timeout(HANG_SECONDS), SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            await dropped.in_flight.wait()
+            flusher = api_activity._tally._flusher
+
+        assert dropped.dropped
+        assert flusher is not None and flusher.done()
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
+
+
+async def test_a_counter_task_another_loop_replaced_is_stopped_too(
+    stand_in_services, mocker
+):
+    """A ``TestClient`` serves requests on a loop of its own, and the task that
+    starts there takes the session's place in the tally."""
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_write", AsyncMock())
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            flusher = api_activity._tally._flusher
+            with start_blocking_portal() as portal:
+                portal.call(
+                    api_activity._tally.add, "api_requests:internal:day", "user"
+                )
+            assert api_activity._tally._flusher is not flusher
+
+        assert flusher is not None and flusher.done()
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
 
 
 async def test_an_error_in_the_session_is_not_replaced_by_a_dead_service(

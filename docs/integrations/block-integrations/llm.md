@@ -546,6 +546,8 @@ When activated, the block:
 5. Extracts all files created/modified during execution (text files and binary files like images, PDFs, etc.)
 6. Returns the response and files, optionally keeping the sandbox alive for follow-up tasks
 
+Claude Code runs on your own Anthropic API key, added under Integrations. Platform credits can't pay for it.
+
 The block supports conversation continuation through three mechanisms:
 - **Same sandbox continuation** (via `session_id` + `sandbox_id`): Resume on the same live sandbox
 - **Fresh sandbox continuation** (via `conversation_history`): Restore context on a new sandbox if the previous one timed out
