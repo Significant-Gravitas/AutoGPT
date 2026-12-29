@@ -23,14 +23,12 @@ export function OwnSide({ billing }: Props) {
         <PlanSection billing={billing} />
       )}
       {hasAllowance(plan) ? <AllowanceCard /> : null}
+      {isWholePage && managesTeams ? <SpendCard orgName={orgName} /> : null}
+      {plan?.state === "none" ? null : <WorkCard orgName={orgName} />}
       {isWholePage ? (
-        <>
-          {managesTeams ? <SpendCard orgName={orgName} /> : null}
-          <WorkCard orgName={orgName} />
-          <ChargesCard
-            scrollsIntoView={billing.opensAtCharges && !isPlanLoading}
-          />
-        </>
+        <ChargesCard
+          scrollsIntoView={billing.opensAtCharges && !isPlanLoading}
+        />
       ) : null}
       <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
     </div>
