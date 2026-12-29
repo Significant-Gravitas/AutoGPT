@@ -1,7 +1,6 @@
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { server } from "@/mocks/mock-server";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
@@ -45,27 +44,27 @@ function openWith(
       useOrgTeamStore.setState(organizations);
       useAuthStore.setState(auth);
     },
-  });
-  server.use(
-    http.get("*/api/credits/subscription", () =>
-      HttpResponse.json({
-        tier: "PRO",
-        monthly_cost: 5000,
-        tier_costs: { PRO: 5000, MAX: 32000 },
-        has_active_stripe_subscription: true,
-        status: "active",
+    handlers: [
+      http.get("*/api/credits/subscription", () =>
+        HttpResponse.json({
+          tier: "PRO",
+          monthly_cost: 5000,
+          tier_costs: { PRO: 5000, MAX: 32000 },
+          has_active_stripe_subscription: true,
+          status: "active",
+        }),
+      ),
+      http.get("*/api/credits/trial", () =>
+        HttpResponse.json({ eligible: true, active: false, converted: false }),
+      ),
+      http.get("*/api/credits/manage", () => HttpResponse.json({ url: null })),
+      // Only the personal plan's tab lists invoices.
+      http.get("*/api/credits/invoices", () => {
+        personalPlanAsked();
+        return HttpResponse.json([]);
       }),
-    ),
-    http.get("*/api/credits/trial", () =>
-      HttpResponse.json({ eligible: true, active: false, converted: false }),
-    ),
-    http.get("*/api/credits/manage", () => HttpResponse.json({ url: null })),
-    // Only the personal plan's tab lists invoices.
-    http.get("*/api/credits/invoices", () => {
-      personalPlanAsked();
-      return HttpResponse.json([]);
-    }),
-  );
+    ],
+  });
 }
 
 const NOTHING_OPEN = { activeOrgID: null, orgs: [], isLoaded: false };

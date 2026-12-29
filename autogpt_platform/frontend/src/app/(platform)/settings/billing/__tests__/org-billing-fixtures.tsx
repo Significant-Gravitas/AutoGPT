@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, type RequestHandler } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import { vi } from "vitest";
 
@@ -107,6 +107,8 @@ interface OpenArgs {
   spend?: OrgSpend;
   search?: string;
   beforeRender?: () => void;
+  // Answers of the test's own, in place before the page first asks.
+  handlers?: RequestHandler[];
 }
 
 export const addressChanged = vi.fn<(event: UrlUpdateEvent) => void>();
@@ -120,6 +122,7 @@ export function openOrgBilling({
   spend = NO_SPEND,
   search = "",
   beforeRender,
+  handlers = [],
 }: OpenArgs) {
   useAuthStore.setState({
     user: { id: viewer.user_id, email: viewer.email } as User,
@@ -166,6 +169,7 @@ export function openOrgBilling({
     ),
   );
   beforeRender?.();
+  server.use(...handlers);
   return render(
     <NuqsTestingAdapter
       searchParams={search}

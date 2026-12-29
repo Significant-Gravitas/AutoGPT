@@ -53,9 +53,11 @@ export function ChargeRow({
           <Text variant="body" weight="medium" as="span" className="truncate">
             {chargeName(charge)}
           </Text>
-          <Text variant="small" tone="muted" as="span" className="truncate">
-            <span data-testid="charged-to">{chargedTo(charge, view)}</span>
-            <span className="md:hidden"> · {time}</span>
+          <Text variant="small" tone="muted" as="span" className="flex">
+            <span data-testid="charged-to" className="truncate">
+              {chargedTo(charge, view)}
+            </span>
+            <span className="shrink-0 whitespace-pre md:hidden"> · {time}</span>
           </Text>
         </span>
         <Text

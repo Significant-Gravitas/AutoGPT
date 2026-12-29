@@ -69,13 +69,21 @@ export function formatRelativeReset(
     const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
     return { prefix: "Resets in", value: `${hours}h ${minutes}m` };
   }
+  if (!withTimeZone) {
+    const day = date.toLocaleDateString(undefined, { weekday: "short" });
+    const time = date.toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    return { prefix: "Resets", value: `${day}, ${time}` };
+  }
   return {
     prefix: "Resets",
     value: date.toLocaleString(undefined, {
       weekday: "short",
       hour: "numeric",
       minute: "2-digit",
-      ...(withTimeZone ? { timeZoneName: "short" as const } : {}),
+      timeZoneName: "short",
     }),
   };
 }

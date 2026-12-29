@@ -4,7 +4,10 @@ import {
   getGetV1GetUserCreditsQueryKey,
   useGetV1GetUserCredits,
 } from "@/app/api/__generated__/endpoints/credits/credits";
-import { getOrgWalletQueryOptions } from "@/services/org-team/org-wallet";
+import {
+  getOrgWalletQueryOptions,
+  isForbiddenError,
+} from "@/services/org-team/org-wallet";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 
 // The open wallet's balance: the person's own, or in a team organization the
@@ -32,6 +35,7 @@ export function useAutomationCreditsBalance({ enabled = true } = {}) {
     balanceCents: query.data ?? null,
     isLoading: query.isLoading,
     isError: query.isError,
+    isForbidden: wallet.isTeamOrg && isForbiddenError(query.error),
     refetch: query.refetch,
   };
 }

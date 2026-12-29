@@ -30,7 +30,7 @@ export function MessagePreview({ message, amount }: Props) {
                   autoComplete="off"
                   aria-label={amount.label}
                   value={amount.value}
-                  size={Math.max(2, amount.value.length)}
+                  size={Math.max(1, amount.value.length - 1)}
                   onChange={(event) => amount.onChange(event.target.value)}
                   className="mx-0.5 inline-flex h-8 min-w-12 rounded-lg border border-border-strong bg-surface px-2 text-center text-body-lg leading-6 font-medium text-foreground-base focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none md:text-body md:leading-5"
                 />

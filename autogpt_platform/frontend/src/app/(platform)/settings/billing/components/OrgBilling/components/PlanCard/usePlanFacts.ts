@@ -17,8 +17,11 @@ import { describeSeats } from "./seat-words";
 export function usePlanFacts(plan: OrgPlanResponse) {
   const now = new Date(useNowMinute());
   const people = useOrgPeople();
-  const { canSeeBalance, members } = people;
-  const balance = useAutomationCreditsBalance({ enabled: canSeeBalance });
+  const { members } = people;
+  const balance = useAutomationCreditsBalance({
+    enabled: people.canSeeBalance,
+  });
+  const canSeeBalance = people.canSeeBalance && !balance.isForbidden;
   const pace = useCreditsPace({ enabled: canSeeBalance });
   const month = useOrgSpend({
     from: startOfMonth(now),

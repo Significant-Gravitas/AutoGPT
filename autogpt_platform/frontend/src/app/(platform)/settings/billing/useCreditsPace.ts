@@ -1,8 +1,8 @@
 import { differenceInCalendarDays, startOfDay, subDays } from "date-fns";
-import { useState } from "react";
 
 import { useGetV2GetOrganizationDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useNowMinute } from "@/hooks/useNowMinute";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
 import { useOrgSpend } from "./useOrgSpend";
@@ -19,7 +19,9 @@ export interface CreditsPace {
 // is younger.
 export function useCreditsPace({ enabled }: { enabled: boolean }): CreditsPace {
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
-  const [from] = useState(() => startOfDay(subDays(new Date(), PACE_DAYS - 1)));
+  const now = useNowMinute();
+  // The same instant all day, so the spend is asked for once.
+  const from = startOfDay(subDays(now, PACE_DAYS - 1));
   const spend = useOrgSpend({ from, enabled });
   const organization = useGetV2GetOrganizationDetails(organizationID ?? "", {
     request: getTenantRequestInit(organizationID, null),
@@ -32,10 +34,7 @@ export function useCreditsPace({ enabled }: { enabled: boolean }): CreditsPace {
 
   const isKnown = spend.data !== undefined && organization.data !== undefined;
   const ageInDays = organization.data
-    ? differenceInCalendarDays(
-        new Date(),
-        new Date(organization.data.created_at),
-      )
+    ? differenceInCalendarDays(now, new Date(organization.data.created_at))
     : 0;
   const days = Math.min(PACE_DAYS, Math.max(1, ageInDays));
 

@@ -162,14 +162,17 @@ function seatsSentence({ plan, amounts }: Args) {
   return {
     before,
     after,
-    text: [before, count, after].filter(Boolean).join(" "),
+    text: [before, count ?? amounts.seats.trim(), after]
+      .filter(Boolean)
+      .join(" "),
   };
 }
 
 function creditsSentence({ credits, amounts }: Args) {
-  const amount = parseDollars(amounts.credits);
+  const dollars = parseDollars(amounts.credits);
+  const amount = dollars ? wholeDollars(dollars) : amounts.credits.trim();
   const perDay = credits?.centsPerDay
-    ? ` and use about ${wholeDollars(credits.centsPerDay)} a day`
+    ? ` and use about ${roundDollars(credits.centsPerDay)} a day`
     : "";
   const left = credits
     ? `We have ${formatCents(credits.balanceCents)} in credits left${perDay}. `
@@ -178,14 +181,13 @@ function creditsSentence({ credits, amounts }: Args) {
   return {
     before,
     after: "more.",
-    text: amount
-      ? `${before} ${wholeDollars(amount)} more.`
-      : `${before} more credits.`,
+    text: amount ? `${before} ${amount} more.` : `${before} more credits.`,
   };
 }
 
 function setupSentence({ plan, orgName, amounts }: Args) {
   const count = parseCount(amounts.people);
+  const people = count ?? amounts.people.trim();
   const why =
     plan.state === "canceled"
       ? `${orgName}'s plan was canceled.`
@@ -195,8 +197,8 @@ function setupSentence({ plan, orgName, amounts }: Args) {
   return {
     before,
     after,
-    text: count
-      ? `${before} ${count} ${after}`
+    text: people
+      ? `${before} ${people} ${after}`
       : `${why} We'd like a team plan.`,
   };
 }
@@ -211,6 +213,9 @@ function parseCount(text: string) {
   return /^\d{1,6}$/.test(digits) ? Number(digits) || null : null;
 }
 
+// What is typed that is no number is sent as it was typed, as the message on
+// screen shows it.
+//
 // In cents, null where the field holds no amount.
 function parseDollars(text: string) {
   const digits = text.replace(/[$,\s]/g, "");
@@ -218,8 +223,13 @@ function parseDollars(text: string) {
   return Math.round(Number(digits) * 100) || null;
 }
 
+// "$1,000", not "$1,000.00".
 function wholeDollars(cents: number) {
-  if (cents < 100) return formatCents(cents);
-  const isWhole = cents % 100 === 0;
-  return isWhole ? formatCents(cents).replace(/\.00$/, "") : formatCents(cents);
+  return formatCents(cents).replace(/\.00$/, "");
+}
+
+function roundDollars(cents: number) {
+  return cents < 100
+    ? formatCents(cents)
+    : wholeDollars(Math.round(cents / 100) * 100);
 }

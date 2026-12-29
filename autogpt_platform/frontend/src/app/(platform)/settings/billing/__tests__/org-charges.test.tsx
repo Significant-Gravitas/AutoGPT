@@ -86,23 +86,22 @@ const granted = {
   initiated_by_you: false,
 };
 
-function answerCharges(view: string, transactions: unknown[]) {
+// The history as the server answers it, and what it was asked.
+function chargesOf(view: string, transactions: unknown[]) {
   const asked: URLSearchParams[] = [];
-  server.use(
-    http.get("*/api/credits/transactions", ({ request }) => {
-      const query = new URL(request.url).searchParams;
-      asked.push(query);
-      const isSecondPage = query.get("cursor") === "older";
-      return HttpResponse.json({
-        view,
-        transactions: isSecondPage
-          ? [{ ...samsRun, id: "older-run", agent_name: "Older run" }]
-          : transactions,
-        next_cursor: transactions.length > 5 && !isSecondPage ? "older" : null,
-      });
-    }),
-  );
-  return asked;
+  const handler = http.get("*/api/credits/transactions", ({ request }) => {
+    const query = new URL(request.url).searchParams;
+    asked.push(query);
+    const isSecondPage = query.get("cursor") === "older";
+    return HttpResponse.json({
+      view,
+      transactions: isSecondPage
+        ? [{ ...samsRun, id: "older-run", agent_name: "Older run" }]
+        : transactions,
+      next_cursor: transactions.length > 5 && !isSecondPage ? "older" : null,
+    });
+  });
+  return { asked, handler };
 }
 
 async function charges(heading: string) {
@@ -117,8 +116,7 @@ function rows() {
 
 describe("The charges of an organization, by who reads them", () => {
   it("shows the owner every charge with its person and team, or no team", async () => {
-    openOrgBilling({ viewer: NICHOLAS, plan: planOf() });
-    answerCharges("org", [
+    const { handler } = chargesOf("org", [
       { ...samsRun, ...seenByOthers },
       {
         ...samsRun,
@@ -152,6 +150,7 @@ describe("The charges of an organization, by who reads them", () => {
       },
       granted,
     ]);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
 
     await charges("Latest charges");
     expect(rows()).toEqual([
@@ -164,8 +163,7 @@ describe("The charges of an organization, by who reads them", () => {
   });
 
   it("shows five, then the rest, then asks for older ones", async () => {
-    openOrgBilling({ viewer: NADIA, plan: planOf() });
-    const asked = answerCharges(
+    const { asked, handler } = chargesOf(
       "org",
       Array.from({ length: 7 }, (_, index) => ({
         ...samsRun,
@@ -173,6 +171,7 @@ describe("The charges of an organization, by who reads them", () => {
         agent_name: `Run ${index}`,
       })),
     );
+    openOrgBilling({ viewer: NADIA, plan: planOf(), handlers: [handler] });
     const user = userEvent.setup();
 
     const card = await charges("Latest charges");
@@ -188,8 +187,8 @@ describe("The charges of an organization, by who reads them", () => {
   });
 
   it("tells a billing manager the money, not what it was for", async () => {
-    openOrgBilling({ viewer: PRIYA, plan: planOf() });
-    answerCharges("billing", [withheldRun]);
+    const { handler } = chargesOf("billing", [withheldRun]);
+    openOrgBilling({ viewer: PRIYA, plan: planOf(), handlers: [handler] });
     const user = userEvent.setup();
 
     const card = await charges("Latest charges");
@@ -211,11 +210,11 @@ describe("The charges of an organization, by who reads them", () => {
   });
 
   it("opens a charge's receipt: its steps to an admin, its run to who ran it", async () => {
-    openOrgBilling({ viewer: NADIA, plan: planOf() });
-    answerCharges("org", [
+    const { handler } = chargesOf("org", [
       { ...samsRun, ...seenByOthers },
       { ...samsRun, id: "mine", agent_name: "My run", initiated_by_you: true },
     ]);
+    openOrgBilling({ viewer: NADIA, plan: planOf(), handlers: [handler] });
     const user = userEvent.setup();
 
     const card = await charges("Latest charges");
@@ -244,8 +243,10 @@ describe("The charges of an organization, by who reads them", () => {
   });
 
   it("shows a member their own, by team", async () => {
-    openOrgBilling({ viewer: SAM, plan: planForMember() });
-    answerCharges("own", [{ ...samsRun, initiated_by_you: true }]);
+    const { handler } = chargesOf("own", [
+      { ...samsRun, initiated_by_you: true },
+    ]);
+    openOrgBilling({ viewer: SAM, plan: planForMember(), handlers: [handler] });
 
     await charges("Your charges");
     expect(rows()).toEqual([
@@ -276,8 +277,8 @@ describe("The charges of an organization, by who reads them", () => {
       openOrgBilling({
         viewer,
         plan: viewer.is_owner ? planOf() : planForMember(),
+        handlers: [chargesOf(view, []).handler],
       });
-      answerCharges(view, []);
 
       expect(await screen.findByText(detail)).toBeDefined();
       expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
@@ -285,16 +286,19 @@ describe("The charges of an organization, by who reads them", () => {
   );
 
   it("can be asked for again when it can't be read, and leaves the plan alone", async () => {
-    openOrgBilling({ viewer: NICHOLAS, plan: planOf() });
-    server.use(
-      http.get("*/api/credits/transactions", () =>
-        HttpResponse.json({ detail: "down" }, { status: 503 }),
-      ),
-    );
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      handlers: [
+        http.get("*/api/credits/transactions", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
     const retry = await screen.findByRole("button", { name: "Try Again" });
     expect(screen.getByRole("heading", { name: "Team plan" })).toBeDefined();
 
-    answerCharges("org", [granted]);
+    server.use(chargesOf("org", [granted]).handler);
     await userEvent.setup().click(retry);
     expect(await screen.findByText("Credits granted")).toBeDefined();
   });
@@ -306,18 +310,20 @@ describe("The charges of an organization, by who reads them", () => {
       .mockImplementation(function scrolled(this: HTMLElement) {
         scrolledTo.push(this.getAttribute("aria-label"));
       });
+    const { handler } = chargesOf("org", [granted]);
     openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf(),
       search: "?tab=automation-credits",
+      handlers: [handler],
     });
-    answerCharges("org", [granted]);
 
     await waitFor(() => expect(scrolledTo).toEqual(["Latest charges"]));
     scroll.mockRestore();
   });
 
   it("stays to be read once the plan has ended", async () => {
+    const { handler } = chargesOf("org", [samsRun]);
     openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf({
@@ -326,8 +332,8 @@ describe("The charges of an organization, by who reads them", () => {
         seats: null,
         seats_in_use: null,
       }),
+      handlers: [handler],
     });
-    answerCharges("org", [samsRun]);
 
     expect(await screen.findByText("Lead enrichment")).toBeDefined();
   });

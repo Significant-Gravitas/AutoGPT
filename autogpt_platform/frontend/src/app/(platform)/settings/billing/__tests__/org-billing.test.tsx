@@ -137,13 +137,17 @@ describe("An organization's plan, for those who look after it", () => {
 
   it("tells an admin who sees the balance, and never asks for it", async () => {
     const balanceAsked = vi.fn();
-    openOrgBilling({ viewer: NADIA, plan: planOf(), spend: SPEND });
-    server.use(
-      http.get("*/api/credits", () => {
-        balanceAsked();
-        return HttpResponse.json({ detail: "Not allowed" }, { status: 403 });
-      }),
-    );
+    openOrgBilling({
+      viewer: NADIA,
+      plan: planOf(),
+      spend: SPEND,
+      handlers: [
+        http.get("*/api/credits", () => {
+          balanceAsked();
+          return HttpResponse.json({ detail: "Not allowed" }, { status: 403 });
+        }),
+      ],
+    });
 
     expect(await fact("Credits left")).toEqual([
       "Shown to Nicholas, Priya and Jonas",
@@ -246,10 +250,14 @@ describe("An organization's plan, for those who look after it", () => {
   it.each(BALANCES)(
     "says how long the credits last when %s",
     async (_, credits, spend, plan, line) => {
-      openOrgBilling({ viewer: NICHOLAS, plan: planOf(plan), spend });
-      server.use(
-        http.get("*/api/credits", () => HttpResponse.json({ credits })),
-      );
+      openOrgBilling({
+        viewer: NICHOLAS,
+        plan: planOf(plan),
+        spend,
+        handlers: [
+          http.get("*/api/credits", () => HttpResponse.json({ credits })),
+        ],
+      });
       await waitFor(async () =>
         expect((await fact("Credits left"))[1]).toBe(line),
       );
@@ -257,10 +265,14 @@ describe("An organization's plan, for those who look after it", () => {
   );
 
   it("opens the email on credits when none are left", async () => {
-    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), spend: SPEND });
-    server.use(
-      http.get("*/api/credits", () => HttpResponse.json({ credits: 0 })),
-    );
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: SPEND,
+      handlers: [
+        http.get("*/api/credits", () => HttpResponse.json({ credits: 0 })),
+      ],
+    });
     await screen.findByText("$0.00", { selector: "dd" });
     await userEvent
       .setup()
@@ -286,12 +298,16 @@ describe("An organization's plan, for those who look after it", () => {
   });
 
   it("keeps the plan on screen while the balance can't be read, and reads it again", async () => {
-    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), spend: SPEND });
-    server.use(
-      http.get("*/api/credits", () =>
-        HttpResponse.json({ detail: "down" }, { status: 503 }),
-      ),
-    );
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: SPEND,
+      handlers: [
+        http.get("*/api/credits", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
 
     const card = await planCard();
     const retry = await card.findByRole(
@@ -310,12 +326,15 @@ describe("An organization's plan, for those who look after it", () => {
   }, 20_000);
 
   it("offers a retry when the plan can't be read, beside the charges", async () => {
-    openOrgBilling({ viewer: NICHOLAS, plan: planOf() });
-    server.use(
-      http.get("*/api/orgs/:orgId/plan", () =>
-        HttpResponse.json({ detail: "down" }, { status: 503 }),
-      ),
-    );
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      handlers: [
+        http.get("*/api/orgs/:orgId/plan", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
 
     expect(
       await screen.findByRole("button", { name: "Try Again" }),
@@ -530,12 +549,16 @@ describe("The two sides of an organization's Billing", () => {
   });
 
   it("says a person without a limit has none", async () => {
-    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), search: "?tab=you" });
-    server.use(
-      http.get("*/api/chat/usage", () =>
-        HttpResponse.json({ tier: "BUSINESS", daily: null, weekly: null }),
-      ),
-    );
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      search: "?tab=you",
+      handlers: [
+        http.get("*/api/chat/usage", () =>
+          HttpResponse.json({ tier: "BUSINESS", daily: null, weekly: null }),
+        ),
+      ],
+    });
     expect(await screen.findByText("No usage limit")).toBeDefined();
   });
 
