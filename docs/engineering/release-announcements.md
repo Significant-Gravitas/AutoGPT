@@ -142,8 +142,9 @@ A release runs the workflow file from its own tag, so older tags start the curre
 - the branch name `master`;
 - the input names `tag`, `target`, `action`, `event` and `release_id`;
 - the script's path, and the variables its check mode reads: `ANNOUNCE_MODE=check`, `ANNOUNCE_TAG`, `ANNOUNCE_EVENT`, `ANNOUNCE_ENVIRONMENT` and `GH_TOKEN`. If the job is ever retired, leave a script at that path that exits 0.
-- the ping records' shape, which the Reddit app reads (see [Which releases post by themselves](#which-releases-post-by-themselves)): the environment `discord-announcements-record`, the task `discord-release-ping`, the release's tag as `ref` and its id as `payload.release_id`, and `v1 pinged <message id>` and `v1 unpinged` as the statuses' descriptions, of which the newest in a known form decides.
-- a ping record's status written by the run that makes it, in a `post` job limited to under 2 hours (90 minutes now): the Reddit app stops reading a record that still has no known status 2 hours after it was made (see [Which releases post by themselves](#which-releases-post-by-themselves)).
+- the ping records' shape, which the Reddit app reads (see [Which releases post by themselves](#which-releases-post-by-themselves)): the environment `discord-announcements-record`, the task `discord-release-ping`, the release's tag as `ref` and its id as `payload.release_id`, `v1 pinged <message id>` and `v1 unpinged` as the statuses' descriptions, of which the newest in a known form decides, and `github-actions[bot]`, the workflow's own token, as the maker of each record and status.
+- the run that makes a ping record also writes its status, in a `post` job limited to under 2 hours (90 minutes now): the Reddit app stops reading a record that still has no known status 2 hours after it was made (see [Which releases post by themselves](#which-releases-post-by-themselves)).
+- a ping at most about 25 hours after its release: a hold begins only while the release is within `FRESH_WINDOW` (24 hours), and a held release's ping goes out only within `HOLD_WINDOW` (1 hour) of its hold line. The Reddit app counts only ping records made within 26 hours of the release, so raising either constant means raising the app's window too (see [Which releases post by themselves](#which-releases-post-by-themselves)).
 
 New inputs need defaults.
 
@@ -195,8 +196,8 @@ r/AutoGPT's moderators choose in the setting "Which releases post by themselves"
 
 By default a release posts by itself at the app's next run after one of its ping records says the ping went out:
 
-- A record counts when it is in `discord-announcements-record` with the task `discord-release-ping`, its `ref` is the release's tag, its `payload.release_id` is the release's id, and GitHub made it within 26 hours after the release was published.
-- Its newest status in a known form decides, newest by the highest id: `v1 pinged <message id>` posts the release, and `v1 unpinged` doesn't. Any other text is passed over.
+- A record counts when `github-actions[bot]` made it in `discord-announcements-record` with the task `discord-release-ping`, its `ref` is the release's tag, its `payload.release_id` is the release's id, and it was made within 26 hours after the release was published.
+- Its newest status in a known form decides, among the statuses `github-actions[bot]` made, newest by the highest id: `v1 pinged <message id>` posts the release, and `v1 unpinged` doesn't. Any other text is passed over.
 - The record must be under 24 hours old, and the release published in the last 48 hours. There is no 7-day catch-up.
 - The app posts at most one release by itself a day. When two are due, the older posts, and the other posts once the day is over if its record is still under 24 hours old.
 
