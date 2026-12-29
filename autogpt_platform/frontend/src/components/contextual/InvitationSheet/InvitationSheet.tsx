@@ -1,0 +1,67 @@
+"use client";
+
+import { Dialog } from "@/components/molecules/Dialog/Dialog";
+
+import { InvitationList } from "./components/InvitationList";
+import { InvitationQuestion } from "./components/InvitationQuestion";
+import { InvitationWelcome } from "./components/InvitationWelcome";
+import { useInvitationSheet } from "./useInvitationSheet";
+
+/**
+ * A waiting invitation, answered over Home. The address opens it
+ * (`getInvitationHref`), so any page can lead to it.
+ */
+export function InvitationSheet() {
+  const sheet = useInvitationSheet();
+  const { picked, isJoined } = sheet;
+
+  return (
+    <Dialog
+      variant="compact"
+      title={titleFor(picked?.org_name, isJoined)}
+      styling={{ maxWidth: "26rem", minWidth: "auto" }}
+      controlled={{
+        isOpen: sheet.isOpen,
+        set: (open) => {
+          if (!open) sheet.handleClose();
+        },
+      }}
+    >
+      <Dialog.Content>
+        {picked === null ? (
+          <InvitationList
+            invitations={sheet.invitations}
+            onPick={sheet.handlePick}
+          />
+        ) : isJoined ? (
+          <InvitationWelcome
+            orgId={picked.org_id}
+            orgName={picked.org_name}
+            role={picked}
+            isEntering={sheet.isEntering}
+            onEnter={sheet.handleEnter}
+          />
+        ) : (
+          <InvitationQuestion
+            invitation={picked}
+            refusal={sheet.refusal}
+            isDeclining={sheet.isDeclining}
+            isJoining={sheet.isJoining}
+            isSendingDecline={sheet.isSendingDecline}
+            onJoin={sheet.handleJoin}
+            onNotNow={sheet.handleClose}
+            onAskToDecline={sheet.askToDecline}
+            onDecline={sheet.handleDecline}
+            onKeep={sheet.keepInvitation}
+          />
+        )}
+      </Dialog.Content>
+    </Dialog>
+  );
+}
+
+function titleFor(orgName: string | undefined, isJoined: boolean) {
+  if (orgName === undefined) return "Invitations for you";
+  // The welcome brings its own heading.
+  return isJoined ? undefined : `Join ${orgName}?`;
+}
