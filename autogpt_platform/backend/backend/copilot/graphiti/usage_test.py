@@ -14,6 +14,7 @@ from graphiti_core.nodes import EpisodeType
 
 from backend.copilot import credit_billing
 from backend.copilot.credit_billing import CreditBilledTurn, credit_billed_turn
+from backend.copilot.tools import graphiti_search
 from backend.copilot.trial_cost_context import (
     TrialCostContext,
     get_trial_cost_context,
@@ -23,11 +24,12 @@ from backend.copilot.turn_pause import TurnPause
 from backend.util.clients import OPENROUTER_BASE_URL
 
 from . import client as client_mod
-from . import ingest, usage
+from . import context, ingest, usage
 from .config import GraphitiConfig
 from .reranker import CompatOpenAIRerankerClient
 from .scope import MemoryScope
 from .scope_lock import LockState
+from .tiers import MemoryTier, TierTarget
 from .usage import (
     MemoryUsageSink,
     MeteredOpenAIEmbedder,
@@ -802,3 +804,31 @@ async def test_flex_sink_records_the_flex_execution_path(persist):
         "extraction", model="m", base_url=None, input_tokens=5, output_tokens=1
     )
     assert persist.await_args.kwargs["execution_path"] == "flex"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["warm_context", "search_tool"])
+async def test_a_shared_tier_read_bills_the_member_who_searched(mocker, persist, read):
+    sink = MemoryUsageSink("org_shared")
+
+    async def search_(**_kwargs):
+        await sink.report_async(
+            "rerank", model="m", base_url=None, input_tokens=5, output_tokens=1
+        )
+
+    module = context if read == "warm_context" else graphiti_search
+    client = MagicMock(search_=search_)
+    mocker.patch.object(module, "get_graphiti_client", AsyncMock(return_value=client))
+    mocker.patch.object(
+        module, "filter_active_shared_edges", AsyncMock(return_value=[])
+    )
+    target = TierTarget(group_id="org_shared", tier=MemoryTier.org, label="Org")
+    scope = MemoryScope.for_user(USER_ID)
+
+    if read == "warm_context":
+        await context._fetch_tier(scope, target, "hello", MagicMock())
+    else:
+        await graphiti_search._search_shared(target, "hello", "", scope)
+
+    persist.assert_awaited_once()
+    assert persist.await_args.kwargs["user_id"] == USER_ID
