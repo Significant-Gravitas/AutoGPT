@@ -12,6 +12,7 @@ from backend.api.live_auth import (
 )
 from backend.api.live_auth import requires_live_spend_view
 from backend.api.model import RequestTopUp
+from backend.api.utils.address_text import AddressText
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.checkout_audience import schedule_checkout_opened
 from backend.data.credit import (
@@ -28,7 +29,7 @@ from backend.data.credit import (
 from backend.data.credit_history.charge_filter import ChargeFilter
 from backend.data.spend_view import SpendView
 from backend.util.product_analytics import track_checkout_started
-from backend.util.text_limits import IDText
+from backend.util.text_limits import MAX_ID_LENGTH
 
 # All nine routes carry tags=["credits"] and only Security(requires_user), so
 # both live at the mount and the router rather than on each route.
@@ -267,14 +268,20 @@ async def get_credit_history(
         ),
     ] = None,
     team_id: Annotated[
-        IDText | None, Query(description="Only charges for work in this team")
+        AddressText | None,
+        Query(
+            max_length=MAX_ID_LENGTH, description="Only charges for work in this team"
+        ),
     ] = None,
     in_no_team: Annotated[
         bool,
         Query(description="Only charges for the organization's own work, in no team"),
     ] = False,
     initiated_by_user_id: Annotated[
-        IDText | None, Query(description="Only charges for this person's work")
+        AddressText | None,
+        Query(
+            max_length=MAX_ID_LENGTH, description="Only charges for this person's work"
+        ),
     ] = None,
 ) -> TransactionHistory:
     """The active wallet's history. In a team organization every member reads

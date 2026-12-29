@@ -28,7 +28,10 @@ class ChargeFilter(BaseModel):
     @field_validator("since")
     @classmethod
     def in_utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value) if value is not None else None
+        try:
+            return as_utc(value) if value is not None else None
+        except OverflowError as e:
+            raise ValueError("That time is outside the range of dates") from e
 
     @model_validator(mode="after")
     def one_place(self) -> "ChargeFilter":

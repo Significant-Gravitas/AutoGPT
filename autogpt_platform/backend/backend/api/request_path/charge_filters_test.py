@@ -82,25 +82,8 @@ async def acme(accounts: Accounts) -> AsyncIterator[Acme]:
         sales=sales,
         support=support,
     )
-    for name, team, days, amount in (
-        ("seller", sales, 9, 30),
-        ("seller", sales, 2, 31),
-        ("seller", support, 2, 32),
-        ("seller", None, 1, 33),
-        ("sales admin", sales, 3, 20),
-        ("sales admin", None, 8, 21),
-        ("supporter", support, 4, 40),
-        ("owner", None, 7, 10),
-        ("owner", sales, 1, 11),
-        ("billing", None, 2, 50),
-    ):
-        await _run(made, name, team, MIDNIGHT - timedelta(days=days), amount)
-    # One run whose first step was before the first day, and its last after it.
-    await _run(made, "admin", support, FIRST_DAY - timedelta(hours=1), 60, FIRST_DAY, 5)
-    await _add_row(
-        made, "owner", None, FIRST_DAY, 1000, CreditTransactionType.TOP_UP, {}
-    )
     try:
+        await _charge_everyone(made)
         yield made
     finally:
         await prisma.orgcredittransaction.delete_many(where={"orgId": org_id})
@@ -262,16 +245,60 @@ async def test_nobody_outside_the_organization_narrows_its_charges(
         refused = await api.get(URL, params=params, headers=own)
         assert refused.status_code == 400, refused.text
         assert "Only an organization's charges" in refused.text
+    for days, amount in ((6, 7), (4, 9)):
+        await prisma.credittransaction.create(
+            data={
+                "userId": acme.stranger.user_id,
+                "transactionKey": f"own-{uuid.uuid4()}",
+                "createdAt": MIDNIGHT - timedelta(days=days),
+                "amount": -amount,
+                "type": CreditTransactionType.USAGE,
+            }
+        )
     listed = await api.get(URL, params={"from": FIRST_DAY.isoformat()}, headers=own)
-    assert (listed.status_code, listed.json()["transactions"]) == (200, [])
+    assert [c["amount"] for c in listed.json()["transactions"]] == [-9]
 
 
-async def test_one_team_and_none_at_once_is_refused(
-    api: httpx.AsyncClient, acme: Acme
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"team_id": "a-team", "in_no_team": True},
+        {"team_id": "a\x00team"},
+        {"initiated_by_user_id": "a\x00person"},
+        {"from": "0001-01-01T00:00:00+01:00"},
+        {"from": "9999-12-31T23:59:59-01:00"},
+    ],
+    ids=["one team and none", "team", "person", "before all dates", "after them"],
+)
+async def test_what_cannot_be_asked_is_refused_and_is_no_failure_of_ours(
+    api: httpx.AsyncClient, acme: Acme, asked: dict[str, Any]
 ) -> None:
-    refused = await _get(api, acme, "owner", team_id=acme.sales, in_no_team=True)
+    refused = await _get(api, acme, "owner", **asked)
 
     assert refused.status_code == 422, refused.text
+
+
+async def _charge_everyone(made: Acme) -> None:
+    for name, team, days, amount in (
+        ("seller", made.sales, 9, 30),
+        ("seller", made.sales, 2, 31),
+        ("seller", made.support, 2, 32),
+        ("seller", None, 1, 33),
+        ("sales admin", made.sales, 3, 20),
+        ("sales admin", None, 8, 21),
+        ("supporter", made.support, 4, 40),
+        ("owner", None, 7, 10),
+        ("owner", made.sales, 1, 11),
+        ("billing", None, 2, 50),
+    ):
+        await _run(made, name, team, MIDNIGHT - timedelta(days=days), amount)
+    # One run whose first step was before the first day, and its last after it.
+    await _run(
+        made, "admin", made.support, FIRST_DAY - timedelta(hours=1), 60, FIRST_DAY, 5
+    )
+    await _add_row(
+        made, "owner", None, FIRST_DAY, 1000, CreditTransactionType.TOP_UP, {}
+    )
 
 
 async def _list(
