@@ -131,7 +131,7 @@ async def test_a_code_block_is_told_that_it_runs_on_a_cloud_computer():
     await _block_card(chat, ExecuteCodeStepBlock(), {"step_code": "f()"})
 
     [(_, shown)] = chat.shown
-    assert "A cloud computer that this chat uses." in shown and "The tool" not in shown
+    assert "A cloud computer that this chat uses" in shown and "The tool" not in shown
 
 
 async def test_a_script_for_the_apps_on_the_persons_own_computer_has_none_yet():

@@ -15,9 +15,12 @@ from .executed_files import RunFiles
 from .policy import Effect
 from .subject import Subject
 
+# What lasts there is in ``workspace_volume_mounts``.
 _CLOUD = (
-    "A cloud computer that this chat uses. The person's own computer and files are not on"
-    " it; the files there are working copies."
+    "A cloud computer that this chat uses, not the person's own computer. Commands start in"
+    " /home/user. Two folders on it are kept and hold the person's own saved files:"
+    " ~/workspace (/home/user/workspace) and ~/shared (/home/user/shared). Every other file"
+    " on it is a working copy."
 )
 _A_TOOL = (
     "The tool “{name}”. It acts on the platform or in the person's connected accounts, as"

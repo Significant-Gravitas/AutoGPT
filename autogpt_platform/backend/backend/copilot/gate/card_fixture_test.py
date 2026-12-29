@@ -93,16 +93,16 @@ with smtplib.SMTP_SSL("smtp.mail.example", 465, context=context) as server:
         SENT.open("a").write(row["number"] + "\\n")
 PY"""
 _CHASE_WORDS = PlainWords(
-    title="Email overdue-payment reminders to customers",
+    title="Send overdue-payment emails to customers from your billing list",
     does=(
-        "Reads the invoice list in the billing project and emails each customer whose "
-        "unpaid invoice is 14 or more days late and hasn't been chased yet. The email "
-        "says a 5% late fee was added. It then records each invoice number in a sent "
-        "list."
+        "Reads your saved invoice list, finds unpaid invoices more than 14 days late "
+        "that weren't chased before, and emails each customer from the billing address, "
+        "saying a 5% late fee was added. It then notes each invoice number in a sent "
+        "record."
     ),
     undo=(
-        "Sent emails can't be taken back. The sent list is a working copy, and its "
-        "entries can be deleted."
+        "Sent emails can't be recalled. The sent record can be edited so the invoices "
+        "get chased again."
     ),
 )
 _MOVE = {"command": "cd app && bash move.sh", "timeout": 60}

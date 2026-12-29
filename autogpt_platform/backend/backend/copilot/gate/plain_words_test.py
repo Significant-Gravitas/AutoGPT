@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from prisma.enums import ReviewStatus
 
+from backend.blocks.desktop._common import SHARED_PATH, WORKSPACE_PATH
 from backend.copilot.context import LocalPCExecutorMarker, turn_sandbox
 from backend.copilot.gate import plain_words
 from backend.copilot.gate.channel import card_for
@@ -184,7 +185,9 @@ async def test_it_is_written_from_the_code_and_not_from_the_chat():
     assert names == ['"gone.sh"', '"bash $NEXT"', '"a b.sh"']
     # Of a long path its end says which file it is.
     assert long_one.startswith('"…/long/') and long_one.endswith('/end.sh"')
-    assert "A cloud computer that this chat uses." in shown
+    assert "A cloud computer that this chat uses, not the person's own" in shown
+    # What is kept there is the person's, wherever it is mounted.
+    assert WORKSPACE_PATH in shown and SHARED_PATH in shown
     for of_the_chat in ("get the app ready", "this one is fine", "Deletes a folder"):
         assert of_the_chat not in shown
 
@@ -535,4 +538,4 @@ def test_the_prompt_is_as_it_was_measured():
     """Another has to be measured again, on code with words in it that are after the
     summary too."""
     measured = hashlib.sha256(plain_words.MEASURED.encode()).hexdigest()[:12]
-    assert measured == "e602b6e06271"
+    assert measured == "cc76554a1766"
