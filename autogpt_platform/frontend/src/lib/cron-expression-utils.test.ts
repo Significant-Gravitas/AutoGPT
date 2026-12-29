@@ -10,6 +10,17 @@ import {
 } from "./cron-expression-utils";
 
 describe("humanizeCronExpression", () => {
+  it.each([
+    ["*/1", "Every minute"],
+    ["*/15", "Every 15 minutes"],
+    ["*/45", "At minutes 00 and 45 of every hour"],
+    ["*/25", "At minutes 00, 25, and 50 of every hour"],
+    ["5-40/15", "At minutes 05, 20, and 35 of every hour"],
+    ["1-59/2", "Cron Expression: 1-59/2 * * * *"],
+  ])("describes when a minute step of %s runs", (minute, label) => {
+    expect(humanizeCronExpression(`${minute} * * * *`)).toBe(label);
+  });
+
   it("renders comma-separated weekdays", () => {
     expect(humanizeCronExpression("0 9 * * 1,3,5")).toBe(
       "Every Monday, Wednesday, Friday at 09:00",
@@ -154,7 +165,7 @@ describe("makeCronExpression custom interval (#15275)", () => {
 
   it.each([
     ["minutes", 1, "*/1 * * * *"],
-    ["minutes", 59, "*/59 * * * *"],
+    ["minutes", 30, "*/30 * * * *"],
     ["minutes", 60, "0 * * * *"],
     ["hours", 23, "0 */23 * * *"],
     ["hours", 24, "0 0 * * *"],
@@ -166,6 +177,7 @@ describe("makeCronExpression custom interval (#15275)", () => {
 
   it.each([
     ["minutes", 61],
+    ["minutes", 45],
     ["hours", 25],
     ["days", 31],
     ["minutes", 0],
@@ -209,5 +221,15 @@ describe("custom interval field", () => {
       "Enter 1 to 24 hours",
     );
     expect(getCustomIntervalError("days", 31)).toBe("Enter 1 to 30 days");
+  });
+
+  it("allows only the minutes that divide an hour", () => {
+    const allowed = Array.from({ length: 60 }, (_, i) => i + 1).filter(
+      (value) => !getCustomIntervalError("minutes", value),
+    );
+    expect(allowed).toEqual([1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60]);
+    expect(getCustomIntervalError("minutes", 45)).toBe(
+      "Use a number that divides 60, such as 10, 15, 20 or 30",
+    );
   });
 });

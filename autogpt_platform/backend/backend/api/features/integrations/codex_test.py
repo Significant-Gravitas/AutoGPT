@@ -1,4 +1,5 @@
 import logging
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -566,6 +567,33 @@ def test_device_login_page_has_no_store_and_restrictive_browser_headers():
     assert "default-src 'none'" in response.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
     assert "nonce=" in response.text
+
+
+@pytest.mark.parametrize(
+    "slashes, login_id",
+    [("", "login-1"), ("/", "login-1"), ("//", "login-1"), ("/", "login%2Fid")],
+)
+def test_device_login_page_tolerates_trailing_slash_in_url(slashes, login_id):
+    """A trailing slash after the login id must not empty the id read from the
+    last path segment, nor break the status/cancel URLs. The page's own pattern
+    is applied to the path here: nothing in this suite runs its script."""
+    page = render_device_login_page("test-nonce")
+    statement = re.search(
+        r'const pagePath = window\.location\.pathname\.replace\(/(.+)/, ""\);', page
+    )
+    assert statement
+    canonical = f"/api/proxy/api/integrations/codex/device-login/{login_id}"
+
+    assert re.sub(statement[1], "", canonical + slashes) == canonical
+    # Everything else the script does with the address starts from that path.
+    assert page.count("window.location.pathname") == 1
+    for use in (
+        'pagePath.split("/").pop()',
+        'replaceState(null, "", pagePath)',
+        'pagePath + "/status"',
+        'pagePath + "/cancel"',
+    ):
+        assert use in page
 
 
 def test_build_device_login_url_uses_same_origin_proxy():
