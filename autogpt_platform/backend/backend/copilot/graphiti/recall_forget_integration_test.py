@@ -11,7 +11,7 @@ unit siblings (``recall_forget_test.py``, ``recall_hide_test.py``,
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_forget_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_forget_integration_test.py
 """
 
 import asyncio

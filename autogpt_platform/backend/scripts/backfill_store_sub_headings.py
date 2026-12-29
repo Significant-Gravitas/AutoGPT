@@ -13,8 +13,8 @@ the CSV, editing or deleting rows as needed, then ``--apply`` writes that CSV's
 
 Usage::
 
-    poetry run python scripts/backfill_store_sub_headings.py            # dry run
-    poetry run python scripts/backfill_store_sub_headings.py --apply
+    uv run python scripts/backfill_store_sub_headings.py            # dry run
+    uv run python scripts/backfill_store_sub_headings.py --apply
 """
 
 from __future__ import annotations

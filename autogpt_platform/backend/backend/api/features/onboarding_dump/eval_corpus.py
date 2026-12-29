@@ -20,7 +20,7 @@ not a substitute for the real-dump corpus EVAL.md asks for.
 
 Usage (from ``autogpt_platform/backend``):
 
-    poetry run python -m backend.api.features.onboarding_dump.eval_corpus \
+    uv run python -m backend.api.features.onboarding_dump.eval_corpus \
         --out /tmp/brain-dump-eval-corpus
 """
 
@@ -127,7 +127,7 @@ def main() -> None:
     )
     print(
         f"\n{len(clips)} speech clips + {len(GARBAGE_CLIPS)} garbage clips "
-        f"in {args.out}\nRun: poetry run brain-dump-eval --dir {args.out}"
+        f"in {args.out}\nRun: uv run brain-dump-eval --dir {args.out}"
     )
 
 

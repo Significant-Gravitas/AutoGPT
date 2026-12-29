@@ -10,7 +10,7 @@ would keep them green. These run it. Adapted from #13776's
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_stamp_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_stamp_integration_test.py
 """
 
 import asyncio

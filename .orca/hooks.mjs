@@ -205,9 +205,9 @@ function setup() {
     const platform = join(worktree, "autogpt_platform");
     const backend = join(platform, "backend");
     const frontend = join(platform, "frontend");
-    run("poetry install", join(platform, "autogpt_libs"));
-    run("poetry install", backend);
-    run("poetry run prisma generate", backend);
+    run("uv sync", join(platform, "autogpt_libs"));
+    run("uv sync", backend);
+    run("uv run prisma generate", backend);
     run("pnpm install", frontend);
     run("pnpm generate:api", frontend);
   }

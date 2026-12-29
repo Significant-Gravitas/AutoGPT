@@ -20,8 +20,8 @@ names, row IDs, or user IDs.
 
 Usage::
 
-    poetry run python scripts/publish_live_media.py
-    poetry run python scripts/publish_live_media.py --apply
+    uv run python scripts/publish_live_media.py
+    uv run python scripts/publish_live_media.py --apply
 """
 
 from __future__ import annotations

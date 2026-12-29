@@ -18,7 +18,7 @@ it back to ``active``. Nor is a forget's marker it invents: none is saved.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/ingest_recall_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/ingest_recall_integration_test.py
 """
 
 from collections.abc import AsyncIterator

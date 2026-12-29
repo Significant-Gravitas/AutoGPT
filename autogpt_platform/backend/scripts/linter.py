@@ -10,10 +10,10 @@ TARGET_DIRS = [BACKEND_DIR, LIBS_DIR]
 
 
 def run(*command: str) -> None:
-    print(f">>>>> Running poetry run {' '.join(command)}")
+    print(f">>>>> Running {' '.join(command)}")
     try:
         subprocess.run(
-            ["poetry", "run"] + list(command),
+            ["uv", "run", "--no-sync", *command],
             cwd=backend_dir,
             check=True,
             stdout=subprocess.PIPE,
@@ -48,7 +48,7 @@ def lint():
 
     if lint_error:
         print(
-            "Lint failed. `poetry run format` fixes most of it, but check"
+            "Lint failed. `uv run format` fixes most of it, but check"
             " `ruff check --fix --diff` first: an import that pytest only"
             " needs as a fixture reads as unused (F401) and the fix deletes"
             " it. Share fixtures through a conftest.py instead."

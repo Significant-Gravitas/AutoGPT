@@ -7,10 +7,10 @@ Microsoft Teams (WhatsApp next).
 
 ```bash
 # As a standalone service
-poetry run copilot-bot
+uv run copilot-bot
 
 # Or auto-start alongside the rest of the platform
-poetry run app   # starts the bot too if AUTOPILOT_BOT_DISCORD_TOKEN is set
+uv run app   # starts the bot too if AUTOPILOT_BOT_DISCORD_TOKEN is set
 ```
 
 ### Docker (local dev)

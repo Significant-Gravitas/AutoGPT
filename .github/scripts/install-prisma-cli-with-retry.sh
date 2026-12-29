@@ -13,9 +13,9 @@ readonly attempt_timeout="${PRISMA_CLI_ATTEMPT_TIMEOUT:-120}"
 
 run_attempt() {
   if command -v timeout >/dev/null; then
-    timeout --kill-after=10 "$attempt_timeout" poetry run prisma --version
+    timeout --kill-after=10 "$attempt_timeout" uv run prisma --version
   else
-    poetry run prisma --version
+    uv run prisma --version
   fi
 }
 

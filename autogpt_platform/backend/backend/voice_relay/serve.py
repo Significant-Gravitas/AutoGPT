@@ -1,4 +1,4 @@
-"""Run the voice relay: ``poetry run voice-relay``.
+"""Run the voice relay: ``uv run voice-relay``.
 
 Stock uvicorn answers SIGTERM by closing every open socket at once, which
 would drop every call on each deploy. The relay drains instead: its first

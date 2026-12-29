@@ -33,7 +33,7 @@ def refused_report(nodeid: str, refused: list[str]) -> str:
     return (
         f"{nodeid} made tiktoken download {', '.join(refused)}. The tests read "
         "these files from TIKTOKEN_CACHE_DIR: set it to a folder and fill it "
-        "with `poetry run python -m backend.util.tokenizer`. If the encoding is "
+        "with `uv run python -m backend.util.tokenizer`. If the encoding is "
         "a new one, add it to ENCODINGS in backend/util/tokenizer.py, so that "
         "the images carry it too."
     )

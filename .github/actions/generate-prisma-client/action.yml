@@ -10,7 +10,7 @@ runs:
       shell: bash
       working-directory: autogpt_platform/backend
       run: |
-        info=$(poetry run prisma py version --json)
+        info=$(uv run prisma py version --json)
         echo "dir=$(jq -r '."binary-cache-dir"' <<<"$info")" >> "$GITHUB_OUTPUT"
         echo "key=prisma-cli-${RUNNER_OS}-${RUNNER_ARCH}-$(jq -r '[.platform, .prisma, ."expected-engine-version"] | join("-")' <<<"$info")" >> "$GITHUB_OUTPUT"
 
@@ -25,5 +25,5 @@ runs:
       working-directory: autogpt_platform/backend
       run: |
         bash "$GITHUB_WORKSPACE/.github/scripts/install-prisma-cli-with-retry.sh"
-        poetry run prisma generate
-        poetry run gen-prisma-stub
+        uv run prisma generate
+        uv run gen-prisma-stub

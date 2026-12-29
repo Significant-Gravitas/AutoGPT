@@ -1,7 +1,7 @@
 """Entry point for running the CoPilot Chat Bridge service.
 
 Usage:
-    poetry run copilot-bot
+    uv run copilot-bot
     python -m backend.copilot.bot
 """
 

@@ -9,11 +9,11 @@ Quick start (from autogpt_platform/backend/):
 
 Step 1 — one-time setup (creates schema, role, grants):
 
-  poetry run analytics-setup
+  uv run analytics-setup
 
 Step 2 — create / refresh every analytics view (one per .sql file):
 
-  poetry run analytics-views
+  uv run analytics-views
 
 Both commands auto-detect credentials from .env (DB_* vars).
 Use --db-url to override.
@@ -27,12 +27,12 @@ Run in Supabase SQL Editor:
 
 Usage
 -----
-  poetry run analytics-setup              # apply setup to DB
-  poetry run analytics-setup --dry-run   # print setup SQL only
-  poetry run analytics-views             # apply all views to DB
-  poetry run analytics-views --dry-run   # print all view SQL only
-  poetry run analytics-views --only graph_execution,retention_login_weekly
-  poetry run analytics-views --recreate --only user_lifecycle,user_lifecycle_funnel_weekly
+  uv run analytics-setup              # apply setup to DB
+  uv run analytics-setup --dry-run   # print setup SQL only
+  uv run analytics-views             # apply all views to DB
+  uv run analytics-views --dry-run   # print all view SQL only
+  uv run analytics-views --only graph_execution,retention_login_weekly
+  uv run analytics-views --recreate --only user_lifecycle,user_lifecycle_funnel_weekly
 
 Environment variables
 ---------------------
@@ -69,7 +69,7 @@ SETUP_SQL = """\
 -- =============================================================
 -- AutoGPT Analytics Schema Setup
 -- Run ONCE as the postgres superuser (e.g. via Supabase SQL Editor).
--- After this, run: poetry run analytics-views
+-- After this, run: uv run analytics-views
 -- =============================================================
 
 -- 1. Create the analytics schema
@@ -128,7 +128,7 @@ def connect(db_url: str):
     try:
         import psycopg2
     except ImportError:
-        print("psycopg2 not found. Run: poetry install", file=sys.stderr)
+        print("psycopg2 not found. Run: uv sync", file=sys.stderr)
         sys.exit(1)
     return psycopg2.connect(db_url)
 

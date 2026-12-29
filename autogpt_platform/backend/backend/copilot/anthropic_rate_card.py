@@ -14,7 +14,7 @@ auth-bypass / password-hash CVEs in stable releases.
 
 Refresh: weekly cron in ``.github/workflows/refresh-anthropic-rates.yml``
 re-runs ``scripts/refresh_anthropic_rates.py`` and opens a PR. Manual
-refresh: ``poetry run python scripts/refresh_anthropic_rates.py``.
+refresh: ``uv run python scripts/refresh_anthropic_rates.py``.
 
 Anthropic prompt-caching docs (rates we apply when the source omits
 the 1h cache-write field on a model):

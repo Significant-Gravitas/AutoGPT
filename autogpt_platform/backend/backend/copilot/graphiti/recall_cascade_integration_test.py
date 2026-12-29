@@ -12,7 +12,7 @@ went on answering with the forgotten one. A hard forget's erasure is in
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_cascade_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_cascade_integration_test.py
 """
 
 import asyncio

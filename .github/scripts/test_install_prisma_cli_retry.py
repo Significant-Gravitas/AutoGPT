@@ -19,8 +19,8 @@ class InstallPrismaCLIRetryTests(unittest.TestCase):
     def run_install(self, failures, hangs=0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            poetry = root / "poetry"
-            poetry.write_text(
+            uv = root / "uv"
+            uv.write_text(
                 "#!/usr/bin/env bash\n"
                 '[[ "$*" == "run prisma --version" ]] || exit 90\n'
                 'count=0; [[ ! -f "$COUNTER" ]] || read -r count < "$COUNTER"\n'
@@ -37,7 +37,7 @@ class InstallPrismaCLIRetryTests(unittest.TestCase):
             )
             script = root / "install.sh"
             script.write_text(SCRIPT.read_text(), newline="\n")
-            poetry.chmod(0o755)
+            uv.chmod(0o755)
             sleep.chmod(0o755)
             result = subprocess.run(
                 [

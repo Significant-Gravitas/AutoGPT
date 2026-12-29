@@ -10,7 +10,7 @@ structural claims from AGENT_COLLABORATION_ARCHITECTURE.md §9:
 - the (max_nodes + 1)th node is refused, and concurrent admits still respect it;
 - once metered spend crosses the ceiling, no further turn in the tree starts.
 
-Run:  poetry run python scripts/tree_fanout_demo.py
+Run:  uv run python scripts/tree_fanout_demo.py
 """
 
 from __future__ import annotations

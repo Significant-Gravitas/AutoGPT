@@ -20,7 +20,7 @@ unknown outcome leaves the count provisional.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_guard_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_guard_integration_test.py
 """
 
 import asyncio

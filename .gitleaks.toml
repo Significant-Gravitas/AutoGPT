@@ -9,6 +9,7 @@ paths = [
     # Lock files
     '''pnpm-lock\.yaml$''',
     '''poetry\.lock$''',
+    '''uv\.lock$''',
     # Secrets baseline
     '''\.secrets\.baseline$''',
     # Build artifacts and caches (should not be committed)

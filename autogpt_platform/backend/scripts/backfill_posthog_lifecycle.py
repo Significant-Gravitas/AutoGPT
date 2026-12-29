@@ -18,9 +18,9 @@ Needs DATABASE_URL and STRIPE_API_KEY, and POSTHOG_API_KEY/POSTHOG_HOST for
 
 Usage::
 
-    poetry run python scripts/backfill_posthog_lifecycle.py             # dry run
-    poetry run python scripts/backfill_posthog_lifecycle.py --send
-    poetry run python scripts/backfill_posthog_lifecycle.py --send --all-users
+    uv run python scripts/backfill_posthog_lifecycle.py             # dry run
+    uv run python scripts/backfill_posthog_lifecycle.py --send
+    uv run python scripts/backfill_posthog_lifecycle.py --send --all-users
 """
 
 from __future__ import annotations

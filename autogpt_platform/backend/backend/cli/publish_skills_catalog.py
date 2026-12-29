@@ -1,6 +1,6 @@
 """Publish the skills catalog into this environment's marketplace.
 
-    poetry run publish-skills-catalog [--dry-run]
+    uv run publish-skills-catalog [--dry-run]
         [--path DIR | --repo OWNER/NAME [--ref REF]]
 
 Runs right after ``prisma migrate deploy`` on every deploy, so an environment

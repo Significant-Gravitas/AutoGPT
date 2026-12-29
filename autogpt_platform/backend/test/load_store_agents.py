@@ -10,10 +10,10 @@ It creates:
 
 Usage:
     cd backend
-    poetry run load-store-agents
+    uv run load-store-agents
     # Images served by the stack itself instead of production media on GCS
     # (see test/store_media_fixtures.py); the e2e stack loads them this way.
-    poetry run load-store-agents --local-media
+    uv run load-store-agents --local-media
 """
 
 import argparse
@@ -523,7 +523,7 @@ async def main(local_media: bool = False):
 
 
 def run():
-    """Entry point for poetry script."""
+    """Entry point for `uv run load-store-agents`."""
     parser = argparse.ArgumentParser(description="Load the official store agents.")
     parser.add_argument(
         "--local-media",

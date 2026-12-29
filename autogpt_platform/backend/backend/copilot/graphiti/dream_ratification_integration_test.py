@@ -26,7 +26,7 @@ adding one would change how the existing dream unit tests run.
 Run with the platform stack up::
 
     cd autogpt_platform && docker compose up -d falkordb && cd backend
-    poetry run pytest backend/copilot/graphiti/dream_ratification_integration_test.py -xvs
+    uv run pytest backend/copilot/graphiti/dream_ratification_integration_test.py -xvs
 """
 
 import asyncio

@@ -135,7 +135,7 @@ test("setup skips install steps whose directory does not exist", (t) => {
   const r = runHook("setup", { ...env, ORCA_HOOKS_SKIP_INSTALL: "" });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /skipping \(no such directory/);
-  assert.doesNotMatch(r.stdout, /\$ poetry install/);
+  assert.doesNotMatch(r.stdout, /\$ uv sync/);
 });
 
 test("setup fails loudly when ORCA_ROOT_PATH is missing", (t) => {

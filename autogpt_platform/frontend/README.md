@@ -37,7 +37,7 @@ We recommend this approach if you are doing active development on the project. F
 # on `autogpt_platform`
 docker compose --profile local up deps_backend -d
 # on `autogpt_platform/backend`
-poetry run app
+uv run app
 ```
 
 Then start the Front-end:

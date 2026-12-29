@@ -12,7 +12,7 @@ previous commit by an independent validation (``r2-dream-atomicity.py``,
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_hard_forget_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_hard_forget_integration_test.py
 """
 
 from datetime import datetime, timezone

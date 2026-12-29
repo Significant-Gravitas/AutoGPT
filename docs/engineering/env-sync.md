@@ -9,7 +9,7 @@ bot: `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` and
 From `autogpt_platform/backend`:
 
 ```bash
-poetry run python -m scripts.env_sync \
+uv run python -m scripts.env_sync \
   --source 'mac:/path/to/backend/.env' \
   --source 'desktop:C:\path\to\backend\.env' \
   --target .env

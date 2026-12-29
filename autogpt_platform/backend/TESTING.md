@@ -21,22 +21,22 @@ The backend uses pytest for testing with the following key libraries:
 
 ### Run all tests
 ```bash
-poetry run test
+uv run test
 ```
 
 ### Run specific test file
 ```bash
-poetry run pytest path/to/test_file.py
+uv run pytest path/to/test_file.py
 ```
 
 ### Run with verbose output
 ```bash
-poetry run pytest -v
+uv run pytest -v
 ```
 
 ### Run with coverage
 ```bash
-poetry run pytest --cov=backend
+uv run pytest --cov=backend
 ```
 
 The local test stack uses the same PostgreSQL 15 + pgvector image as CI. Its
@@ -69,7 +69,7 @@ no test pays for the download. Fetch them first:
 
 ```bash
 export TIKTOKEN_CACHE_DIR=/tmp/tiktoken
-poetry run python -m backend.util.tokenizer
+uv run python -m backend.util.tokenizer
 ```
 
 ## Snapshot Testing
@@ -87,7 +87,7 @@ Snapshot testing captures the output of your code and compares it against previo
 When you first write a test or when the expected output changes:
 
 ```bash
-poetry run pytest path/to/test.py --snapshot-update
+uv run pytest path/to/test.py --snapshot-update
 ```
 
 ⚠️ **Important**: Always review snapshot changes before committing! Use `git diff` to verify the changes are expected.
@@ -353,7 +353,7 @@ it is left empty, so normal PR/commit detection is unchanged.
 ### Snapshot Mismatches
 
 - Review the diff carefully
-- If changes are expected: `poetry run pytest --snapshot-update`
+- If changes are expected: `uv run pytest --snapshot-update`
 - If changes are unexpected: Fix the code causing the difference
 
 ### Async Test Issues
@@ -365,7 +365,7 @@ it is left empty, so normal PR/commit detection is unchanged.
 ### Import Errors
 
 - Check that all dependencies are in `pyproject.toml`
-- Run `poetry install` to ensure dependencies are installed
+- Run `uv sync` to ensure dependencies are installed
 - Verify import paths are correct
 
 ## Summary

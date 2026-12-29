@@ -1,9 +1,9 @@
 """Score what each expert writes against its own style spec, by hand.
 
-    poetry run expert-style-eval --dry-run          # what changed, no calls
-    poetry run expert-style-eval                    # score against baseline.json
-    poetry run expert-style-eval --model <slug>     # check a proposed model
-    poetry run expert-style-eval --write-baseline   # make this run the baseline
+    uv run expert-style-eval --dry-run          # what changed, no calls
+    uv run expert-style-eval                    # score against baseline.json
+    uv run expert-style-eval --model <slug>     # check a proposed model
+    uv run expert-style-eval --write-baseline   # make this run the baseline
 
 Every run costs money, so start with ``--dry-run``: it prints which of the
 prompts, models, fixtures or rubric differ from the ones ``baseline.json``

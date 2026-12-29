@@ -146,7 +146,7 @@ For an input that takes one of several shapes, use a union of Pydantic models wi
 
 ```bash
 cd autogpt_platform/backend
-poetry run pytest backend/blocks/test/test_block.py -k ReverseTextBlock
+uv run pytest backend/blocks/test/test_block.py -k ReverseTextBlock
 ```
 
 Use your block's class name in place of `ReverseTextBlock`.
@@ -159,7 +159,7 @@ Every block has a generated page under `docs/integrations/`. After you add or ch
 
 ```bash
 cd autogpt_platform/backend
-poetry run python scripts/generate_block_docs.py
+uv run python scripts/generate_block_docs.py
 ```
 
 CI runs the same script with `--check` on every pull request that touches `backend/blocks/` or `docs/integrations/`, and fails if a page is out of date. Text you write between `<!-- MANUAL: use_case -->` and `<!-- END MANUAL -->` in a generated page survives regeneration. The generator keeps `how_it_works` and `extras` sections the same way, and the page-level `file_description` and `additional_content`.

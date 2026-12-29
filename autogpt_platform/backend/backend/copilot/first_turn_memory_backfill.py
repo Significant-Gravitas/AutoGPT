@@ -54,7 +54,7 @@ Dry run by default: it only counts. Pass ``--apply`` to write.
 
 Usage:
 
-    poetry run python -m backend.copilot.first_turn_memory_backfill \\
+    uv run python -m backend.copilot.first_turn_memory_backfill \\
         [--apply] [--batch-size N] [--session ID]
 
 ``--session`` handles one session (a canary).

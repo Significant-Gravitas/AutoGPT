@@ -24,7 +24,7 @@ Note:
   ``model_rebuild()`` explicitly before validation.
 
 Run right after ``prisma generate && gen-prisma-stub`` during backend image
-builds (``poetry run optimize-prisma-runtime``). Idempotent and pure stdlib,
+builds (``uv run optimize-prisma-runtime``). Idempotent and pure stdlib,
 so it works identically across Linux (amd64/arm64), macOS, and Windows.
 """
 

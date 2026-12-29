@@ -30,7 +30,7 @@ again to pick those graphs up.
 
 Usage:
 
-    poetry run python -m \\
+    uv run python -m \\
         backend.copilot.graphiti.migrations.backfill_legacy_forgets [--apply]
 
 Pass ``--graph <name>`` to handle one graph (useful for a canary).

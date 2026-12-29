@@ -13,7 +13,7 @@ hides the turn and retracts the write through ``derived_from_episodes``.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_citation_scope_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_citation_scope_integration_test.py
 """
 
 from collections.abc import AsyncIterator

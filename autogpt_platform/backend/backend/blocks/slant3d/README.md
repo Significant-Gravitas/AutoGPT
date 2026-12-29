@@ -22,4 +22,4 @@ New webhook subscriptions require an explicit platform ID and verify Slant3D's H
 
 The refreshed [human-readable documentation](https://slant3dapi.com/documentation/introduction) takes precedence where the [OpenAPI specification](https://slant3dapi.com/v2/api/openapi.json) still describes earlier v2 shapes: draft requests put `platformId` inside `customer`, draft prices come from `data.totals`, processing returns the order directly in `data`, and Get Order wraps it in `data.order`.
 
-Run `poetry run pytest backend/blocks/slant3d -q` from the backend directory. Tests mock HTTP boundaries and exercise all block examples, including upload confirmation, pricing, pagination, payment failure, and webhook authentication. They do not place real orders.
+Run `uv run pytest backend/blocks/slant3d -q` from the backend directory. Tests mock HTTP boundaries and exercise all block examples, including upload confirmation, pricing, pagination, payment failure, and webhook authentication. They do not place real orders.

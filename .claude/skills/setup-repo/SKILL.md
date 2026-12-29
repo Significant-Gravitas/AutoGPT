@@ -159,8 +159,8 @@ Install deps in all worktrees. Run these sequentially per worktree:
 for wt in $WORKTREES; do
   TARGET="$PARENT/$wt"
   echo "=== Installing deps for $wt ==="
-  (cd "$TARGET/autogpt_platform/autogpt_libs" && poetry install) &&
-  (cd "$TARGET/autogpt_platform/backend" && poetry install && poetry run prisma generate) &&
+  (cd "$TARGET/autogpt_platform/autogpt_libs" && uv sync) &&
+  (cd "$TARGET/autogpt_platform/backend" && uv sync && uv run prisma generate) &&
   (cd "$TARGET/autogpt_platform/frontend" && pnpm install) &&
   echo "=== Done: $wt ===" ||
   echo "=== FAILED: $wt ==="

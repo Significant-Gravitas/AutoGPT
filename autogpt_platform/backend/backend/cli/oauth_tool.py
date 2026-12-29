@@ -7,26 +7,26 @@ Also provides a test server to test the OAuth flows end-to-end.
 
 Usage:
     # Generate credentials interactively (recommended)
-    poetry run oauth-tool generate-app
+    uv run oauth-tool generate-app
 
     # Generate credentials with all options provided
-    poetry run oauth-tool generate-app \\
+    uv run oauth-tool generate-app \\
         --name "My App" \\
         --description "My application description" \\
         --redirect-uris "https://app.example.com/callback,http://localhost:3000/callback" \\
         --scopes "EXECUTE_GRAPH,READ_GRAPH"
 
     # Mix of options and interactive prompts
-    poetry run oauth-tool generate-app --name "My App"
+    uv run oauth-tool generate-app --name "My App"
 
     # Hash an existing plaintext secret (for secret rotation)
-    poetry run oauth-tool hash-secret "my-plaintext-secret"
+    uv run oauth-tool hash-secret "my-plaintext-secret"
 
     # Validate a plaintext secret against a hash and salt
-    poetry run oauth-tool validate-secret "my-plaintext-secret" "hash" "salt"
+    uv run oauth-tool validate-secret "my-plaintext-secret" "hash" "salt"
 
     # Run a test server to test OAuth flows
-    poetry run oauth-tool test-server --owner-id YOUR_USER_ID
+    uv run oauth-tool test-server --owner-id YOUR_USER_ID
 """
 
 import asyncio
@@ -1182,7 +1182,7 @@ def test_server_command(
     4. Cleans up all test data (app, tokens, codes) when you stop the server
 
     Example:
-        poetry run oauth-tool test-server --owner-id YOUR_USER_ID
+        uv run oauth-tool test-server --owner-id YOUR_USER_ID
 
     The test server will be available at http://localhost:9876
     """

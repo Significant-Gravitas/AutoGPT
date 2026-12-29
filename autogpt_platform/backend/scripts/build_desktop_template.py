@@ -4,8 +4,8 @@ The backend builds ``DESKTOP_IMAGE`` itself the first time a team needs
 it (see ``backend.util.e2b_template``).  Run this to do it up front, or to
 build an experimental size under another alias:
 
-    poetry run build-desktop-template
-    poetry run build-desktop-template --alias agpt-desktop-2x2 --cpu 2 --mem 2048
+    uv run build-desktop-template
+    uv run build-desktop-template --alias agpt-desktop-2x2 --cpu 2 --mem 2048
 
 Reads ``E2B_API_KEY`` from the environment or ``backend/.env``; the template
 lands on whichever team that key belongs to.

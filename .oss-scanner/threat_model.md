@@ -172,7 +172,7 @@ Backend paths are relative to `autogpt_platform/backend/` (the Python package is
 ## How to exercise it
 
 The image has no network access; everything below works offline. The backend is installed in
-`autogpt_platform/backend/.venv` (run it through `poetry run`), the frontend in
+`autogpt_platform/backend/.venv` (run it through `uv run`), the frontend in
 `autogpt_platform/frontend/node_modules`, with a production build in `.next/`.
 
 **Services.** `autogpt-services start` starts:
@@ -191,7 +191,7 @@ The image has no network access; everything below works offline. The backend is 
 autogpt-services start
 . /etc/autogpt-scanner/test.env      # the environment backend CI uses
 cd /src/autogpt_platform/backend
-poetry run pytest -q backend/api/features/library
+uv run pytest -q backend/api/features/library
 ```
 
 - Tests that need the Internet fail or skip offline, as expected: LLM providers, third-party APIs, E2B, cloud
@@ -202,15 +202,15 @@ poetry run pytest -q backend/api/features/library
   `TestClient`. That is the quickest way to demonstrate an authorization bug.
 
 **The platform**, to reproduce through real HTTP. Start only the backend services you need. The four below take
-about 5 GB; all of the backend's services at once (`poetry run app`) take more memory than this machine has.
+about 5 GB; all of the backend's services at once (`uv run app`) take more memory than this machine has.
 
 ```
 autogpt-services start
 . /etc/autogpt-scanner/stack.env
 cd /src/autogpt_platform/backend
-(poetry run rest > /tmp/rest.log 2>&1 &)           # REST API :8006
-(poetry run db > /tmp/db.log 2>&1 &)               # database manager :8005, which the other services call
-(poetry run executor > /tmp/executor.log 2>&1 &)   # runs agents
+(uv run rest > /tmp/rest.log 2>&1 &)           # REST API :8006
+(uv run db > /tmp/db.log 2>&1 &)               # database manager :8005, which the other services call
+(uv run executor > /tmp/executor.log 2>&1 &)   # runs agents
 cd /src/autogpt_platform/frontend
 (pnpm start > /tmp/frontend.log 2>&1 &)           # Next.js and Better Auth :3000
 ```
@@ -287,4 +287,4 @@ pnpm exec vitest run src/lib/auth
 - The reproducer should be a pytest test (a `*_test.py` file next to the code), or a short script or `curl`
   sequence against the local platform started as above, with the expected and actual result.
 - Patches should be minimal and against the `dev` branch, with a regression test. Backend code is formatted with
-  `poetry run format`, frontend code with `pnpm format`.
+  `uv run format`, frontend code with `pnpm format`.

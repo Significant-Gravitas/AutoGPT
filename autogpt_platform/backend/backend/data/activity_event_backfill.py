@@ -8,7 +8,7 @@ live agent-created file, stamped with the file's own creation time.
 Safe to re-run: files that already have a FILE event are skipped.
 
 Run with:
-    poetry run python -m backend.data.activity_event_backfill [--dry-run]
+    uv run python -m backend.data.activity_event_backfill [--dry-run]
 """
 
 import argparse

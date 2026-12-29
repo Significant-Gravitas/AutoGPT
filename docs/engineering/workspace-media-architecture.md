@@ -164,7 +164,7 @@ become the private one:
    `roles/storage.legacyObjectReader` first: existing links keep working and
    listing stops.
 2. Copy everything that is already public to the public bucket and repoint its
-   rows: `poetry run python scripts/publish_live_media.py` (dry run), then
+   rows: `uv run python scripts/publish_live_media.py` (dry run), then
    again with `--apply` until it exits 0. A non-zero exit means a live
    reference was not published (copy failure, conflict, an object outside the
    listing's owners or an unrecognised URL) and would break in step 4. This
@@ -172,7 +172,7 @@ become the private one:
    listing, library copies of listing images and OAuth app logos. It is also
    the repair tool when a copy at approval time failed.
 3. Rewrite the remaining private media URLs to the authenticated API path:
-   `poetry run python scripts/backfill_private_media_urls.py` (dry run), then
+   `uv run python scripts/backfill_private_media_urls.py` (dry run), then
    `--apply`, re-running until it reports no conflicts. It exits 2 while any
    reference stays on the old bucket (held as public, cross-user, ambiguous,
    malformed or unrecognised): those stop loading in step 4, so check the

@@ -60,31 +60,31 @@ docker compose -f docker-compose.test.yaml --env-file ../.env up -d
 
 2. Run database migrations:
 ```bash
-poetry run prisma migrate deploy
+uv run prisma migrate deploy
 ```
 
 ### Running the Scripts
 
 #### Option 1: Use the helper script (from backend directory)
 ```bash
-poetry run python run_test_data.py
+uv run python run_test_data.py
 ```
 
 #### Option 2: Run individually
 ```bash
 # From backend/test directory:
 # Create initial test data
-poetry run python test_data_creator.py
+uv run python test_data_creator.py
 
 # Update data to test materialized view changes
-poetry run python test_data_updater.py
+uv run python test_data_updater.py
 
 # From backend directory:
 # Test materialized views functionality
-poetry run python check_db.py
+uv run python check_db.py
 
 # Check store data status
-poetry run python check_store_data.py
+uv run python check_store_data.py
 ```
 
 #### Option 3: Use the shell script (from backend directory)

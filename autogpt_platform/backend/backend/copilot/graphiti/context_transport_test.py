@@ -16,7 +16,7 @@ deadline seconds away, so a runner that pauses for a second fails nothing.
 
 Run the live case with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/context_transport_test.py
+    uv run pytest -m integration backend/copilot/graphiti/context_transport_test.py
 """
 
 import asyncio

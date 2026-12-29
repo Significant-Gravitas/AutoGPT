@@ -9,7 +9,7 @@ machine with read-only prod credentials.
 Usage::
 
     DATABASE_URL=postgresql://... \\
-    poetry run python scripts/seed_block_preflight_estimates.py --days 7
+    uv run python scripts/seed_block_preflight_estimates.py --days 7
 
 If ``--dry-run`` is set, prints the JSON to stdout without touching the file.
 """

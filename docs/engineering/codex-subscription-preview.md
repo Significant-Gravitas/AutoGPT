@@ -141,7 +141,7 @@ To test an existing local Codex login before starting the stack, run this from
 `autogpt_platform/backend`:
 
 ```sh
-poetry run python -m scripts.codex_preview_smoke
+uv run python -m scripts.codex_preview_smoke
 ```
 
 The smoke test reads `~/.codex/auth.json` without writing to it, checks the

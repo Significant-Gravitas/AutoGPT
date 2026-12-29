@@ -493,7 +493,7 @@ def test_deepseek_chat_display_rate_tracks_openrouter():
     nothing caught it. These figures are display only — open_router settles
     COST_USD against x-total-cost — but a wrong number shown before the user
     picks a model is still wrong. Re-derive with
-    ``poetry run python scripts/check_openrouter_prices.py`` and move both
+    ``uv run python scripts/check_openrouter_prices.py`` and move both
     sides together when OpenRouter reprices.
 
     OpenRouter moved back to $0.32/$0.89 live; these pins were moved to

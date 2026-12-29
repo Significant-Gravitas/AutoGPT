@@ -9,7 +9,7 @@ import tomllib
 
 
 def get_package_version(package_name: str, lockfile_path: str) -> str | None:
-    """Extract package version from poetry.lock file."""
+    """Extract package version from a uv.lock or poetry.lock file."""
     try:
         if lockfile_path == "-":
             data = tomllib.load(sys.stdin.buffer)
@@ -38,14 +38,14 @@ def get_package_version(package_name: str, lockfile_path: str) -> str | None:
 def main():
     if len(sys.argv) not in (2, 3):
         print(
-            "Usages: python get_package_version_from_lockfile.py <package name> [poetry.lock path]\n"
-            "        cat poetry.lock | python get_package_version_from_lockfile.py <package name> -",
+            "Usages: python get_package_version_from_lockfile.py <package name> [lock file path]\n"
+            "        cat uv.lock | python get_package_version_from_lockfile.py <package name> -",
             file=sys.stderr,
         )
         sys.exit(1)
 
     package_name = sys.argv[1]
-    lockfile_path = sys.argv[2] if len(sys.argv) == 3 else "poetry.lock"
+    lockfile_path = sys.argv[2] if len(sys.argv) == 3 else "uv.lock"
 
     version = get_package_version(package_name, lockfile_path)
 

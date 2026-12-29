@@ -15,7 +15,7 @@ cases). A forget made after the dream's writes landed is
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_dream_citations_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_dream_citations_integration_test.py
 """
 
 from collections.abc import AsyncIterator

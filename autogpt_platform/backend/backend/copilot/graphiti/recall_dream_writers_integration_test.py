@@ -15,7 +15,7 @@ validation (``r2-dream-atomicity.py``).
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/recall_dream_writers_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/recall_dream_writers_integration_test.py
 """
 
 from collections.abc import Awaitable, Callable

@@ -70,4 +70,4 @@ In the Compose stack, `REDIS_HOST`, `REDIS_PORT` and `REDIS_USE_ANNOUNCED_ADDRES
 
 ## AutoGPT Agent Server Advanced set up
 
-To run the backend server outside Docker with Poetry, follow [Backend Development](getting-started.md#backend-development).
+To run the backend server outside Docker with uv, follow [Backend Development](getting-started.md#backend-development).

@@ -4,7 +4,7 @@ This file guides coding agents working in `local_executor/`. It holds `autogpt-s
 
 ## Tooling
 
-- Python 3.11+, packaged with hatchling from `pyproject.toml`. It is not a Poetry project, so the platform's `poetry run` commands don't apply here.
+- Python 3.11+, packaged with hatchling from `pyproject.toml`. It is not one of the platform's uv projects, so their `uv run` commands don't apply here.
 - Set up: `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 - Test: `.venv/bin/python -m pytest tests/`. CI (`.github/workflows/local-executor-ci.yml`) runs the tests on Linux, macOS and Windows with Python 3.11 and 3.12. One test runs your pipx with nothing fetched; with pipx 1.19.3 or later and no uv on `PATH` it is skipped unless `AUTOGPT_SHIM_TEST_PIP_WHEELS` names a folder with a pip wheel in it (`python -m pip download pip --no-deps --dest <folder>`), which CI downloads before the tests.
 - Lint and format with Ruff: `ruff check .` and `ruff format .`. Black does not run here. Types: `mypy autogpt_local_executor`.

@@ -127,7 +127,7 @@ All automated tests mock the API. To explicitly make seven real requests,
 run from `autogpt_platform/backend`:
 
 ```powershell
-poetry run python -m backend.blocks.typesafe._integration --env-file "C:\path\to\.env" --output "jev-integration.json"
+uv run python -m backend.blocks.typesafe._integration --env-file "C:\path\to\.env" --output "jev-integration.json"
 ```
 
 Alternatively, set `TYPESAFE_API_KEY` and omit `--env-file`. The script runs

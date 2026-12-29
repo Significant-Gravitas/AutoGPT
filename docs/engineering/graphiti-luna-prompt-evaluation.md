@@ -199,7 +199,7 @@ model/embedding credentials, set `RUN_GRAPHITI_LLM_EVAL=1`, select
 `GRAPHITI_LLM_MODEL=gpt-6-luna`, and run:
 
 ```sh
-poetry run pytest backend/copilot/graphiti/extraction_quality_integration_test.py -q
+uv run pytest backend/copilot/graphiti/extraction_quality_integration_test.py -q
 ```
 
 `GRAPHITI_FALKORDB_HOST`/`PORT`/`PASSWORD` select the test database service. The

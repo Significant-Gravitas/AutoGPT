@@ -28,7 +28,7 @@ and either, or a refusal, makes the script exit 1.
 
 Usage:
 
-    poetry run python -m backend.copilot.graphiti.migrations.dream_markers \\
+    uv run python -m backend.copilot.graphiti.migrations.dream_markers \\
         [--graph <name>] [--resolve <marker uuid> ...] [--resolve-expired] \\
         [--force] [--apply]
 """

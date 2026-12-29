@@ -23,8 +23,8 @@ Playwright requires the backend running; `pnpm test` builds
 and starts the frontend, reusing an existing server when available.
 
 ```bash
-(cd autogpt_platform/backend && poetry run test)
-(cd autogpt_platform/autogpt_libs && poetry run pytest)
+(cd autogpt_platform/backend && uv run test)
+(cd autogpt_platform/autogpt_libs && uv run pytest)
 (cd autogpt_platform/frontend && pnpm test:unit) # no servers required
 (cd autogpt_platform/frontend && pnpm test) # E2E: start the backend first
 ```

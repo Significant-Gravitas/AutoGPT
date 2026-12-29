@@ -143,7 +143,7 @@ def _configured_chat_platforms() -> frozenset[str]:
     Mirrors each platform's adapter gate (``_build_socket_adapters`` /
     ``build_webhook_adapters``) so the tool only appears when at least one
     platform could actually deliver. Assumes the copilot/executor process
-    shares the bot token env with the bridge pod (true for ``poetry run app``
+    shares the bot token env with the bridge pod (true for ``uv run app``
     and the standard deployment).
     """
     secrets = Settings().secrets

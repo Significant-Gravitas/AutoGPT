@@ -73,7 +73,7 @@ def test_the_baseline_says_what_produced_it():
     all of their fingerprints, and a coverage assertion here turned any roster
     edit into a full paid rescore of everyone ($26.89 for twenty-four experts,
     and it grows with the roster). The eval is hand-run, and
-    `poetry run expert-style-eval --dry-run` already names which components
+    `uv run expert-style-eval --dry-run` already names which components
     moved for free, which is where drift should be noticed."""
     baseline = load_baseline()
     for stored in baseline.experts:

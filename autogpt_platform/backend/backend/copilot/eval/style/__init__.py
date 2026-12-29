@@ -3,7 +3,7 @@
 Scores what each seeded expert would write for a fixed reference set of
 prompts against that expert's own style specification, and reads the result
 against the stored ``baseline.json``. Run by hand before shipping a prompt
-or model-routing change — ``poetry run expert-style-eval --dry-run`` says
+or model-routing change — ``uv run expert-style-eval --dry-run`` says
 whether anything it measures has moved since the baseline.
 
 The generation leg prompts the routed production model with the system

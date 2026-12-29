@@ -1,7 +1,7 @@
 """Real-API smoke test for the E2B desktop sandbox blocks.
 
 Run manually (costs a few cents of E2B credits):
-    poetry run python scripts/desktop_smoke_test.py
+    uv run python scripts/desktop_smoke_test.py
 
 Reads E2B_API_KEY from backend/.env. Creates a desktop, verifies the live
 stream URL responds, exercises input + files + suspend/resume + the

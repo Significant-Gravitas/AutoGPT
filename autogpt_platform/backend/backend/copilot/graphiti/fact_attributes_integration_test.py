@@ -14,7 +14,7 @@ the forgotten fact.
 
 Run with FalkorDB reachable (see ``conftest.py``)::
 
-    poetry run pytest -m integration backend/copilot/graphiti/fact_attributes_integration_test.py
+    uv run pytest -m integration backend/copilot/graphiti/fact_attributes_integration_test.py
 """
 
 import ast

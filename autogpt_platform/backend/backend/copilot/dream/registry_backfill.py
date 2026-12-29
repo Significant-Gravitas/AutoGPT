@@ -1,6 +1,6 @@
 """Backfill the memory-scope schedule registry.
 
-    poetry run memory-schedule-backfill [--dry-run] [--force]
+    uv run memory-schedule-backfill [--dry-run] [--force]
 
 Schedules the dream-system crons of every memory scope that should have them
 and pauses the ones that should not. Scopes come from four places: every
@@ -113,7 +113,7 @@ async def backfill_schedules(
 
 
 def main() -> None:
-    """Entry point of ``poetry run memory-schedule-backfill``."""
+    """Entry point of ``uv run memory-schedule-backfill``."""
     parser = argparse.ArgumentParser(
         description="Schedule the dream-system crons of every memory scope "
         "that should have them, and pause the rest. Safe to re-run."

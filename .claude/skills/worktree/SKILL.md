@@ -46,8 +46,8 @@ done
 
 ```bash
 TARGET="$(dirname "$(git rev-parse --show-toplevel)")/<NAME>"
-cd "$TARGET/autogpt_platform/autogpt_libs" && poetry install
-cd "$TARGET/autogpt_platform/backend" && poetry install && poetry run prisma generate
+cd "$TARGET/autogpt_platform/autogpt_libs" && uv sync
+cd "$TARGET/autogpt_platform/backend" && uv sync && uv run prisma generate
 cd "$TARGET/autogpt_platform/frontend" && pnpm install
 ```
 
@@ -62,7 +62,7 @@ TARGET="$(dirname "$(git rev-parse --show-toplevel)")/<NAME>"
 for port in 8001 8002 8003 8005 8006 8007 8008; do
   lsof -ti :$port | xargs kill -9 2>/dev/null || true
 done
-cd "$TARGET/autogpt_platform/backend" && poetry run app
+cd "$TARGET/autogpt_platform/backend" && uv run app
 ```
 
 ## CoPilot testing

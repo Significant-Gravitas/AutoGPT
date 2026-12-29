@@ -87,6 +87,7 @@ jobs:
           commit-message: "chore(platform): bump version to ${{ steps.bump.outputs.version }}"
           add-paths: |
             autogpt_platform/backend/pyproject.toml
+            autogpt_platform/backend/uv.lock
             autogpt_platform/frontend/package.json
           body: |
             ### Changes 🏗️

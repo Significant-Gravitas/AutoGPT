@@ -14,23 +14,23 @@ check as-is.
 
 ```bash
 # from autogpt_platform/backend
-poetry run brain-dump-eval --dir /path/to/dumps
+uv run brain-dump-eval --dir /path/to/dumps
 
 # override the primary model (any BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL still applies)
-poetry run brain-dump-eval --dir /path/to/dumps --model <another-model>
+uv run brain-dump-eval --dir /path/to/dumps --model <another-model>
 
 # duration fallback for chunked files whose container header reports none
-poetry run brain-dump-eval --dir /path/to/dumps --duration-secs 1800
+uv run brain-dump-eval --dir /path/to/dumps --duration-secs 1800
 
 # also dump machine-readable results
-poetry run brain-dump-eval --dir /path/to/dumps --json /tmp/wer.json
+uv run brain-dump-eval --dir /path/to/dumps --json /tmp/wer.json
 ```
 
-Run `poetry install` once after pulling this in — `brain-dump-eval` is a new
+Run `uv sync` once after pulling this in — `brain-dump-eval` is a new
 console script and won't exist in an older virtualenv. Equivalent without it:
 
 ```bash
-poetry run python -m backend.api.features.onboarding_dump.brain_dump_eval --dir /path/to/dumps
+uv run python -m backend.api.features.onboarding_dump.brain_dump_eval --dir /path/to/dumps
 ```
 
 Requires a direct OpenAI key (`OPENAI_INTERNAL_API_KEY` or `OPENAI_API_KEY`) —
@@ -67,7 +67,7 @@ expected, so an outage can fail the run but never pass it.
 (~3 MB of ogg/opus — audio, `.txt` references and the gate manifest):
 
 ```bash
-poetry run brain-dump-eval --dir backend/api/features/onboarding_dump/eval_data
+uv run brain-dump-eval --dir backend/api/features/onboarding_dump/eval_data
 ```
 
 It is built from Mini LibriSpeech (LibriVox, public domain, exact
@@ -86,7 +86,7 @@ All 25 speech clips must also *pass* the gate. Regenerate or vary the
 corpus with:
 
 ```bash
-poetry run python -m backend.api.features.onboarding_dump.eval_corpus \
+uv run python -m backend.api.features.onboarding_dump.eval_corpus \
     --out backend/api/features/onboarding_dump/eval_data
 ```
 

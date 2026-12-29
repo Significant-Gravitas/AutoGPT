@@ -172,7 +172,7 @@ def main() -> int:
             filter(None, [str(SCRIPTS), os.environ.get("PYTHONPATH")])
         )
     return subprocess.run(
-        ["poetry", "run", "pytest", *shard_args(args.shard), *pytest_args],
+        ["uv", "run", "pytest", *shard_args(args.shard), *pytest_args],
         check=False,
     ).returncode
 

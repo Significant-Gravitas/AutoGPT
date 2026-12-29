@@ -344,10 +344,10 @@ async def run(
 
 ```bash
 # Run all block tests
-poetry run pytest backend/blocks/test/test_block.py -xvs
+uv run pytest backend/blocks/test/test_block.py -xvs
 
 # Test specific block
-poetry run pytest 'backend/blocks/test/test_block.py::test_available_blocks[MyBlock]' -xvs
+uv run pytest 'backend/blocks/test/test_block.py::test_available_blocks[MyBlock]' -xvs
 ```
 
 ## Integration Checklist
@@ -363,7 +363,7 @@ poetry run pytest 'backend/blocks/test/test_block.py::test_available_blocks[MyBl
 - [ ] Handle errors with `BlockInputError`/`BlockExecutionError` (don't wrap in try/except)
 - [ ] Add test configuration (inline `test_input`/`test_output` and/or standalone `{name}_test.py`)
 - [ ] Add integration icon PNG at `frontend/public/integrations/{provider_name}.png`
-- [ ] Run `cd autogpt_platform/backend && poetry run python scripts/generate_block_docs.py` to generate docs
+- [ ] Run `cd autogpt_platform/backend && uv run python scripts/generate_block_docs.py` to generate docs
 - [ ] Test the block
 - [ ] Document any special requirements
 

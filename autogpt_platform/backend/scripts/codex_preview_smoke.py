@@ -8,7 +8,7 @@ This consumes a small amount of the connected account's usage.
 
 Run from ``autogpt_platform/backend``::
 
-    poetry run python -m scripts.codex_preview_smoke
+    uv run python -m scripts.codex_preview_smoke
 """
 
 import argparse

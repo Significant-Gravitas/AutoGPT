@@ -317,7 +317,7 @@ services:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
       target: server
-    command: ["rest"] # points to entry in [tool.poetry.scripts] in pyproject.toml
+    command: ["rest"] # points to entry in [project.scripts] in pyproject.toml
     develop:
       watch:
         - path: ./
@@ -357,7 +357,7 @@ services:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
       target: server
-    command: ["executor"] # points to entry in [tool.poetry.scripts] in pyproject.toml
+    command: ["executor"] # points to entry in [project.scripts] in pyproject.toml
     develop:
       watch:
         - path: ./
@@ -450,7 +450,7 @@ services:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
       target: server
-    command: ["ws"] # points to entry in [tool.poetry.scripts] in pyproject.toml
+    command: ["ws"] # points to entry in [project.scripts] in pyproject.toml
     develop:
       watch:
         - path: ./
@@ -488,7 +488,7 @@ services:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
       target: server
-    command: ["db"] # points to entry in [tool.poetry.scripts] in pyproject.toml
+    command: ["db"] # points to entry in [project.scripts] in pyproject.toml
     develop:
       watch:
         - path: ./
@@ -525,7 +525,7 @@ services:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
       target: server
-    command: ["scheduler"] # points to entry in [tool.poetry.scripts] in pyproject.toml
+    command: ["scheduler"] # points to entry in [project.scripts] in pyproject.toml
     develop:
       watch:
         - path: ./
@@ -563,7 +563,7 @@ services:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
       target: server
-    command: ["notification"] # points to entry in [tool.poetry.scripts] in pyproject.toml
+    command: ["notification"] # points to entry in [project.scripts] in pyproject.toml
     develop:
       watch:
         - path: ./
@@ -599,7 +599,7 @@ services:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
       target: server
-    command: ["platform-linking-manager"] # points to entry in [tool.poetry.scripts] in pyproject.toml
+    command: ["platform-linking-manager"] # points to entry in [project.scripts] in pyproject.toml
     develop:
       watch:
         - path: ./
