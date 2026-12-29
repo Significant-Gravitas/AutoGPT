@@ -1,6 +1,6 @@
-"""Client for Meta's Instagram API with Instagram Login.
+"""Client for Meta's Instagram API with Unified Login.
 
-Reference: https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login
+Reference: https://developers.facebook.com/documentation/instagram-platform/reference
 """
 
 import re
@@ -21,13 +21,13 @@ from pydantic import (
 from backend.sdk import OAuth2Credentials, Requests
 from backend.util.request import HTTPServerError, Response, UnresolvableHostError
 
-from ._errors import CHECK_BEFORE_RETRY, InstagramError, raise_for_error
+from ._accounts import connected_accounts, pick_account
+from ._errors import CHECK_BEFORE_RETRY, raise_for_error
 
-GRAPH_HOST = "https://graph.instagram.com"
-# Meta retires each version about two years after its release. v26.0 came out on
-# 2026-07-29, so move to a newer one by mid-2028:
+# Meta retires each version about two years after its release. v27.0 was the newest
+# in December 2026, so move on by mid-2028:
 # https://developers.facebook.com/docs/graph-api/changelog/versions
-GRAPH_URL = f"{GRAPH_HOST}/v26.0"
+GRAPH_URL = "https://graph.facebook.com/v27.0"
 TIMEOUT = ClientTimeout(total=30)
 READ_ATTEMPTS = 3
 
@@ -112,41 +112,39 @@ class _Paging(ApiModel):
     next: str | None = None
 
 
-class _Page(ApiModel, Generic[Model]):
+class Page(ApiModel, Generic[Model]):
     data: list[Model]
     paging: _Paging = Field(default_factory=_Paging)
 
+    @property
+    def next_cursor(self) -> str | None:
+        return self.paging.cursors.after if self.paging.next else None
+
 
 class InstagramClient:
-    """Calls for the one professional account a connection is for."""
+    """Calls for the professional accounts a connection covers. `account` is the
+    handle or ID of the one to act as, and can be empty when there is only one."""
 
     def __init__(self, credentials: OAuth2Credentials):
-        self.account_id = str(credentials.metadata.get("account_id") or "")
-        self.username = str(credentials.metadata.get("username") or "")
-        if not self.account_id:
-            raise InstagramError(
-                "This Instagram connection does not say which account it is for. "
-                "Connect Instagram again.",
-                401,
-            )
+        self._accounts = connected_accounts(credentials)
         self._headers = {
             "Authorization": f"Bearer {credentials.access_token.get_secret_value()}",
             "Accept": "application/json",
         }
 
     def wrote(self, comment: InstagramComment) -> bool:
-        """Whether the account wrote it. A handle can pass to somebody else, so it
-        only decides when Instagram leaves the author's ID out."""
+        """Whether one of the accounts wrote it. A handle can pass to somebody else,
+        so it only decides when Instagram leaves the author's ID out."""
         if comment.author_id:
-            return comment.author_id == self.account_id
-        return bool(self.username) and comment.username == self.username
+            return any(comment.author_id == account.id for account in self._accounts)
+        return any(comment.username == account.username for account in self._accounts)
 
     async def list_media(
-        self, limit: int, keep: Callable[[InstagramMedia], bool]
+        self, account: str, limit: int, keep: Callable[[InstagramMedia], bool]
     ) -> Listing[InstagramMedia]:
         return await self._scan(
-            _Page[InstagramMedia],
-            "me/media",
+            Page[InstagramMedia],
+            f"{pick_account(self._accounts, account).id}/media",
             {"fields": _MEDIA_FIELDS, "limit": str(MEDIA_PAGE_SIZE)},
             limit,
             keep,
@@ -162,10 +160,10 @@ class InstagramClient:
         """The post's top-level comments, without the replies under them.
         Instagram lists them newest first, so a whole page older than
         `posted_after` ends the search:
-        https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments
+        https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-media/comments
         """
         return await self._scan(
-            _Page[InstagramComment],
+            Page[InstagramComment],
             f"{instagram_id(media_id, 'media_id')}/comments",
             {"fields": _COMMENT_FIELDS, "limit": str(COMMENT_PAGE_SIZE)},
             limit,
@@ -177,17 +175,23 @@ class InstagramClient:
         path = f"{instagram_id(comment_id, 'comment_id')}/replies"
         return (await self._post(_CreatedComment, path, {"message": text})).id
 
-    async def send_private_reply(self, comment_id: str, text: str) -> SentMessage:
+    async def send_private_reply(
+        self, account: str, comment_id: str, text: str
+    ) -> SentMessage:
         return await self._send_message(
-            {"comment_id": instagram_id(comment_id, "comment_id")}, text
+            account, {"comment_id": instagram_id(comment_id, "comment_id")}, text
         )
 
-    async def send_message(self, recipient_id: str, text: str) -> SentMessage:
+    async def send_message(
+        self, account: str, recipient_id: str, text: str
+    ) -> SentMessage:
         return await self._send_message(
-            {"id": instagram_id(recipient_id, "recipient_id")}, text
+            account, {"id": instagram_id(recipient_id, "recipient_id")}, text
         )
 
-    async def _send_message(self, recipient: dict[str, str], text: str) -> SentMessage:
+    async def _send_message(
+        self, account: str, recipient: dict[str, str], text: str
+    ) -> SentMessage:
         size = len(text.encode())
         if size > MAX_MESSAGE_BYTES:
             raise ValueError(
@@ -197,13 +201,13 @@ class InstagramClient:
             )
         return await self._post(
             SentMessage,
-            f"{self.account_id}/messages",
+            f"{pick_account(self._accounts, account).id}/messages",
             {"recipient": recipient, "message": {"text": text}},
         )
 
     async def _scan(
         self,
-        page_model: type[_Page[Model]],
+        page_model: type[Page[Model]],
         path: str,
         params: dict[str, str],
         limit: int,
@@ -214,7 +218,7 @@ class InstagramClient:
         for _ in range(MAX_SCAN_PAGES):
             page = await self._get(page_model, path, params)
             found += [record for record in page.data if keep(record)]
-            cursor = page.paging.cursors.after if page.paging.next else None
+            cursor = page.next_cursor
             if len(found) >= limit:
                 more = len(found) > limit or cursor is not None
                 return Listing(records=found[:limit], has_more=more)

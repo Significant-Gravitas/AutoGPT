@@ -1,55 +1,41 @@
-"""Business Login for Instagram.
+"""Sign-in for the Instagram API with Unified Login.
 
-https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/business-login
+https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login
 
-Instagram has no refresh tokens. A sign-in gives a one-hour token, traded at once
-for one that lasts 60 days, and that one renews itself for another 60 while it is
-still valid. An expired one can't be renewed. So the token is also stored as its
-own refresh token, whose expiry is the real one, and `access_token_expires_at`
-says when to renew it: long before the end, so that a connection used once in a
-while, or only reached by the platform's sweep of idle connections, stays alive.
+People log in with Instagram or Facebook, pick a business portfolio and share one or
+more of its Instagram accounts. The permissions asked for are not in the login URL:
+they belong to a configuration in Meta's App Dashboard, which the URL names. So does
+the token's lifetime, which is forever unless the configuration says otherwise.
 """
 
-import logging
-import time
+import os
 from enum import Enum
 from typing import ClassVar
 from urllib.parse import urlencode
 
-from pydantic import (
-    AliasChoices,
-    AliasPath,
-    BaseModel,
-    Field,
-    SecretStr,
-    ValidationError,
-)
+from pydantic import Field, SecretStr
 
-from backend.integrations.oauth.base import parse_granted_scopes
 from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName
-from backend.util.request import HTTPServerError, Response
 
-from ._api import GRAPH_HOST, GRAPH_URL, ApiModel, parse_reply, send_request
-from ._errors import MAX_QUOTED_MESSAGE, InstagramError, raise_for_error, read_error
+from ._accounts import InstagramAccount
+from ._api import GRAPH_URL, MAX_SCAN_PAGES, ApiModel, Page, parse_reply, send_request
+from ._errors import InstagramError, raise_for_error
 
-logger = logging.getLogger(__name__)
+CONFIG_ID_ENV_VAR = "INSTAGRAM_CONFIG_ID"
 
-AUTHORIZE_URL = "https://www.instagram.com/oauth/authorize"
-CODE_EXCHANGE_URL = "https://api.instagram.com/oauth/access_token"
-LONG_LIVED_TOKEN_URL = f"{GRAPH_HOST}/access_token"
-RENEW_TOKEN_URL = f"{GRAPH_HOST}/refresh_access_token"
-PROFILE_URL = f"{GRAPH_URL}/me"
+LOGIN_URL = "https://www.facebook.com/dialog/oauth"
+CODE_EXCHANGE_URL = f"{GRAPH_URL}/oauth/access_token"
+INSPECT_TOKEN_URL = f"{GRAPH_URL}/debug_token"
+ACCOUNTS_URL = f"{GRAPH_URL}/me/assigned_instagram_accounts"
 
-# Instagram renews no token younger than 24 hours.
-RENEW_AFTER_SECONDS = 7 * 24 * 60 * 60
-RETRY_RENEWAL_SECONDS = 60 * 60
+HANDLES_IN_TITLE = 3
 
 
 class InstagramScope(str, Enum):
-    BASIC = "instagram_business_basic"
-    MANAGE_COMMENTS = "instagram_business_manage_comments"
-    MANAGE_MESSAGES = "instagram_business_manage_messages"
+    BASIC = "instagram_basic"
+    MANAGE_COMMENTS = "instagram_manage_comments"
+    MANAGE_MESSAGES = "instagram_manage_messages"
 
 
 SCOPES = [scope.value for scope in InstagramScope]
@@ -63,210 +49,127 @@ class InstagramOAuthHandler(BaseOAuthHandler):
         self.client_id = client_id
         self.client_secret = client_secret
         self.redirect_uri = redirect_uri
+        self.config_id = os.getenv(CONFIG_ID_ENV_VAR, "")
 
     def get_login_url(
         self, scopes: list[str], state: str, code_challenge: str | None
     ) -> str:
+        """`scopes` has no say: the configuration asks for all of its permissions."""
         params = {
             "client_id": self.client_id,
+            "config_id": self.config_id,
             "redirect_uri": self.redirect_uri,
             "response_type": "code",
-            "scope": ",".join(self._with_basic(scopes)),
+            "display": "popup",
+            # Without it, somebody signed in to Facebook is never offered Instagram.
+            "prompt": "login",
             "state": state,
         }
-        return f"{AUTHORIZE_URL}?{urlencode(params)}"
+        return f"{LOGIN_URL}?{urlencode(params)}"
 
     async def exchange_code_for_tokens(
         self, code: str, scopes: list[str], code_verifier: str | None
     ) -> OAuth2Credentials:
-        response = await send_request(
-            "POST",
-            CODE_EXCHANGE_URL,
-            data={
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "grant_type": "authorization_code",
-                "redirect_uri": self.redirect_uri,
-                # Instagram appends "#_" to the redirect; it is not part of the code.
-                "code": code.removesuffix("#_"),
-            },
-        )
-        _raise_for_code_error(response)
-        short_lived = parse_reply(_ShortLivedToken, response)
-        token = await self._long_lived_token(short_lived.access_token)
-        profile = await _get_profile(token.access_token)
+        token = await self._exchange(code)
+        details = await self._inspect(token)
+        accounts = await _shared_accounts(token)
         return OAuth2Credentials(
             provider=self.PROVIDER_NAME,
-            title=f"@{profile.username}",
-            # The account's ID, as a handle can change. Sign-ins with the same
-            # username merge into one connection.
-            username=profile.account_id,
-            scopes=parse_granted_scopes(
-                short_lived.granted, fallback=self._with_basic(scopes)
-            ),
-            metadata={"account_id": profile.account_id, "username": profile.username},
-            **_token_fields(token),
+            title=_title(accounts),
+            # The accounts' IDs, as a handle can change. Sign-ins with the same
+            # username merge into one connection, which keeps its old title, so
+            # sharing other accounts has to make a new one.
+            username=",".join(sorted(account.id for account in accounts)),
+            access_token=token,
+            access_token_expires_at=details.expires_at or None,
+            scopes=[scope for scope in SCOPES if scope in details.scopes],
+            metadata={"accounts": [account.model_dump() for account in accounts]},
         )
 
     async def _refresh_tokens(
         self, credentials: OAuth2Credentials
     ) -> OAuth2Credentials:
-        if credentials.refresh_token is None:
-            raise ValueError("This Instagram connection has no token to renew")
-        try:
-            token = await self._renewed_token(credentials.refresh_token)
-        except (HTTPServerError, OAuthTokenRequestError) as error:
-            if not _still_works(credentials, error):
-                raise
-            logger.warning(
-                f"Instagram token renewal failed ({type(error).__name__}); "
-                "keeping the current token, which is still valid"
-            )
-            return credentials.model_copy(
-                update={
-                    "access_token_expires_at": int(time.time()) + RETRY_RENEWAL_SECONDS
-                }
-            )
-        return credentials.model_copy(update=_token_fields(token))
-
-    async def revoke_tokens(self, credentials: OAuth2Credentials) -> bool:
-        """Instagram Login has no way to revoke a token. The owner removes the app
-        in Instagram under Settings, Website permissions, Apps and websites."""
-        return False
-
-    def _with_basic(self, scopes: list[str]) -> list[str]:
-        # Every call, and renewing the token, needs the basic permission.
-        return list(
-            dict.fromkeys(
-                [InstagramScope.BASIC.value, *self.handle_default_scopes(scopes)]
-            )
+        """Only reached when the configuration makes tokens that expire. Renewing one
+        takes the business_management permission, which the blocks don't need, so the
+        platform is told to ask for a new sign-in."""
+        raise OAuthTokenRequestError(
+            "Instagram", status_code=401, error_code="invalid_grant"
         )
 
-    async def _long_lived_token(self, short_lived: SecretStr) -> "_LongLivedToken":
+    async def revoke_tokens(self, credentials: OAuth2Credentials) -> bool:
+        """Meta documents no way to revoke these tokens. The owner removes the app in
+        Business settings, under Integrations, Connected apps."""
+        return False
+
+    async def _exchange(self, code: str) -> SecretStr:
         response = await send_request(
             "GET",
-            LONG_LIVED_TOKEN_URL,
+            CODE_EXCHANGE_URL,
             params={
-                "grant_type": "ig_exchange_token",
+                "client_id": self.client_id,
                 "client_secret": self.client_secret,
-                "access_token": short_lived.get_secret_value(),
+                "redirect_uri": self.redirect_uri,
+                "code": code,
             },
         )
         raise_for_error(response)
-        return parse_reply(_LongLivedToken, response)
+        return parse_reply(_Token, response).access_token
 
-    async def _renewed_token(self, current: SecretStr) -> "_LongLivedToken":
+    async def _inspect(self, token: SecretStr) -> "_TokenDetails":
+        """What the person allowed, which the code exchange doesn't say."""
         response = await send_request(
             "GET",
-            RENEW_TOKEN_URL,
+            INSPECT_TOKEN_URL,
             params={
-                "grant_type": "ig_refresh_token",
-                "access_token": current.get_secret_value(),
+                "input_token": token.get_secret_value(),
+                "access_token": f"{self.client_id}|{self.client_secret}",
             },
         )
-        if response.status >= 500:
-            raise HTTPServerError(
-                "Instagram's sign-in service failed. Try again in a few minutes.",
-                response.status,
-            )
-        if not response.ok:
-            raise OAuthTokenRequestError(
-                "Instagram",
-                status_code=response.status,
-                # The code that makes the platform ask for a reconnect.
-                error_code=(
-                    "invalid_grant" if read_error(response).refuses_token else None
-                ),
-            )
-        return parse_reply(_LongLivedToken, response)
+        raise_for_error(response)
+        return parse_reply(_Inspection, response).data
 
 
-class _ShortLivedToken(ApiModel):
-    """Meta documents this reply wrapped in `data`, but also sends it bare, with
-    `permissions` as a list."""
-
-    access_token: SecretStr = Field(
-        min_length=1,
-        validation_alias=AliasChoices(
-            "access_token", AliasPath("data", 0, "access_token")
-        ),
-    )
-    permissions: str | list[str] = Field(
-        default="",
-        validation_alias=AliasChoices(
-            "permissions", AliasPath("data", 0, "permissions")
-        ),
-    )
-
-    @property
-    def granted(self) -> str:
-        if isinstance(self.permissions, list):
-            return ",".join(self.permissions)
-        return self.permissions
-
-
-class _LongLivedToken(ApiModel):
+class _Token(ApiModel):
     access_token: SecretStr = Field(min_length=1)
-    expires_in: int = Field(gt=0)
 
 
-class _Profile(ApiModel):
-    # `id` is another number, which means nothing outside this app; `user_id` is
-    # the account's own, which messages are sent from and webhooks name.
-    account_id: str = Field(
-        pattern=r"^[0-9]{1,32}$",
-        coerce_numbers_to_str=True,
-        validation_alias=AliasChoices("user_id", AliasPath("data", 0, "user_id")),
-    )
-    username: str = Field(
-        min_length=1,
-        validation_alias=AliasChoices("username", AliasPath("data", 0, "username")),
-    )
+class _TokenDetails(ApiModel):
+    scopes: list[str]
+    # 0 for a token that never expires.
+    expires_at: int = 0
 
 
-class _CodeError(BaseModel):
-    error_message: str = ""
+class _Inspection(ApiModel):
+    data: _TokenDetails
 
 
-async def _get_profile(access_token: SecretStr) -> _Profile:
-    response = await send_request(
-        "GET",
-        PROFILE_URL,
-        headers={"Authorization": f"Bearer {access_token.get_secret_value()}"},
-        params={"fields": "user_id,username"},
-    )
-    raise_for_error(response)
-    return parse_reply(_Profile, response)
-
-
-def _token_fields(token: _LongLivedToken) -> dict:
-    now = int(time.time())
-    return {
-        "access_token": token.access_token,
-        "refresh_token": token.access_token,
-        "access_token_expires_at": now + min(RENEW_AFTER_SECONDS, token.expires_in),
-        "refresh_token_expires_at": now + token.expires_in,
-    }
-
-
-def _still_works(credentials: OAuth2Credentials, error: Exception) -> bool:
-    refused = isinstance(error, OAuthTokenRequestError) and error.error_code is not None
-    expires_at = credentials.refresh_token_expires_at or 0
-    return not refused and expires_at > time.time() + RETRY_RENEWAL_SECONDS
-
-
-def _raise_for_code_error(response: Response) -> None:
-    """The code exchange has an error format of its own."""
-    if response.ok:
-        return
-    if response.status >= 500:
-        raise HTTPServerError(
-            "Instagram's sign-in service failed. Try again in a few minutes.",
-            response.status,
+async def _shared_accounts(token: SecretStr) -> list[InstagramAccount]:
+    accounts: list[InstagramAccount] = []
+    params = {"fields": "id,username", "limit": "100"}
+    for _ in range(MAX_SCAN_PAGES):
+        response = await send_request(
+            "GET",
+            ACCOUNTS_URL,
+            headers={"Authorization": f"Bearer {token.get_secret_value()}"},
+            params=params,
         )
-    try:
-        message = _CodeError.model_validate_json(response.content).error_message
-    except ValidationError:
-        message = ""
-    reason = message[:MAX_QUOTED_MESSAGE] or f"HTTP {response.status}"
-    raise InstagramError(f"Instagram refused the sign-in: {reason}", response.status)
+        raise_for_error(response)
+        page = parse_reply(Page[InstagramAccount], response)
+        accounts += page.data
+        if page.next_cursor is None:
+            break
+        params = {**params, "after": page.next_cursor}
+    if not accounts:
+        raise InstagramError(
+            "No Instagram account was shared. Connect Instagram again, pick the "
+            "business portfolio that has your business or creator account, and "
+            "select the account.",
+            400,
+        )
+    return accounts
+
+
+def _title(accounts: list[InstagramAccount]) -> str:
+    title = ", ".join(account.handle for account in accounts[:HANDLES_IN_TITLE])
+    more = len(accounts) - HANDLES_IN_TITLE
+    return f"{title} and {more} more" if more > 0 else title

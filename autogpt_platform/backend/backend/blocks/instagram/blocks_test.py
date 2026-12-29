@@ -1,6 +1,7 @@
 """Every Instagram block's own test inputs and mocks, run here because
-load_all_blocks() leaves the blocks out when INSTAGRAM_CLIENT_ID and
-INSTAGRAM_CLIENT_SECRET are unset, as in CI, so test_block.py never reaches them."""
+load_all_blocks() leaves the blocks out when INSTAGRAM_CLIENT_ID,
+INSTAGRAM_CLIENT_SECRET and INSTAGRAM_CONFIG_ID are not all set, as in CI, so
+test_block.py never reaches them."""
 
 import os
 import uuid
@@ -11,7 +12,8 @@ from backend.blocks._base import Block, BlockEffect
 from backend.blocks._person import PersonUse
 from backend.blocks._utils import is_block_auth_configured
 from backend.blocks.instagram import comments, media, messages
-from backend.blocks.instagram._config import instagram
+from backend.blocks.instagram._config import _build_provider, instagram
+from backend.sdk.registry import AutoRegistry
 from backend.util.test import execute_block_test
 
 BLOCKS = [
@@ -22,9 +24,8 @@ BLOCKS = [
     and issubclass(cls, Block)
     and cls.__module__ == module.__name__
 ]
-_IS_CONFIGURED = bool(
-    os.getenv("INSTAGRAM_CLIENT_ID") and os.getenv("INSTAGRAM_CLIENT_SECRET")
-)
+_SETTINGS = ("INSTAGRAM_CLIENT_ID", "INSTAGRAM_CLIENT_SECRET", "INSTAGRAM_CONFIG_ID")
+_IS_CONFIGURED = all(map(os.getenv, _SETTINGS))
 
 
 @pytest.mark.parametrize("block", BLOCKS, ids=lambda cls: cls.__name__)
@@ -63,9 +64,9 @@ def test_block_ids_are_unique_version_4_uuids():
 
 
 def test_each_block_asks_only_for_the_permissions_it_uses():
-    basic = "instagram_business_basic"
-    read_comments = "instagram_business_manage_comments"
-    send_messages = "instagram_business_manage_messages"
+    basic = "instagram_basic"
+    read_comments = "instagram_manage_comments"
+    send_messages = "instagram_manage_messages"
     scopes = {
         cls.__name__: next(
             iter(cls().input_schema.get_credentials_fields_info().values())
@@ -85,6 +86,16 @@ def test_each_block_asks_only_for_the_permissions_it_uses():
 @pytest.mark.parametrize("block", BLOCKS, ids=lambda cls: cls.__name__)
 def test_without_a_meta_app_the_block_is_left_out(block: type[Block]):
     assert not is_block_auth_configured(block)
+
+
+@pytest.mark.parametrize("missing", _SETTINGS)
+def test_sign_in_needs_every_setting(monkeypatch: pytest.MonkeyPatch, missing: str):
+    monkeypatch.setattr(AutoRegistry, "register_provider", lambda provider: None)
+    for name in _SETTINGS:
+        monkeypatch.setenv(name, "set")
+    assert _build_provider().supported_auth_types == {"oauth2"}
+    monkeypatch.delenv(missing)
+    assert not _build_provider().supported_auth_types
 
 
 def test_the_provider_says_what_it_is_for():

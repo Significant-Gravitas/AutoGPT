@@ -30,6 +30,7 @@ from backend.util.request import HTTPServerError
 MEDIA_ID = "17895695668004550"
 COMMENT_ID = "17870913679156914"
 PERSON_ID = "1784140000000777"
+MEDIA = f"GET /{ACCOUNT_ID}/media"
 COMMENTS = f"GET /{MEDIA_ID}/comments"
 MESSAGES = f"POST /{ACCOUNT_ID}/messages"
 REPLIES = f"POST /{COMMENT_ID}/replies"
@@ -53,7 +54,7 @@ def _page(*records: dict[str, Any], after: str | None = None) -> dict[str, Any]:
         return {"data": list(records), "paging": {"cursors": {"after": "end"}}}
     paging = {
         "cursors": {"after": after},
-        "next": f"https://graph.instagram.com/next?access_token=secret&after={after}",
+        "next": f"https://graph.facebook.com/next?access_token=secret&after={after}",
     }
     return {"data": list(records), "paging": paging}
 
@@ -74,14 +75,14 @@ async def test_listing_media_reads_what_instagram_leaves_out():
         "like_count": 9,
     }
     with fake_instagram() as instagram:
-        instagram.on("GET /me/media", _page(reel, {"id": "2", "media_type": "IMAGE"}))
+        instagram.on(MEDIA, _page(reel, {"id": "2", "media_type": "IMAGE"}))
         outputs = await run(InstagramListMediaBlock())
 
     media = dict(outputs)["media"]
     assert media[0] == {**reel, "timestamp": "2026-12-20T09:30:00Z"}
     assert (media[1]["caption"], media[1]["like_count"]) == ("", None)
     assert _ids(outputs, "media_id") == ["1", "2"]
-    [call] = instagram.sent("GET /me/media")
+    [call] = instagram.sent(MEDIA)
     assert call["headers"]["Authorization"] == "Bearer mock-instagram-access-token"
     assert call["allow_redirects"] is False
 
@@ -95,7 +96,7 @@ async def test_listing_media_by_kind(kind: str, expected: list[str]):
         {"id": "2", "media_product_type": "FEED"},
     ]
     with fake_instagram() as instagram:
-        instagram.on("GET /me/media", _page(*media))
+        instagram.on(MEDIA, _page(*media))
         outputs = await run(InstagramListMediaBlock(), kind=kind)
     assert _ids(outputs, "media_id") == expected
 
@@ -326,6 +327,24 @@ async def test_comment_to_dm_from_keyword_to_public_reply():
         (refusal(10, 2534022), 400, "within 24 hours"),
         (refusal(100, 2534014), 400, "not a username"),
         (refusal(200, 2534041), 400, "allow access to messages"),
+        (
+            refusal(
+                200,
+                message="(#200) The account owner has disabled access to Instagram "
+                "Direct Messaging Outside of Instagram App.",
+            ),
+            400,
+            "allow access to messages",
+        ),
+        (
+            refusal(
+                10,
+                message="(#10) Access is denied because the instagram account type is "
+                "not business or creator.",
+            ),
+            400,
+            "switch this one to a professional account",
+        ),
         (refusal(100, 33), 404, "no post or comment with that ID"),
         (refusal(10, status=403), 403, "missing a permission"),
         (refusal(200, status=403), 403, "missing a permission"),

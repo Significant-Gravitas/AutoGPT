@@ -24,6 +24,9 @@ _ALREADY_REPLIED = 10900
 _UNREACHABLE_PERSON = {1545041, 2018001, 2018108, 2534014}
 _MESSAGE_ACCESS_OFF = 2534041
 _OBJECT_MISSING = 33
+# Meta documents these two by their text and gives no subcode.
+_MESSAGE_ACCESS_OFF_TEXT = "disabled access to instagram direct"
+_NOT_PROFESSIONAL_TEXT = "account type is not business or creator"
 
 
 class InstagramError(HTTPClientError, ValueError):
@@ -100,7 +103,15 @@ def _refusal(error: GraphError, status: int) -> tuple[str, int] | None:
             "off messages.",
             400,
         )
-    if error.error_subcode == _MESSAGE_ACCESS_OFF:
+    text = error.message.casefold()
+    if _NOT_PROFESSIONAL_TEXT in text:
+        return (
+            "Instagram only lets apps use business and creator accounts. In the "
+            "Instagram app, switch this one to a professional account, then connect "
+            "Instagram again.",
+            400,
+        )
+    if error.error_subcode == _MESSAGE_ACCESS_OFF or _MESSAGE_ACCESS_OFF_TEXT in text:
         return (
             "This Instagram account does not let connected apps use its messages. "
             "In Instagram, open the message settings, allow access to messages for "

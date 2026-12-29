@@ -19,14 +19,14 @@ A per-webhook URL with a `BlockManualWebhookConfig` would work only for somebody
 
 1. **A route for the whole app**, for example `/api/integrations/instagram/ingress`.
    - `GET`: when `hub.mode` is `subscribe` and `hub.verify_token` equals a new `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` setting (compare with `hmac.compare_digest`), answer with `hub.challenge` as plain text. Otherwise answer 403, also when the setting is blank.
-   - `POST`: check `X-Hub-Signature-256`, which is `sha256=` and the HMAC-SHA256 of the raw body, before parsing anything. The key is the app secret. Confirm with a real delivery whether that is the Instagram app secret (`INSTAGRAM_CLIENT_SECRET`) or the Meta app's own.
-2. **A lookup from account to webhooks.** `entry[].id` is the account's ID, which each connection keeps in its metadata as `account_id`. Store it as the webhook's `resource`, and find every Instagram webhook with that `resource`. Several people or organizations can have connected the same account.
+   - `POST`: check `X-Hub-Signature-256`, which is `sha256=` and the HMAC-SHA256 of the raw body, before parsing anything. The key is the Meta app's secret, `INSTAGRAM_CLIENT_SECRET`.
+2. **A lookup from account to webhooks.** `entry[].id` is the account's ID, which each connection keeps in its metadata under `accounts`, a list, as one connection can cover several. Store it as the webhook's `resource`, and find every Instagram webhook with that `resource`. Several people or organizations can have connected the same account.
 3. **One run per comment.** Split the batch, then hand each event to the same code the current route uses, so that the banned-owner, paywall and tenancy checks still apply.
 4. **No repeats.** Meta retries a failed delivery for up to 36 hours and may send duplicates. Remember each comment's ID per webhook, and answer 200 before starting any run.
-5. **A webhook manager.** Register with `POST /me/subscribed_apps?subscribed_fields=comments`, and unsubscribe with `DELETE` only when no other webhook uses that account.
+5. **A webhook manager.** Register with `POST /{account ID}/subscribed_apps?subscribed_fields=comments`, once for each account, and unsubscribe with `DELETE` only when no other webhook uses that account.
 6. **No loops.** Skip comments the account wrote itself: a workflow that answers in public would otherwise set itself off.
 
-Meta also asks for a Live app, Advanced Access for `instagram_business_manage_comments`, and a public account.
+Meta also asks for a Live app, Advanced Access for `instagram_manage_comments`, and a public account.
 
 ## Until then
 

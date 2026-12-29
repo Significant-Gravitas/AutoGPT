@@ -28,6 +28,7 @@ The connection has to be a professional account (business or creator). `like_cou
 |-------|-------------|------|----------|
 | kind | posts: photos, videos and carousels in the feed; reels: reels only; all: both | "all" \| "posts" \| "reels" | No |
 | limit | Most posts and reels to return | int | No |
+| account | Handle of the account to use, such as @mapleflorist. Only needed when your connection covers more than one | str | No |
 
 ### Outputs
 

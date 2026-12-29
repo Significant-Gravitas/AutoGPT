@@ -17,6 +17,7 @@ from ._config import (
     TEST_CREDENTIALS_INPUT,
     InstagramCredentials,
     InstagramCredentialsInput,
+    instagram_account_field,
     instagram_credentials_field,
 )
 from ._oauth import InstagramScope
@@ -44,6 +45,7 @@ class InstagramSendPrivateReplyBlock(Block):
             description="The message, up to 1,000 bytes; links are allowed",
             min_length=1,
         )
+        account: str = instagram_account_field()
 
     class Output(BlockSchemaOutput):
         message_id: str = SchemaField(description="ID of the message that was sent")
@@ -78,21 +80,21 @@ class InstagramSendPrivateReplyBlock(Block):
                 ("recipient_id", _TEST_SENT.recipient_id),
                 ("comment_id", _TEST_COMMENT_ID),
             ],
-            test_mock={"send": lambda credentials, comment_id, text: _TEST_SENT},
+            test_mock={"send": lambda credentials, data: _TEST_SENT},
             effect=BlockEffect.EXTERNAL,
             display_name="Send Instagram Private Reply",
         )
 
     @staticmethod
-    async def send(
-        credentials: InstagramCredentials, comment_id: str, text: str
-    ) -> SentMessage:
-        return await InstagramClient(credentials).send_private_reply(comment_id, text)
+    async def send(credentials: InstagramCredentials, data: Input) -> SentMessage:
+        return await InstagramClient(credentials).send_private_reply(
+            data.account, data.comment_id, data.text
+        )
 
     async def run(
         self, input_data: Input, *, credentials: InstagramCredentials, **kwargs
     ) -> BlockOutput:
-        sent = await self.send(credentials, input_data.comment_id, input_data.text)
+        sent = await self.send(credentials, input_data)
         yield "message_id", sent.message_id
         yield "recipient_id", sent.recipient_id
         yield "comment_id", input_data.comment_id
@@ -116,6 +118,7 @@ class InstagramSendDirectMessageBlock(Block):
             description="The message, up to 1,000 bytes; links are allowed",
             min_length=1,
         )
+        account: str = instagram_account_field()
 
     class Output(BlockSchemaOutput):
         message_id: str = SchemaField(description="ID of the message that was sent")
@@ -143,20 +146,20 @@ class InstagramSendDirectMessageBlock(Block):
                 ("message_id", _TEST_SENT.message_id),
                 ("recipient_id", _TEST_SENT.recipient_id),
             ],
-            test_mock={"send": lambda credentials, recipient_id, text: _TEST_SENT},
+            test_mock={"send": lambda credentials, data: _TEST_SENT},
             effect=BlockEffect.EXTERNAL,
             display_name="Send Instagram Direct Message",
         )
 
     @staticmethod
-    async def send(
-        credentials: InstagramCredentials, recipient_id: str, text: str
-    ) -> SentMessage:
-        return await InstagramClient(credentials).send_message(recipient_id, text)
+    async def send(credentials: InstagramCredentials, data: Input) -> SentMessage:
+        return await InstagramClient(credentials).send_message(
+            data.account, data.recipient_id, data.text
+        )
 
     async def run(
         self, input_data: Input, *, credentials: InstagramCredentials, **kwargs
     ) -> BlockOutput:
-        sent = await self.send(credentials, input_data.recipient_id, input_data.text)
+        sent = await self.send(credentials, input_data)
         yield "message_id", sent.message_id
         yield "recipient_id", sent.recipient_id

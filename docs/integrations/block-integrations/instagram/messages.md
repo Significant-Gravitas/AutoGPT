@@ -28,6 +28,7 @@ A message can be up to 1,000 bytes; emoji and accented letters count as more tha
 |-------|-------------|------|----------|
 | recipient_id | The person's Instagram-scoped ID, from Send Instagram Private Reply; not their username | str | Yes |
 | text | The message, up to 1,000 bytes; links are allowed | str | Yes |
+| account | Handle of the account to use, such as @mapleflorist. Only needed when your connection covers more than one | str | No |
 
 ### Outputs
 
@@ -66,6 +67,7 @@ A message can be up to 1,000 bytes; emoji and accented letters count as more tha
 |-------|-------------|------|----------|
 | comment_id | ID of the comment, from Get Instagram Comments | str | Yes |
 | text | The message, up to 1,000 bytes; links are allowed | str | Yes |
+| account | Handle of the account to use, such as @mapleflorist. Only needed when your connection covers more than one | str | No |
 
 ### Outputs
 

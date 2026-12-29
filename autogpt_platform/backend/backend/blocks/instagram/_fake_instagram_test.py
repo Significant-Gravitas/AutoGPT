@@ -10,10 +10,11 @@ from pydantic_core import to_jsonable_python
 from backend.blocks._base import Block
 from backend.blocks.instagram._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.data.execution import ExecutionContext
+from backend.data.model import OAuth2Credentials
 from backend.util import json
 
-GRAPH = "https://graph.instagram.com/v26.0"
-ACCOUNT_ID = TEST_CREDENTIALS.metadata["account_id"]
+GRAPH = "https://graph.facebook.com/v27.0"
+ACCOUNT_ID = TEST_CREDENTIALS.metadata["accounts"][0]["id"]
 
 
 def reply(body: object, status: int = 200) -> Mock:
@@ -66,13 +67,15 @@ def fake_instagram() -> Iterator[FakeInstagram]:
         yield fake
 
 
-async def run(block: Block, **inputs: Any) -> list[tuple[str, Any]]:
+async def run(
+    block: Block, credentials: OAuth2Credentials = TEST_CREDENTIALS, **inputs: Any
+) -> list[tuple[str, Any]]:
     """The block's outputs as JSON, by way of `execute`, which checks its inputs."""
     return [
         (name, to_jsonable_python(value))
         async for name, value in block.execute(
             {"credentials": TEST_CREDENTIALS_INPUT, **inputs},
-            credentials=TEST_CREDENTIALS,
+            credentials=credentials,
             execution_context=ExecutionContext(),
         )
     ]

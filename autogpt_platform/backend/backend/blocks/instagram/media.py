@@ -26,6 +26,7 @@ from ._config import (
     TEST_CREDENTIALS_INPUT,
     InstagramCredentials,
     InstagramCredentialsInput,
+    instagram_account_field,
     instagram_credentials_field,
 )
 
@@ -61,6 +62,7 @@ class InstagramListMediaBlock(Block):
         limit: int = SchemaField(
             description="Most posts and reels to return", default=25, ge=1, le=500
         )
+        account: str = instagram_account_field()
 
     class Output(BlockSchemaOutput):
         media: list[InstagramMedia] = SchemaField(
@@ -93,7 +95,7 @@ class InstagramListMediaBlock(Block):
                 ("has_more", False),
             ],
             test_mock={
-                "list_media": lambda credentials, kind, limit: Listing(
+                "list_media": lambda credentials, data: Listing(
                     records=[_TEST_MEDIA], has_more=False
                 )
             },
@@ -103,16 +105,16 @@ class InstagramListMediaBlock(Block):
 
     @staticmethod
     async def list_media(
-        credentials: InstagramCredentials, kind: MediaKind, limit: int
+        credentials: InstagramCredentials, data: Input
     ) -> Listing[InstagramMedia]:
         return await InstagramClient(credentials).list_media(
-            limit, lambda media: _is_kind(media, kind)
+            data.account, data.limit, lambda media: _is_kind(media, data.kind)
         )
 
     async def run(
         self, input_data: Input, *, credentials: InstagramCredentials, **kwargs
     ) -> BlockOutput:
-        found = await self.list_media(credentials, input_data.kind, input_data.limit)
+        found = await self.list_media(credentials, input_data)
         yield "media", found.records
         for media in found.records:
             yield "media_id", media.id
