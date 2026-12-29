@@ -2,7 +2,6 @@
 
 import { type ReactElement, useState } from "react";
 
-import type { ExpertIdentity } from "@/app/(platform)/copilot/useExpertMap";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
@@ -13,10 +12,11 @@ import {
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 
+import type { OwnExpert } from "../../../../useOwnExpertsHere";
 import { ChatFace } from "../ChatFace";
 
 interface Props {
-  experts: ExpertIdentity[];
+  experts: OwnExpert[];
   onPick: (expertID: string) => void;
   // The button that opens the list.
   children: ReactElement;

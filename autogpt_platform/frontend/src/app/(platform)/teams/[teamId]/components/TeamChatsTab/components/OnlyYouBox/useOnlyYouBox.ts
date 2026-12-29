@@ -9,6 +9,7 @@ import {
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
+import { useOwnExpertsHere } from "../../../../useOwnExpertsHere";
 import { CHATS_SHOWN } from "../../helpers";
 import { useTeamChats } from "../../useTeamChats";
 import { useTeamFileCount } from "../../useTeamFileCount";
@@ -23,6 +24,7 @@ export function useOnlyYouBox({ orgID, teamID }: Args) {
   const [showsAll, setShowsAll] = useState(false);
   const chats = useTeamChats({ orgID, teamID });
   const files = useTeamFileCount({ orgID, teamID });
+  const ownExperts = useOwnExpertsHere({ orgID, teamID });
   const experts = useExpertMap({ organizationId: orgID, teamId: null });
 
   function expertOf(session: SessionSummaryResponse) {
@@ -38,7 +40,7 @@ export function useOnlyYouBox({ orgID, teamID }: Args) {
 
   return {
     now,
-    experts: experts.activeExperts,
+    ownExperts,
     expertOf,
     chats: showsAll ? chats.chats : chats.chats.slice(0, CHATS_SHOWN),
     total: chats.total,

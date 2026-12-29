@@ -1,10 +1,12 @@
-import type { ExpertIdentity } from "@/app/(platform)/copilot/useExpertMap";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 
 interface Props {
-  expert: ExpertIdentity | null | undefined;
+  expert:
+    | { name: string; avatarUrl: string | null; color?: string | null }
+    | null
+    | undefined;
   size: 28 | 32;
 }
 

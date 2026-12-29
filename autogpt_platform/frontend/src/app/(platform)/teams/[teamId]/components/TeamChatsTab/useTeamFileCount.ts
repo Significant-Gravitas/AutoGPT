@@ -41,5 +41,6 @@ export function useTeamFileCount({ orgID, teamID }: Args) {
     isMore: query.data?.has_more === true,
     isLoading: query.isLoading,
     isError: query.isError,
+    refetch: query.refetch,
   };
 }
