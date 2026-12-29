@@ -3,12 +3,12 @@ import { getOrgLetters } from "@/components/atoms/OrgTile/helpers";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
-import { useOrgTeamStore } from "@/services/org-team/store";
-import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
+import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useId } from "react";
 import { InitialAvatar } from "../../AccountMenu/components/InitialAvatar";
 import { JUST_YOU, type Person, rowLine } from "../helpers";
 import { useOrganizationPlaces } from "../useOrganizationPlaces";
+import { useSwitchPlace } from "../useSwitchPlace";
 import { CreateOrganizationRow } from "./CreateOrganizationRow";
 import { PlaceRow } from "./PlaceRow";
 
@@ -21,7 +21,7 @@ interface Props {
 /** Every place to switch to: the other organizations, then the person's own. */
 export function SwitchToList({ person, onSwitch }: Props) {
   const labelID = useId();
-  const { openOrganization } = useOrganizationNavigation();
+  const { switchToOrganization, switchToOwnPlace } = useSwitchPlace();
   const { organizations, ownPlace, isOwnPlaceMissing, active, listState } =
     useOrganizationPlaces();
   const missPersonalOrg = useOrgTeamStore((state) => state.missPersonalOrg);
@@ -30,9 +30,9 @@ export function SwitchToList({ person, onSwitch }: Props) {
   }, [isOwnPlaceMissing, missPersonalOrg]);
   const names = organizations.map(({ name }) => name);
 
-  function handleSwitch(orgID: string) {
+  function handleSwitch(switchPlace: (org: Org) => Promise<void>, org: Org) {
     onSwitch();
-    void openOrganization(orgID);
+    void switchPlace(org);
   }
 
   return (
@@ -67,7 +67,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
                 }
                 name={org.name}
                 line={rowLine(org, organizations)}
-                onClick={() => handleSwitch(org.id)}
+                onClick={() => handleSwitch(switchToOrganization, org)}
               />
             ))}
           {ownPlace && ownPlace.id !== active?.id ? (
@@ -83,7 +83,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
               }
               name={person.name ?? ownPlace.name}
               line={JUST_YOU}
-              onClick={() => handleSwitch(ownPlace.id)}
+              onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
             />
           ) : null}
           <CreateOrganizationRow />
