@@ -120,6 +120,31 @@ async def test_only_what_runs_low_can_be_asked_for(clover):
     assert clover.filters(ITEMS) == [["lowStock=true"], []]
 
 
+async def test_low_stock_is_judged_by_the_items_own_level(clover):
+    """Whatever Clover's filter lets through."""
+
+    def counted(id: str, quantity: float | None, level: float | None):
+        stock = {"quantity": quantity, "stockAlertThreshold": level}
+        return item(id, itemStock=stock)
+
+    clover.on_list(
+        ITEMS,
+        counted("PLENTY", 18, 5),
+        counted("AT-LEVEL", 5, 5),
+        counted("BELOW", 2.5, 5),
+        counted("OVERSOLD", -1, 0),
+        counted("NO-LEVEL", 0, None),
+        counted("NOT-COUNTED", None, 5),
+        item("NO-STOCK", itemStock=None),
+    )
+
+    low = await find(low_stock_only=True)
+    named = await find(low_stock_only=True, search="tea")
+
+    assert [i["id"] for i in low["items"]] == ["AT-LEVEL", "BELOW", "OVERSOLD"]
+    assert named["items"] == []
+
+
 @pytest.mark.parametrize("level", [5, 0])
 async def test_setting_stock_replaces_the_count_and_keeps_the_warning_level(
     clover, level

@@ -59,6 +59,13 @@ class ItemRecord(StoredRecord):
         text = f"{self.name or ''} {self.sku or ''} {self.code or ''}".casefold()
         return all(word in text for word in words)
 
+    def runs_low(self) -> bool:
+        stock = self.item_stock or StockRecord()
+        level = stock.stock_alert_threshold
+        return (
+            level is not None and stock.quantity is not None and stock.quantity <= level
+        )
+
     def shown(self, currency: str) -> CloverItem:
         stock = self.item_stock or StockRecord()
         priced = self.price is not None and self.price_type != "VARIABLE"

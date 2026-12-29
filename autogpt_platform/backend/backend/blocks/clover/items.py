@@ -99,6 +99,10 @@ class CloverFindItemsBlock(Block):
         filters: Params = [("filter", "lowStock=true")] if data.low_stock_only else []
         words = data.search.casefold().split()
 
+        def wanted(item: ItemRecord) -> bool:
+            # The level is checked here too, whatever Clover's filter lets through.
+            return item.has(words) and (item.runs_low() or not data.low_stock_only)
+
         async def fetch(offset: int, limit: int) -> list[ItemRecord]:
             page = [("offset", str(offset)), ("limit", str(limit))]
             params = [*filters, ("expand", "itemStock"), *page]
@@ -108,7 +112,7 @@ class CloverFindItemsBlock(Block):
             fetch,
             data.page_size,
             data.offset,
-            (lambda item: item.has(words)) if words else None,
+            wanted if words or data.low_stock_only else None,
             BATCH_SIZE,
         )
         return Page(
