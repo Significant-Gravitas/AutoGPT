@@ -111,8 +111,12 @@ export function useInvitationSheet({ onDone }: Args) {
   async function handleEnter(path?: string) {
     if (!joined) return;
     setIsEntering(true);
-    await enterJoinedOrganization(joined.org_id, path);
-    setIsEntering(false);
+    try {
+      await enterJoinedOrganization(joined.org_id, path);
+    } finally {
+      setIsEntering(false);
+      setJoined(null);
+    }
   }
 
   return {

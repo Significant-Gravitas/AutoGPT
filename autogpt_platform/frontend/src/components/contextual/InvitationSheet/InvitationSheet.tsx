@@ -25,6 +25,7 @@ export function InvitationSheet({ isNewAccount, onDone }: Props) {
     <Dialog
       variant="compact"
       title={titleFor(picked?.org_name, isJoined)}
+      screenReaderTitle={picked ? `You're in ${picked.org_name}` : undefined}
       styling={{ maxWidth: "26rem", minWidth: "auto" }}
       controlled={{
         isOpen: sheet.isOpen,

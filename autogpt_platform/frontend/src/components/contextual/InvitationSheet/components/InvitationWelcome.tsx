@@ -69,9 +69,10 @@ export function InvitationWelcome({
       >
         <OrgTile name={orgName} size="xlarge" />
         <div className="flex min-w-0 flex-1 flex-col">
+          {/* The sheet's own title is its heading. */}
           <Text
             variant="h3"
-            as={isInSheet ? "h2" : "h1"}
+            as={isInSheet ? "p" : "h1"}
             className="break-words"
           >
             You&apos;re in {orgName}

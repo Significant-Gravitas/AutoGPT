@@ -15,7 +15,10 @@ import {
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
-import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpers";
+import {
+  getInvitationHref,
+  INVITATION_PARAM,
+} from "@/components/contextual/InvitationSheet/helpers";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -140,6 +143,7 @@ const LEE = person("lee", "Lee Chen");
 let waiting: UserInvitationResponse[] = [];
 let answered: string[] = [];
 let listedFor: (string | null)[] = [];
+let urlUpdates: URLSearchParams[] = [];
 
 function mockAnswer(verb: "accept" | "decline", refusal?: string) {
   server.use(
@@ -179,7 +183,11 @@ function mockCompany(teams: TeamResponse[], members: OrgMemberResponse[]) {
 
 function openHome(href = "/home") {
   return render(
-    <NuqsTestingAdapter hasMemory searchParams={href.split("?")[1] ?? ""}>
+    <NuqsTestingAdapter
+      hasMemory
+      searchParams={href.split("?")[1] ?? ""}
+      onUrlUpdate={({ searchParams }) => urlUpdates.push(searchParams)}
+    >
       <CopilotPage />
     </NuqsTestingAdapter>,
   );
@@ -206,6 +214,7 @@ beforeEach(() => {
   waiting = [ACME];
   answered = [];
   listedFor = [];
+  urlUpdates = [];
   useOrgTeamStore.setState({
     ...useOrgTeamStore.getInitialState(),
     activeOrgID: "org-mei",
@@ -219,6 +228,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
@@ -278,7 +288,9 @@ describe("Home's bar for an invitation", () => {
 
   it("stays hidden on this device until something new waits", async () => {
     const first = openHome();
-    await userEvent.click(await screen.findByRole("button", { name: "Hide" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Hide invitation" }),
+    );
     expect(screen.queryByText(/You're invited to join/)).toBeNull();
     expect(screen.getByText("Turn on notifications")).toBeDefined();
     first.unmount();
@@ -292,6 +304,22 @@ describe("Home's bar for an invitation", () => {
     openHome();
     expect(
       await screen.findByText("2 invitations are waiting for you."),
+    ).toBeDefined();
+  });
+
+  it("comes back when the hidden invitation is sent again", async () => {
+    const first = openHome();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Hide invitation" }),
+    );
+    first.unmount();
+
+    waiting = [{ ...ACME, expires_at: new Date("2027-01-04T12:00:00Z") }];
+    openHome();
+    expect(
+      await screen.findByText(
+        "You're invited to join Acme. It stays open until Mon, Jan 4.",
+      ),
     ).toBeDefined();
   });
 
@@ -397,11 +425,14 @@ describe("the invitation's sheet", () => {
     ).toBeDefined();
   });
 
-  it("opens nothing for an invitation that is gone", async () => {
+  it("opens nothing for an invitation that is gone, and forgets the address", async () => {
     openHome(getInvitationHref("inv-withdrawn"));
 
     expect(await screen.findByText(/You're invited to join/)).toBeDefined();
     expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(urlUpdates.at(-1)?.has(INVITATION_PARAM)).toBe(false),
+    );
   });
 
   it("leaves the invitation waiting on Not now", async () => {
@@ -423,7 +454,11 @@ describe("the invitation's sheet", () => {
         "Decline this invitation? To join later you would need a new one.",
       ),
     ).toBeDefined();
+    expect(document.activeElement).toBe(within(dialog).getByRole("group"));
     await press(dialog, "Keep it");
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Decline instead" }),
+    );
     expect(answered).toEqual([]);
 
     await press(dialog, "Decline instead");
@@ -482,18 +517,12 @@ describe("the invitation's sheet", () => {
 describe("the welcome after joining", () => {
   // What the app's provider does once the organization has loaded: opening it
   // waits for that, and must not outlive the test.
-  async function finishOpening(dialog: HTMLElement) {
+  async function finishOpening() {
     act(() => {
       useOrgTeamStore.getState().arriveAt("/home");
       useOrgTeamStore.getState().setLoaded(true);
     });
-    await waitFor(() =>
-      expect(
-        within(dialog)
-          .getByRole("button", { name: "Open Acme" })
-          .hasAttribute("disabled"),
-      ).toBe(false),
-    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   }
 
   async function join() {
@@ -501,6 +530,9 @@ describe("the welcome after joining", () => {
     const dialog = await openAcme();
     await press(dialog, "Join Acme");
     await within(dialog).findByRole("heading", { name: "You're in Acme" });
+    expect(
+      screen.getByRole("dialog", { name: "You're in Acme" }),
+    ).toBeDefined();
     return dialog;
   }
 
@@ -528,7 +560,7 @@ describe("the welcome after joining", () => {
     await press(dialog, "Open Acme");
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.org_id);
-    await finishOpening(dialog);
+    await finishOpening();
   });
 
   it("opens the first team that isn't General", async () => {
@@ -544,7 +576,7 @@ describe("the welcome after joining", () => {
     );
     expect(router.replace).not.toHaveBeenCalledWith("/home");
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.org_id);
-    await finishOpening(dialog);
+    await finishOpening();
   });
 
   it("lists four teams and counts the rest", async () => {
@@ -567,8 +599,11 @@ describe("the welcome after joining", () => {
       getGetV2ListWorkspacesMockHandler401(),
       getGetV2ListOrganizationMembersMockHandler401(),
     );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const dialog = await join();
 
+    // Past the pause before each list is asked for once more.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     await waitFor(() =>
       expect(within(dialog).queryByText("Your teams")).toBeNull(),
     );

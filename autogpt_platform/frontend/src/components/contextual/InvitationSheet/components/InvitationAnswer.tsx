@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
@@ -34,12 +36,28 @@ export function InvitationAnswer({
   onDecline,
   onKeep,
 }: Props) {
+  const confirmRef = useRef<HTMLDivElement>(null);
+  const footRef = useRef<HTMLDivElement>(null);
+  const wasDeclining = useRef(false);
+
+  // The button that was pressed goes with what it opens or closes, so the
+  // focus moves on to the confirmation, and back to where that came from.
+  useEffect(() => {
+    if (isDeclining) confirmRef.current?.focus();
+    else if (wasDeclining.current) {
+      footRef.current?.querySelector("button")?.focus();
+    }
+    wasDeclining.current = isDeclining;
+  }, [isDeclining]);
+
   if (isDeclining) {
     return (
       <div
+        ref={confirmRef}
         role="group"
-        aria-label="Decline this invitation"
-        className="flex flex-col gap-3 rounded-lg bg-surface-muted p-4"
+        aria-label="Decline this invitation? To join later you would need a new one."
+        tabIndex={-1}
+        className="flex flex-col gap-3 rounded-lg bg-surface-muted p-4 outline-none"
       >
         <Text variant="body">
           Decline this invitation? To join later you would need a new one.
@@ -93,7 +111,10 @@ export function InvitationAnswer({
           Not now
         </Button>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      <div
+        ref={footRef}
+        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+      >
         <Text variant="small" tone="muted">
           {note}
         </Text>
