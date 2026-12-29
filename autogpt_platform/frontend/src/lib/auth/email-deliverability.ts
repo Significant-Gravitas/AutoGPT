@@ -86,6 +86,16 @@ export async function hasMailServer(
 // One MX lookup per domain for a whole check: sign-up asks both whether the
 // domain is disposable and whether it takes mail, under one deadline.
 export function sharedLookups(timeoutMs = DNS_TIMEOUT_MS): DnsLookups {
+  // Playwright generates sign-up domains. Give both checks the same local
+  // mail fixture so the test stack never needs public DNS for them.
+  if (process.env.NEXT_PUBLIC_PW_TEST === "true") {
+    return {
+      resolveMx: async () => [{ exchange: "mx.example.test" }],
+      resolve4: async () => [],
+      resolve6: async () => [],
+    };
+  }
+
   const dns = defaultLookups();
   const mx = new Map<string, Promise<Array<{ exchange: string }>>>();
   return {

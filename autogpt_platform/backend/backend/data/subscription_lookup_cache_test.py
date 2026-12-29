@@ -29,6 +29,7 @@ from backend.data import subscription_lookup_cache as cache_a
 from backend.data import subscription_trial_conversion as conversion
 from backend.data import versioned_cache
 from backend.data.redis_client import get_redis_async
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_trial import TrialState
 
@@ -265,7 +266,7 @@ async def test_a_webhook_on_one_worker_refreshes_the_lookup_on_another(
     assert await worker_b.get_active_subscription_period_end("user-1") == TRIAL_END
 
     converted = await fake_stripe.modify_async("sub_1", trial_end="now")
-    await worker_a.sync_subscription_from_stripe(dict(converted))
+    await worker_a.sync_subscription_from_stripe(stripe_dict(converted))
 
     assert (
         await worker_b.get_active_subscription_period_end("user-1") == PAID_PERIOD_END

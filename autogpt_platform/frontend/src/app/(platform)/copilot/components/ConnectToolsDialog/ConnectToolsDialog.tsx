@@ -18,6 +18,7 @@ interface Props {
 export function ConnectToolsDialog({ isOpen, onClose }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const pressStartedOnBackdrop = useRef(false);
+  const onDismissRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -73,8 +74,10 @@ export function ConnectToolsDialog({ isOpen, onClose }: Props) {
         if (
           event.target === event.currentTarget &&
           pressStartedOnBackdrop.current
-        )
+        ) {
+          onDismissRef.current?.();
           onClose();
+        }
         pressStartedOnBackdrop.current = false;
       }}
     >
@@ -91,6 +94,8 @@ export function ConnectToolsDialog({ isOpen, onClose }: Props) {
           onNext={onClose}
           backLabel="Not now"
           nextLabel="Done"
+          surface="tour_dialog"
+          onDismissRef={onDismissRef}
         />
       </div>
     </div>,

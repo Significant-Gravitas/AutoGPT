@@ -6,9 +6,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
-from backend.api.features.library.exceptions import (
-    LibraryAgentInAnotherOrganizationError,
-)
 from backend.blocks.http import SendAuthenticatedWebRequestBlock
 from backend.copilot.credential_selection import CredentialPin, set_turn_credential_pins
 from backend.copilot.tools.helpers import unattended_missing_credentials_error
@@ -77,6 +74,7 @@ async def test_match_user_credentials_excludes_auto_creds():
         mock_store = AsyncMock()
         mock_store.get_all_creds.return_value = []
         MockCredsMgr.return_value.store = mock_store
+        MockCredsMgr.return_value.scoped.return_value = MockCredsMgr.return_value
 
         matched, missing = await match_user_credentials_to_graph(
             user_id="test-user", graph=mock_graph
@@ -221,6 +219,8 @@ async def _resolve_for(expert_id: str | None, allowed: list[str]):
     from backend.copilot.tools.helpers import resolve_block_credentials
 
     experts = MagicMock()
+    # Saved in the account's own workspace, whose credentials it reads.
+    experts.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     experts.seeded_expert_credential_ids = AsyncMock(return_value=allowed)
     with (
         patch(
@@ -228,7 +228,12 @@ async def _resolve_for(expert_id: str | None, allowed: list[str]):
         ) as MockCredsMgr,
         patch("backend.data.db_accessors.experts_db", return_value=experts),
     ):
+        # The organization-scoped manager and store are the ones stubbed.
+        MockCredsMgr.return_value.scoped.return_value = MockCredsMgr.return_value
         MockCredsMgr.return_value.store = AsyncMock()
+        MockCredsMgr.return_value.store.scoped = MagicMock(
+            return_value=MockCredsMgr.return_value.store
+        )
         MockCredsMgr.return_value.store.get_all_creds.return_value = [
             _host_cred("ungranted-cred"),
             _host_cred("granted-cred"),
@@ -421,6 +426,8 @@ async def _match_with_pins(saved: list, requirements: dict, pins: dict):
                 AsyncMock(return_value=MagicMock(hgetall=AsyncMock(return_value={}))),
             ),
         ):
+            # The organization-scoped manager is the one stubbed.
+            creds_mgr.return_value.scoped.return_value = creds_mgr.return_value
             creds_mgr.return_value.store = AsyncMock()
             creds_mgr.return_value.store.get_all_creds.return_value = saved
             return await match_credentials_to_requirements(
@@ -612,16 +619,21 @@ async def test_a_pin_for_one_host_is_not_blamed_for_a_step_on_another():
 @pytest.mark.asyncio
 async def test_a_library_entry_in_another_organization_is_not_reused():
     """Running a marketplace agent over the External API reuses the user's
-    entry for it, which must be the key's organization's."""
+    entry for it only in the key's organization and team. Library entries are
+    per scope, so another organization's entry is left alone and the agent
+    gets its own entry in this one."""
     lib = MagicMock()
     lib.get_library_agent_by_graph_id = AsyncMock(
-        return_value=MagicMock(organization_id="org-b")
+        return_value=MagicMock(organization_id="org-b", team_id="team-b")
     )
-    lib.create_library_agent = AsyncMock()
+    created = MagicMock(organization_id="org-a", team_id="team-a")
+    lib.create_library_agent = AsyncMock(return_value=[created])
 
     with patch("backend.copilot.tools.utils.library_db", return_value=lib):
-        with pytest.raises(LibraryAgentInAnotherOrganizationError):
-            await get_or_create_library_agent(
-                MagicMock(id="graph-1"), "user-1", "org-a", "team-a"
-            )
-    lib.create_library_agent.assert_not_awaited()
+        result = await get_or_create_library_agent(
+            MagicMock(id="graph-1"), "user-1", "org-a", "team-a"
+        )
+
+    assert result is created
+    create = lib.create_library_agent.await_args.kwargs
+    assert (create["organization_id"], create["team_id"]) == ("org-a", "team-a")

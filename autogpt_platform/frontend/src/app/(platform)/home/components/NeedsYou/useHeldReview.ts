@@ -7,7 +7,10 @@ import type {
   ChatRule,
   RuleScope,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
-import { toApprovalItem } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
+import {
+  reviewAnswer,
+  toApprovalItem,
+} from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { headlineButtonId, isHeldCall, receiptText } from "./helpers";
@@ -187,12 +190,9 @@ export function useHeldReview({ items }: Args) {
   ) {
     try {
       const res = await processReviews(
-        chatItems.map((item) => ({
-          node_exec_id: item.review!.node_exec_id,
-          approved,
-          chat_rule: approved ? (rule ?? null) : null,
-          ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
-        })),
+        chatItems.map((item) =>
+          reviewAnswer(toApprovalItem(item.review!), approved, rule, scope),
+        ),
         chatItems.map((item) => item.review!),
       );
       return res.status === 200 && res.data.failed_count === 0;

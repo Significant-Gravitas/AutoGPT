@@ -61,6 +61,15 @@ def _arrange(
     fields: dict,
     required_inputs: list[str] | None = None,
 ) -> None:
+    # The owner's own workspace, live: setup lists what that workspace needs.
+    mocker.patch.object(
+        setup,
+        "get_user_default_team",
+        new=AsyncMock(return_value=("org-owner", "team-owner")),
+    )
+    mocker.patch.object(
+        setup, "has_live_resource_access", new=AsyncMock(return_value=True)
+    )
     expert_client = mocker.MagicMock()
     expert_client.find_many = AsyncMock(return_value=experts)
     mocker.patch.object(
@@ -84,6 +93,35 @@ def _arrange(
             )
         ),
     )
+
+
+@pytest.mark.asyncio
+async def test_each_graph_is_read_in_the_organization_setup_lists(
+    mocker: pytest_mock.MockFixture,
+):
+    """A hired expert's marketplace workflow sits in its organization's
+    library, which a read without that organization doesn't find. Read there,
+    the row names the service to connect instead of the bare workflow."""
+    _arrange(
+        mocker,
+        experts=[_expert(_workflow())],
+        credentials=[],
+        allowed=[],
+        fields={},
+    )
+    graph = SimpleNamespace(
+        regular_credentials_inputs={"notion": _field("notion")},
+        input_schema={"properties": {}, "required": []},
+    )
+
+    async def get_graph(*_args, organization_id: str | None = None, **_kwargs):
+        return graph if organization_id == "org-owner" else None
+
+    mocker.patch("backend.data.graph.get_graph", new=get_graph)
+
+    [item] = await setup.list_setup_items("user-1")
+
+    assert (item.resolution, item.providers) == ("connect", ["notion"])
 
 
 @pytest.mark.asyncio

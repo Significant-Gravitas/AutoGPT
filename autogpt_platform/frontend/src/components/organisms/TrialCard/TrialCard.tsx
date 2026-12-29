@@ -5,6 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCard";
 import { cn } from "@/lib/utils";
+import { PrepaidCardNotice } from "./PrepaidCardNotice";
 import { TrialCanceledDialog } from "./TrialCanceledDialog/TrialCanceledDialog";
 import { TrialOffer } from "./TrialOffer";
 import { TrialStatus } from "./TrialStatus";
@@ -63,12 +64,15 @@ export function TrialCardContent({
   const body = (
     <>
       {trial.eligible ? (
-        <TrialOffer
-          trial={trial}
-          isStarting={isStarting}
-          isBlocked={isBlocked}
-          onStart={startTrial}
-        />
+        <>
+          <PrepaidCardNotice trial={trial} className="mb-4" />
+          <TrialOffer
+            trial={trial}
+            isStarting={isStarting}
+            isBlocked={isBlocked}
+            onStart={startTrial}
+          />
+        </>
       ) : (
         <TrialStatus
           key={userID}

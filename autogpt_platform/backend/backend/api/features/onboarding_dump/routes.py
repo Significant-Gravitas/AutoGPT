@@ -6,12 +6,14 @@ from typing import Annotated
 
 import autogpt_libs.auth as autogpt_auth_lib
 import fastapi
-from autogpt_libs.auth.dependencies import get_user_id
+from autogpt_libs.auth import RequestContext
+from autogpt_libs.auth.dependencies import get_request_context, get_user_id
 from fastapi import APIRouter, Form, Path, Security, UploadFile
 from fastapi.responses import RedirectResponse
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from pydantic import AfterValidator
 
+from backend.api.credential_scope import personal_credential_scope
 from backend.api.features.onboarding_dump import (
     db,
     interview,
@@ -26,10 +28,14 @@ from backend.api.features.onboarding_dump import (
 )
 from backend.api.features.onboarding_dump.models import (
     ALLOWED_AUDIO_MIME_TYPES,
+    DETECTED_TOOL_SLUG_PATTERN,
     MAX_PART_BYTES,
+    MAX_PARTS,
     MAX_RECORDING_BYTES,
     RECORDING_ID_PATTERN,
     VOICE_CALL_ID_PATTERN,
+    DetectedToolsResponse,
+    DismissDetectedToolResponse,
     DumpStatusResponse,
     FinalizeRequest,
     FinalizeResponse,
@@ -58,7 +64,7 @@ from backend.api.features.onboarding_dump.plan_models import (
 )
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
 from backend.copilot.onboarding_interview import find_onboarding_interview_session
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.onboarding_interview_takes import TakeMode, confirm_take_profile
 from backend.util.exceptions import NotFoundError
 
@@ -74,6 +80,7 @@ router = APIRouter(
     tags=["onboarding", "brain-dump"],
     dependencies=[
         Security(autogpt_auth_lib.requires_user),
+        fastapi.Depends(personal_credential_scope),
     ],
 )
 
@@ -87,7 +94,7 @@ async def upload_brain_dump_part(
         Form(pattern=RECORDING_ID_PATTERN),
         AfterValidator(clients_recording_id),
     ],
-    part_index: Annotated[int, Form(ge=0)],
+    part_index: Annotated[int, Form(ge=0, lt=MAX_PARTS)],
     resent: Annotated[bool, Form()] = False,
 ) -> UploadPartResponse:
     """Accept one MediaRecorder timeslice blob.
@@ -187,7 +194,9 @@ async def finalize_brain_dump(
     try:
         if request.input_mode == BrainDumpInputMode.skipped:
             await interview.refuse_a_skip_over_a_finished_take(user_id)
-            return await service.finalize_skipped_dump(user_id, request.recording_id)
+            return await service.finalize_skipped_dump(
+                user_id, request.recording_id, background_tasks
+            )
 
         if request.input_mode == BrainDumpInputMode.typed:
             text = (request.text or "").strip()
@@ -233,13 +242,12 @@ async def start_onboarding_interview(
 ) -> InterviewStartResponse:
     """Open the person's onboarding interview, with Otto speaking first.
 
-    The first call starts Otto's greeting; every later one adopts the same
-    interview, so Back, a reload and a second tab land in one conversation.
-    ``turn_id`` is set only when this call started the greeting. A greeting
-    already being written is answered without one, like an interview under
-    way: the client reads the session, which resumes the running turn. An
-    interview that is over is answered the same way, with its ``stage``, so
-    the client shows how it ended and the finish button.
+    The first call writes Otto's opening question; every later one adopts the
+    same interview, so Back, a reload and a second tab land in one
+    conversation. The client then reads the session, which resumes any turn
+    still running in it. An interview that is over is answered the same way,
+    with its ``stage``, so the client shows how it ended and the finish
+    button.
 
     404 while the interview is off for the person. A person has one
     interview, typed or spoken: 409 ``call_in_progress`` while a voice call
@@ -260,14 +268,14 @@ async def start_onboarding_interview(
     ``start_over`` asks for a fresh interview in place of the one that is
     over and named by ``start_over_from`` (the typed interview's session or
     the call that took it): it is set aside and a new typed interview opens,
-    once the turn budget and the cap on turns running at once would admit
-    its greeting. A live call still refuses it (409 ``call_in_progress``),
+    once the turn budget and the cap on turns running at once would admit a
+    turn. A live call still refuses it (409 ``call_in_progress``),
     and so does a call whose words took the interview meanwhile (409
     ``onboarding_interview_closed`` naming it). An interview that is not
     over, or not the one named, opens as it would without it.
     """
     try:
-        started = await interview.start_onboarding_interview(
+        session = await interview.start_onboarding_interview(
             user_id, start_over=start_over_of(request)
         )
     except fastapi.HTTPException as e:
@@ -275,18 +283,16 @@ async def start_onboarding_interview(
             raise _with_wait_in_body(e) from e
         if e.status_code != 409 or e.detail != interview.TURN_IN_PROGRESS:
             raise
-        # Only the greeting can be running before the person has said
-        # anything, and the interview cannot be over yet.
+        # Nobody has said anything in it yet, so it cannot be over.
         running = await find_onboarding_interview_session(user_id)
         if running is None:
             raise
         await _keep_screen_ending(running.session_id, request)
         return InterviewStartResponse(session_id=running.session_id)
-    await _keep_screen_ending(started.session.session_id, request)
+    await _keep_screen_ending(session.session_id, request)
     return InterviewStartResponse(
-        session_id=started.session.session_id,
-        turn_id=started.turn_id,
-        stage=started.session.metadata.onboarding_interview_stage,
+        session_id=session.session_id,
+        stage=session.metadata.onboarding_interview_stage,
     )
 
 
@@ -648,12 +654,33 @@ async def get_brain_dump_intro(
 async def get_brain_dump_recommended_providers(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> RecommendedProvidersResponse:
-    """Provider picks for the welcome dialog's "Connect your tools" panel.
+    """Provider picks for the "Connect your tools" experience.
 
     Written by a background job that runs beside the greeting one; a plain
-    row read here. ``ready=false`` means keep polling.
+    row read here merged with any non-dismissed inbox-detected tools.
+    ``ready=false`` means keep polling.
     """
     return await service.get_recommended_providers(user_id)
+
+
+@router.get("/detected-tools", operation_id="get_onboarding_detected_tools")
+async def get_onboarding_detected_tools(
+    user_id: Annotated[str, Security(get_user_id)],
+) -> DetectedToolsResponse:
+    """PII-free tools discovered from the user's connected inbox for onboarding."""
+    return await service.get_detected_tools_view(user_id)
+
+
+@router.post(
+    "/detected-tools/{slug}/dismiss",
+    operation_id="dismiss_onboarding_detected_tool",
+)
+async def dismiss_onboarding_detected_tool(
+    slug: Annotated[str, Path(pattern=DETECTED_TOOL_SLUG_PATTERN)],
+    user_id: Annotated[str, Security(get_user_id)],
+) -> DismissDetectedToolResponse:
+    """Dismiss a detected tool so it is excluded from Otto and recommendations."""
+    return await service.dismiss_detected_tool_for_user(user_id, slug)
 
 
 @router.get("/recommended-experts", operation_id="get_brain_dump_recommended_experts")
@@ -673,19 +700,22 @@ async def get_brain_dump_recommended_experts(
 @router.get("/plan", operation_id="get_brain_dump_plan")
 async def get_brain_dump_plan(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> PlanResponse:
     """The onboarding plan step: what Otto heard, the team, the ranked tasks.
 
     ``ready=false`` means the background jobs are still running; keep
     polling. Every other state resolves, a skipped or failed dump to the
-    role plan, which is stored on this first read.
+    role plan, which is stored on this first read. Each task's expert is
+    read from the request's organization, where the hire puts them.
     """
-    return await plan_service.get_plan(user_id)
+    return await plan_service.get_plan(user_id, organization_id=ctx.org_id)
 
 
 @router.post("/plan/settle", operation_id="settle_brain_dump_plan")
 async def settle_brain_dump_plan(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> PlanResponse:
     """The plan step stops waiting: the plan it shows becomes the plan.
 
@@ -696,7 +726,7 @@ async def settle_brain_dump_plan(
     the step showed; the jobs leave both alone. Once a plan is ready this
     changes nothing and returns it.
     """
-    return await plan_service.settle_plan(user_id)
+    return await plan_service.settle_plan(user_id, organization_id=ctx.org_id)
 
 
 @router.post(
@@ -706,42 +736,52 @@ async def settle_brain_dump_plan(
 )
 async def hire_brain_dump_plan(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> PlanHireResponse:
     """Hire the plan's team, after the trial is confirmed.
 
     Behind the paywall, so a user who left Stripe without paying hires
-    nobody, whatever the client does; with no paywall it is open.
+    nobody, whatever the client does; with no paywall it is open. The team
+    joins the organization the request works in, whose plan the paywall
+    checked, as any other hire does.
 
     Idempotent: anyone already on the team is reported, not hired again.
     A hire that fails is reported in ``failed`` rather than failing the
     request, and the active expert limit stops the hiring where it is hit.
     """
-    return await plan_hire.hire_plan(user_id)
+    return await plan_hire.hire_plan(user_id, organization_id=ctx.org_id)
 
 
 @router.get("/suggested-tasks", operation_id="get_brain_dump_suggested_tasks")
 async def get_brain_dump_suggested_tasks(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> SuggestedTasksResponse:
     """The greeting's suggested first tasks, each with its own state.
 
     Unlike ``/intro``, this keeps answering after the first message: the
     list stays on Home, a sent row marked in progress, until every row is
-    dismissed. Each task names its owner's hired expert, if any.
+    dismissed. Each task names its owner's hired expert in the request's
+    organization, if any.
     """
-    return await suggested_tasks.get_suggested_tasks(user_id)
+    return await suggested_tasks.get_suggested_tasks(
+        user_id, organization_id=ctx.org_id
+    )
 
 
 @router.post("/suggested-tasks", operation_id="update_brain_dump_suggested_tasks")
 async def update_brain_dump_suggested_tasks(
     request: SuggestedTasksUpdate,
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> SuggestedTasksResponse:
     """Mark suggested tasks sent, dismissed, or open again (Undo).
 
     Takes several ids so a change and its Undo are one write each.
     """
-    return await suggested_tasks.update_suggested_tasks(user_id, request)
+    return await suggested_tasks.update_suggested_tasks(
+        user_id, request, organization_id=ctx.org_id
+    )
 
 
 @router.post("/intro/complete", operation_id="complete_brain_dump_greeting")

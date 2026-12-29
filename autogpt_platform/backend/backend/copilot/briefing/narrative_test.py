@@ -379,6 +379,7 @@ usage_snapshot = usage_activation_fixtures.usage_snapshot
 def test_the_lede_runs_without_reasoning_on_the_aux_model():
     # Haiku 5.5's thinking spent the whole 200-token cap on 2 ledes in 12.
     model = ChatConfig.model_fields["title_model"].default
-    assert small_call_reasoning(model, narrative_module._MAX_OUTPUT_TOKENS) == {
-        "reasoning": {"enabled": False}
-    }
+    assert small_call_reasoning(model, narrative_module._MAX_OUTPUT_TOKENS) == (
+        {"reasoning": {"enabled": False}},
+        narrative_module._MAX_OUTPUT_TOKENS,
+    )

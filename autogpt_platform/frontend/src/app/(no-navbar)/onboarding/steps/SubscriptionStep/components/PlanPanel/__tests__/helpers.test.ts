@@ -1,6 +1,7 @@
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
+import { getExpertsLabels } from "@/services/experts/experts-label";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   consentLine,
@@ -52,7 +53,7 @@ describe("roleHeard", () => {
     ["HR/People", "HR / People", "a people lead"],
   ])("names a skipped %s dump's role and noun", (role, label, noun) => {
     expect(roleHeard({ role, skippedDump: true })).toBe(
-      `${label}. You skipped the brain dump, so this is a first plan for ${noun}. ${SHARPEN_BUSINESS}`,
+      `${label}. You skipped the questions about your work, so this is a first plan for ${noun}. ${SHARPEN_BUSINESS}`,
     );
   });
 
@@ -60,7 +61,7 @@ describe("roleHeard", () => {
     "falls back to a role-free line for the %j role",
     (role) => {
       expect(roleHeard({ role, skippedDump: true })).toBe(
-        `You skipped the brain dump, so this is a first plan to get going. ${SHARPEN_WORK}`,
+        `You skipped the questions about your work, so this is a first plan to get going. ${SHARPEN_WORK}`,
       );
     },
   );
@@ -91,32 +92,44 @@ describe("joinNames", () => {
 });
 
 describe("consentLine", () => {
+  const teamJoins = getExpertsLabels(false).joins;
+  const expertsJoins = getExpertsLabels(true).joins;
+
   test("names every expert who joins when the trial starts", () => {
-    expect(consentLine(["Maria", "Max", "Mina"], "trial")).toBe(
+    expect(consentLine(["Maria", "Max", "Mina"], "trial", teamJoins)).toBe(
       `Maria, Max and Mina join your team when your trial starts. ${NOTHING_RUNS}`,
     );
   });
 
   test("uses the singular verb for one expert", () => {
-    expect(consentLine(["Maria"], "trial")).toBe(
+    expect(consentLine(["Maria"], "trial", teamJoins)).toBe(
       `Maria joins your team when your trial starts. ${NOTHING_RUNS}`,
     );
   });
 
   test("names the moment the team joins", () => {
-    expect(consentLine(["Maria", "Max"], "subscribe")).toBe(
+    expect(consentLine(["Maria", "Max"], "subscribe", teamJoins)).toBe(
       `Maria and Max join your team when you subscribe. ${NOTHING_RUNS}`,
     );
-    expect(consentLine(["Maria"], "continue")).toBe(
+    expect(consentLine(["Maria"], "continue", teamJoins)).toBe(
       `Maria joins your team when you continue. ${NOTHING_RUNS}`,
+    );
+  });
+
+  test("calls them experts, not a team, where organizations are on", () => {
+    expect(consentLine(["Maria"], "trial", expertsJoins)).toBe(
+      `Maria joins as your expert when your trial starts. ${NOTHING_RUNS}`,
+    );
+    expect(consentLine(["Maria", "Max"], "subscribe", expertsJoins)).toBe(
+      `Maria and Max join as your experts when you subscribe. ${NOTHING_RUNS}`,
     );
   });
 
   test("leaves the work with Otto when nobody joins, whatever the moment", () => {
     const line = `Otto takes these on for now. You can hire experts any time. ${NOTHING_RUNS}`;
-    expect(consentLine([], "trial")).toBe(line);
-    expect(consentLine([], "subscribe")).toBe(line);
-    expect(consentLine([], "continue")).toBe(line);
+    expect(consentLine([], "trial", teamJoins)).toBe(line);
+    expect(consentLine([], "subscribe", teamJoins)).toBe(line);
+    expect(consentLine([], "continue", expertsJoins)).toBe(line);
   });
 });
 

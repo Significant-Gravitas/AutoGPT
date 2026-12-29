@@ -226,7 +226,7 @@ async def test_credential_requirements_are_read_from_a_real_graph_schema() -> No
     ):
         requirements = (
             await helpers.get_credential_requirements(
-                schema, "user-1", PageRequest(limit=20)
+                schema, "user-1", "org-1", PageRequest(limit=20)
             )
         ).items
 
