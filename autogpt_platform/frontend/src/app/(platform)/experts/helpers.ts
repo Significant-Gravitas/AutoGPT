@@ -46,9 +46,6 @@ export function getExpertCover(
   };
 }
 
-export const AUTOPILOT_BLURB =
-  "Your built-in generalist. It answers questions, runs workflows, and delegates work across your hired experts.";
-
 export const AUTOPILOT_PILL_CLASS =
   "border border-border-base bg-surface-muted text-foreground-body";
 
