@@ -33,6 +33,8 @@ _IN_THE_CODE = (
     r"(?:\s?(?::\s?[\"']?|=\s?[\"'])(?:basic|bearer|token|digest|apikey)\s"
     r"|\s?:\s?[\"']?(?=[^\s\"']{0,300}\d))(?P<key>[\w+/=.~-]{8,})",
     rf"<{_NAME}>(?P<key>[^\s<>$`;&|(){{}}]{{4,300}})(?=</)",
+    # What SQL sets one to.
+    r"\b(?:password|identified[\w \t]{0,60}?\bby)[ \t]++'(?P<key>[^'\\\n]{3,1000}+)(?=')",
     # What a name is set to, in quotes and as one word.
     _in_quotes("'"),
     _in_quotes('"'),

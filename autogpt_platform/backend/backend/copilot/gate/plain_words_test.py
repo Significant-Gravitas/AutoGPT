@@ -423,6 +423,7 @@ def _repeating(password: str) -> str:
         ("export DB_TOKEN='my old key'; ./a.sh --token=k3y-k3y", "my old key", False),
         ("export DB_TOKEN='my  old\tkey'", "my old key", False),
         ("curl -u sam:aB7:cD8:eF9 https://x.example", "aB7:cD8:eF9", False),
+        ("""psql -c "ALTER ROLE sam PASSWORD 'hunter2'\"""", "hunter2", False),
         # It is a word like any other where it stands for something else too.
         ("./hunter2 --password=hunter2", "hunter2", True),
         ("./reset.sh hunter2", "hunter2", True),

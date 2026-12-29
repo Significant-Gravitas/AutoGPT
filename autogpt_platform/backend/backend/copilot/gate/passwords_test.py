@@ -32,6 +32,9 @@ _K = "k3y" * 12
         ("f({user: 'a', pass: 'hunter2'})", "hunter2"),
         ("npm_config__auth=c2FtOnB3 npm i", "c2FtOnB3"),
         ("client-secret: abcd1234", "abcd1234"),
+        ("ALTER ROLE sam LOGIN PASSWORD 'k3y-k3y';", "k3y-k3y"),
+        ("CREATE USER sam IDENTIFIED BY 'k3y-k3y'", "k3y-k3y"),
+        ("ALTER USER sam IDENTIFIED WITH sha256_hash BY 'k3y-k3y'", "k3y-k3y"),
         ("PASSWORD='pa$word'", "pa$word"),
         (f"login ghp_{_K}", f"ghp_{_K}"),
         (f"deploy --with sk-live-{_K}", f"sk-live-{_K}"),
@@ -54,6 +57,7 @@ def test_a_summary_with_a_key_of_the_code_is_known(code, key):
         ("id-token: write\npersist-token: false", "write"),
         ("echo 'PASS: login works'", "login works"),
         ("max_tokens = 4096", "4096"),
+        ("SELECT password FROM users WHERE name = 'sammy'", "sammy"),
         ("curl https://x.example:443/a@b", "443"),
         ("git clone https://sam@x.example/a.git", "sam"),
         ("import sk_remove_all_of_the_old_files_2", "sk_remove_all_of_the_old_files_2"),
@@ -131,10 +135,11 @@ def test_a_sentence_with_one_in_it_is_known(text, has_one):
         "a.b-c" * 12_000,
         "curl " * 12_000,
         "://a:" * 12_000,
+        "identified " * 6_000,
     ],
     ids=(
         "signs single colons word quote commas many tags columns gap names requests"
-        " addresses"
+        " addresses users"
     ).split(),
 )
 def test_a_long_text_takes_no_time(code):
