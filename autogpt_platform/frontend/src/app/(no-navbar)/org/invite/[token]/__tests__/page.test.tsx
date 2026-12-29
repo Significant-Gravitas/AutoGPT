@@ -233,7 +233,10 @@ function button(name: string) {
 }
 
 function heading(name: string) {
-  return screen.findByRole("heading", { name });
+  // A date in a heading holds together with non-breaking spaces.
+  return screen.findByRole("heading", {
+    name: (shown) => shown.replace(/\s+/g, " ") === name,
+  });
 }
 
 const originalLocation = Object.getOwnPropertyDescriptor(window, "location");
