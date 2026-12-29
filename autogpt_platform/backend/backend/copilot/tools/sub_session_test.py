@@ -291,6 +291,8 @@ def computer(monkeypatch):
     monkeypatch.setattr(f"{mod}.get_machine_presence", AsyncMock(return_value=presence))
     monkeypatch.setattr(f"{mod}.attach_child_machine_session", attach)
     monkeypatch.setattr(f"{mod}.detach_machine_session", detach)
+    monkeypatch.setattr(f"{mod}.require_computers", AsyncMock())
+    monkeypatch.setattr(f"{mod}.delete_chat_session", AsyncMock())
     return MagicMock(detach=detach)
 
 
@@ -864,7 +866,7 @@ class TestSubSessionRuntime:
         assert isinstance(result, ErrorResponse)
         assert "isn't connected" in result.message
         assert mock_model["created"] == []
-        mock_queue["enqueue_turn"].assert_not_awaited()
+        mock_waiter.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -898,7 +900,7 @@ class TestSubSessionRuntime:
         )
         assert isinstance(result, ErrorResponse)
         assert result.message == RUNTIME_MISMATCH
-        mock_queue["enqueue_turn"].assert_not_awaited()
+        mock_waiter.assert_not_called()
 
 
 class TestGetSubSessionResult:

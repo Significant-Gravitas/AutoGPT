@@ -5,13 +5,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.api.features.local_executor.organization import OrganizationRule
+
 from .local_child_session import (
     ChildRuntime,
     LocalRuntimeUnavailable,
     child_runtime,
     same_runtime,
 )
-from .model import CloudExecutionTargetMetadata, LocalExecutionTargetMetadata
+from .model import (
+    CloudExecutionTargetMetadata,
+    LocalExecutionTargetMetadata,
+    LocalFolderGrant,
+)
 from .tools.local_pc_machine import (
     MachineConnectionStaleError,
     MachineControlError,
@@ -20,6 +26,7 @@ from .tools.local_pc_machine import (
 )
 
 _MOD = "backend.copilot.local_child_session"
+_ORG_RULE = "backend.api.features.local_executor.organization.organization_rule"
 
 
 def _local(grant: str = "parent-grant", fingerprint: str = "a" * 64):
@@ -33,10 +40,22 @@ def _local(grant: str = "parent-grant", fingerprint: str = "a" * 64):
     )
 
 
-def _chat(target, session_id: str = "parent-1") -> MagicMock:
+def _extra(folder_id: str = "f1", fingerprint: str = "c" * 64):
+    return LocalFolderGrant(
+        folder_id=folder_id,
+        directory_ref=f"dir-{folder_id}",
+        allowed_root=f"/data/{folder_id}",
+        root_fingerprint=fingerprint,
+        root_grant=f"parent-grant-{folder_id}",
+    )
+
+
+def _chat(target, session_id: str = "parent-1", folders=()) -> MagicMock:
     chat = MagicMock()
     chat.session_id = session_id
+    chat.organization_id = None
     chat.metadata.execution_target = target
+    chat.metadata.local_folders = list(folders)
     return chat
 
 
@@ -63,8 +82,9 @@ def machine():
         patch(f"{_MOD}.get_machine_presence", AsyncMock(return_value=presence)),
         patch(f"{_MOD}.attach_child_machine_session", attach),
         patch(f"{_MOD}.detach_machine_session", detach),
+        patch(f"{_MOD}.delete_chat_session", AsyncMock()) as delete,
     ):
-        yield MagicMock(attach=attach, detach=detach, presence=presence)
+        yield MagicMock(attach=attach, detach=detach, delete=delete, presence=presence)
 
 
 @pytest.mark.asyncio
@@ -122,33 +142,28 @@ async def test_the_child_is_detached_when_creating_its_chat_fails(machine):
 async def test_a_cancelled_open_leaves_no_saved_child(machine, cancelled_during):
     if cancelled_during == "detach":
         machine.detach.side_effect = asyncio.CancelledError
-    delete = AsyncMock()
-    with patch(f"{_MOD}.delete_chat_session", delete):
-        with pytest.raises(asyncio.CancelledError):
-            async with child_runtime("user-1", _chat(_local())) as runtime:
-                if cancelled_during == "creation":
-                    raise asyncio.CancelledError
-    delete.assert_awaited_once_with(runtime.session_id, "user-1")
+    with pytest.raises(asyncio.CancelledError):
+        async with child_runtime("user-1", _chat(_local())) as runtime:
+            if cancelled_during == "creation":
+                raise asyncio.CancelledError
+    machine.delete.assert_awaited_once_with(runtime.session_id, "user-1")
     machine.detach.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_a_child_that_opened_is_kept(machine):
-    delete = AsyncMock()
-    with patch(f"{_MOD}.delete_chat_session", delete):
-        async with child_runtime("user-1", _chat(_local())):
-            pass
-    delete.assert_not_awaited()
+    async with child_runtime("user-1", _chat(_local())):
+        pass
+    machine.delete.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_a_failed_cleanup_does_not_hide_why_the_open_failed(machine):
-    delete = AsyncMock(side_effect=RuntimeError("database is down"))
-    with patch(f"{_MOD}.delete_chat_session", delete):
-        with pytest.raises(ValueError):
-            async with child_runtime("user-1", _chat(_local())):
-                raise ValueError("could not save the chat")
-    delete.assert_awaited_once()
+    machine.delete.side_effect = RuntimeError("database is down")
+    with pytest.raises(ValueError):
+        async with child_runtime("user-1", _chat(_local())):
+            raise ValueError("could not save the chat")
+    machine.delete.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -272,3 +287,89 @@ def test_an_existing_chat_must_run_where_the_parent_runs():
     cloud = _chat(CloudExecutionTargetMetadata())
     assert same_runtime(cloud, _chat(CloudExecutionTargetMetadata()))
     assert not same_runtime(cloud, local)
+
+
+def test_an_existing_chat_must_hold_the_same_added_folders():
+    one = _chat(_local(), folders=[_extra()])
+    assert same_runtime(one, _chat(_local(), folders=[_extra("f2")]))
+    assert not same_runtime(one, _chat(_local()))
+    assert not same_runtime(_chat(_local()), one)
+    assert not same_runtime(one, _chat(_local(), folders=[_extra("f1", "d" * 64)]))
+
+
+@pytest.mark.asyncio
+async def test_a_child_gets_its_own_grant_for_every_added_folder(machine):
+    parent = _chat(_local(), folders=[_extra("f1"), _extra("f3", "d" * 64)])
+    store = AsyncMock(side_effect=lambda _id, _user, change: change([]))
+    machine.attach.side_effect = lambda *a, **kw: _binding(
+        kw["session_id"],
+        allowed_root=f"/granted/{kw['parent_session_id']}",
+        root_grant=f"grant-{kw['session_id']}",
+    )
+    with patch(f"{_MOD}.update_session_local_folders", store):
+        async with child_runtime("user-1", parent) as runtime:
+            store.assert_not_awaited()
+
+    child = runtime.session_id
+    assert [
+        (c.kwargs["session_id"], c.kwargs["parent_session_id"])
+        for c in machine.attach.await_args_list
+    ] == [
+        (child, "parent-1"),
+        (f"{child}-f1", "parent-1-f1"),
+        (f"{child}-f3", "parent-1-f3"),
+    ]
+    assert [c.kwargs["parent_root_grant"] for c in machine.attach.await_args_list] == [
+        "parent-grant",
+        "parent-grant-f1",
+        "parent-grant-f3",
+    ]
+    assert store.await_args is not None
+    assert store.await_args.args[:2] == (child, "user-1")
+    stored = store.await_args.args[2]([])
+    assert [(f.folder_id, f.root_grant, f.allowed_root) for f in stored] == [
+        ("f1", f"grant-{child}-f1", "/granted/parent-1-f1"),
+        ("f3", f"grant-{child}-f3", "/granted/parent-1-f3"),
+    ]
+    assert sorted(c.args[1] for c in machine.detach.await_args_list) == sorted(
+        [child, f"{child}-f1", f"{child}-f3"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_added_folder_opens_no_child(machine):
+    def attach(*_args, **kwargs):
+        if kwargs["session_id"].endswith("-f1"):
+            raise MachineControlError("ROOT_GRANT_INVALID", "moved", refused=True)
+        return _binding(kwargs["session_id"])
+
+    machine.attach.side_effect = attach
+    with pytest.raises(LocalRuntimeUnavailable):
+        async with child_runtime("user-1", _chat(_local(), folders=[_extra()])):
+            pytest.fail("a child must not be created")
+    machine.detach.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_child_whose_added_folders_cannot_be_saved_is_removed(machine):
+    with patch(f"{_MOD}.update_session_local_folders", AsyncMock(return_value=None)):
+        with pytest.raises(LocalRuntimeUnavailable):
+            async with child_runtime("user-1", _chat(_local(), folders=[_extra()])):
+                pass
+    machine.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("computers", "retry"), [("off", False), ("unknown", True)])
+async def test_an_organization_that_keeps_computers_out_refuses(
+    machine, computers, retry
+):
+    rule = OrganizationRule(organization="Acme", computers=computers)
+    with patch(_ORG_RULE, AsyncMock(return_value=rule)):
+        with pytest.raises(LocalRuntimeUnavailable) as raised:
+            async with child_runtime("user-1", _chat(_local())):
+                pytest.fail("a child must not be created")
+    assert raised.value.retry is retry
+    # The name is its admins' text, and this is what Otto reads.
+    assert "Acme" not in str(raised.value)
+    machine.attach.assert_not_awaited()

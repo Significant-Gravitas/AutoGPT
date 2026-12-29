@@ -17,20 +17,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, AsyncIterator
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.local_executor.organization import (
+    OrganizationRefusedError,
+    require_computers,
+)
 
 from .config import ChatConfig
+from .local_folders import folder_session_id
 from .model import (
     ChatSession,
     ExecutionTargetMetadata,
     LocalExecutionTargetMetadata,
+    LocalFolderGrant,
     delete_chat_session,
+    update_session_local_folders,
 )
 from .tools.local_pc_machine import (
     MachineConnectionStaleError,
@@ -52,6 +59,16 @@ _NOT_CONNECTED = (
 _APP_OUT_OF_DATE = (
     "Your computer's app could not open a helper chat in this chat's folder. "
     "Update the app, then try again."
+)
+
+_ORG_REFUSES = (
+    "The organization this chat is in doesn't allow members' own computers, so a "
+    "helper chat can't open on yours. An owner or admin can change that in the "
+    "organization's settings."
+)
+_ORG_UNCHECKED = (
+    "Whether this organization allows members' own computers could not be checked "
+    "just now, so a helper chat could not open. Try again."
 )
 
 RUNTIME_MISMATCH = (
@@ -98,7 +115,8 @@ class ChildRuntime(BaseModel):
 
 
 def same_runtime(parent: ChatSession, child: ChatSession) -> bool:
-    """Whether a chat that exists already runs where *parent* does."""
+    """Whether a chat that exists already runs where *parent* does, with the
+    same folders."""
     mine = parent.metadata.execution_target
     theirs = child.metadata.execution_target
     if isinstance(mine, LocalExecutionTargetMetadata):
@@ -106,8 +124,13 @@ def same_runtime(parent: ChatSession, child: ChatSession) -> bool:
             isinstance(theirs, LocalExecutionTargetMetadata)
             and theirs.machine_id == mine.machine_id
             and theirs.root_fingerprint == mine.root_fingerprint
+            and _added_folders(child) == _added_folders(parent)
         )
     return not isinstance(theirs, LocalExecutionTargetMetadata)
+
+
+def _added_folders(chat: ChatSession) -> set[str]:
+    return {folder.root_fingerprint for folder in chat.metadata.local_folders}
 
 
 @asynccontextmanager
@@ -118,8 +141,9 @@ async def child_runtime(
     ``create_chat_session``.
 
     For a Local PC parent this attaches the child's session id on the
-    parent's computer and folder, and detaches it on exit (the child's turns
-    restore it from its stored grant). Raises ``LocalRuntimeUnavailable``
+    parent's computer and in each of its folders, stores the added folders on
+    the child once the block has created it, and detaches on exit (the child's
+    turns restore from its stored grants). Raises ``LocalRuntimeUnavailable``
     when that can't be done. Nothing falls back to the cloud.
     """
     target = parent.metadata.execution_target
@@ -133,6 +157,14 @@ async def child_runtime(
             "can't open on your computer.",
             retry=False,
         )
+
+    try:
+        await require_computers(parent.organization_id, in_chat=True)
+    except OrganizationRefusedError as exc:
+        # Its own words name the organization, which Otto must not read.
+        raise LocalRuntimeUnavailable(
+            _ORG_UNCHECKED if exc.unchecked else _ORG_REFUSES, retry=exc.unchecked
+        ) from exc
 
     child_id = str(uuid4())
     try:
@@ -149,9 +181,18 @@ async def child_runtime(
 
     opened = False
     try:
-        async with _attached_child(
-            presence, child_id, parent.session_id, target.root_grant
-        ) as attached:
+        async with AsyncExitStack() as attachments:
+            attached = await attachments.enter_async_context(
+                _attached_child(
+                    presence, child_id, parent.session_id, target.root_grant
+                )
+            )
+            added = [
+                await _inherit_folder(
+                    attachments, presence, child_id, parent.session_id, folder
+                )
+                for folder in parent.metadata.local_folders
+            ]
             opened = True
             yield ChildRuntime(
                 session_id=child_id,
@@ -164,6 +205,8 @@ async def child_runtime(
                     revision=attached.revision,
                 ),
             )
+            if added:
+                await _store_added_folders(child_id, user_id, added)
     except BaseException:
         # A cancel or failure from here on means the caller never gets the id
         # of a chat that may already be saved.
@@ -210,6 +253,42 @@ async def _attached_child(
                     child_id[:12],
                     exc_info=True,
                 )
+
+
+async def _inherit_folder(
+    attachments: AsyncExitStack,
+    presence: RelayPresence,
+    child_id: str,
+    parent_session_id: str,
+    folder: LocalFolderGrant,
+) -> LocalFolderGrant:
+    """The child's own grant for one of the parent's added folders."""
+    binding = await attachments.enter_async_context(
+        _attached_child(
+            presence,
+            folder_session_id(child_id, folder.folder_id),
+            folder_session_id(parent_session_id, folder.folder_id),
+            folder.root_grant,
+        )
+    )
+    return LocalFolderGrant(
+        folder_id=folder.folder_id,
+        directory_ref=folder.directory_ref,
+        allowed_root=binding.allowed_root,
+        root_fingerprint=binding.fingerprint,
+        root_grant=binding.root_grant,
+        revision=binding.revision,
+    )
+
+
+async def _store_added_folders(
+    child_id: str, user_id: str, folders: list[LocalFolderGrant]
+) -> None:
+    stored = await update_session_local_folders(child_id, user_id, lambda _: folders)
+    if stored is None:
+        raise LocalRuntimeUnavailable(
+            "A helper chat could not be given this chat's folders. Try again."
+        )
 
 
 async def _discard_child(child_id: str, user_id: str) -> None:
