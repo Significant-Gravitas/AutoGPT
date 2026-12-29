@@ -1,8 +1,14 @@
+import { getPostV1CreateNewApiKeyResponseMock } from "@/app/api/__generated__/endpoints/api-keys/api-keys.msw";
+import { getPostV2CreateFolderResponseMock } from "@/app/api/__generated__/endpoints/folders/folders.msw";
+import { getPostV1CreateNewGraphResponseMock } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import {
   getGetV2GetLibraryAgentByGraphIdMockHandler,
   getGetV2ListLibraryAgentsMockHandler,
   getGetV2ListLibraryAgentsResponseMock,
+  getPostV2AddMarketplaceAgentResponseMock,
+  getPostV2ForkLibraryAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
+import { getPostV1CreateExecutionScheduleResponseMock } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import { getGetV2GetSpecificAgentMockHandler } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { CronSchedulerDialog } from "@/app/(platform)/build/components/BuilderActions/components/CronSchedulerDialog/CronSchedulerDialog";
 import { NewSaveControl } from "@/app/(platform)/build/components/NewControlPanel/NewSaveControl/NewSaveControl";
@@ -24,7 +30,8 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { delay, http, HttpResponse } from "msw";
+import { QueryClient } from "@tanstack/react-query";
+import { http, HttpResponse, type JsonBodyType } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +68,7 @@ interface Place {
   trigger?: string;
   shown: () => string | null | undefined;
   path: string;
+  answer: () => JsonBodyType;
   create: () => Promise<void>;
 }
 
@@ -85,6 +93,7 @@ const PLACES: Place[] = [
   {
     name: "a first save in the builder",
     path: "graphs",
+    answer: () => ({ ...getPostV1CreateNewGraphResponseMock() }),
     memory: "new-work",
     screen: <NewSaveControl />,
     shown: inPicker("Team"),
@@ -96,6 +105,7 @@ const PLACES: Place[] = [
   {
     name: "a duplicate in the builder",
     path: "library/agents/:id/fork",
+    answer: () => ({ ...getPostV2ForkLibraryAgentResponseMock() }),
     memory: "new-work",
     searchParams: "?flowID=graph-1",
     screen: <ReadOnlyBanner />,
@@ -106,6 +116,7 @@ const PLACES: Place[] = [
     name: "a schedule in the builder",
     // It offers a team only before the workflow is saved, when it has no id.
     path: "graphs//schedules",
+    answer: () => ({ ...getPostV1CreateExecutionScheduleResponseMock() }),
     memory: "new-work",
     screen: (
       <CronSchedulerDialog
@@ -125,6 +136,7 @@ const PLACES: Place[] = [
   {
     name: "a new folder",
     path: "library/folders",
+    answer: () => ({ ...getPostV2CreateFolderResponseMock() }),
     memory: "new-work",
     screen: <LibraryFolderCreationDialog />,
     trigger: "Create folder",
@@ -140,6 +152,7 @@ const PLACES: Place[] = [
   {
     name: "an imported workflow",
     path: "graphs",
+    answer: () => ({ ...getPostV1CreateNewGraphResponseMock() }),
     memory: "new-work",
     screen: <LibraryImportDialog isOpen onOpenChange={() => {}} />,
     shown: inPicker("Team"),
@@ -160,6 +173,7 @@ const PLACES: Place[] = [
   {
     name: "an add from the marketplace",
     path: "library/agents",
+    answer: () => ({ ...getPostV2AddMarketplaceAgentResponseMock() }),
     memory: "new-work",
     screen: (
       <AddToLibraryButton
@@ -184,6 +198,7 @@ const PLACES: Place[] = [
   {
     name: "a new API key",
     path: "api-keys",
+    answer: () => ({ ...getPostV1CreateNewApiKeyResponseMock() }),
     memory: "api-key",
     screen: <CreateAPIKeyDialog open onOpenChange={() => {}} />,
     shown: inPicker("Restrict to team"),
@@ -222,11 +237,17 @@ function organization(id: string, name: string) {
 }
 
 let sent: { org: string | null; team: string | null }[] = [];
+let queryClient: QueryClient;
 
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   window.localStorage.clear();
   sent = [];
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  // An import opens the builder with a page load.
+  vi.spyOn(window.location, "href", "set").mockImplementation(() => {});
   useControlPanelStore.setState({ saveControlOpen: true });
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
@@ -246,25 +267,25 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
-// Notes where the place sends what it makes, and never answers: what the page
-// does next is not this file's.
+// Notes where the place sends what it makes.
 function open(place: Place) {
   server.use(
-    http.post(`*/api/proxy/api/${place.path}`, async ({ request }) => {
+    http.post(`*/api/proxy/api/${place.path}`, ({ request }) => {
       sent.push({
         org: request.headers.get(ORG_HEADER_NAME),
         team: request.headers.get(TEAM_HEADER_NAME),
       });
-      await delay("infinite");
-      return HttpResponse.json(null);
+      return HttpResponse.json(place.answer());
     }),
   );
   render(
     <NuqsTestingAdapter searchParams={place.searchParams ?? ""}>
       <TooltipProvider>{place.screen}</TooltipProvider>
     </NuqsTestingAdapter>,
+    { queryClient },
   );
   if (place.trigger) {
     fireEvent.click(screen.getByRole("button", { name: place.trigger }));
@@ -278,6 +299,8 @@ async function shows(place: Place, name: string) {
 async function createsIn(place: Place, org: string, teamId: string | null) {
   await place.create();
   await waitFor(() => expect(sent).toEqual([{ org, team: teamId }]));
+  // Nothing is left on its way when the test ends.
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 }
 
 describe.each(PLACES)("$name", (place) => {
