@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -110,6 +111,8 @@ let invitations: InvitationResponse[];
 let createdAt: string;
 let sent: unknown[];
 let listed: number;
+let datesRead: number;
+let client: QueryClient;
 
 function mockSending(more: Record<string, unknown> = {}) {
   function answer(email: string, id = `inv-${email}`) {
@@ -145,6 +148,7 @@ function mockSending(more: Record<string, unknown> = {}) {
 }
 
 function openHome() {
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <EmptySession
       createTeamId={null}
@@ -155,6 +159,7 @@ function openHome() {
       onCreateSession={() => {}}
       onSend={vi.fn()}
     />,
+    { queryClient: client },
   );
 }
 
@@ -162,11 +167,12 @@ function findCard() {
   return screen.findByRole("region", { name: "Acme is yours" });
 }
 
-/** Once Home's other questions are answered, the card would be there too. */
+/** Once everything Home asked for is answered, the card would be there too. */
 async function expectNoCard() {
-  await waitFor(() =>
-    expect(screen.getByText("Nothing needs you right now")).toBeDefined(),
-  );
+  await waitFor(() => {
+    expect(screen.getByText("Nothing needs you right now")).toBeDefined();
+    expect(client.isFetching()).toBe(0);
+  });
   expect(screen.queryByText("Acme is yours")).toBeNull();
 }
 
@@ -204,6 +210,7 @@ beforeEach(() => {
   createdAt = "2026-12-21T17:00:00Z";
   sent = [];
   listed = 0;
+  datesRead = 0;
   useOrgTeamStore.setState({
     ...useOrgTeamStore.getInitialState(),
     activeOrgID: ORG,
@@ -231,16 +238,19 @@ beforeEach(() => {
     }),
     getGetV2ListPendingInvitationsMockHandler(() => invitations),
     getGetV2ListPendingInvitationsForCurrentUserMockHandler([]),
-    getGetV2GetOrganizationDetailsMockHandler(() => ({
-      id: ORG,
-      name: "Acme",
-      slug: "acme",
-      avatar_url: null,
-      description: null,
-      is_personal: false,
-      member_count: 1,
-      created_at: new Date(createdAt),
-    })),
+    getGetV2GetOrganizationDetailsMockHandler(() => {
+      datesRead += 1;
+      return {
+        id: ORG,
+        name: "Acme",
+        slug: "acme",
+        avatar_url: null,
+        description: null,
+        is_personal: false,
+        member_count: 1,
+        created_at: new Date(createdAt),
+      };
+    }),
   );
 });
 
@@ -318,7 +328,7 @@ describe("who sees the owner's card, and when", () => {
     plan = { ...PLAN, ...change };
     createdAt = created;
     openHome();
-    await waitFor(() => expect(listed).toBeGreaterThan(0));
+    await waitFor(() => expect(datesRead).toBeGreaterThan(0));
 
     await expectNoCard();
   });
