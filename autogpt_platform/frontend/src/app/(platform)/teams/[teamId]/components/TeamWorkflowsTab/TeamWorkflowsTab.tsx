@@ -39,26 +39,15 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
   } = useTeamWorkflows({ orgID, teamID });
   const statusMap = useAgentStatusMap(workflows);
 
-  if (isError) {
-    return (
-      <ErrorCard
-        context="workflows"
-        responseError={{
-          message: `We couldn't load ${teamName}'s workflows.`,
-        }}
-        onRetry={() => refetch()}
-      />
-    );
-  }
-  if (isLoading) return <Skeleton className="h-40 w-full" />;
-
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <Text variant="small" tone="secondary">
           {workflows.length
             ? `Everyone in ${teamInSentence(teamName)} can use these.`
-            : "No workflows yet"}
+            : isLoading || isError
+              ? null
+              : "No workflows yet"}
         </Text>
         <Button
           variant="secondary"
@@ -70,25 +59,37 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
           New workflow
         </Button>
       </div>
-      <FavoriteAnimationProvider>
-        <InfiniteScroll
-          isFetchingNextPage={isFetchingNextPage}
-          fetchNextPage={fetchNextPage}
-          hasNextPage={hasNextPage}
-          loader={<LoadingSpinner size="medium" />}
-        >
-          <div className="grid grid-cols-1 gap-6 sm:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
-            {workflows.map((workflow) => (
-              <LibraryAgentCard
-                key={workflow.id}
-                agent={workflow}
-                statusInfo={getAgentStatus(statusMap, workflow)}
-                draggable={false}
-              />
-            ))}
-          </div>
-        </InfiniteScroll>
-      </FavoriteAnimationProvider>
+      {isError ? (
+        <ErrorCard
+          context="workflows"
+          responseError={{
+            message: `We couldn't load ${teamName}'s workflows.`,
+          }}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
+        <Skeleton className="h-40 w-full" />
+      ) : (
+        <FavoriteAnimationProvider>
+          <InfiniteScroll
+            isFetchingNextPage={isFetchingNextPage}
+            fetchNextPage={fetchNextPage}
+            hasNextPage={hasNextPage}
+            loader={<LoadingSpinner size="medium" />}
+          >
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
+              {workflows.map((workflow) => (
+                <LibraryAgentCard
+                  key={workflow.id}
+                  agent={workflow}
+                  statusInfo={getAgentStatus(statusMap, workflow)}
+                  draggable={false}
+                />
+              ))}
+            </div>
+          </InfiniteScroll>
+        </FavoriteAnimationProvider>
+      )}
     </div>
   );
 }
