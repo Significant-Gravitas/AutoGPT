@@ -121,7 +121,7 @@ async def test_only_what_runs_low_can_be_asked_for(clover):
 
 
 async def test_low_stock_is_judged_by_the_items_own_level(clover):
-    """Whatever Clover's filter lets through."""
+    """Clover's filter decides only when it leaves the level or count out."""
 
     def counted(id: str, quantity: float | None, level: float | None):
         stock = {"quantity": quantity, "stockAlertThreshold": level}
@@ -141,7 +141,14 @@ async def test_low_stock_is_judged_by_the_items_own_level(clover):
     low = await find(low_stock_only=True)
     named = await find(low_stock_only=True, search="tea")
 
-    assert [i["id"] for i in low["items"]] == ["AT-LEVEL", "BELOW", "OVERSOLD"]
+    assert [i["id"] for i in low["items"]] == [
+        "AT-LEVEL",
+        "BELOW",
+        "OVERSOLD",
+        "NO-LEVEL",
+        "NOT-COUNTED",
+        "NO-STOCK",
+    ]
     assert named["items"] == []
 
 

@@ -100,8 +100,8 @@ class CloverFindItemsBlock(Block):
         words = data.search.casefold().split()
 
         def wanted(item: ItemRecord) -> bool:
-            # The level is checked here too, whatever Clover's filter lets through.
-            return item.has(words) and (item.runs_low() or not data.low_stock_only)
+            # Clover can leave the level out, and then its own filter decides.
+            return item.has(words) and not (data.low_stock_only and item.has_plenty())
 
         async def fetch(offset: int, limit: int) -> list[ItemRecord]:
             page = [("offset", str(offset)), ("limit", str(limit))]
