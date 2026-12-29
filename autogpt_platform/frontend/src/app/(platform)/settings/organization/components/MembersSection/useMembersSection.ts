@@ -13,7 +13,7 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
 
-import { flagsToRole } from "../OrgRoleSelect/roleAccess";
+import { flagsToRole } from "../../roleAccess";
 import {
   firstName,
   matchesSearch,

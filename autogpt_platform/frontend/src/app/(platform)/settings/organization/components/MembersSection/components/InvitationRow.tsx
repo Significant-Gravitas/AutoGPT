@@ -2,7 +2,7 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { cn } from "@/lib/utils";
 
-import { flagsToRole, roleLabel } from "../../OrgRoleSelect/roleAccess";
+import { flagsToRole, roleLabel } from "../../../roleAccess";
 import { endsSoon, invitedLine, isExpired, timeLeft } from "../helpers";
 import { EnvelopeCircle } from "./EnvelopeCircle";
 import { ListRow } from "./ListRow";

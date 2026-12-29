@@ -6,7 +6,7 @@ import {
   flagsToRole,
   roleLabel,
   type OrgRole,
-} from "../OrgRoleSelect/roleAccess";
+} from "../../roleAccess";
 
 export function personName(member: OrgMemberResponse) {
   return member.name?.trim() || member.email;

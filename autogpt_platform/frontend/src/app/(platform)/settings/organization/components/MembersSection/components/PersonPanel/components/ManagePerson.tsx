@@ -7,7 +7,7 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { getRole } from "../../../../OrgRoleSelect/roleAccess";
+import { getRole } from "../../../../../roleAccess";
 import { firstName, memberRoleLabel } from "../../../helpers";
 import { RoleChoices } from "../../RoleChoices";
 import { OWNER_DESCRIPTION } from "../helpers";

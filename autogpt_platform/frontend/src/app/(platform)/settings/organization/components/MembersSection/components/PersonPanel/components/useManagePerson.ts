@@ -16,7 +16,7 @@ import {
   getRole,
   roleToFlags,
   type OrgRole,
-} from "../../../../OrgRoleSelect/roleAccess";
+} from "../../../../../roleAccess";
 import { firstName, personName } from "../../../helpers";
 import { refreshPeople } from "../../../../../refreshPeople";
 

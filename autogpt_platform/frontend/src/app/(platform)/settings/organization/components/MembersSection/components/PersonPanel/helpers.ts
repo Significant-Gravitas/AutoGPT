@@ -1,6 +1,6 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 
-import { flagsToRole, type OrgRole } from "../../../OrgRoleSelect/roleAccess";
+import { flagsToRole, type OrgRole } from "../../../../roleAccess";
 import { firstName } from "../../helpers";
 
 export const OWNER_DESCRIPTION =
