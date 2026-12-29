@@ -464,3 +464,48 @@ async def test_a_second_app_sign_in_finds_its_own_connection_past_the_old_one():
 
     assert stored.id == "gh-2"
     assert sorted(manager.creds) == ["gh-1", "gh-2"]
+
+
+@pytest.mark.parametrize("credential_id", [None, "gh-1"])
+@pytest.mark.parametrize("first, second", [([], ["repo"]), (["repo"], ["read:user"])])
+async def test_signing_in_again_with_the_same_app_refreshes_its_connection(
+    first: list[str], second: list[str], credential_id: str | None
+):
+    """What a sign-in asks for says nothing about what an App token reaches."""
+    old, new = await _app_sign_ins(first, second)
+    old.id = "gh-1"
+    manager = FakeCredsManager([old])
+
+    with patch.object(router_module, "creds_manager", manager), patch.object(
+        router_module, "_revoke_replaced_later"
+    ):
+        stored = await _merge_or_create_credential(
+            "user-1", ProviderName.GITHUB, new, credential_id
+        )
+
+    assert stored.id == "gh-1"
+    assert list(manager.creds) == ["gh-1"]
+    assert stored.access_token == new.access_token
+
+
+async def _app_sign_ins(*requested: list[str]) -> list[OAuth2Credentials]:
+    """What the real handler stores for GitHub App sign-ins asking for each."""
+    answers = [{"access_token": f"ghu_{n}", "scope": ""} for n in range(len(requested))]
+    http = MagicMock(
+        post=AsyncMock(
+            side_effect=[MagicMock(json=MagicMock(return_value=a)) for a in answers]
+        ),
+        get=AsyncMock(
+            return_value=MagicMock(
+                ok=True, json=MagicMock(return_value={"login": "alice"})
+            )
+        ),
+    )
+    handler = GitHubOAuthHandler(*CLIENT)
+    with patch(
+        "backend.integrations.oauth.github.Requests", MagicMock(return_value=http)
+    ):
+        return [
+            await handler.exchange_code_for_tokens("code", scopes, None)
+            for scopes in requested
+        ]

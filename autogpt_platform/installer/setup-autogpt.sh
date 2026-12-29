@@ -65,7 +65,13 @@ for arg in "$@"; do
         --ollama-model=*)     OLLAMA_MODEL="${arg#*=}"; WITH_OLLAMA=true ;;
         --ollama-host=*)      OLLAMA_HOST_URL="${arg#*=}"; WITH_OLLAMA=true ;;
         --github-client-id=*)     GITHUB_CLIENT_ID_ARG="${arg#*=}" ;;
-        --github-client-secret-file=*) GITHUB_CLIENT_SECRET_FILE_ARG="${arg#*=}" ;;
+        --github-client-secret-file=*)
+            GITHUB_CLIENT_SECRET_FILE_ARG="${arg#*=}"
+            # The installer changes directory before it reads the file.
+            case "$GITHUB_CLIENT_SECRET_FILE_ARG" in
+                "" | /*) ;;
+                *) GITHUB_CLIENT_SECRET_FILE_ARG="$PWD/$GITHUB_CLIENT_SECRET_FILE_ARG" ;;
+            esac ;;
         --github-app-slug=*)      GITHUB_APP_SLUG_ARG="${arg#*=}" ;;
         -h|--help)            sed -n '4,26p' "$0"; exit 0 ;;
         *) echo "Unknown flag: $arg" >&2; exit 2 ;;

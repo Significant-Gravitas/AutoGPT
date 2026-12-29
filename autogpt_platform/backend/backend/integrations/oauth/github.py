@@ -163,7 +163,7 @@ class GitHubOAuthHandler(BaseOAuthHandler):
                 fallback=(
                     current_credentials.scopes
                     if current_credentials
-                    else self._app_token_scopes(token_data, requested_scopes)
+                    else self._app_token_scopes(token_data)
                 ),
             ),
             # Refresh token and expiration intervals are only given if token expiration
@@ -199,28 +199,20 @@ class GitHubOAuthHandler(BaseOAuthHandler):
     )
 
     @staticmethod
-    def _app_token_scopes(
-        token_data: dict, requested_scopes: Optional[list[str]]
-    ) -> list[str]:
+    def _app_token_scopes(token_data: dict) -> list[str]:
         """The scopes to record for a first-time GitHub App sign-in.
 
         A GitHub App user token (`ghu_...`) comes back with no scopes at all:
         what it can reach is set by the app's permissions and by the repos the
-        app is installed on. Recording only the requested scopes the app can
-        serve keeps a credential from being offered to a block it cannot run.
-        A sign-in that asks for none (from Settings) reaches just as much, so
-        it records all the app serves. An OAuth App token reports its real
-        scopes, which are kept.
+        app is installed on, whatever the sign-in asked for. So every one
+        records all the app serves, which keeps a later sign-in from looking
+        narrower than the connection it renews, and nothing outside that, so
+        the connection is not offered to a block it cannot run. An OAuth App
+        token reports its real scopes, which are kept.
         """
         if not GitHubOAuthHandler._is_app_token(token_data):
             return []
-        return [
-            scope
-            for scope in (
-                requested_scopes or sorted(GitHubOAuthHandler._APP_TOKEN_SCOPES)
-            )
-            if scope in GitHubOAuthHandler._APP_TOKEN_SCOPES
-        ]
+        return sorted(GitHubOAuthHandler._APP_TOKEN_SCOPES)
 
     @staticmethod
     def _app_serves_none_of(
@@ -231,7 +223,7 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         return (
             bool(requested_scopes)
             and GitHubOAuthHandler._is_app_token(token_data)
-            and not GitHubOAuthHandler._app_token_scopes(token_data, requested_scopes)
+            and GitHubOAuthHandler._APP_TOKEN_SCOPES.isdisjoint(requested_scopes or [])
         )
 
     @staticmethod

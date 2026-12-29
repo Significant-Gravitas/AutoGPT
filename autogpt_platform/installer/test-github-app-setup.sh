@@ -133,6 +133,21 @@ GITHUB_CLIENT_SECRET_FILE_ARG="${work}/secret-bare"
 configure_github_app </dev/null >/dev/null
 check "an unterminated secret file is read" 'bare' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_SECRET)"
 
+# A relative path is the user's, though the installer changes directory before
+# it reads the file. This runs the installer's own flag loop.
+new_repo relative
+mkdir -p "${work}/invoked-from"
+printf 'rel\n' >"${work}/invoked-from/secret"
+flags="$(awk '$0 == "for arg in \"$@\"; do" { on = 1 } on { print } on && $0 == "done" { exit }' "${script}")"
+(
+	cd "${work}/invoked-from"
+	set -- --github-client-id=Iv1.abc --github-client-secret-file=secret --github-app-slug=my-autogpt
+	eval "${flags}"
+	cd "${REPO_DIR}"
+	configure_github_app </dev/null >/dev/null
+) || true
+check "a relative secret file path is read" 'rel' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_SECRET)"
+
 new_repo missingfile
 GITHUB_CLIENT_ID_ARG="Iv1.abc"
 GITHUB_APP_SLUG_ARG="my-autogpt"

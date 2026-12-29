@@ -197,9 +197,9 @@ async def test_github_exchange_stores_the_narrower_granted_set():
 
 
 @pytest.mark.asyncio
-async def test_github_app_sign_in_records_the_requested_scopes():
+async def test_github_app_sign_in_records_what_the_app_serves():
     """A GitHub App user token (`ghu_`) reports no scopes; what it can reach is
-    set by the app's permissions and installs, so the request stands in."""
+    set by the app's permissions and installs, whatever was asked for."""
     with mock_requests(
         "backend.integrations.oauth.github",
         post=[
@@ -216,7 +216,13 @@ async def test_github_app_sign_in_records_the_requested_scopes():
             "code", ["repo", "gist", "notifications"], None
         )
 
-    assert credentials.scopes == ["repo"]
+    assert credentials.scopes == [
+        "public_repo",
+        "read:user",
+        "repo",
+        "repo:status",
+        "user:email",
+    ]
     assert credentials.refresh_token is not None
 
 
