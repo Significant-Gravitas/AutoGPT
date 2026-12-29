@@ -346,6 +346,8 @@ async def test_the_same_digits_in_another_country_are_another_number(jobber):
         ("+1 941 234 5678", "0412 345 678", False),
         ("541-234-5678", "0412 345 678", False),
         ("07312 345 678", "0312 345 678", False),
+        ("+44 1245 678910", "02 4567 8910", False),
+        ("+353 1 234 56789", "01 234 56789", True),
         ("0100", "555 010 0100", False),
         ("", "", False),
     ],

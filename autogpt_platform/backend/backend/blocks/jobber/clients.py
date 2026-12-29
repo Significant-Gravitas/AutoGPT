@@ -38,6 +38,12 @@ from ._records import (
 MAX_PAGE_SIZE = 100
 # National numbers have 9 digits in some of Jobber's countries and 10 in others.
 _NATIONAL_DIGITS = 9
+# The country codes of two and three digits, none of which starts another:
+# https://www.itu.int/pub/T-SP-E.164D. "+44 (0)20" keeps the zero after the code.
+_COUNTRY_CODE = re.compile(
+    r"(?:2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]"
+    r"|(?:2[1-69]|3[578]|42|5[09]|6[7-9]|8[057-9]|9[679])\d)0?"
+)
 
 _TEST_CLIENT = JobberClient(
     id="Z2lkOi8vSm9iYmVyL0NsaWVudC8x",
@@ -683,12 +689,12 @@ def _same_number(phone: str, other: str) -> bool:
         return bool(given)
     full, local = sorted((given, stored), key=lambda number: number.startswith("0"))
     national = local.removeprefix("0")
-    # The codes that a leading zero stands in for have two or three digits.
+    code = full.removesuffix(national)
     return (
-        len(full) - 1 > len(national) >= _NATIONAL_DIGITS
-        and local.startswith("0")
-        and not full.startswith("0")
-        and full.endswith(national)
+        local.startswith("0")
+        and len(national) >= _NATIONAL_DIGITS
+        and code != full
+        and _COUNTRY_CODE.fullmatch(code) is not None
     )
 
 
