@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DEFAULTS } from "../src/releases/config";
+import { DEFAULTS, EVERY_RELEASE, PINGED_RELEASES } from "../src/releases/config";
 import { ENDPOINTS, REMOVE_FORM, SYNC_FORM } from "../src/router";
 
 // devvit.json is what Reddit runs and reviews; the code has to agree with it.
@@ -55,6 +55,12 @@ describe("devvit.json", () => {
     });
     // Devvit refuses a secret with a default.
     expect(config.settings.global.githubToken).not.toHaveProperty("defaultValue");
+  });
+
+  it("offers which releases post by themselves: those Discord pinged for, the default, or every release with highlights", () => {
+    const setting = config.settings.subreddit.releasesByThemselves;
+    expect(setting).toMatchObject({ type: "select", defaultValue: PINGED_RELEASES });
+    expect(setting.options.map((option: { value: string }) => option.value)).toEqual([PINGED_RELEASES, EVERY_RELEASE]);
   });
 
   it("runs the bundle the build writes", () => {

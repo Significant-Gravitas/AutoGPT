@@ -75,6 +75,32 @@ export function late(tag: string, repository: string): Note {
   };
 }
 
+// A release posts by itself within a day of AutoGPT's Discord announcement
+// pinging for it, and within two days of coming out; this one didn't go up in
+// that time.
+export function missed(tag: string, repository: string): Note {
+  return {
+    subject: `${name(tag)} wasn't posted`,
+    body: [
+      `AutoGPT's Discord announcement pinged for ${name(tag)}, but the app couldn't post it in time, so it won't post it by itself.`,
+      `To post it, run ${SYNC} with the tag \`${tag}\`.`,
+      notesLink(tag, repository),
+    ].join("\n\n"),
+  };
+}
+
+// GitHub's record of the Discord announcement doesn't say whether it pinged.
+export function unconfirmed(tag: string, repository: string): Note {
+  return {
+    subject: `Check whether ${name(tag)} should be posted`,
+    body: [
+      `The app couldn't tell whether AutoGPT's Discord announcement pinged for ${name(tag)}, so it hasn't posted it by itself.`,
+      `If the release should be on Reddit, run ${SYNC} with the tag \`${tag}\`.`,
+      notesLink(tag, repository),
+    ].join("\n\n"),
+  };
+}
+
 // The notes below are sent once, not with every release.
 
 export function flairMissing(text: string): Note {

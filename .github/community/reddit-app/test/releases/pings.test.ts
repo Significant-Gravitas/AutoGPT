@@ -1,0 +1,779 @@
+import { redis } from "@devvit/web/server";
+import { createDevvitTest } from "@devvit/test/server/vitest";
+import { describe, expect, vi } from "vitest";
+import { DAY, HOUR, MINUTE } from "../../src/env";
+import { readRecords, type ReleaseRecord } from "../../src/releases/store";
+import { ENDPOINTS } from "../../src/router";
+import {
+  ACTIONS_BOT,
+  MESSAGE_ID,
+  NOTES,
+  PINGED,
+  TAG,
+  UNPINGED,
+  highlightsNotes,
+  json,
+  makeWorld,
+  menu,
+  tick,
+  type FakeDeployment,
+  type FakeStatus,
+  type World,
+} from "../world";
+
+// r/AutoGPT's install with the settings it uses, and the default for which
+// releases post by themselves: those AutoGPT's Discord announcement pinged
+// for. The fake GitHub holds the Discord job's ping records as
+// release_discord_post.py writes them.
+const test = createDevvitTest({
+  subredditName: "AutoGPT",
+  subredditId: "t5_autogpt",
+  settings: { releasesAutoPost: true, releasesHighlightDays: 14 },
+});
+// Devvit's private test subreddit, in test mode, with the same default.
+const inTestSubreddit = createDevvitTest({
+  subredditName: "TestSub",
+  subredditId: "t5_testsub",
+  settings: { testSubreddit: "r/testsub", testRepository: "someone/scratch" },
+});
+const TAG_2 = "autogpt-platform-beta-v0.12.6";
+const TAG_3 = "autogpt-platform-beta-v0.12.7";
+const NO_HIGHLIGHTS = "## 🔥 What's New?\n\n- **#3** - Fix a typo\n";
+const API = "https://api.github.com/repos/Significant-Gravitas/AutoGPT";
+const RELEASES = `${API}/releases?per_page=30`;
+const PAGE = `${API}/deployments?task=discord-release-ping&environment=discord-announcements-record&per_page=100`;
+const UNCONFIRMED = "Check whether AutoGPT Platform v0.12.5 should be posted";
+const MISSED = "AutoGPT Platform v0.12.5 wasn't posted";
+
+function statusesOf(ping: FakeDeployment, api = API): string {
+  return `${api}/deployments/${String(ping.id)}/statuses?per_page=100`;
+}
+
+function urls(world: World): string[] {
+  return world.github.requests.map((request) => request.url);
+}
+
+function pageReads(world: World): number {
+  return urls(world).filter((url) => url.includes("/deployments?")).length;
+}
+
+function statusReads(world: World): string[] {
+  return urls(world).filter((url) => url.includes("/statuses"));
+}
+
+function subjects(world: World): string[] {
+  return world.reddit.notes.map((note) => note.subject);
+}
+
+async function record(tag = TAG): Promise<ReleaseRecord | undefined> {
+  return (await readRecords()).get(tag);
+}
+
+function madeAt(ping: FakeDeployment): number {
+  return Date.parse(String(ping.created_at));
+}
+
+// Each case of a loop starts from an empty install.
+async function clean(): Promise<void> {
+  for (const key of [
+    "releases:records",
+    "releases:posted-by-itself",
+    "releases:bot-flair-set",
+    "releases:github:reads",
+    "releases:github:refused",
+    "releases:github:wait-until",
+    "releases:github:last-read",
+    "releases:github:failing-since",
+    "releases:github:pauses",
+  ]) {
+    await redis.del(key);
+  }
+}
+
+describe("which releases post by themselves", () => {
+  test("by default, a release posts at the app's next run after AutoGPT's Discord announcement pinged for it", async () => {
+    const world = makeWorld();
+    world.github.add(TAG);
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+
+    world.github.ping(TAG);
+    expect((await menu(world, ENDPOINTS.checkMenu)).showToast).toBe("Posted AutoGPT Platform v0.12.5.");
+    const [post] = world.reddit.own();
+    expect(post).toMatchObject({ title: "AutoGPT Platform v0.12.5 is out", flairId: "flair-release", removed: false });
+    expect(post.body).toContain("- **Faster sign-up.** Fewer steps. (#1)");
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([post.id]);
+    expect(await record()).toMatchObject({ status: "posted", postId: post.id });
+    expect((await record())?.pings).toBeUndefined();
+    expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("by default, a release Discord didn't ping for doesn't post by itself and nobody is told; a sync posts it", async () => {
+    const world = makeWorld();
+    world.github.add(TAG);
+    for (let i = 0; i < 9; i++) await tick(world, 6 * 60);
+    expect(world.reddit.own()).toEqual([]);
+    expect(world.reddit.notes).toEqual([]);
+    expect((await menu(world, ENDPOINTS.syncForm, { tag: TAG })).showToast).toBe("Posted AutoGPT Platform v0.12.5.");
+  });
+
+  test("no value, any other value and any other form of the setting mean those Discord pinged for", async ({ mocks }) => {
+    const values: unknown[] = [undefined, "", "pinged", ["pinged"], "every ", " every", "Every", ["Every"], ["every", "pinged"], ["every", "every"], [], 1, true];
+    for (const value of values) {
+      const label = String(JSON.stringify(value));
+      await clean();
+      if (value === undefined) mocks.settings.remove("releasesByThemselves");
+      else mocks.settings.update({ releasesByThemselves: value });
+      const world = makeWorld();
+      world.github.add(TAG);
+      await tick(world);
+      expect(world.reddit.own(), label).toEqual([]);
+      expect(pageReads(world), label).toBe(1);
+    }
+  });
+
+  test("only the exact value for every release, as Devvit gives it or alone, posts every release with highlights by itself", async ({ mocks }) => {
+    for (const value of [["every"], "every"]) {
+      await clean();
+      mocks.settings.update({ releasesByThemselves: value });
+      const world = makeWorld();
+      world.github.add(TAG);
+      await tick(world);
+      expect(world.reddit.own(), JSON.stringify(value)).toHaveLength(1);
+      expect(pageReads(world), JSON.stringify(value)).toBe(0);
+    }
+  });
+});
+
+describe("a ping record", () => {
+  test("counts only as the Discord job makes it: one that differs in any of these doesn't", async () => {
+    const cases: [string, boolean, (ping: FakeDeployment, world: World) => void][] = [
+      ["as made", true, () => {}],
+      ["with its payload as text", true, (ping) => (ping.payload = JSON.stringify(ping.payload))],
+      ["with its time's zone as an offset", true, (ping) => (ping.created_at = String(ping.created_at).replace("Z", "+00:00"))],
+      ["with no creator", false, (ping) => (ping.creator = null)],
+      ["with its creator as text", false, (ping) => (ping.creator = ACTIONS_BOT.login)],
+      ["by another login", false, (ping) => (ping.creator = { ...ACTIONS_BOT, login: "someone" })],
+      ["by another account id", false, (ping) => (ping.creator = { ...ACTIONS_BOT, id: 41898283 })],
+      ["with the account id as text", false, (ping) => (ping.creator = { ...ACTIONS_BOT, id: "41898282" })],
+      ["by a user", false, (ping) => (ping.creator = { ...ACTIONS_BOT, type: "User" })],
+      ["with an id of 0", false, (ping) => (ping.id = 0)],
+      ["with its id as text", false, (ping) => (ping.id = String(ping.id))],
+      ["with an id that isn't whole", false, (ping) => (ping.id = 3.5)],
+      ["with an id past the safe integers", false, (ping) => (ping.id = 2 ** 53)],
+      ["in the Discord job's test environment", false, (ping) => (ping.environment = "discord-announcements-test-record")],
+      ["with the post records' task", false, (ping) => (ping.task = "discord-release-post")],
+      ["on another tag", false, (ping) => (ping.ref = TAG_2)],
+      ["with no tag", false, (ping) => delete ping.ref],
+      ["with its time in another format", false, (ping) => (ping.created_at = new Date(madeAt(ping)).toUTCString())],
+      ["made ahead of now", false, (ping, world) => (ping.created_at = new Date(world.clock.now + HOUR).toISOString())],
+      ["with no payload", false, (ping) => (ping.payload = null)],
+      ["with no release id", false, (ping) => (ping.payload = {})],
+      ["with the release id as text", false, (ping, world) => (ping.payload = { release_id: String(world.github.release(TAG).id) })],
+      ["for another release", false, (ping, world) => (ping.payload = { release_id: world.github.release(TAG).id + 1 })],
+      ["with a payload in text that isn't an object", false, (ping, world) => (ping.payload = `[${world.github.release(TAG).id}]`)],
+    ];
+    for (const [label, counts, change] of cases) {
+      await clean();
+      const world = makeWorld();
+      world.github.add(TAG);
+      const ping = world.github.ping(TAG);
+      const statuses = world.github.statuses.get(ping.id as number) ?? [];
+      change(ping, world);
+      // A GitHub that left its filters off, and answers for any record's statuses.
+      world.github.respond = (url) => {
+        if (url.pathname.endsWith("/deployments")) return json([ping]);
+        if (url.pathname.endsWith("/statuses")) return json([...statuses].reverse());
+        return null;
+      };
+      await tick(world);
+      expect(world.reddit.own(), label).toHaveLength(counts ? 1 : 0);
+    }
+  });
+
+  test("that doesn't count never stops the run: the release's other record still counts", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 2 });
+    world.github.ping(TAG, [PINGED], { minutesAgo: 90 });
+    world.github.ping(TAG, [PINGED], { minutesAgo: 60 }).payload = '{"release_id": ';
+    world.github.ping(TAG, [PINGED], { minutesAgo: 30 }).creator = null;
+    world.github.respond = (url) => (url.pathname.endsWith("/deployments") ? json([null, "a record", 7, ...[...world.github.deployments].reverse()]) : null);
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+
+  test("has a status that counts only when the job's account wrote it in a known form, matched whole", async () => {
+    const descriptions = [
+      "v1 pinged 1234567890123456",
+      "v1 pinged 123456789012345678901",
+      `V1 pinged ${MESSAGE_ID}`,
+      `v1 pinged ${MESSAGE_ID} `,
+      ` v1 pinged ${MESSAGE_ID}`,
+      `v1 pinged ${MESSAGE_ID}\n`,
+      `v1  pinged ${MESSAGE_ID}`,
+      `v1 pinged ${MESSAGE_ID} again`,
+      `v1 pinged <@&${MESSAGE_ID}>`,
+      `v2 pinged ${MESSAGE_ID}`,
+      "v1 pinged",
+      "v1 cleared",
+      `v1 posted ${MESSAGE_ID} sha256:${"a".repeat(64)}`,
+      "pinged",
+    ];
+    const cases: [string, boolean, (status: FakeStatus) => void][] = [
+      ["as written", true, () => {}],
+      ...descriptions.map((description): [string, boolean, (status: FakeStatus) => void] => [
+        JSON.stringify(description),
+        false,
+        (status) => (status.description = description),
+      ]),
+      ["with no description", false, (status) => delete status.description],
+      ["with no creator", false, (status) => (status.creator = null)],
+      ["by another login", false, (status) => (status.creator = { ...ACTIONS_BOT, login: "someone" })],
+      ["by another account id", false, (status) => (status.creator = { ...ACTIONS_BOT, id: 1 })],
+      ["by a user", false, (status) => (status.creator = { ...ACTIONS_BOT, type: "User" })],
+      ["with an id of 0", false, (status) => (status.id = 0)],
+      ["with its id as text", false, (status) => (status.id = String(status.id))],
+    ];
+    for (const [label, counts, change] of cases) {
+      await clean();
+      const world = makeWorld();
+      world.github.add(TAG);
+      const ping = world.github.ping(TAG, []);
+      change(world.github.status(ping, PINGED));
+      await tick(world);
+      expect(world.reddit.own(), label).toHaveLength(counts ? 1 : 0);
+    }
+  });
+
+  test("has its newest known status decide: a newer status in another form, or by another account, is passed over", async () => {
+    for (const newer of ["v1 cleared", "another"]) {
+      await clean();
+      const world = makeWorld();
+      world.github.add(TAG);
+      const ping = world.github.ping(TAG, [PINGED]);
+      const status = world.github.status(ping, newer === "another" ? UNPINGED : newer);
+      if (newer === "another") status.creator = { ...ACTIONS_BOT, login: "someone", id: 1, type: "User" };
+      await tick(world);
+      expect(world.reddit.own(), newer).toHaveLength(1);
+    }
+  });
+
+  test("has its newest status by the highest id, whatever order GitHub lists them in", async () => {
+    for (const oldestFirst of [false, true]) {
+      for (const [history, posts] of [
+        [[PINGED, UNPINGED], false],
+        [[UNPINGED, PINGED], true],
+      ] as const) {
+        const label = `${history.join(", ")}, listed ${oldestFirst ? "oldest" : "newest"} first`;
+        await clean();
+        const world = makeWorld();
+        world.github.statusesOldestFirst = oldestFirst;
+        world.github.add(TAG);
+        world.github.ping(TAG, [...history]);
+        await tick(world);
+        expect(world.reddit.own(), label).toHaveLength(posts ? 1 : 0);
+      }
+    }
+  });
+
+  test("leaves the app with its id, its time and the word pinged or unpinged, and nothing else of it is kept or logged", async () => {
+    const world = makeWorld();
+    const log = vi.spyOn(console, "log");
+    // The app posted by itself a moment ago, so a pinged release waits.
+    await redis.set("releases:posted-by-itself", String(world.clock.now));
+    world.github.add(TAG, { hoursAgo: 2 });
+    const pinged = world.github.ping(TAG, [UNPINGED, PINGED], { minutesAgo: 90 });
+    const unpinged = world.github.ping(TAG, [UNPINGED], { minutesAgo: 60 });
+    world.github.ping(TAG, [PINGED], { minutesAgo: 30 }).creator = { ...ACTIONS_BOT, login: "someone-else", id: 1, type: "User" };
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+    expect((await record())?.pings).toEqual({
+      [String(pinged.id)]: { at: madeAt(pinged), state: "pinged" },
+      [String(unpinged.id)]: { at: madeAt(unpinged), state: "unpinged" },
+    });
+    const kept = JSON.stringify(await redis.hGetAll("releases:records"));
+    const logged = log.mock.calls.map((call) => call.join(" ")).join("\n");
+    log.mockRestore();
+    for (const text of [MESSAGE_ID, "Role ping", "github-actions", "someone-else", "release_id", "inactive", "actions/runs"]) {
+      expect(kept, text).not.toContain(text);
+      expect(logged, text).not.toContain(text);
+    }
+  });
+
+  test("is read only at paths the app builds from the repository and the record's id, never at a URL in it", async () => {
+    const world = makeWorld();
+    world.github.add(TAG);
+    const ping = world.github.ping(TAG);
+    Object.assign(ping, {
+      url: "https://api.github.com/repos/someone/elsewhere/deployments/1",
+      statuses_url: "https://api.github.com/repos/someone/elsewhere/deployments/1/statuses",
+    });
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+    expect(urls(world)).toEqual([RELEASES, PAGE, statusesOf(ping)]);
+  });
+});
+
+describe("the windows", () => {
+  test("a record counts when made in the 26 hours after the release was published, and not before or after them", async () => {
+    const cases: [string, number, number, boolean][] = [
+      // The release's age and the record's, in minutes.
+      ["25 hours after", 27 * 60, 2 * 60, true],
+      ["26 hours and a minute after", 27 * 60, 59, false],
+      ["a minute before", 60, 61, false],
+    ];
+    for (const [label, released, made, counts] of cases) {
+      await clean();
+      const world = makeWorld();
+      world.github.add(TAG, { hoursAgo: released / 60 });
+      world.github.ping(TAG, [PINGED], { minutesAgo: made });
+      await tick(world);
+      expect(world.reddit.own(), label).toHaveLength(counts ? 1 : 0);
+    }
+  });
+
+  test("a release published over 48 hours ago doesn't post by itself, whatever its record says, and its records aren't read", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 48 });
+    // Made 25 hours after the release, and 23 hours ago.
+    world.github.ping(TAG, [PINGED], { minutesAgo: 23 * 60 });
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+    expect(pageReads(world)).toBe(0);
+    expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("a ping record over 24 hours old doesn't post the release: modmail hears once, and a sync posts it", async ({ mocks }) => {
+    const world = makeWorld();
+    mocks.settings.update({ releasesAutoPost: false });
+    world.github.add(TAG);
+    world.github.ping(TAG);
+    for (let i = 0; i < 4; i++) await tick(world, 6 * 60);
+    mocks.settings.update({ releasesAutoPost: true });
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+    expect(subjects(world)).toEqual([MISSED]);
+    expect(world.reddit.notes[0].body).toContain("AutoGPT's Discord announcement pinged for AutoGPT Platform v0.12.5");
+    expect(world.reddit.notes[0].body).toContain(`with the tag \`${TAG}\``);
+
+    await tick(world);
+    expect(world.reddit.notes).toHaveLength(1);
+    expect((await menu(world, ENDPOINTS.syncForm, { tag: TAG })).showToast).toBe("Posted AutoGPT Platform v0.12.5.");
+  });
+
+  test("a pause or posting turned off only delays a ping's post: back on inside the record's 24 hours, it posts", async ({ mocks }) => {
+    for (const off of [{ paused: "on" }, { releasesAutoPost: false }]) {
+      const label = JSON.stringify(off);
+      await clean();
+      mocks.settings.update(off);
+      const world = makeWorld();
+      world.github.add(TAG);
+      world.github.ping(TAG);
+      for (let i = 0; i < 4; i++) await tick(world, 5 * 60);
+      expect(world.reddit.own(), label).toEqual([]);
+      mocks.settings.update({ paused: "", releasesAutoPost: true });
+      await tick(world);
+      expect(world.reddit.own(), label).toHaveLength(1);
+    }
+  });
+
+  test("a release published while GitHub reads failed has no catch-up: it posts only on a record in its windows", async () => {
+    const world = makeWorld();
+    await tick(world);
+    world.github.failing = 503;
+    await tick(world);
+    world.clock.now += 2 * DAY;
+    world.github.add(TAG, { hoursAgo: 27 });
+    world.github.failing = null;
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+
+    // Made 26 hours and 45 minutes after the release.
+    world.github.ping(TAG, [PINGED], { minutesAgo: 30 });
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+
+    // Made 24 hours and 30 minutes after it.
+    world.github.ping(TAG, [PINGED], { minutesAgo: 3 * 60 });
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+
+  test("what the app keeps of a release's records is for that GitHub release: another under its tag starts again", async () => {
+    for (const notes of [NOTES, highlightsNotes("**Other.** Text.")]) {
+      const label = notes === NOTES ? "the same notes" : "other notes";
+      await clean();
+      const world = makeWorld();
+      // The app posted by itself 23 hours ago, so the release waits an hour.
+      await redis.set("releases:posted-by-itself", String(world.clock.now - 23 * HOUR));
+      world.github.add(TAG, { hoursAgo: 2 });
+      world.github.ping(TAG);
+      await tick(world);
+      expect(world.reddit.own(), label).toEqual([]);
+      expect(Object.values((await record())?.pings ?? {}), label).toEqual([expect.objectContaining({ state: "pinged" })]);
+
+      // The release is deleted, and another goes out under its tag, with a
+      // publish time before the old release's record.
+      world.github.remove(TAG);
+      world.github.add(TAG, { hoursAgo: 3, notes });
+      await tick(world, 60);
+      expect(world.reddit.own(), label).toEqual([]);
+    }
+  });
+});
+
+describe("the floor", () => {
+  test("no release posts by itself within 24 hours of the last: the newer one posts when that passes, while its record is under 24 hours old", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 2 });
+    world.github.ping(TAG);
+    await tick(world);
+    const [first] = world.reddit.own();
+
+    world.clock.now += HOUR;
+    world.github.add(TAG_2, { hoursAgo: 0.5 });
+    world.github.ping(TAG_2);
+    world.clock.now += 15 * MINUTE;
+    expect((await menu(world, ENDPOINTS.checkMenu)).showToast).toBe(
+      "AutoGPT Platform v0.12.6 waits: the app posts at most one release by itself a day.",
+    );
+    expect(world.reddit.own()).toEqual([first]);
+
+    await tick(world, 23 * 60);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out", "AutoGPT Platform v0.12.6 is out"]);
+  });
+
+  test("two pinged releases on one run: the older posts, and the newer, held past its record's 24 hours, is noted once", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 3 });
+    world.github.add(TAG_2, { hoursAgo: 2 });
+    world.github.ping(TAG);
+    world.github.ping(TAG_2);
+    await tick(world);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out"]);
+
+    await tick(world, 24 * 60);
+    expect(world.reddit.own()).toHaveLength(1);
+    expect(subjects(world)).toEqual(["AutoGPT Platform v0.12.6 wasn't posted"]);
+    await tick(world);
+    expect(world.reddit.notes).toHaveLength(1);
+  });
+
+  test("a release the floor holds until its 48 hours pass isn't posted, and modmail hears once", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 24 });
+    world.github.add(TAG_2, { hoursAgo: 1 });
+    world.github.ping(TAG_2);
+    await tick(world);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.6 is out"]);
+
+    // The older release's record, made 25 hours after it came out.
+    world.clock.now += 45 * MINUTE;
+    world.github.ping(TAG, [PINGED], { minutesAgo: 0 });
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+    await tick(world, 23 * 60);
+    expect(world.reddit.own()).toHaveLength(1);
+    expect(subjects(world)).toEqual([MISSED]);
+  });
+
+  test("a moderator's sync starts no floor", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 3 });
+    await menu(world, ENDPOINTS.syncForm, { tag: TAG });
+    world.github.add(TAG_2);
+    world.github.ping(TAG_2);
+    await tick(world);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out", "AutoGPT Platform v0.12.6 is out"]);
+  });
+
+  test("a post by itself while every release posted counts once the setting goes back", async ({ mocks }) => {
+    mocks.settings.update({ releasesByThemselves: ["every"] });
+    const world = makeWorld();
+    world.github.add(TAG);
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+
+    mocks.settings.update({ releasesByThemselves: ["pinged"] });
+    world.github.add(TAG_2);
+    world.github.ping(TAG_2);
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+});
+
+describe("the reads", () => {
+  test("the ping records are read only while a release with highlights and no post is under 48 hours old", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { notes: NO_HIGHLIGHTS });
+    world.github.add(TAG_2, { hoursAgo: 48 });
+    await tick(world);
+    world.github.add(TAG_3);
+    await menu(world, ENDPOINTS.syncForm, { tag: TAG_3 });
+    await tick(world);
+    expect(pageReads(world)).toBe(0);
+
+    world.github.add("autogpt-platform-beta-v0.12.8");
+    await tick(world);
+    expect(pageReads(world)).toBe(1);
+  });
+
+  test("the usual case takes two more reads, once: the page of records, then the record's statuses", async () => {
+    const world = makeWorld();
+    world.github.add(TAG);
+    const ping = world.github.ping(TAG);
+    await tick(world);
+    expect(urls(world)).toEqual([RELEASES, PAGE, statusesOf(ping)]);
+    expect(world.reddit.own()).toHaveLength(1);
+    await tick(world);
+    await tick(world);
+    expect(urls(world).slice(3)).toEqual([RELEASES, RELEASES]);
+  });
+
+  test("a known status is kept by the record's id and not read again; a record with none is read on each run", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 2 });
+    const known = world.github.ping(TAG, [UNPINGED], { minutesAgo: 90 });
+    const unknown = world.github.ping(TAG, [], { minutesAgo: 60 });
+    for (let i = 0; i < 3; i++) await tick(world);
+    expect(statusReads(world)).toEqual([statusesOf(unknown), statusesOf(known), statusesOf(unknown), statusesOf(unknown)]);
+    expect(pageReads(world)).toBe(3);
+    expect((await record())?.pings).toEqual({ [String(known.id)]: { at: madeAt(known), state: "unpinged" } });
+  });
+
+  test("a record that says unpinged posts nothing and says nothing; a retry's record that says pinged posts", async () => {
+    const world = makeWorld();
+    world.github.add(TAG);
+    world.github.ping(TAG, [UNPINGED]);
+    await tick(world);
+    await tick(world, 60);
+    expect(world.reddit.own()).toEqual([]);
+    expect(world.reddit.notes).toEqual([]);
+
+    world.github.ping(TAG, [PINGED]);
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+
+  test("a record with no status in a known form doesn't post: modmail hears once, 30 minutes after the record was made", async () => {
+    const world = makeWorld();
+    world.github.add(TAG);
+    const ping = world.github.ping(TAG, [], { minutesAgo: 0 });
+    await tick(world);
+    world.github.status(ping, "v1 cleared");
+    await tick(world, 14);
+    expect(world.reddit.notes).toEqual([]);
+
+    await tick(world, 1);
+    expect(subjects(world)).toEqual([UNCONFIRMED]);
+    expect(world.reddit.notes[0].body).toContain(`If the release should be on Reddit, run **Sync a release post** from the subreddit's moderator menu with the tag \`${TAG}\`.`);
+    await tick(world);
+    expect(world.reddit.notes).toHaveLength(1);
+    expect(world.reddit.own()).toEqual([]);
+  });
+
+  test("the 30 minutes are counted only on a read that worked", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 2 });
+    world.github.ping(TAG, [], { minutesAgo: 60 });
+    world.github.respond = (url) => (url.pathname.endsWith("/statuses") ? json({ message: "Bad Gateway" }, 502) : null);
+    await tick(world);
+    await tick(world);
+    expect(world.reddit.notes).toEqual([]);
+
+    world.github.respond = null;
+    await tick(world);
+    expect(subjects(world)).toEqual([UNCONFIRMED]);
+  });
+
+  test("a run reads the statuses of 3 records at most, newest first, and the rest wait for the next run", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 3 });
+    const oldest = world.github.ping(TAG, [PINGED], { minutesAgo: 150 });
+    const others = [120, 90, 60, 30].map((minutesAgo) => world.github.ping(TAG, [UNPINGED], { minutesAgo }));
+    await tick(world);
+    expect(statusReads(world)).toEqual([others[3], others[2], others[1]].map((ping) => statusesOf(ping)));
+    expect(world.reddit.own()).toEqual([]);
+
+    await tick(world);
+    expect(statusReads(world).slice(3)).toEqual([others[0], oldest].map((ping) => statusesOf(ping)));
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+
+  test("with more than 5 records for one release the app can't tell: it reads no statuses, posts nothing, and modmail hears once", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 2 });
+    for (let i = 0; i < 6; i++) world.github.ping(TAG, [PINGED], { minutesAgo: 90 - i });
+    await tick(world);
+    await tick(world);
+    expect(statusReads(world)).toEqual([]);
+    expect(world.reddit.own()).toEqual([]);
+    expect(subjects(world)).toEqual([UNCONFIRMED]);
+
+    // 50 records cost the same: one read a run, and the one note.
+    for (let i = 0; i < 44; i++) world.github.ping(TAG, [UNPINGED], { minutesAgo: 60 });
+    const before = urls(world).length;
+    await tick(world);
+    expect(urls(world).slice(before)).toEqual([RELEASES, PAGE]);
+    expect(world.reddit.notes).toHaveLength(1);
+  });
+
+  test("a full page of records with none for the release means the app can't tell, and one with its record on it reads on", async () => {
+    for (const own of [false, true]) {
+      await clean();
+      const world = makeWorld();
+      world.github.add(TAG);
+      for (let i = 0; i < (own ? 99 : 100); i++) {
+        world.github.ping(`autogpt-platform-beta-v0.11.${i}`, [UNPINGED], { releaseId: 100 + i, minutesAgo: 30 });
+      }
+      if (own) world.github.ping(TAG);
+      await tick(world);
+      await tick(world);
+      if (own) {
+        expect(world.reddit.own()).toHaveLength(1);
+        continue;
+      }
+      expect(world.reddit.own()).toEqual([]);
+      expect(statusReads(world)).toEqual([]);
+      expect(subjects(world)).toEqual([UNCONFIRMED]);
+    }
+  });
+
+  test("one page of a record's statuses is read: a full page with no known form is no known form", async () => {
+    const world = makeWorld();
+    world.github.add(TAG);
+    const ping = world.github.ping(TAG, [PINGED, ...Array.from({ length: 100 }, () => "v1 cleared")]);
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+    expect(statusReads(world)).toEqual([statusesOf(ping)]);
+  });
+
+  test("a failed read of the records or of a record's statuses is never no ping: nothing is posted, noted or kept, it's counted, GitHub's wait is kept, and the next good read posts", async () => {
+    const failures: [string, (world: World) => Response | "timeout"][] = [
+      ["a 404", () => json({ message: "Not Found" }, 404)],
+      [
+        "a 403 with a reset time",
+        (world) => json({ message: "API rate limit exceeded" }, 403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String((world.clock.now + 40 * MINUTE) / 1000) }),
+      ],
+      ["a 200 with an object", () => json({ message: "Not a list" })],
+      ["a 200 that isn't JSON", () => new Response("<html></html>", { status: 200 })],
+      ["no answer", () => "timeout"],
+    ];
+    for (const read of ["/deployments", "/statuses"]) {
+      for (const [failure, answer] of failures) {
+        const label = `${read}: ${failure}`;
+        await clean();
+        const world = makeWorld();
+        world.github.add(TAG);
+        // An hour old, so a note would be due.
+        world.github.ping(TAG, [PINGED], { minutesAgo: 60 });
+        world.github.respond = (url) => (url.pathname.endsWith(read) ? answer(world) : null);
+        await tick(world);
+        expect(world.reddit.own(), label).toEqual([]);
+        expect(world.reddit.notes, label).toEqual([]);
+        expect((await record())?.pings, label).toBeUndefined();
+        expect(await redis.get("releases:github:refused"), label).toBe("1");
+        expect(await redis.get("releases:github:failing-since"), label).toBeFalsy();
+        const wait = await redis.get("releases:github:wait-until");
+        if (failure === "a 403 with a reset time") expect(Number(wait), label).toBe(world.clock.now + 40 * MINUTE);
+        else expect(wait, label).toBeFalsy();
+
+        world.github.respond = null;
+        world.clock.now += HOUR;
+        await tick(world);
+        expect(world.reddit.own(), label).toHaveLength(1);
+      }
+    }
+  });
+
+  test("a failed status read keeps what the run read before it", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 2 });
+    const older = world.github.ping(TAG, [PINGED], { minutesAgo: 60 });
+    const newer = world.github.ping(TAG, [UNPINGED], { minutesAgo: 30 });
+    world.github.respond = (url) => (url.pathname.includes(`/deployments/${String(older.id)}/`) ? json({ message: "Bad Gateway" }, 502) : null);
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+    expect((await record())?.pings).toEqual({ [String(newer.id)]: { at: madeAt(newer), state: "unpinged" } });
+
+    world.github.respond = null;
+    await tick(world);
+    expect(statusReads(world)).toEqual([statusesOf(newer), statusesOf(older), statusesOf(older)]);
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+
+  test("come after the run's edits and take-downs, and a refusal leaves those done", async () => {
+    const world = makeWorld();
+    world.github.add(TAG, { hoursAgo: 30 });
+    world.github.add(TAG_2, { hoursAgo: 29 });
+    await menu(world, ENDPOINTS.syncForm, { tag: TAG });
+    await menu(world, ENDPOINTS.syncForm, { tag: TAG_2 });
+    const [first, second] = world.reddit.own();
+    world.github.remove(TAG_2);
+    await tick(world);
+
+    world.github.release(TAG).body = highlightsNotes("**Changed.** Text.");
+    world.github.add(TAG_3);
+    world.github.ping(TAG_3);
+    world.github.respond = (url) => (url.pathname.endsWith("/deployments") ? json({ message: "Bad Gateway" }, 502) : null);
+    let before: string[] = [];
+    world.github.during = async () => {
+      if (world.github.requests.at(-1)?.url === PAGE) before = [...world.reddit.calls];
+    };
+    const calls = world.reddit.calls.length;
+    await tick(world);
+    expect(first.body).toContain("**Changed.**");
+    expect(second.removed).toBe(true);
+    expect(world.reddit.own()).toHaveLength(2);
+    expect(before.slice(calls)).toEqual(expect.arrayContaining(["edit", "remove"]));
+  });
+});
+
+describe("after the first post", () => {
+  test("a post follows its release, not the record: the record changing or going leaves the post, edits go on, and no record is read", async () => {
+    const world = makeWorld();
+    world.github.add(TAG);
+    const ping = world.github.ping(TAG);
+    await tick(world);
+    const [post] = world.reddit.own();
+
+    world.github.status(ping, UNPINGED);
+    await tick(world);
+    world.github.deployments = [];
+    world.github.release(TAG).body = highlightsNotes("**Changed.** Text.");
+    await tick(world);
+    expect(post).toMatchObject({ removed: false, edits: 1 });
+    expect(post.body).toContain("**Changed.**");
+    expect(pageReads(world)).toBe(1);
+  });
+
+  test("a release that gets its highlights after 24 hours isn't noted", async () => {
+    const world = makeWorld();
+    const release = world.github.add(TAG, { notes: NO_HIGHLIGHTS, hoursAgo: 2 });
+    await tick(world);
+    world.clock.now += DAY;
+    release.body = NOTES;
+    await tick(world);
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+    expect(world.reddit.notes).toEqual([]);
+  });
+});
+
+describe("test mode", () => {
+  inTestSubreddit("reads the test repository's records in the same environment, never the Discord job's test records", async () => {
+    const world = makeWorld("someone/scratch");
+    const tag = "autogpt-platform-v9.9.1";
+    world.github.add(tag);
+    world.github.ping(tag, [PINGED], { environment: "discord-announcements-test-record" });
+    await tick(world);
+    expect(world.reddit.own()).toEqual([]);
+
+    const ping = world.github.ping(tag);
+    await tick(world);
+    expect(world.reddit.own().map((post) => post.subredditName)).toEqual(["TestSub"]);
+    const scratch = "https://api.github.com/repos/someone/scratch";
+    const page = `${scratch}/deployments?task=discord-release-ping&environment=discord-announcements-record&per_page=100`;
+    expect(urls(world).filter((url) => url.includes("/deployments"))).toEqual([page, page, statusesOf(ping, scratch)]);
+  });
+});
