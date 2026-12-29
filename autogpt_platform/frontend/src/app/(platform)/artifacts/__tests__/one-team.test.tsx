@@ -102,7 +102,8 @@ test("lists, and adds to, the team the address names", async () => {
   expect(asked.filter((each) => each.endsWith("home"))).toEqual([]);
 });
 
-test("goes back to every file", async () => {
+test("shows every file when asked, even with a team open in the app", async () => {
+  useOrgTeamStore.setState({ activeTeamID: "team-ops" });
   resetNavigation("teamId=team-design");
   render(<ArtifactsPage />);
 
@@ -112,6 +113,16 @@ test("goes back to every file", async () => {
 
   await waitFor(() => expect(asked).toContain("files home"));
   expect(screen.queryByText("Your files in Design")).toBeNull();
+  expect(asked).not.toContain("files team-ops");
+});
+
+test("opened the ordinary way, it lists the team open in the app", async () => {
+  useOrgTeamStore.setState({ activeTeamID: "team-ops" });
+  resetNavigation();
+  render(<ArtifactsPage />);
+
+  await waitFor(() => expect(asked).toContain("files team-ops"));
+  expect(screen.queryByText(/Your files in/)).toBeNull();
 });
 
 test("waits for the person's teams, and ignores one they aren't in", async () => {

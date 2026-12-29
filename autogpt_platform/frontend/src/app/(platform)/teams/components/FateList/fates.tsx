@@ -1,7 +1,7 @@
 import {
   Chatting01Icon,
-  Clock01Icon,
   Folder01Icon,
+  Key01Icon,
   PlayCircleIcon,
   UserStar01Icon,
   WorkflowIcon,
@@ -17,12 +17,13 @@ import type { Fate } from "./FateList";
  * Everything that goes, and what the team keeps, when somebody leaves a team
  * or is removed from it. Neither can be undone, so both lists name all that
  * the server deletes, which is the same for both (`member_removal.py`,
- * `org_segment.py`): a line added to one belongs in the other. Group chats the
+ * `org_segment.py`, and `finalize_team_member_removal` for the API keys): a line added to one belongs in the other. Group chats the
  * person started go too, for everyone in them: they get a line here once
  * customers have them.
  */
 
 const KEPT = "They stay with the team";
+const KEYS_STOP = "Anything built on them stops working.";
 
 /** What was counted of the person's own, or that there is none of it. */
 export type CountedFate = Pick<Fate, "text" | "mark">;
@@ -34,6 +35,8 @@ interface Leaving {
   chats: CountedFate;
   files: CountedFate;
   experts: CountedFate;
+  // False only when the person is known to have none for this team.
+  mayHaveKeys: boolean;
 }
 
 export function fatesOfLeaving({
@@ -42,6 +45,7 @@ export function fatesOfLeaving({
   chats,
   files,
   experts,
+  mayHaveKeys,
 }: Leaving): Fate[] {
   return [
     { icon: Chatting01Icon, ...chats },
@@ -61,12 +65,21 @@ export function fatesOfLeaving({
       ) : undefined,
     },
     {
-      icon: Clock01Icon,
-      text: "Your schedules, triggers and templates here",
+      icon: PlayCircleIcon,
+      text: "Your runs, schedules, triggers and templates here",
       mark: "Deleted",
     },
-    { icon: PlayCircleIcon, text: "Your runs here", mark: "Deleted" },
     { icon: UserStar01Icon, ...experts },
+    ...(mayHaveKeys
+      ? [
+          {
+            icon: Key01Icon,
+            text: `API keys you made for ${teamName}`,
+            mark: "Deleted" as const,
+            detail: KEYS_STOP,
+          },
+        ]
+      : []),
     {
       icon: WorkflowIcon,
       text: `Workflows you made in ${teamName}`,
@@ -85,18 +98,26 @@ interface Removal {
 /** Nobody is told how much of each a teammate has, so nothing is counted. */
 export function fatesOfRemoval({ teamName, first }: Removal): Fate[] {
   return [
-    { icon: Chatting01Icon, text: `${first}'s chats here`, mark: "Deleted" },
-    { icon: Folder01Icon, text: `${first}'s files here`, mark: "Deleted" },
     {
-      icon: Clock01Icon,
-      text: `${first}'s schedules, triggers and templates here`,
+      icon: Chatting01Icon,
+      text: `${first}'s chats and files here`,
       mark: "Deleted",
     },
-    { icon: PlayCircleIcon, text: `${first}'s runs here`, mark: "Deleted" },
+    {
+      icon: PlayCircleIcon,
+      text: `${first}'s runs, schedules, triggers and templates here`,
+      mark: "Deleted",
+    },
     {
       icon: UserStar01Icon,
       text: `${first}'s own experts here`,
       mark: "Deleted",
+    },
+    {
+      icon: Key01Icon,
+      text: `API keys ${first} made for ${teamName}`,
+      mark: "Deleted",
+      detail: KEYS_STOP,
     },
     {
       icon: WorkflowIcon,

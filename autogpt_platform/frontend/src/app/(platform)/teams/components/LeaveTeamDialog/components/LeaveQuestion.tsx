@@ -29,7 +29,7 @@ export function LeaveQuestion({
   onBusy,
   onLeft,
 }: Props) {
-  const { chats, files, experts, isLoading, isLeaving, leave } =
+  const { chats, files, experts, mayHaveKeys, isLoading, isLeaving, leave } =
     useLeaveQuestion({ orgID, team, onBusy, onLeft });
   const teamName = teamInSentence(team.name);
 
@@ -48,6 +48,7 @@ export function LeaveQuestion({
             chats,
             files,
             experts,
+            mayHaveKeys,
           })}
         />
       )}

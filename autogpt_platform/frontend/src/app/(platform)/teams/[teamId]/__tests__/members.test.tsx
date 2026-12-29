@@ -451,11 +451,10 @@ describe("One member", () => {
     expect(
       dialog.getAllByRole("listitem").map((line) => line.textContent),
     ).toEqual([
-      "Lee's chats hereDeleted",
-      "Lee's files hereDeleted",
-      "Lee's schedules, triggers and templates hereDeleted",
-      "Lee's runs hereDeleted",
+      "Lee's chats and files hereDeleted",
+      "Lee's runs, schedules, triggers and templates hereDeleted",
       "Lee's own experts hereDeleted",
+      "API keys Lee made for DesignAnything built on them stops working.Deleted",
       "Workflows Lee made in DesignThey stay with the teamKept",
     ]);
     expect(sent).toEqual([]);
