@@ -15,6 +15,7 @@ import {
 
 import {
   closeOrgBilling,
+  findCharges,
   NADIA,
   NICHOLAS,
   openOrgBilling,
@@ -304,20 +305,78 @@ describe("Where an organization's credits went", () => {
     expect(await screen.findByRole("dialog", { name: /Sales/ })).toBeDefined();
   });
 
-  it("goes from a team to every charge", async () => {
-    const { user } = await openAsOwner();
-    await user.click((await card()).getByRole("button", { name: /^S?Sales/ }));
-    await user.click(
-      await screen.findByRole("button", { name: "Every charge at Acme" }),
-    );
+  it.each([
+    [
+      "a team",
+      /^S?Sales/,
+      null,
+      "Every charge in Sales",
+      "Sales's charges",
+      { team_id: "team-sales" },
+    ],
+    [
+      "the organization's own work",
+      /Company-wide/,
+      null,
+      "Every company-wide charge",
+      "Company-wide charges",
+      { in_no_team: "true" },
+    ],
+    [
+      "a person",
+      /^S?Sales/,
+      /^Sam Okafor/,
+      "Every charge by Sam",
+      "Sam's charges",
+      { initiated_by_user_id: SAM.user_id },
+    ],
+  ])(
+    "goes from %s to every charge of theirs, and back",
+    async (_, row, person, label, heading, part) => {
+      const asked: URLSearchParams[] = [];
+      const { handler } = spendByDays({ month: DECEMBER, before: NOVEMBER });
+      openOrgBilling({
+        viewer: NICHOLAS,
+        plan: planOf(),
+        teams: TEAMS,
+        handlers: [
+          handler,
+          http.get("*/api/credits/transactions", ({ request }) => {
+            asked.push(new URL(request.url).searchParams);
+            return HttpResponse.json({
+              view: "org",
+              transactions: [],
+              next_cursor: null,
+            });
+          }),
+        ],
+      });
+      const user = userEvent.setup();
+      await user.click((await card()).getByRole("button", { name: row }));
+      const panel = within(await screen.findByRole("dialog"));
+      if (person)
+        await user.click(await panel.findByRole("button", { name: person }));
+      await user.click(await panel.findByRole("button", { name: label }));
 
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("aria-label")).toBe(
-        "Latest charges",
-      ),
-    );
-  });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("aria-label")).toBe(
+          heading,
+        ),
+      );
+      const theirs = await findCharges(heading);
+      expect(Object.fromEntries(asked.at(-1) ?? [])).toEqual({
+        transaction_count_limit: "25",
+        from: "2026-12-01T00:00:00.000Z",
+        ...part,
+      });
+
+      await user.click(
+        theirs.getByRole("button", { name: "Show all charges" }),
+      );
+      expect(await findCharges("Latest charges")).toBeDefined();
+    },
+  );
 
   it("says what the company-wide row holds", async () => {
     const { user } = await openAsOwner();
@@ -575,6 +634,11 @@ describe("The spend of someone who doesn't look after the plan", () => {
       .click(region.getByRole("button", { name: /Platform/ }));
     const panel = within(await screen.findByRole("dialog"));
     expect(panel.getByText("$200.00 this month")).toBeDefined();
-    expect(panel.queryByRole("button", { name: /^Every charge/ })).toBeNull();
+    await userEvent
+      .setup()
+      .click(panel.getByRole("button", { name: /^Nadia/ }));
+    expect(
+      await panel.findByText("$200.00 this month in your teams"),
+    ).toBeDefined();
   });
 });

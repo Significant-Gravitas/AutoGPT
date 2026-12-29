@@ -25,7 +25,13 @@ import {
   PERSONAL,
   planStatus,
 } from "@/tests/integrations/org-plan-status";
-import { cleanup, render, waitFor } from "@/tests/integrations/test-utils";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import SettingsBillingPage from "../page";
 
@@ -219,6 +225,13 @@ export function openOrgBilling({
       <SettingsBillingPage />
     </NuqsTestingAdapter>,
   );
+}
+
+// A card of charges once its rows are here.
+export async function findCharges(name: string) {
+  const card = await screen.findByRole("region", { name });
+  await waitFor(() => expect(card.getAttribute("aria-busy")).toBeNull());
+  return within(card);
 }
 
 // The address follows a click a moment later.

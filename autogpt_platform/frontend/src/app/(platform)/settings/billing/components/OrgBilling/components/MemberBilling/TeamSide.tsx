@@ -1,8 +1,7 @@
 import { hasAllowance, teamSideClosing, type ManagedTeam } from "../../helpers";
 import type { useOrgBilling } from "../../useOrgBilling";
-import { ChargesCard } from "../ChargesCard/ChargesCard";
 import { ClosingLine } from "../ClosingLine";
-import { SpendCard } from "../SpendCard/SpendCard";
+import { SpendAndCharges } from "../SpendAndCharges";
 import { YourUseCard } from "../YourUseCard/YourUseCard";
 
 interface Props {
@@ -19,8 +18,8 @@ export function TeamSide({ billing, teams }: Props) {
         hasAllowance={!plan || hasAllowance(plan)}
         onOpen={() => setSide("you")}
       />
-      <SpendCard orgName={orgName} />
-      <ChargesCard
+      <SpendAndCharges
+        orgName={orgName}
         teams={teams}
         scrollsIntoView={opensAtCharges && !isPlanLoading}
       />

@@ -10,6 +10,7 @@ import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import {
   closeOrgBilling,
   expectAddress,
+  findCharges,
   LAST_DAY_DEC_20,
   LAST_DAY_DEC_31,
   NADIA,
@@ -105,12 +106,23 @@ function charge(name: string, team: string, by: OrgMemberResponse) {
   };
 }
 
-function chargesOf(transactions: unknown[], older: unknown[] = []) {
+// As the server answers them: narrowed to the team and the person asked for.
+function chargesOf(
+  transactions: ReturnType<typeof charge>[],
+  older: ReturnType<typeof charge>[] = [],
+) {
   return http.get("*/api/credits/transactions", ({ request }) => {
-    const isOlder = new URL(request.url).searchParams.has("cursor");
+    const query = new URL(request.url).searchParams;
+    const isOlder = query.has("cursor");
+    const team = query.get("team_id");
+    const person = query.get("initiated_by_user_id");
     return HttpResponse.json({
       view: "teams",
-      transactions: isOlder ? older : transactions,
+      transactions: (isOlder ? older : transactions).filter(
+        (one) =>
+          (!team || one.team_id === team) &&
+          (!person || one.initiated_by_user_id === person),
+      ),
       next_cursor: older.length > 0 && !isOlder ? "older" : null,
     });
   });
@@ -148,7 +160,7 @@ describe("A team admin's Billing", () => {
     expect(screen.getByText(PAYS)).toBeDefined();
     const yourUse = await screen.findByRole("button", { name: /^Your use/ });
     expect(yourUse.textContent).toMatch(/This month\$210\.00$/);
-    await screen.findByRole("region", { name: "Platform's charges" });
+    await findCharges("Platform's charges");
     expect(cards()).toEqual([
       "Where Platform's credits went",
       "Platform's charges",
@@ -162,7 +174,11 @@ describe("A team admin's Billing", () => {
     await userEvent.setup().click(yourUse);
     await expectAddress("?tab=you");
     await screen.findByText("$210.00 this month. Acme pays, not you.");
-    expect(cards()).toEqual(["Your allowance", "What your work used"]);
+    expect(cards()).toEqual([
+      "Your allowance",
+      "What your work used",
+      "Your charges",
+    ]);
     expect(
       screen.getByText("A plan of your own lives in your personal account."),
     ).toBeDefined();
@@ -170,7 +186,7 @@ describe("A team admin's Billing", () => {
 
   it("lists the team's charges by person, without your work elsewhere", async () => {
     await team();
-    await screen.findByRole("region", { name: "Platform's charges" });
+    await findCharges("Platform's charges");
 
     expect(
       screen
@@ -186,19 +202,17 @@ describe("A team admin's Billing", () => {
     openOrgBilling({
       viewer: SAM,
       plan: planForMember(),
-      spend: spendOf(PLATFORM, ELSEWHERE),
-      teams: administers("Platform"),
+      spend: spendOf(PLATFORM, GROWTH),
+      teams: administers("Platform", "Growth"),
       handlers: [
         chargesOf(
-          [charge("Lead list", "Growth", SAM)],
+          [charge("Lead list", "Sales", SAM)],
           [charge("Nightly check", "Platform", NADIA)],
         ),
       ],
     });
 
-    const card = within(
-      await screen.findByRole("region", { name: "Platform's charges" }),
-    );
+    const card = await findCharges("Charges in your teams");
     expect(
       card.getByText("None of the newest charges were in your teams."),
     ).toBeDefined();
@@ -206,6 +220,37 @@ describe("A team admin's Billing", () => {
       .setup()
       .click(card.getByRole("button", { name: "Show more" }));
     expect(await card.findByText("Nightly check")).toBeDefined();
+  });
+
+  it("opens a person to what they did in the team, and to their charges", async () => {
+    await team();
+    const user = userEvent.setup();
+    const spend = within(
+      await screen.findByRole("region", {
+        name: "Where Platform's credits went",
+      }),
+    );
+    await user.click(await spend.findByRole("button", { name: /^Nadia/ }));
+
+    const panel = within(await screen.findByRole("dialog"));
+    expect(panel.getByText("$40.00 this month in Platform")).toBeDefined();
+    const latest = within(
+      await panel.findByRole("region", { name: "Latest charges" }),
+    );
+    expect(
+      (await latest.findAllByRole("listitem")).map((row) => row.textContent),
+    ).toEqual(["Nightly checkPlatform · Today, 4:42 PM$0.71"]);
+
+    await user.click(
+      panel.getByRole("button", { name: "Every charge by Nadia" }),
+    );
+    const theirs = await findCharges("Nadia's charges");
+    expect(theirs.getByText("Nightly check")).toBeDefined();
+    expect(theirs.queryByText("Release notes")).toBeNull();
+
+    await user.click(theirs.getByRole("button", { name: "Show all charges" }));
+    const all = await findCharges("Platform's charges");
+    expect(all.getByText("Release notes")).toBeDefined();
   });
 
   it("speaks of both teams of someone who manages two", async () => {
@@ -220,9 +265,7 @@ describe("A team admin's Billing", () => {
     expect(
       await screen.findByRole("tab", { name: "Your teams" }),
     ).toBeDefined();
-    expect(
-      await screen.findByRole("region", { name: "Charges in your teams" }),
-    ).toBeDefined();
+    await findCharges("Charges in your teams");
     expect(screen.getByTestId("charged-to").textContent).toBe(
       "Nadia Rahman · Platform",
     );

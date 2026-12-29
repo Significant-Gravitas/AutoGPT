@@ -1,6 +1,5 @@
 import { useId } from "react";
 
-import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import { Text } from "@/components/atoms/Text/Text";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
@@ -18,8 +17,8 @@ import {
 
 interface Props {
   charge: Transaction;
-  view: TransactionHistoryView;
-  isOneTeam: boolean;
+  // What the row says beside the charge's name.
+  shows: { person: boolean; team: boolean };
   isOpen: boolean;
   onToggle: () => void;
   loadedCharges: Transaction[];
@@ -29,8 +28,7 @@ interface Props {
 // A charge, which opens its receipt.
 export function ChargeRow({
   charge,
-  view,
-  isOneTeam,
+  shows,
   isOpen,
   onToggle,
   loadedCharges,
@@ -57,7 +55,7 @@ export function ChargeRow({
           </Text>
           <Text variant="small" tone="muted" as="span" className="flex">
             <span data-testid="charged-to" className="truncate">
-              {chargedTo(charge, view, isOneTeam)}
+              {chargedTo(charge, shows)}
             </span>
             <span className="shrink-0 whitespace-pre md:hidden"> · {time}</span>
           </Text>

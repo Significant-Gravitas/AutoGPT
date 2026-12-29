@@ -3,18 +3,22 @@ import { useEffect, useRef, useState } from "react";
 import { useReceiptSelection } from "../../../AutomationCreditsTab/TransactionHistoryCard/useReceiptSelection";
 import { useTransactionHistoryCard } from "../../../AutomationCreditsTab/TransactionHistoryCard/useTransactionHistoryCard";
 
+import type { SpendDays } from "../../../../spend-days";
 import type { ManagedTeam } from "../../helpers";
+import { historyPart, type ChargesScope } from "./charges-scope";
 import type { Transaction } from "../../../AutomationCreditsTab/TransactionHistoryCard/helpers";
 
 const FIRST_SHOWN = 5;
 
 interface Args {
-  scrollsIntoView: boolean;
+  scope: ChargesScope | null;
+  days: SpendDays | null;
   teams?: ManagedTeam[];
+  scrollsIntoView: boolean;
 }
 
-export function useChargesCard({ scrollsIntoView, teams }: Args) {
-  const history = useTransactionHistoryCard();
+export function useChargesCard({ scope, days, teams, scrollsIntoView }: Args) {
+  const history = useTransactionHistoryCard(historyPart(scope, days));
   const charges = teams
     ? history.transactions.filter((charge) => isInTeams(charge, teams))
     : history.transactions;
@@ -27,7 +31,8 @@ export function useChargesCard({ scrollsIntoView, teams }: Args) {
   useEffect(
     function scrollToCharges() {
       const card = cardRef.current;
-      if (!scrollsIntoView || !card || hasScrolledRef.current) return;
+      if (!scrollsIntoView || !card || history.isLoading) return;
+      if (hasScrolledRef.current) return;
       hasScrolledRef.current = true;
       card.scrollIntoView({ block: "start" });
     },
@@ -36,15 +41,16 @@ export function useChargesCard({ scrollsIntoView, teams }: Args) {
 
   // The retry button leaves with the error, and would take the focus along.
   const isRetryingRef = useRef(false);
-  const hasFailed = history.isError || history.isRefreshError;
+  const isAnswered =
+    !history.isLoading && !history.isError && !history.isRefreshError;
   useEffect(
     function focusChargesAfterRetry() {
       const card = cardRef.current;
-      if (!isRetryingRef.current || !card || hasFailed) return;
+      if (!isRetryingRef.current || !card || !isAnswered) return;
       isRetryingRef.current = false;
       card.focus({ preventScroll: true });
     },
-    [history.isLoading, hasFailed],
+    [isAnswered],
   );
 
   async function retry() {

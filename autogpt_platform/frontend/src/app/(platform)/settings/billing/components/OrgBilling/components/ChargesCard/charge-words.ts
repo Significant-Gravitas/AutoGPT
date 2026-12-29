@@ -8,6 +8,7 @@ import {
   NOBODY,
   withYou,
 } from "../../../../org-places";
+import type { SpendDays } from "../../../../spend-days";
 import {
   activityName,
   isRunActive,
@@ -16,21 +17,6 @@ import {
 } from "../../../AutomationCreditsTab/TransactionHistoryCard/helpers";
 
 type View = NonNullable<TransactionHistoryView>;
-
-const HEADINGS: Record<View, string> = {
-  own: "Your charges",
-  teams: "Charges in your teams",
-  org: "Latest charges",
-  billing: "Latest charges",
-};
-
-export function chargesHeading(
-  view: TransactionHistoryView,
-  onlyTeam: string | null = null,
-) {
-  if (onlyTeam) return `${onlyTeam}'s charges`;
-  return HEADINGS[view ?? "own"];
-}
 
 const NOTHING_OF_YOURS = {
   title: "No charges yet.",
@@ -55,8 +41,17 @@ const NOT_AMONG_THE_NEWEST = {
   detail: "Older ones may be.",
 };
 
-export function noCharges(view: TransactionHistoryView, hasOlder: boolean) {
+export function noCharges({
+  view,
+  days,
+  hasOlder,
+}: {
+  view: TransactionHistoryView;
+  days: SpendDays | null;
+  hasOlder: boolean;
+}) {
   if (hasOlder) return NOT_AMONG_THE_NEWEST;
+  if (days) return { title: `No charges from ${days.label}.`, detail: null };
   return EMPTY[view ?? "own"];
 }
 
@@ -71,12 +66,11 @@ export function chargeName(charge: Transaction) {
   return activityName(charge);
 }
 
-// Whose work a charge was and the team it was in. In a list of one person's
-// own charges, the team alone, and in a list of one team's, the person alone.
+// Whose work a charge was and the team it was in, as far as the list doesn't
+// say so itself.
 export function chargedTo(
   charge: Transaction,
-  view: TransactionHistoryView,
-  isOneTeam = false,
+  shows: { person: boolean; team: boolean },
 ) {
   if (charge.transaction_type === "GRANT") return "AutoGPT";
   const person = charge.initiated_by_user_id
@@ -84,13 +78,10 @@ export function chargedTo(
     : NOBODY;
   if (charge.transaction_type !== "USAGE")
     return charge.initiated_by_user_id ? person : "";
+  const team = charge.team_id ? charge.team_name || DELETED_TEAM : COMPANY_WIDE;
   return [
-    view === "own" ? null : person,
-    isOneTeam
-      ? null
-      : charge.team_id
-        ? charge.team_name || DELETED_TEAM
-        : COMPANY_WIDE,
+    shows.person ? person : null,
+    shows.team ? team : null,
     isRunActive(charge) ? statusLabel(charge.execution_status || "") : null,
   ]
     .filter(Boolean)

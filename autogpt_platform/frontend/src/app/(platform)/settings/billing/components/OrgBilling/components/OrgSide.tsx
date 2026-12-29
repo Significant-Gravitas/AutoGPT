@@ -4,10 +4,9 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { needsAttention } from "../../PlanContact/email-button";
 import { hasAllowance, ORG_SIDE_CLOSING, OWN_SIDE_CLOSING } from "../helpers";
 import type { useOrgBilling } from "../useOrgBilling";
-import { ChargesCard } from "./ChargesCard/ChargesCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanCard } from "./PlanCard/PlanCard";
-import { SpendCard } from "./SpendCard/SpendCard";
+import { SpendAndCharges } from "./SpendAndCharges";
 import { YourUseCard } from "./YourUseCard/YourUseCard";
 
 interface Props {
@@ -37,8 +36,10 @@ export function OrgSide({ billing }: Props) {
         <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
       ) : (
         <>
-          <SpendCard orgName={orgName} />
-          <ChargesCard scrollsIntoView={opensAtCharges && !isPlanLoading} />
+          <SpendAndCharges
+            orgName={orgName}
+            scrollsIntoView={opensAtCharges && !isPlanLoading}
+          />
           <ClosingLine>{ORG_SIDE_CLOSING}</ClosingLine>
         </>
       )}
