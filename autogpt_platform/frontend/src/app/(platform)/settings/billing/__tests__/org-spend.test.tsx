@@ -148,13 +148,15 @@ describe("Where an organization's credits went", () => {
     const { asked } = await openAsOwner();
 
     const region = await card();
-    expect(rowsOf(region)).toEqual([
-      "SSales2 people used credits$400.00",
-      "FFinancePrivate2 people used credits$100.00",
-      "AAcmeCompany-wide1 person used credits$60.00",
-      "GGeneralEveryone1 person used credits$40.00",
-      "A deleted team1 person used credits$5.00",
-    ]);
+    await waitFor(() =>
+      expect(rowsOf(region)).toEqual([
+        "SSales2 people used credits$400.00",
+        "FFinancePrivate2 people used credits$100.00",
+        "AAcmeCompany-wide1 person used credits$60.00",
+        "GGeneralEveryone1 person used credits$40.00",
+        "A deleted team1 person used credits$5.00",
+      ]),
+    );
     expect(region.getByText("Total").parentElement?.textContent).toBe(
       "Total$605.00",
     );
