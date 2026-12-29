@@ -14,7 +14,6 @@ import {
 import { TabsLineContent } from "@/components/molecules/TabsLine/TabsLine";
 import { useLibraryUploadAgentDialog } from "../../../LibraryUploadAgentDialog/useLibraryUploadAgentDialog";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 type AgentUploadTabProps = {
   upload: ReturnType<typeof useLibraryUploadAgentDialog>;
@@ -88,10 +87,8 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
           )}
         />
         <TeamPicker
-          surfaceKey={CreateSurface.LibraryUpload}
-          hasTeams={upload.hasTeams}
-          value={upload.teamId}
-          onChange={upload.setTeamId}
+          selection={upload.teamSelection}
+          organizationOption="company-wide"
           wrapperClassName="!mb-4"
         />
         <Button
@@ -99,7 +96,9 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
           variant="primary"
           className="w-full"
           disabled={
-            !upload.agentObject || upload.isUploading || !upload.isReady
+            !upload.agentObject ||
+            upload.isUploading ||
+            !upload.teamSelection.isReady
           }
         >
           {upload.isUploading ? (

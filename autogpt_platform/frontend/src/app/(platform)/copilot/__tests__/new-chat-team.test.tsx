@@ -6,10 +6,7 @@ import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/
 import type { ChatTransportsResponse } from "@/app/api/__generated__/models/chatTransportsResponse";
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
-import {
-  CreateSurface,
-  setLastUsedTeam,
-} from "@/components/contextual/TeamPicker/helpers";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
@@ -239,11 +236,11 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   it("leaves no second chip when a phone is turned with the drawer open", async () => {
     setScreenWidth(390);
     renderHost({ newChat: true });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     const form = screen.getByLabelText("Chat message input").closest("form");
     if (!form) throw new Error("no composer");
     act(() => reportVisibility(0));
-    fireEvent.click(within(form).getByRole("button", startingIn("Acme")));
+    fireEvent.click(within(form).getByRole("button", startingIn("General")));
     await screen.findByRole("dialog", { name: "Start this chat in" });
 
     act(() => setScreenWidth(1100));
@@ -252,7 +249,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     act(() => setScreenWidth(390));
     expect(
       within(form).queryByRole("button", {
-        ...startingIn("Acme"),
+        ...startingIn("General"),
         hidden: true,
       }),
     ).toBeNull();
@@ -260,8 +257,8 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
   it("creates the chat in the team picked for it", async () => {
     renderHost({ newChat: true });
-    const list = await openMenu("Acme");
-    expect(rowNames(list)).toEqual(["General", "Research", "Finance", "Acme"]);
+    const list = await openMenu("General");
+    expect(rowNames(list)).toEqual(["General", "Research", "Finance"]);
     fireEvent.click(within(list).getByRole("radio", { name: /^Research/ }));
 
     expect(
@@ -279,44 +276,90 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     );
   });
 
-  it("starts a first visit in the organization and sends no team", async () => {
+  it("starts a first visit in General", async () => {
     renderHost({ newChat: true });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     await typeAndSend("plan the launch");
 
     await waitFor(() => expect(scopes).toHaveLength(1));
     expect(scopes[0].org).toBe("org-1");
-    expect(scopes[0].team || null).toBeNull();
+    expect(scopes[0].team).toBe("team-home");
   });
 
-  it("goes back to no team when the organization is picked", async () => {
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+  it("starts in General when the picked team no longer exists", async () => {
+    setLastUsedTeam("org-1", "team-gone");
     renderHost({ newChat: true });
-    const list = await openMenu("Research");
-    fireEvent.click(
-      within(list).getByRole("radio", { name: /^Acme.*No team/ }),
-    );
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     await typeAndSend("plan the launch");
 
     await waitFor(() => expect(scopes).toHaveLength(1));
-    expect(scopes[0].team || null).toBeNull();
+    expect(scopes[0].org).toBe("org-1");
+    expect(scopes[0].team).toBe("team-home");
+  });
+
+  it("keeps the draft and sends nothing while the teams can't be loaded", async () => {
+    setLastUsedTeam("org-1", "team-b");
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true });
+
+    await screen.findByText("We couldn't load your teams.");
+    expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading teams" })).toBeNull();
+    expect(ownerLine()).toBe("Only you see this chat.");
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    expect(composer.disabled).toBe(false);
+    fireEvent.change(composer, { target: { value: "plan the launch" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(composer.value).toBe("plan the launch");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("status", { name: "Loading teams" });
+    act(() => {
+      useOrgTeamStore.getState().setTeams(TEAMS);
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await screen.findByRole("button", startingIn("Research"));
+    expect(scopes).toEqual([]);
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("plan the launch");
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() =>
+      expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
+    );
+  });
+
+  it("starts a chat with an expert without the teams, as the expert has its own", async () => {
+    const user = userEvent.setup();
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true });
+    await screen.findByText("We couldn't load your teams.");
+
+    await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Maria/ }));
+    await screen.findByRole("button", { name: /^Sending to Maria/ });
+    expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+    await typeAndSend("send the invoices");
+
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].org).toBe("org-1");
   });
 
   it("moves with the arrows, picks with Enter and closes with Escape", async () => {
     const user = userEvent.setup();
     renderHost({ newChat: true });
-    const chip = await screen.findByRole("button", startingIn("Acme"));
+    const chip = await screen.findByRole("button", startingIn("General"));
     chip.focus();
     await user.keyboard("{Enter}");
     const list = await screen.findByRole("radiogroup");
-    const [general, , finance, acme] = within(list).getAllByRole("radio");
-    await waitFor(() => expect(document.activeElement).toBe(acme));
-    expect(acme.getAttribute("aria-checked")).toBe("true");
+    const [general, research, finance] = within(list).getAllByRole("radio");
+    await waitFor(() => expect(document.activeElement).toBe(general));
+    expect(general.getAttribute("aria-checked")).toBe("true");
 
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(general);
-    expect(acme.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(research);
+    expect(general.getAttribute("aria-checked")).toBe("true");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("radiogroup")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(chip));
@@ -335,7 +378,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     server.use(http.get(`*/api/experts/${MARIA.id}`, saved));
     const queryClient = createTestQueryClient();
     // What the page has picked for Otto must not be said of the expert.
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true, queryClient });
     await screen.findByRole("button", startingIn("Research"));
     await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
@@ -417,22 +460,22 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   });
 
   it("drops a team the person was taken out of while the menu is open", async () => {
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true });
     const list = await openMenu("Research");
     act(() => useOrgTeamStore.getState().setTeams([TEAMS[0], TEAMS[2]]));
 
-    expect(rowNames(list)).toEqual(["General", "Finance", "Acme"]);
+    expect(rowNames(list)).toEqual(["General", "Finance"]);
     fireEvent.keyDown(document.activeElement ?? list, { key: "Escape" });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     await typeAndSend("plan the launch");
     await waitFor(() => expect(scopes).toHaveLength(1));
-    expect(scopes[0].team || null).toBeNull();
+    expect(scopes[0].team).toBe("team-home");
   });
 
   it("closes the menu and shows the new organization's place on a switch", async () => {
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
-    setLastUsedTeam("org-2", CreateSurface.Copilot, "team-x");
+    setLastUsedTeam("org-1", "team-b");
+    setLastUsedTeam("org-2", "team-x");
     renderHost({ newChat: true });
     await openMenu("Research");
     act(() => useOrgTeamStore.getState().setActiveOrg("org-2"));
@@ -446,7 +489,10 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
     act(() => {
       const store = useOrgTeamStore.getState();
-      store.setTeams([{ ...team("team-x", "Platform"), orgId: "org-2" }]);
+      store.setTeams([
+        { ...team("team-general-2", "General", true), orgId: "org-2" },
+        { ...team("team-x", "Platform"), orgId: "org-2" },
+      ]);
       store.setLoaded(true);
     });
     await screen.findByRole("button", startingIn("Platform"));
@@ -468,7 +514,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
         return answer();
       }),
     );
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true });
     await screen.findByRole("button", startingIn("Research"));
     await typeAndSend("plan the launch");
@@ -493,10 +539,10 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(screen.queryByRole("radiogroup")).toBeNull();
     const recipient = screen.getByRole("button", { name: /^Sending to Otto/ });
     expect(recipient.hasAttribute("disabled")).toBe(true);
-    // Taken out of the team meanwhile, the person's pick reads as the
-    // organization, which is not where the message went.
+    // Taken out of the team meanwhile, the person's pick reads as
+    // General, which is not where the message went.
     act(() => useOrgTeamStore.getState().setTeams([TEAMS[0], TEAMS[2]]));
-    expect(screen.queryByRole("button", startingIn("Acme"))).toBeNull();
+    expect(screen.queryByRole("button", startingIn("General"))).toBeNull();
     expect(ownerLine()).toBe("Only you see this chat.");
     act(() => useOrgTeamStore.getState().setTeams(TEAMS));
     expect(ownerLine()).toBe(RESEARCH_LINE);
@@ -515,7 +561,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
         return HttpResponse.json(TRANSPORTS);
       }),
     );
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true });
     await screen.findByRole("button", startingIn("Research"));
     await typeAndSend("plan the launch");
@@ -566,10 +612,10 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       teams: [TEAMS[0], ...many],
       listedTeamIDs: ["team-3", "team-1"],
     });
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-10");
+    setLastUsedTeam("org-1", "team-10");
     renderHost({ newChat: true });
     const list = await openMenu("Team K");
-    // The first five, the picked one and the organization.
+    // The first five and the picked one.
     expect(rowNames(list)).toEqual([
       "General",
       "Team D",
@@ -577,12 +623,11 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       "Team A",
       "Team C",
       "Team K",
-      "Acme",
     ]);
 
     const search = screen.getByRole("searchbox", { name: "Search 12 teams" });
     await user.type(search, "team h");
-    expect(rowNames(list)).toEqual(["Team H", "Acme"]);
+    expect(rowNames(list)).toEqual(["Team H"]);
     fireEvent.keyDown(search, { key: "Escape", isComposing: true });
     expect(screen.getByRole("radiogroup")).toBe(list);
     await user.keyboard("{ArrowDown}");
@@ -590,12 +635,11 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     await user.clear(search);
     await user.type(search, "zzz");
     expect(screen.getByText("No team matches that search.")).toBeDefined();
-    expect(rowNames(list)).toEqual(["Acme"]);
-    expect(within(list).getByRole("radio", { name: /^Acme/ }).tabIndex).toBe(0);
+    expect(within(list).queryAllByRole("radio")).toEqual([]);
     await user.clear(search);
 
     await user.click(screen.getByRole("button", { name: "All 12 teams" }));
-    expect(rowNames(list)).toHaveLength(13);
+    expect(rowNames(list)).toHaveLength(12);
     expect(document.activeElement?.textContent).toContain("Team E");
     expect(screen.queryByRole("button", { name: "All 12 teams" })).toBeNull();
   });
@@ -603,13 +647,15 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   it("keeps the chip in the composer while a phone's greeting is out of sight", async () => {
     setScreenWidth(390);
     renderHost({ newChat: true });
-    await screen.findByRole("button", startingIn("Acme"));
+    await screen.findByRole("button", startingIn("General"));
     const form = screen.getByLabelText("Chat message input").closest("form");
     if (!form) throw new Error("no composer");
-    expect(within(form).queryByRole("button", startingIn("Acme"))).toBeNull();
+    expect(
+      within(form).queryByRole("button", startingIn("General")),
+    ).toBeNull();
 
     act(() => reportVisibility(0));
-    fireEvent.click(within(form).getByRole("button", startingIn("Acme")));
+    fireEvent.click(within(form).getByRole("button", startingIn("General")));
     const drawer = await screen.findByRole("dialog", {
       name: "Start this chat in",
     });
@@ -654,11 +700,11 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
           </div>
         ),
       });
-      await screen.findByRole("button", startingIn("Acme"));
+      await screen.findByRole("button", startingIn("General"));
       act(() => reportVisibility(1));
       act(() => reportVisibility(0, screen.getByTestId("page")));
 
-      const chips = screen.getAllByRole("button", startingIn("Acme"));
+      const chips = screen.getAllByRole("button", startingIn("General"));
       expect(chips).toHaveLength(bandHeight ? 2 : 1);
     },
   );
