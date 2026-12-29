@@ -1,5 +1,5 @@
 ---
-description: Start an AutoGPT workflow from Zapier, Make or n8n by sending its webhook URL a JSON request, and send the result back the same way.
+description: Start an AutoGPT workflow from Zapier, Make or n8n by sending its webhook URL a JSON request, send the result back the same way, or import a workflow you built there.
 layout:
   description:
     visible: false
@@ -8,6 +8,8 @@ layout:
 # Start Workflows from Zapier, Make or n8n
 
 Zapier, Make and n8n can start any AutoGPT workflow that begins with a webhook trigger. Each tool has a step that sends a web request. Point that step at the workflow's webhook URL and send your data as JSON. Every request starts one run of the workflow, with your data as its input.
+
+To move a workflow you've already built in one of these tools into AutoGPT, [import it](#import-a-workflow-instead).
 
 ## 1. Get a workflow with a webhook URL
 
@@ -71,3 +73,17 @@ To use the workflow's result in your tool, give the tool a webhook of its own an
 Then add a **Send Web Request** block at the end of your AutoGPT workflow that POSTs the result to that URL, or ask Otto to add it.
 
 To start workflows from your own code instead, use the [AutoGPT Platform API](integrating/api-guide.md).
+
+## Import a workflow instead
+
+To run the whole workflow in AutoGPT, import it, and Otto rebuilds it for you:
+
+1. Export the workflow from your tool as a JSON file:
+   - **Zapier:** in the editor, click the Zap's name at the top and export its JSON file. Zapier offers this on its Team and Enterprise plans.
+   - **Make:** in the Scenario Builder, click the three dots and choose **Export blueprint**.
+   - **n8n:** in the editor, open the **Workflow** menu and choose **Export JSON**.
+2. If you typed a password or key into one of its steps, remove it from the file.
+3. Open your [Library](https://platform.agpt.co/library), click **Import** and choose **Another platform**.
+4. Choose the file and click **Import to Otto**. For a template on n8n.io, paste its link under **Workflow URL** and click **Import from URL** instead.
+
+A chat opens, where Otto rebuilds the workflow, tells you what's different and saves it in your Library. Your logins don't come with the file, so connect the accounts the workflow needs.
