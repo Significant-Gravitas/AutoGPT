@@ -12,8 +12,8 @@ import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 
 import {
-  addressChanged,
   closeOrgBilling,
+  expectAddress,
   JONAS,
   LAST_DAY_DEC_20,
   LAST_DAY_DEC_31,
@@ -410,6 +410,59 @@ describe("An organization's plan that needs something", () => {
     },
   );
 
+  it("opens the email once the members it counts are here", async () => {
+    const members = Promise.withResolvers<void>();
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(ENDED),
+      handlers: [
+        http.get("*/api/orgs/:orgId/members", async () => {
+          await members.promise;
+          return HttpResponse.json(PEOPLE);
+        }),
+      ],
+    });
+    const renew = (await planCard()).getByRole("button", {
+      name: "Email AutoGPT to renew",
+    });
+    await userEvent.setup().click(renew);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Email AutoGPT to renew" })
+          .hasAttribute("disabled"),
+      ).toBe(true),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    members.resolve();
+    expect(await screen.findByRole("dialog")).toBeDefined();
+  });
+
+  it("keeps the plan and its button when reading it again fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(TODAY);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(ENDED) });
+    await planCard();
+
+    let failures = 0;
+    server.use(
+      http.get("*/api/orgs/:orgId/plan", () => {
+        failures += 1;
+        return HttpResponse.json({ detail: "down" }, { status: 503 });
+      }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(6 * 60_000));
+    await waitFor(() => expect(failures).toBeGreaterThan(0));
+
+    const card = await planCard();
+    expect(
+      card.getByRole("button", { name: "Email AutoGPT to renew" }),
+    ).toBeDefined();
+    expect(card.getByText(/^Updated \d+ min ago$/)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
+  });
+
   it.each([
     ["2026-12-30T18:00:00Z", /plan ends tomorrow\./, "Tomorrow"],
     ["2026-12-31T18:00:00Z", /plan ends today\./, "Today"],
@@ -549,10 +602,10 @@ describe("The two sides of an organization's Billing", () => {
     expect(allowance.getByText("Plenty left")).toBeDefined();
     expect(allowance.getByText("34% used · Resets in 9h 16m")).toBeDefined();
     expect(allowance.getByText("21% used · Resets Sun, 6:00 PM")).toBeDefined();
-    expect(addressChanged.mock.lastCall?.[0].queryString).toBe("?tab=you");
+    await expectAddress("?tab=you");
 
     await user.click(screen.getByRole("tab", { name: "Acme" }));
-    expect(addressChanged.mock.lastCall?.[0].queryString).toBe("");
+    await expectAddress("");
     expect(await planCard()).toBeDefined();
   });
 
