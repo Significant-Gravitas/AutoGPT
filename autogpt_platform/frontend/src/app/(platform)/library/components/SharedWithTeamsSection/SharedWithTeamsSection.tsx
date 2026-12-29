@@ -33,12 +33,12 @@ export function SharedWithTeamsSection() {
             Shared with your teams
           </Text>
           {couldNotLoad ? null : (
-            <Text variant="body" as="span" tone="muted">
+            <Text variant="small" as="span" tone="muted">
               {grants.length}
             </Text>
           )}
         </div>
-        <Text variant="body" tone="muted">
+        <Text variant="small" tone="muted">
           Other teams&apos; workflows your teams can use. They run with your own
           connections, or your team&apos;s.
         </Text>
