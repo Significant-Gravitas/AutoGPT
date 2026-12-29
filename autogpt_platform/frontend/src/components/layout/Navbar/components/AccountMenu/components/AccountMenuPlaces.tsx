@@ -19,7 +19,7 @@ interface Props {
 
 /** The top of the menu: where the person is, then where else they can go. */
 export function AccountMenuPlaces({ person, onSwitch }: Props) {
-  const { active, organizations, isActiveKnown, isInOrganization } =
+  const { active, organizations, isInOwnPlace, isInOrganization } =
     useOrganizationPlaces();
 
   return (
@@ -34,7 +34,7 @@ export function AccountMenuPlaces({ person, onSwitch }: Props) {
           )}
         />
       ) : (
-        <OwnCard person={person} orgID={active?.id} isKnown={isActiveKnown} />
+        <OwnCard person={person} org={active} isKnown={isInOwnPlace} />
       )}
       <div className="mx-1 my-1 h-px bg-surface-active" />
       <SwitchToList person={person} onSwitch={onSwitch} />
@@ -100,34 +100,40 @@ function OrganizationCard({ org, letters }: OrganizationCardProps) {
 
 interface OwnCardProps {
   person: Person;
-  orgID: string | undefined;
+  org: Org | null;
   /** This is where the person is: neither still loading, nor an organization
-   *  the list, which failed, can't name. */
+   *  the list, which failed, can't name, nor a personal one the server hasn't
+   *  said is theirs. */
   isKnown: boolean;
 }
 
-function OwnCard({ person, orgID, isKnown }: OwnCardProps) {
+function OwnCard({ person, org, isKnown }: OwnCardProps) {
+  const name = isKnown || !org ? person.name : org.name;
   return (
     <div
       className="flex items-center gap-3 px-1 pt-1 pb-2"
       data-testid="account-menu-place"
-      data-org-id={orgID}
+      data-org-id={org?.id}
       aria-current={isKnown ? "true" : undefined}
     >
-      <InitialAvatar
-        src={person.avatarSrc}
-        name={person.name}
-        username={person.handle}
-      />
+      {isKnown || !org ? (
+        <InitialAvatar
+          src={person.avatarSrc}
+          name={person.name}
+          username={person.handle}
+        />
+      ) : (
+        <OrgTile name={org.name} avatarUrl={org.avatarUrl} size="large" />
+      )}
       <div className="flex min-w-0 flex-1 flex-col">
-        {person.name ? (
+        {name ? (
           <Text
             as="span"
             variant="large"
             weight="semibold"
             className="line-clamp-2 break-words"
           >
-            {person.name}
+            {name}
           </Text>
         ) : (
           <Skeleton className="my-1 h-4 w-24" />

@@ -898,6 +898,30 @@ describe("OrgTeamProvider", () => {
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
   });
 
+  it("asks again for the person's own place when the server failed to name it, with the saved one still open", async () => {
+    window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
+    mockLoggedIn();
+    const answer = mockStartup([COMPANY_ORG_API, PERSONAL_ORG_API], null);
+    const working = answer.getMockImplementation()!;
+    answer.mockImplementation((url: unknown) =>
+      url === "/api/proxy/api/orgs/default"
+        ? Promise.resolve({ ok: false, status: 503, json: async () => ({}) })
+        : working(url),
+    );
+    renderProvider();
+    await waitForOrgs();
+    expect(useOrgTeamStore.getState().personalOrgID).toBeNull();
+
+    answer.mockImplementation(working);
+    act(() => useOrgTeamStore.getState().retryLookup());
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
+    );
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+    expect(useOrgTeamStore.getState().switchCount).toBe(0);
+  });
+
   it("opens the organization whose plan covers them on a device with nothing saved", async () => {
     mockLoggedIn();
     mockStartup([PERSONAL_ORG_API, COMPANY_ORG_API], COMPANY_ORG.id);
