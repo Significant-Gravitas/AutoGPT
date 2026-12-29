@@ -21,7 +21,7 @@ Some Experts also come with routines of their own, which stay off until you ask 
 
 ### Where each run posts
 
-A routine you set up has its own chat and posts each run there, so it remembers what it has already told you. A news routine, for example, skips stories it has already reported. You can ask instead for each run to post in the chat you're in, or to start a new chat every time.
+A routine you set up has its own chat and posts each run there, so it can look back at earlier runs. To keep a news routine from repeating stories, say so when you set it up: "Skip any story you've already given me." You can ask instead for each run to post in the chat you're in, or to start a new chat every time.
 
 ### What it can use
 
