@@ -29,6 +29,10 @@ from backend.copilot.gate.plain_words_harness_test import (
     refuses,
     reply,
 )
+from backend.util.llm.prompt_refusal_test import (
+    openai_sdk_error,
+    openrouter_error_body,
+)
 from backend.util.posthog_events import PostHogEvent
 
 _GATE = "backend.copilot.gate"
@@ -44,6 +48,10 @@ async def _never_answers() -> None:
 
 async def _stops_in_the_middle() -> Any:
     return reply(SAID, finish="length")
+
+
+async def _is_turned_down() -> Any:
+    raise await openai_sdk_error(403, openrouter_error_body("refusal"))
 
 
 @pytest.fixture(autouse=True)
@@ -216,6 +224,7 @@ async def test_where_sonnet_says_nothing_of_use_haiku_is_asked(from_sonnet):
     "written, why",
     [
         (refuses, "refused"),
+        (_is_turned_down, "refused"),
         (OSError("gateway"), "failed"),
         (_stops_in_the_middle, "unparsed"),
         ("", "unparsed"),
