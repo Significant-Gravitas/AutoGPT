@@ -174,7 +174,10 @@ describe("Emailing AutoGPT about an organization's plan", () => {
     );
   });
 
-  it("works the pace out over the days a new organization has had", async () => {
+  it.each([
+    ["made yesterday", "2026-12-22T09:00:00Z", "$20"],
+    ["made tomorrow, by a clock that is behind", "2026-12-24T09:00:00Z", "$40"],
+  ])("works out the pace of an organization %s", async (_, madeAt, pace) => {
     openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf(),
@@ -184,13 +187,13 @@ describe("Emailing AutoGPT about an organization's plan", () => {
         transaction_count: 2,
         teams: [],
       },
-      madeAt: new Date("2026-12-22T09:00:00Z"),
+      madeAt: new Date(madeAt),
       search: "?email=credits",
     });
     await screen.findByRole("dialog");
 
     await waitFor(() =>
-      expect(sentEmail().body).toContain("use about $20 a day"),
+      expect(sentEmail().body).toContain(`use about ${pace} a day`),
     );
   });
 
