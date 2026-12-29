@@ -198,6 +198,7 @@ export function useSignupForm({ next: rawNext, onSignedUp }: Args) {
       if (!result.success) {
         if (result.error === "user_already_exists") {
           setIsAddressTaken(true);
+          setIsLoading(false);
           setIsSigningUp(false);
           return;
         }

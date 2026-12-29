@@ -45,7 +45,7 @@ export function StepFirstView({
       />
       <div aria-live="polite">
         {isSent ? (
-          <InviteHeading title={`Check ${email}`}>
+          <InviteHeading title={<CheckAddress email={email} />}>
             Open the link we sent and you&apos;ll come back here, ready to join{" "}
             {org_name}. If it asks for a new password, set one and sign in with
             it.
@@ -83,5 +83,16 @@ export function StepFirstView({
       )}
       <SignedInAs email={email} onSwitchAccount={onSwitchAccount} />
     </InviteCard>
+  );
+}
+
+// An address too long for the line breaks after its @.
+function CheckAddress({ email }: { email: string }) {
+  const [name, domain] = email.split("@");
+  return (
+    <>
+      Check {name}@<wbr />
+      {domain}
+    </>
   );
 }

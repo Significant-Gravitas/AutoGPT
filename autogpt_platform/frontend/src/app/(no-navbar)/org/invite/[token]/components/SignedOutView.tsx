@@ -34,11 +34,6 @@ export function SignedOutView({
     );
   }
 
-  const signInLink = (
-    <Link href={loginRedirect} variant="secondary">
-      Sign in
-    </Link>
-  );
   return (
     <InviteCard isNarrow>
       <InviteHeading title="You have an invitation">
@@ -51,18 +46,24 @@ export function SignedOutView({
           submitLabel="Create account"
           submittingLabel="Creating account…"
           dividerLabel="or, with the same address"
-          hasProviderRow
+          isCompact
           emailNote={
             signup.isAddressTaken ? (
               <Text variant="small" weight="medium" tone="error">
-                This address already has an account. {signInLink} to open your
-                invitation.
+                This address already has an account.{" "}
+                <Link href={loginRedirect} variant="secondary" size="small">
+                  Sign in
+                </Link>{" "}
+                to open your invitation.
               </Text>
             ) : null
           }
         >
           <Text variant="body" tone="secondary" align="center" className="mt-4">
-            Already have an account? {signInLink}
+            Already have an account?{" "}
+            <Link href={loginRedirect} variant="secondary">
+              Sign in
+            </Link>
           </Text>
           <SignupLegalLine
             optedOut={signup.optedOut}

@@ -20,8 +20,9 @@ interface Props {
   submitLabel: string;
   submittingLabel: string;
   dividerLabel?: string;
-  /** Google and Microsoft in one row, by their names alone. */
-  hasProviderRow?: boolean;
+  /** For a card: Google and Microsoft in one row, by their names alone, and
+   *  less room above the button. */
+  isCompact?: boolean;
   /** What is wrong with the address, under its field. */
   emailNote?: ReactNode;
   /** What follows the ways to sign up. */
@@ -33,7 +34,7 @@ export function SignupForm({
   submitLabel,
   submittingLabel,
   dividerLabel,
-  hasProviderRow = false,
+  isCompact = false,
   emailNote,
   children,
 }: Props) {
@@ -100,7 +101,7 @@ export function SignupForm({
             signup.isMicrosoftLoading
           }
           type="submit"
-          className="mt-6 w-full"
+          className={cn("w-full", !isCompact && "mt-6")}
         >
           {signup.isLoading ? submittingLabel : submitLabel}
         </Button>
@@ -112,7 +113,7 @@ export function SignupForm({
           <div
             className={cn(
               "flex w-full flex-col gap-3",
-              hasProviderRow && hasTwoProviders && "grid grid-cols-2",
+              isCompact && hasTwoProviders && "grid grid-cols-2",
             )}
           >
             {signup.isCloudEnv ? (
@@ -120,7 +121,7 @@ export function SignupForm({
                 onClick={() => signup.handleProviderSignup("google")}
                 isLoading={signup.isGoogleLoading}
                 disabled={isBusy && !signup.isGoogleLoading}
-                isShort={hasProviderRow}
+                isShort={isCompact}
               />
             ) : null}
             {signup.isMicrosoftEnabled ? (
@@ -128,7 +129,7 @@ export function SignupForm({
                 onClick={() => signup.handleProviderSignup("microsoft")}
                 isLoading={signup.isMicrosoftLoading}
                 disabled={isBusy && !signup.isMicrosoftLoading}
-                isShort={hasProviderRow}
+                isShort={isCompact}
               />
             ) : null}
           </div>
