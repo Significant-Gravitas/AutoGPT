@@ -322,7 +322,7 @@ export function ToolChain({
   const liftedRows = rows.filter((row) => row.lifted);
 
   const expanded = manualExpanded === true;
-  const heading = getChainHeading(rows, isStreaming && !expanded);
+  const heading = getChainHeading(rows, isStreaming && !expanded, labels);
   const hasError = rows.some((row) => row.state === "error");
   const hasRequiredAction = shownRows.some((row) => row.requiresAction);
   // Auto-open only while streaming; once the chain finishes (or on reload)

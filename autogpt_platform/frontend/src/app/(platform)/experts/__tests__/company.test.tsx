@@ -15,6 +15,7 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -276,6 +277,26 @@ describe("The Experts page in a company, on a phone", () => {
     await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
     await userEvent.click(confirm);
     await waitFor(() => expect(fired).toHaveBeenCalledOnce());
+  });
+
+  it("keeps a search in sight when the window gets narrow", async () => {
+    setScreenWidth(COMPUTER);
+    render(<ExpertsPage />);
+    await screen.findByRole("link", { name: "View Frankie" });
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search experts" }),
+      "alex",
+    );
+    act(() => setScreenWidth(390));
+
+    const search = await screen.findByRole("textbox", {
+      name: "Search experts",
+    });
+    expect(screen.queryByRole("listitem", { name: "Frankie" })).toBeNull();
+    await userEvent.clear(search);
+    expect(
+      await screen.findByRole("listitem", { name: "Frankie" }),
+    ).toBeDefined();
   });
 
   it("folds the search away until there are more than eight experts", async () => {
