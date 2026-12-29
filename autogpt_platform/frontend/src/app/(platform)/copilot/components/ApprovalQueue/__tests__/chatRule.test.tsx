@@ -1,7 +1,8 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { server } from "@/mocks/mock-server";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { CopilotPendingReviews } from "../../CopilotPendingReviews/CopilotPendingReviews";
@@ -118,6 +119,26 @@ test.each([
     ).toBe("false");
   },
 );
+
+test("speaks of all your experts, not of your team, inside a company", async () => {
+  openCompany();
+  onTestFinished(leaveCompany);
+  serve();
+  renderQueue("Frankie");
+
+  await openMenu();
+  await userEvent.click(
+    await screen.findByRole("menuitemradio", { name: "All my experts" }),
+  );
+  expect(
+    await screen.findByText("None of your experts will ask again for this"),
+  ).toBeDefined();
+  expect(
+    screen.getByText(
+      "A check decides each time any of your experts runs it, and asks you only when it isn't sure",
+    ),
+  ).toBeDefined();
+});
 
 test.each([
   [

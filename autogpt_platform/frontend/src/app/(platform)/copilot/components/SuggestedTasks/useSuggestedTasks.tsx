@@ -9,6 +9,7 @@ import { toast as sonnerToast } from "sonner";
 import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import type { ExpertIdentity, ExpertIdentityMap } from "../../useExpertMap";
+import { getExpertWords } from "@/services/experts/experts-label";
 import {
   countOpenTasks,
   focusTaskRow,
@@ -154,7 +155,7 @@ export function useSuggestedTasks({
     // says nothing about the team.
     if (owner.kind === "otto" && task.expert_template_id && !hasRosterFailed) {
       toast({
-        title: `${task.expert_name ?? "That expert"} isn't on your team, so Otto has this one.`,
+        title: `${getExpertWords().notHired(task.expert_name ?? "That expert")}, so Otto has this one.`,
       });
     }
     return true;

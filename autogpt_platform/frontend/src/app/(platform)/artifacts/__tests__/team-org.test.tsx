@@ -1,3 +1,4 @@
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   fireEvent,
   render,
@@ -86,11 +87,7 @@ function listFiles(files: WorkspaceFileItem[]) {
 }
 
 beforeEach(() => {
-  useOrgTeamStore.setState({
-    activeOrgID: "org-acme",
-    activeTeamID: null,
-    isLoaded: true,
-  });
+  openCompany();
   server.use(
     getListExpertIdentitiesMockHandler([]),
     getListWorkspaceFoldersMockHandler({ folders: [] }),
@@ -105,6 +102,23 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  leaveCompany();
+});
+
+test("says whose files these are without calling experts a team", async () => {
+  listFiles([]);
+  renderPage();
+
+  expect(
+    await screen.findByText(
+      "Find here every file made by Otto and your experts, or uploaded by you.",
+    ),
+  ).toBeDefined();
+  expect(
+    await screen.findByText(
+      "Files your experts make and files you upload will show up here.",
+    ),
+  ).toBeDefined();
 });
 
 test("an upload goes to the organization that is open", async () => {
