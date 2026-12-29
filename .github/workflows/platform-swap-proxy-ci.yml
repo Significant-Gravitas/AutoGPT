@@ -25,11 +25,6 @@ concurrency:
   group: ${{ format('swap-proxy-ci-{0}', github.head_ref && format('{0}-{1}', github.event_name, github.event.pull_request.number) || github.sha) }}
   cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') }}
 
-env:
-  # A git download that stalls for a minute fails, so actions/checkout retries it.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
-  GIT_HTTP_LOW_SPEED_TIME: "60"
-
 jobs:
   # The proxy is its own package with its own lockfile: mitmproxy pins its
   # dependencies exactly and cannot share an environment with the backend.
@@ -45,6 +40,13 @@ jobs:
         working-directory: autogpt_platform/swap_proxy
 
     steps:
+      - name: Stop git commands that hang
+        # A connection to GitHub sometimes hangs, and git waits on it for as long
+        # as the job lasts. This keeps running in the background and ends any git
+        # command after a minute, so that actions/checkout tries its fetch again.
+        working-directory: /
+        run: (while sleep 5; do pkill --older 60 '^git(-|$)' || true; done) > /dev/null 2>&1 &
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
