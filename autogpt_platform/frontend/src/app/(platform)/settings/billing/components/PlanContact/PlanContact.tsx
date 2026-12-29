@@ -8,6 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import type { EmailNeed } from "./autogpt-message";
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
 import { EmailAutoGPTDialog } from "./components/EmailAutoGPTDialog";
+import { firstName } from "./message";
 import { displayName, hasPlanEnded } from "./owner-message";
 import { usePlanContact } from "./usePlanContact";
 
@@ -27,7 +28,8 @@ export function PlanContact() {
     openEmail,
     closeEmail,
     isAsking,
-    setIsAsking,
+    askOwner,
+    stopAsking,
   } = usePlanContact();
 
   if (!plan) return null;
@@ -53,22 +55,26 @@ export function PlanContact() {
     );
   }
 
-  if (recipients.length === 0) return null;
-  const owner = displayName(recipients[0]);
+  const owner = recipients[0]
+    ? displayName(recipients[0])
+    : firstName(plan.owner_name);
+  if (!owner) return null;
   return (
     <>
       <ContactButton
         label={hasPlanEnded(plan) ? `Ask ${owner} to renew` : `Ask ${owner}`}
-        onClick={() => setIsAsking(true)}
+        onClick={askOwner}
       />
-      <AskOwnerDialog
-        isOpen={isAsking}
-        plan={plan}
-        orgName={orgName}
-        recipients={recipients}
-        sender={viewer}
-        onClose={() => setIsAsking(false)}
-      />
+      {recipients.length > 0 ? (
+        <AskOwnerDialog
+          isOpen={isAsking}
+          plan={plan}
+          orgName={orgName}
+          recipients={recipients}
+          sender={viewer}
+          onClose={stopAsking}
+        />
+      ) : null}
     </>
   );
 }
