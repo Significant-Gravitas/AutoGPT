@@ -702,8 +702,8 @@ class GithubGetPRReviewCommentsBlock(Block):
         comments_truncated: bool = SchemaField(
             description="True when the list stops short: the pull request or "
             f"review has more than {MAX_REVIEW_COMMENTS:,} review comments, or "
-            f"the comments would pass the {MAX_BLOCK_OUTPUT_BYTES // 2**20} MiB "
-            "output limit"
+            f"the comments would pass the block's {MAX_BLOCK_OUTPUT_BYTES // 2**20} "
+            "MiB output limit"
         )
 
     def __init__(self):
@@ -740,6 +740,7 @@ class GithubGetPRReviewCommentsBlock(Block):
                         }
                     ],
                 ),
+                ("comments_truncated", False),
                 (
                     "comment",
                     {
@@ -755,7 +756,6 @@ class GithubGetPRReviewCommentsBlock(Block):
                         "html_url": "https://github.com/owner/repo/pull/1#discussion_r123456",
                     },
                 ),
-                ("comments_truncated", False),
             ],
             test_mock={
                 "get_comments": lambda *args, **kwargs: (
@@ -852,9 +852,12 @@ class GithubGetPRReviewCommentsBlock(Block):
                 input_data.review_id,
             )
             yield "comments", comments
+            # A run's history reads back only its first
+            # MAX_NODE_INPUT_OUTPUT_FETCH output rows, so the flag goes before
+            # the per-comment rows to be kept alongside the list.
+            yield "comments_truncated", truncated
             for comment in comments:
                 yield "comment", comment
-            yield "comments_truncated", truncated
         except Exception as e:
             yield "error", str(e)
 

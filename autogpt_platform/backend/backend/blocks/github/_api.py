@@ -11,10 +11,13 @@ from backend.util.request import URL, Requests, parse_url
 _API_HOSTNAME = "api.github.com"
 GITHUB_API_URL = f"https://{_API_HOSTNAME}"
 
-# The most a block run on its own may return, JSON-encoded: the same value as
-# DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE in backend.executor.direct_block_run_parent.
-# That module imports backend.blocks, so importing it here would make a cycle;
-# a test keeps the two equal.
+# The GitHub blocks' own cap on what one run returns, JSON-encoded. They apply
+# it in graph runs too, where the executor has no such limit, so a result is
+# the same however the block is run. It is the value of
+# DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE in backend.executor.direct_block_run_parent,
+# the most a block run on its own may return, so such a run never fails on
+# size. That module imports backend.blocks, so importing it here would make a
+# cycle; a test keeps the two equal.
 MAX_BLOCK_OUTPUT_BYTES = 32 * 2**20
 
 

@@ -299,8 +299,8 @@ _PR_NO_REVISION = (
     "so its changes can't be read."
 )
 _PR_TOO_LARGE = (
-    "Pull request changes are too large to return: with the block's other "
-    f"outputs they pass the {MAX_BLOCK_OUTPUT_BYTES // 2**20} MiB output limit. "
+    "Pull request changes are too large to return: with the other outputs "
+    f"they pass the block's {MAX_BLOCK_OUTPUT_BYTES // 2**20} MiB output limit. "
     "Turn off Include PR Changes."
 )
 # The diff's files are joined with this, which JSON-encodes as 4 bytes.

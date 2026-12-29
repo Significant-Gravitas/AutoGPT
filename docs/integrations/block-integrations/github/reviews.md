@@ -106,7 +106,7 @@ This block gets up to the first 1,000 review comments from a GitHub pull request
 <!-- MANUAL: how_it_works -->
 This block retrieves review comments from a GitHub pull request. Review comments are inline comments made on specific lines of code during code review, distinct from general issue-style comments.
 
-You can get up to the first 1,000 review comments on the PR, or filter to comments from a specific review by providing the review ID. Each comment includes metadata like the file path, line number, author, and comment body. If there are more than 1,000, or the comments would pass the 32 MiB a block can return, the list stops short and the `comments_truncated` output is true. The comments are read in pages, so a comment deleted during the read can make a later one be skipped.
+You can get up to the first 1,000 review comments on the PR, or filter to comments from a specific review by providing the review ID. Each comment includes metadata like the file path, line number, author, and comment body. If there are more than 1,000, or the comments would pass the block's 32 MiB output limit, the list stops short and the `comments_truncated` output is true. The comments are read in pages, so a comment deleted during the read can make a later one be skipped.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -124,7 +124,7 @@ You can get up to the first 1,000 review comments on the PR, or filter to commen
 | error | Error message if the operation failed | str |
 | comment | Individual review comment with details | Comment |
 | comments | List of the review comments on the pull request, up to the first 1,000. GitHub lists them in pages, so this is not a snapshot: a comment deleted during the read can make a later one be skipped. | List[CommentItem] |
-| comments_truncated | True when the list stops short: the pull request or review has more than 1,000 review comments, or the comments would pass the 32 MiB output limit | bool |
+| comments_truncated | True when the list stops short: the pull request or review has more than 1,000 review comments, or the comments would pass the block's 32 MiB output limit | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

@@ -17,6 +17,7 @@ from backend.blocks.github._api import (
 from backend.blocks.github._auth import TEST_CREDENTIALS
 from backend.blocks.github.pull_requests import GithubReadPullRequestBlock
 from backend.blocks.github.reviews import GithubGetPRReviewCommentsBlock
+from backend.data import includes
 from backend.executor import direct_block_run_parent
 
 PR_URL = "https://github.com/owner/repo/pull/1"
@@ -553,10 +554,12 @@ class TestGetReviewCommentsPagination:
                 credentials=TEST_CREDENTIALS,
             ):
                 outputs.append((name, value))
+        # The flag comes right after the list, before the per-comment rows,
+        # so a stored run's first rows always hold both.
         assert outputs == [
             ("comments", [comment]),
-            ("comment", comment),
             ("comments_truncated", truncated),
+            ("comment", comment),
         ]
 
 
@@ -811,4 +814,134 @@ class TestReviewCommentsOutputLimit:
         assert _warnings(caplog) == [
             "Only 149 of the pull request review comments fit in the block's "
             "output; the rest were left out."
+        ]
+
+
+class _FailingPagedApi(_PagedApi):
+    """Like _PagedApi, but the request for `fail_on_page` raises."""
+
+    def __init__(self, items: list[dict], fail_on_page: int):
+        super().__init__(items)
+        self.fail_on_page = fail_on_page
+
+    async def get(self, url, **kwargs):
+        page = int((kwargs.get("params") or {}).get("page", 1))
+        if page == self.fail_on_page:
+            self.requests.append({"url": url, "page": str(page)})
+            raise RuntimeError(f"page {page} failed")
+        return await super().get(url, **kwargs)
+
+
+async def _run_review_comments(
+    api: _PagedApi, review_id: int | None = None
+) -> list[tuple[str, object]]:
+    """Every (name, value) pair the block emits, in order, repeats kept."""
+    block = GithubGetPRReviewCommentsBlock()
+    outputs: list[tuple[str, object]] = []
+    with mock.patch.object(reviews, "get_api", lambda *a, **kw: api):
+        async for name, value in block.run(
+            mock.Mock(repo="owner/repo", pr_number=1, review_id=review_id),
+            credentials=TEST_CREDENTIALS,
+        ):
+            outputs.append((name, value))
+    return outputs
+
+
+def _stored_history(outputs: list[tuple[str, object]]) -> dict[str, list]:
+    """What a run's history reads back: the earliest output rows, by the
+    order they were stored in, grouped by name as NodeExecutionResult does."""
+    take = includes.MAX_NODE_INPUT_OUTPUT_FETCH
+    for include in (
+        includes.EXECUTION_RESULT_INCLUDE,
+        includes.NESTED_EXECUTION_RESULT_INCLUDE,
+        includes.EXECUTION_RESULT_INCLUDE_WITHOUT_NODE,
+    ):
+        assert include.get("Output") == {"order_by": {"time": "asc"}, "take": take}
+    history: dict[str, list] = defaultdict(list)
+    for name, value in outputs[:take]:
+        history[name].append(value)
+    return history
+
+
+class TestReviewCommentsRunHistory:
+    """A run stores one row per output, and its history reads back only the
+    first MAX_NODE_INPUT_OUTPUT_FETCH of them. The list and the truncation
+    flag must both be among those rows, however many comments there are."""
+
+    def _assert_emitted(
+        self, outputs: list[tuple[str, object]], ids: list[int], truncated: bool
+    ) -> None:
+        # The full output is the list, the flag and one row per comment.
+        assert len(outputs) == len(ids) + 2
+        comments = [value for name, value in outputs if name == "comments"]
+        assert len(comments) == 1
+        assert [c["id"] for c in comments[0]] == ids
+        assert [v for n, v in outputs if n == "comments_truncated"] == [truncated]
+        assert [v["id"] for n, v in outputs if n == "comment"] == ids
+
+        # The run history keeps both the list and the flag.
+        history = _stored_history(outputs)
+        assert history["comments"] == comments
+        assert history["comments_truncated"] == [truncated]
+
+        # Both come first, before the per-comment rows.
+        assert [name for name, _ in outputs[:2]] == ["comments", "comments_truncated"]
+
+    @pytest.mark.parametrize("count", [0, 1, 998, 999, 1000])
+    async def test_flag_and_list_are_kept_without_overflow(self, count):
+        api = _PagedApi([_comment(n) for n in range(1, count + 1)])
+        outputs = await _run_review_comments(api)
+        self._assert_emitted(outputs, list(range(1, count + 1)), False)
+
+    async def test_flag_and_list_are_kept_past_the_comment_cap(self):
+        api = _PagedApi([_comment(n) for n in range(1, 1002)])
+        outputs = await _run_review_comments(api)
+        self._assert_emitted(outputs, list(range(1, 1001)), True)
+
+    async def test_flag_and_list_are_kept_for_one_review(self):
+        api = _PagedApi([_comment(n) for n in range(1, 1002)])
+        outputs = await _run_review_comments(api, review_id=42)
+        self._assert_emitted(outputs, list(range(1, 1001)), True)
+        assert all(r["url"] == REVIEW_COMMENTS_URL for r in api.requests)
+
+    async def test_flag_is_kept_when_the_size_limit_cuts_the_list(self):
+        comments = [_comment(n) for n in range(1, 11)]
+        # The limit is set to exactly what four comments take, well below
+        # the comment cap.
+        budget = _direct_run_size(await _run_review_comments(_PagedApi(comments[:4])))
+        with mock.patch.object(reviews, "MAX_BLOCK_OUTPUT_BYTES", budget):
+            outputs = await _run_review_comments(_PagedApi(comments))
+        self._assert_emitted(outputs, [1, 2, 3, 4], True)
+
+    async def test_a_failure_on_a_later_page_sends_only_the_error(self):
+        api = _FailingPagedApi([_comment(n) for n in range(1, 251)], fail_on_page=2)
+        outputs = await _run_review_comments(api)
+        assert outputs == [("error", "page 2 failed")]
+        assert [r["page"] for r in api.requests] == ["1", "2"]
+
+
+class TestReadPullRequestWithoutChanges:
+    async def test_metadata_only_read_requests_no_files(self):
+        block = GithubReadPullRequestBlock()
+        api = _PagedApi([_file(n) for n in range(1, 5)])
+        pr = _pr(changed_files=4)
+        outputs: list[tuple[str, object]] = []
+        with (
+            mock.patch.object(pull_requests, "get_api", return_value=api),
+            mock.patch.object(block, "read_pr", return_value=pr) as read_pr,
+        ):
+            async for name, value in block.run(
+                mock.Mock(pr_url=PR_URL, include_pr_changes=False),
+                credentials=TEST_CREDENTIALS,
+            ):
+                outputs.append((name, value))
+        assert api.requests == []
+        assert read_pr.call_count == 1
+        assert [name for name, _ in outputs] == [
+            "title",
+            "body",
+            "author",
+            "pull_request",
+            "head_branch",
+            "target_branch",
         ]
