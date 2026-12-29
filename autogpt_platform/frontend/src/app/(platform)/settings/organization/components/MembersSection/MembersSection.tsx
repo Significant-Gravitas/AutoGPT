@@ -1,6 +1,7 @@
 "use client";
 
 import { UserAdd01Icon } from "@hugeicons/core-free-icons";
+import { useState } from "react";
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
@@ -12,16 +13,18 @@ import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 
 import { AloneCard } from "./components/AloneCard";
 import { GroupHeading } from "./components/GroupHeading";
+import { HandedOverCard } from "./components/HandedOverCard";
 import { InvitationGroups } from "./components/InvitationGroups";
 import { InvitationPanel } from "./components/InvitationPanel/InvitationPanel";
 import { InviteDialog } from "./components/InviteDialog/InviteDialog";
 import { MemberRow } from "./components/MemberRow";
 import { MembersLine } from "./components/MembersLine";
+import { NewOwnerCard } from "./components/NewOwnerCard/NewOwnerCard";
 import { PlanAction } from "./components/PlanAction";
-import { PersonPanel } from "./components/PersonPanel/PersonPanel";
-import { RemoveMemberDialog } from "./components/RemoveMemberDialog/RemoveMemberDialog";
+import { PersonDialogs } from "./components/PersonDialogs";
 import { membersHeading } from "./helpers";
 import { canTakeInvitations, isPlanStopped } from "./plan";
+import { useLastSeenOwner } from "./useLastSeenOwner";
 import { useMembersSection } from "./useMembersSection";
 import { useOpened } from "./useOpened";
 
@@ -46,8 +49,8 @@ export function MembersSection({
     isDroppedWhenClosed: true,
   });
   const inviting = useOpened<true>({ isDroppedWhenClosed: true });
-  const removal = useOpened<OrgMemberResponse>();
-  const openedMember = members.find((member) => member.user_id === panel.item);
+  const [handedTo, setHandedTo] = useState<OrgMemberResponse | null>(null);
+  const lastSeen = useLastSeenOwner({ orgId: org.id, members, currentMember });
   const { plan } = list;
   // Who is invited already decides what an address gets, so it comes first.
   const canInviteNow = canTakeInvitations(plan) && list.hasInvitations;
@@ -58,6 +61,25 @@ export function MembersSection({
 
   return (
     <section className="flex flex-col gap-5" data-testid="org-members-section">
+      {currentMember && handedTo && !isOwner ? (
+        <HandedOverCard
+          orgName={org.name}
+          newOwner={handedTo}
+          currentMember={currentMember}
+          members={members}
+          plan={plan}
+          onDone={() => setHandedTo(null)}
+        />
+      ) : null}
+      {currentMember && lastSeen.isNewOwner ? (
+        <NewOwnerCard
+          org={org}
+          currentMember={currentMember}
+          previousOwner={lastSeen.previousOwner}
+          plan={plan}
+          onDone={lastSeen.dismiss}
+        />
+      ) : null}
       <div className="flex flex-col gap-4">
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-1">
@@ -184,31 +206,15 @@ export function MembersSection({
           onClose={invitationPanel.close}
         />
       ) : null}
-      {openedMember && currentMember ? (
-        <PersonPanel
-          key={`person-${panel.key}`}
+      {currentMember ? (
+        <PersonDialogs
           org={org}
-          member={openedMember}
+          members={members}
           currentMember={currentMember}
           ownerName={list.ownerName}
           plan={plan}
-          isOpen={panel.isOpen}
-          onClose={panel.close}
-          onRemove={() => {
-            panel.close();
-            removal.open(openedMember);
-          }}
-        />
-      ) : null}
-      {removal.item ? (
-        <RemoveMemberDialog
-          key={`removal-${removal.key}`}
-          org={org}
-          member={removal.item}
-          plan={plan}
-          ownerForReader={isOwner ? "you" : list.ownerName}
-          isOpen={removal.isOpen}
-          onClose={removal.close}
+          panel={panel}
+          onHandedOver={setHandedTo}
         />
       ) : null}
     </section>

@@ -20,7 +20,7 @@ export function removalOutcomes(
   ownerForReader: string,
 ): Outcome[] {
   const name = firstName(member);
-  const deleted = { badge: "Deleted", isLost: true };
+  const deleted = { fate: "deleted", badge: "Deleted" } as const;
   const invitations: Outcome = {
     icon: Mail01Icon,
     title: `Invitations ${name} sent that nobody has accepted`,
@@ -52,6 +52,7 @@ export function removalOutcomes(
       icon: FlowConnectionIcon,
       title: "Workflows other people here use",
       detail: `Handed to ${ownerForReader} or a teammate`,
+      fate: "kept",
       badge: "Kept",
     },
   ];

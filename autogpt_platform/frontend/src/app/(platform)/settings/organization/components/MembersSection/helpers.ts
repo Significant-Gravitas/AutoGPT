@@ -49,6 +49,12 @@ export function joinNames(names: string[]) {
   return NAMES.format(names);
 }
 
+const EITHER = new Intl.ListFormat("en-GB", { type: "disjunction" });
+
+export function anyOfNames(names: string[]) {
+  return EITHER.format(names);
+}
+
 // "Mar 3, 2026"
 export function formatDate(date: Date | string) {
   return new Date(date).toLocaleDateString("en-US", {

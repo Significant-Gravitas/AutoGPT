@@ -8,6 +8,10 @@ export function isPlanStopped(plan: OrgPlanResponse | undefined) {
   return plan?.state === "ended" || plan?.state === "canceled";
 }
 
+export function hasBilling(plan: OrgPlanResponse | undefined) {
+  return plan?.state !== "not_required";
+}
+
 // Null where seats aren't counted (payments off), or the viewer isn't told.
 export function seatCount(plan: OrgPlanResponse | undefined) {
   if (plan?.seats == null || plan.seats_in_use == null) return null;

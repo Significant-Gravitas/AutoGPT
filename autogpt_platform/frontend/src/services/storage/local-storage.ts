@@ -38,6 +38,7 @@ export enum Key {
   GITHUB_STAR_PROMPT_COUNT = "github-star-prompt-count",
   NPS_CHECK = "nps-check",
   RECENT_CHATS_COLLAPSED_GROUPS = "recent-chats.collapsedGroups",
+  ORG_OWNERS_LAST_SEEN = "org-owners-last-seen",
 }
 
 export const storage = createSafeStorage<Key>("local");
