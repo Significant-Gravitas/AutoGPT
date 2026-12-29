@@ -386,7 +386,7 @@ describe("Edit", () => {
 
     dialog = await openEdit();
     expect(nameField(dialog).value).toBe("Acme Inc");
-    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(dialog.getByText("Close", { ignore: ".sr-only" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(saved).toEqual([]);
   });
@@ -398,7 +398,7 @@ describe("Edit", () => {
     const dialog = within(
       await screen.findByRole("dialog", { name: "Edit Acme Inc" }),
     );
-    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(dialog.getByText("Close", { ignore: ".sr-only" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(window.location.search).toBe("");
   });
@@ -426,6 +426,7 @@ describe("The logo", () => {
       expect.objectContaining({ title: "Logo saved" }),
     );
     expect(nameField(dialog).value).toBe("Acme Inc Studio");
+    expect(dialog.getByRole("button", { name: "Cancel" })).toBeDefined();
     expect(useOrgTeamStore.getState().orgs[0].avatarUrl).toBe(
       "/api/proxy/api/orgs/org-company/avatar/new.png",
     );

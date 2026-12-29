@@ -87,6 +87,7 @@ export function useEditOrgDialog({ org, onClose, onSaved }: Args) {
     form,
     isSaving,
     hasFailed: hasFailed && !isSaving,
+    isDirty,
     canSave: isDirty && isValid,
     isDiscarding,
     keepEditing: () => setIsDiscarding(false),
