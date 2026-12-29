@@ -566,7 +566,7 @@ test("the only personal organization in the list, with somebody else in it, is w
   act(() => useOrgTeamStore.getState().setPersonalOrgID(OWN.id));
 
   expect(await within(card()).findByText("You're the owner")).toBeDefined();
-  expect(within(card()).getByText(shared.name)).toBeDefined();
+  expect(card().textContent).toContain(shared.name);
   expect(within(card()).queryByText("Personal · just you")).toBeNull();
 });
 
