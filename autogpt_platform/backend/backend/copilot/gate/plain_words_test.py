@@ -195,10 +195,13 @@ async def test_a_cost_that_is_not_logged_takes_no_words_from_the_card(cost_log, 
     assert card["plain_words"] == WORDS.model_dump()
 
 
-async def test_what_sonnet_refuses_to_look_at_haiku_is_asked():
-    """It is what a person most needs to hear about."""
+@pytest.mark.parametrize(
+    "from_sonnet", [refuses, OSError("gateway"), _stops_in_the_middle, "No idea."]
+)
+async def test_where_sonnet_says_nothing_of_use_haiku_is_asked(from_sonnet):
+    """What it refuses to look at is what a person most needs to hear about."""
     chat = ExplainedChat()
-    chat.written[SONNET] = refuses
+    chat.written[SONNET] = from_sonnet
 
     card = await _card(chat)
 

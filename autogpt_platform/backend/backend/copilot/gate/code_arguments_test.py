@@ -270,9 +270,17 @@ async def test_what_the_sql_block_runs_is_explained_however_it_reads(query):
     assert query in shown and "The tool “SQL Query”." in shown
 
 
-async def test_so_is_the_query_of_another_block_where_it_reads_as_sql():
+@pytest.mark.parametrize(
+    "query",
+    [
+        "DROP TABLE orders",
+        "update orders\nset shown = false",
+        "UPDATE ONLY shop.orders SET shown = false",
+    ],
+)
+async def test_so_is_the_query_of_another_block_where_it_reads_as_sql(query):
     chat = ExplainedChat()
-    call = {"id": "warehouse", "input": {"query": "DROP TABLE orders"}}
+    call = {"id": "warehouse", "input": {"query": query}}
     subject = Subject(key="block:warehouse", name="Ask it", effect=Effect.EXTERNAL)
 
     card = await _held(chat, call, subject)

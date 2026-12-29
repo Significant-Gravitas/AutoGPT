@@ -1980,6 +1980,29 @@ describe("ExpertDetailPage", () => {
     ).toBeDefined();
   });
 
+  test("a held command without a summary is still approved on its card", async () => {
+    server.use(
+      getGetHomeDashboardMockHandler(
+        getGetHomeDashboardResponseMock200({
+          attention: [
+            {
+              ...attentionItem("att-1", "expert-maria", "Run a command"),
+              kind: "approval",
+              review: realCard("Checked Command"),
+            },
+          ],
+        }),
+      ),
+    );
+
+    render(<ExpertDetailPage />);
+
+    const section = await screen.findByRole("region", { name: "Needs you" });
+    expect(
+      within(section).getByRole("button", { name: "Approve: Run a command" }),
+    ).toBeDefined();
+  });
+
   test("leaves setup items to the Team page's Setup needed card", async () => {
     server.use(
       getGetHomeDashboardMockHandler(

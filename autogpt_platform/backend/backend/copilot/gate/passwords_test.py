@@ -19,6 +19,7 @@ _K = "k3y" * 12
         ("curl -s \\\n  --user 'sam:hunter2' x", "hunter2"),
         ("curl -H 'Authorization: Bearer abcd-1234' x", "abcd-1234"),
         ('curl -H "X-Api-Key: abcd-1234" x', "abcd-1234"),
+        ("curl -H 'Authorization: abcd-1234' x", "abcd-1234"),
         ("requests.get(u, headers={'authorization': 'Basic c2FtOnB3'})", "c2FtOnB3"),
         ("curl -d '<db><password>hunter2</password></db>' x", "hunter2"),
         ("export DB_PASSWORD=hunter2", "hunter2"),
