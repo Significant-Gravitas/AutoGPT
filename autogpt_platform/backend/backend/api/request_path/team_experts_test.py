@@ -1024,6 +1024,8 @@ async def test_every_route_of_a_persons_own_expert_refuses_a_teams(
         f"POST /api/experts/{{expert_id}}/workflows{BODY}": {
             "store_listing_version_id": scene.other_listing_id
         },
+        # Needs a prompt or a workflow, or it is refused before the route runs.
+        f"PUT /api/experts/{{expert_id}}/idle-instruction{BODY}": {"prompt": "Taken"},
     }
 
     answers = {route.key: await _call(api, route, scene, values) for route in routes}
