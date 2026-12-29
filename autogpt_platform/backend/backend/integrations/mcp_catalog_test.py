@@ -526,6 +526,7 @@ def test_dial_messages_calls_and_purchases_are_irreversible():
         "request_location",
         "place_call",
         "purchase_number",
+        "remove_group_participants",
         "delete_webhook",
     ):
         assert tool in effects.irreversible
@@ -544,6 +545,7 @@ def test_dial_messages_calls_and_purchases_are_irreversible():
         # Who runs a group chat.
         "promote_group_participants",
         "demote_group_participants",
+        "remove_group_participants",
         # Reveals a signing secret.
         "get_webhook_secret",
     ],
