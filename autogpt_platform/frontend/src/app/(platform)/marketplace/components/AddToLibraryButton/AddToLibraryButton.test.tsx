@@ -233,7 +233,7 @@ describe("AddToLibraryButton", () => {
   });
 
   it("renders the plain Add button with no caret for solo users", async () => {
-    seedTeams([]);
+    seedTeams([], null, { isPersonal: true });
     renderButton();
 
     const button = screen.getByRole("button", {

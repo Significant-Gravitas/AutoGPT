@@ -33,6 +33,8 @@ import {
 import { useChatDestination } from "./useChatDestination";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
+import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
+import { useTeamsFailed } from "@/components/contextual/TeamPicker/useTeamsFailed";
 import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
@@ -87,7 +89,7 @@ export function EmptySession({
   droppedFiles,
   onDroppedFilesConsumed,
   isInteractionLocked,
-  isSendPaused = false,
+  isSendPaused: isUsagePaused = false,
   isKickoffStarting,
   expertName,
   createTeamId,
@@ -97,7 +99,7 @@ export function EmptySession({
   expertId = null,
   voiceMode,
   modeSelector,
-  atReset,
+  atReset: atUsageReset,
   usageNotice,
   lowHint,
 }: Props) {
@@ -136,10 +138,15 @@ export function EmptySession({
   const { readOnlyReason } = useOrgPlanStatus(
     selectedExpert ? rosterScope.organizationId : organizationId,
   );
+  // A message goes to a team, so it waits while the teams can't be loaded, and
+  // the draft stays editable.
+  const teamsFailed = useTeamsFailed() && !isTeamContextReady;
+  const isSendPaused = isUsagePaused || teamsFailed;
+  const atReset = teamsFailed ? undefined : atUsageReset;
   const isComposerDisabled =
     isCreatingSession ||
     !!isInteractionLocked ||
-    !isTeamContextReady ||
+    (!isTeamContextReady && !teamsFailed) ||
     readOnlyReason !== null;
   const suggestions = useSuggestedTasks({
     surface: intro.isVisible ? "intro" : "home",
@@ -183,7 +190,7 @@ export function EmptySession({
     composerID: COMPOSER_ID,
     canChange: canSelectCreateTeam && !isForExpert,
     isCreating: isCreatingSession,
-    isLoading: !isTeamContextReady && !isForExpert,
+    isLoading: !isTeamContextReady && !teamsFailed && !isForExpert,
     hasSentence: !intro.isVisible,
   });
 
@@ -321,6 +328,7 @@ export function EmptySession({
                     )
                   }
                 />
+                {teamsFailed && <TeamsNotLoaded className="px-2 pt-3" />}
                 {teamChip.organization && (
                   <ChatOwnerLine
                     id={OWNER_LINE_ID}
