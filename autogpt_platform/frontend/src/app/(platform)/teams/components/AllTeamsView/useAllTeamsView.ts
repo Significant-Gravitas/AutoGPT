@@ -11,6 +11,7 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { getTotals, isAdminView, splitTeams } from "../../helpers";
+import { useArrivalMarker } from "../../useArrivalMarker";
 import { useRefreshTeams } from "../../useRefreshTeams";
 import { useTeamRights } from "../../useTeamRights";
 
@@ -22,7 +23,7 @@ export function useAllTeamsView({ orgID }: Args) {
   const [joiningID, setJoiningID] = useState<string | null>(null);
 
   const { isOrgAdmin } = useTeamRights(orgID);
-  const [isNewTeamOpen, setIsNewTeamOpen] = useState(false);
+  const [isNewTeamOpen, setIsNewTeamOpen] = useArrivalMarker("new");
   const refreshTeams = useRefreshTeams(orgID);
 
   const teamsQuery = useGetV2ListWorkspaces(
@@ -69,7 +70,7 @@ export function useAllTeamsView({ orgID }: Args) {
     joiningID,
     handleJoin,
     isOrgAdmin,
-    isNewTeamOpen,
+    isNewTeamOpen: isOrgAdmin && isNewTeamOpen,
     setIsNewTeamOpen,
   };
 }

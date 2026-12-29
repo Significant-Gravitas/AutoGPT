@@ -165,6 +165,41 @@ describe("New team", () => {
     }
   });
 
+  it("opens from a link, and takes the link's mark off the address", async () => {
+    const onUrlUpdate = vi.fn();
+    render(
+      <NuqsTestingAdapter
+        searchParams="?new=1"
+        hasMemory
+        onUrlUpdate={onUrlUpdate}
+      >
+        <AllTeamsPage />
+      </NuqsTestingAdapter>,
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+
+    expect(dialog.getByRole("heading", { name: "New team" })).toBeDefined();
+    await waitFor(() =>
+      expect(onUrlUpdate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ queryString: "" }),
+      ),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("doesn't open from the link for someone who can't make a team", async () => {
+    signInAs(GRACE);
+    render(
+      <NuqsTestingAdapter searchParams="?new=1" hasMemory>
+        <AllTeamsPage />
+      </NuqsTestingAdapter>,
+    );
+
+    await screen.findByRole("region", { name: "Your teams" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("makes a team, adds who was ticked, and opens its members", async () => {
     const dialog = await openNewTeam();
     const next = dialog.getByRole<HTMLButtonElement>("button", {
