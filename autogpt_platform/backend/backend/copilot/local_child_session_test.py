@@ -83,8 +83,16 @@ def machine():
         patch(f"{_MOD}.attach_child_machine_session", attach),
         patch(f"{_MOD}.detach_machine_session", detach),
         patch(f"{_MOD}.delete_chat_session", AsyncMock()) as delete,
+        # Nothing stored: the parent's own list stands.
+        patch(f"{_MOD}.get_chat_session_metadata", AsyncMock(return_value=None)) as get,
     ):
-        yield MagicMock(attach=attach, detach=detach, delete=delete, presence=presence)
+        yield MagicMock(
+            attach=attach,
+            detach=detach,
+            delete=delete,
+            stored=get,
+            presence=presence,
+        )
 
 
 @pytest.mark.asyncio
@@ -279,22 +287,50 @@ async def test_a_binding_for_another_chat_or_revision_is_refused(machine, update
     machine.detach.assert_awaited_once()
 
 
-def test_an_existing_chat_must_run_where_the_parent_runs():
+async def _same(parent, child) -> bool:
+    return await same_runtime("user-1", parent, child)
+
+
+@pytest.mark.asyncio
+async def test_an_existing_chat_must_run_where_the_parent_runs(machine):
     local = _chat(_local())
-    assert same_runtime(local, _chat(_local(grant="other-grant")))
-    assert not same_runtime(local, _chat(CloudExecutionTargetMetadata()))
-    assert not same_runtime(local, _chat(_local(fingerprint="b" * 64)))
+    assert await _same(local, _chat(_local(grant="other-grant")))
+    assert not await _same(local, _chat(CloudExecutionTargetMetadata()))
+    assert not await _same(local, _chat(_local(fingerprint="b" * 64)))
     cloud = _chat(CloudExecutionTargetMetadata())
-    assert same_runtime(cloud, _chat(CloudExecutionTargetMetadata()))
-    assert not same_runtime(cloud, local)
+    assert await _same(cloud, _chat(CloudExecutionTargetMetadata()))
+    assert not await _same(cloud, local)
 
 
-def test_an_existing_chat_must_hold_the_same_added_folders():
+@pytest.mark.asyncio
+async def test_an_existing_chat_must_hold_the_same_added_folders(machine):
     one = _chat(_local(), folders=[_extra()])
-    assert same_runtime(one, _chat(_local(), folders=[_extra("f2")]))
-    assert not same_runtime(one, _chat(_local()))
-    assert not same_runtime(_chat(_local()), one)
-    assert not same_runtime(one, _chat(_local(), folders=[_extra("f1", "d" * 64)]))
+    assert await _same(one, _chat(_local(), folders=[_extra("f2")]))
+    assert not await _same(one, _chat(_local()))
+    assert not await _same(_chat(_local()), one)
+    assert not await _same(one, _chat(_local(), folders=[_extra("f1", "d" * 64)]))
+
+
+@pytest.mark.asyncio
+async def test_folders_changed_during_the_parents_turn_count(machine):
+    """The running turn still holds the list it set up with."""
+    parent = _chat(_local(), folders=[_extra("f1")])
+    machine.stored.return_value = _chat(_local(), folders=[_extra("f2", "d" * 64)])
+    assert await _same(parent, _chat(_local(), folders=[_extra("f2", "d" * 64)]))
+    assert not await _same(parent, _chat(_local(), folders=[_extra("f1")]))
+
+    with patch(
+        f"{_MOD}.update_session_local_folders",
+        AsyncMock(side_effect=lambda _id, _user, change: change([])),
+    ):
+        async with child_runtime("user-1", parent):
+            pass
+
+    assert [c.kwargs["parent_session_id"] for c in machine.attach.await_args_list] == [
+        "parent-1",
+        "parent-1-f2",
+    ]
+    machine.stored.assert_awaited_with("parent-1", "user-1")
 
 
 @pytest.mark.asyncio

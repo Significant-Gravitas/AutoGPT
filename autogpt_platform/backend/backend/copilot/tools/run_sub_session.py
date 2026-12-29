@@ -312,7 +312,7 @@ class RunSubSessionTool(BaseTool):
                     message="codex_session_route_mismatch",
                     session_id=session.session_id,
                 ).from_outside()
-            if not same_runtime(session, owned):
+            if not await same_runtime(user_id, session, owned):
                 return ErrorResponse(
                     message=RUNTIME_MISMATCH,
                     session_id=session.session_id,

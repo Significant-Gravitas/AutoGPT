@@ -573,7 +573,7 @@ async def _resolve_session(
             "empty to open a fresh one.",
             session,
         )
-    if not same_runtime(session, prior):
+    if not await same_runtime(user_id, session, prior):
         return _error(RUNTIME_MISMATCH, session)
     return delegated_session_id
 

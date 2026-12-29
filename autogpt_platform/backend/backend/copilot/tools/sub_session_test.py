@@ -293,6 +293,9 @@ def computer(monkeypatch):
     monkeypatch.setattr(f"{mod}.detach_machine_session", detach)
     monkeypatch.setattr(f"{mod}.require_computers", AsyncMock())
     monkeypatch.setattr(f"{mod}.delete_chat_session", AsyncMock())
+    monkeypatch.setattr(
+        f"{mod}.get_chat_session_metadata", AsyncMock(return_value=None)
+    )
     return MagicMock(detach=detach)
 
 

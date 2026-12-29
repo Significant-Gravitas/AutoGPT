@@ -37,6 +37,7 @@ from .model import (
     LocalExecutionTargetMetadata,
     LocalFolderGrant,
     delete_chat_session,
+    get_chat_session_metadata,
     update_session_local_folders,
 )
 from .tools.local_pc_machine import (
@@ -114,23 +115,30 @@ class ChildRuntime(BaseModel):
         }
 
 
-def same_runtime(parent: ChatSession, child: ChatSession) -> bool:
+async def same_runtime(user_id: str, parent: ChatSession, child: ChatSession) -> bool:
     """Whether a chat that exists already runs where *parent* does, with the
     same folders."""
     mine = parent.metadata.execution_target
     theirs = child.metadata.execution_target
-    if isinstance(mine, LocalExecutionTargetMetadata):
-        return (
-            isinstance(theirs, LocalExecutionTargetMetadata)
-            and theirs.machine_id == mine.machine_id
-            and theirs.root_fingerprint == mine.root_fingerprint
-            and _added_folders(child) == _added_folders(parent)
-        )
-    return not isinstance(theirs, LocalExecutionTargetMetadata)
+    if not isinstance(mine, LocalExecutionTargetMetadata):
+        return not isinstance(theirs, LocalExecutionTargetMetadata)
+    if not (
+        isinstance(theirs, LocalExecutionTargetMetadata)
+        and theirs.machine_id == mine.machine_id
+        and theirs.root_fingerprint == mine.root_fingerprint
+    ):
+        return False
+    added = await _current_folders(user_id, parent)
+    return {folder.root_fingerprint for folder in added} == {
+        folder.root_fingerprint for folder in child.metadata.local_folders
+    }
 
 
-def _added_folders(chat: ChatSession) -> set[str]:
-    return {folder.root_fingerprint for folder in chat.metadata.local_folders}
+async def _current_folders(user_id: str, chat: ChatSession) -> list[LocalFolderGrant]:
+    """The chat's added folders as stored now. A running turn holds the list it
+    set up with, and the person may have added or removed one since."""
+    stored = await get_chat_session_metadata(chat.session_id, user_id)
+    return (stored or chat).metadata.local_folders
 
 
 @asynccontextmanager
@@ -191,7 +199,7 @@ async def child_runtime(
                 await _inherit_folder(
                     attachments, presence, child_id, parent.session_id, folder
                 )
-                for folder in parent.metadata.local_folders
+                for folder in await _current_folders(user_id, parent)
             ]
             opened = True
             yield ChildRuntime(
