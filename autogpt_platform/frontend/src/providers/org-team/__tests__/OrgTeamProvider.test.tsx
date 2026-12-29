@@ -21,6 +21,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { useQuery } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import {
   afterEach,
   beforeEach,
@@ -43,6 +44,12 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 // means the flag's default, not a vendor that is still loading.
 vi.mock("@/services/feature-flags/flag-source", () => ({
   useFlagSource: () => ({ value: undefined, resolved: true }),
+}));
+
+// The menu asks the same address whether the person may create one. Without
+// it, every request there is the provider's.
+vi.mock("@/services/org-team/useCanCreateOrganization", () => ({
+  useCanCreateOrganization: () => false,
 }));
 
 import OrgTeamProvider from "../OrgTeamProvider";
