@@ -224,6 +224,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Retrieve Information](block-integrations/data.md#retrieve-information) | Reads back a key-value pair previously saved by PersistInformationBlock |
 | [SQL Query](block-integrations/data.md#sql-query) | Execute a SQL query |
 | [Screenshot Web Page](block-integrations/data.md#screenshot-web-page) | Takes a screenshot of a specified website using ScreenshotOne API |
+| [Ship Station Buy Label](block-integrations/shipstation/buy_label.md#ship-station-buy-label) | Buy the shipping label for a shipment in ShipStation |
+| [Ship Station Compare Rates](block-integrations/shipstation/rates.md#ship-station-compare-rates) | Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size |
+| [Ship Station Estimate Rates](block-integrations/shipstation/rates.md#ship-station-estimate-rates) | Estimate what carriers charge to send a parcel today, from its weight, size and postal codes |
+| [Ship Station List Fulfillments](block-integrations/shipstation/fulfillments.md#ship-station-list-fulfillments) | List the orders marked as shipped in ShipStation on some days, with status and tracking number |
+| [Ship Station List Inventory](block-integrations/shipstation/inventory.md#ship-station-list-inventory) | List how many of each product are on hand, promised to orders and available, for products whose stock is kept in ShipStation |
+| [Ship Station List Labels](block-integrations/shipstation/labels.md#ship-station-list-labels) | List the shipping labels bought in ShipStation on some days, with cost, tracking number and where the package is |
+| [Ship Station List Shipments](block-integrations/shipstation/shipments.md#ship-station-list-shipments) | List the shipments (orders) that came into ShipStation on some days, with their status, items and destination |
+| [Ship Station Track Package](block-integrations/shipstation/tracking.md#ship-station-track-package) | See where a package is and when it should arrive, by tracking number or label |
+| [Ship Station Void Label](block-integrations/shipstation/void_label.md#ship-station-void-label) | Void a ShipStation label that won't be used |
 | [Square Create Invoice](block-integrations/square/create_invoice.md#square-create-invoice) | Draft a Square invoice for a customer from saved items or your own lines |
 | [Square Find Invoices](block-integrations/square/invoices.md#square-find-invoices) | Find a Square location's invoices that are drafts, unpaid, overdue or paid, for everyone or one customer, with what is still owed |
 | [Square Find Items](block-integrations/square/items.md#square-find-items) | Find the products and services in a Square catalog, with the price and ID of each variation, such as a size |
