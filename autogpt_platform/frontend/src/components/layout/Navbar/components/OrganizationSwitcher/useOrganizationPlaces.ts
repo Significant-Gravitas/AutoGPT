@@ -40,9 +40,11 @@ export function useOrganizationPlaces() {
   } as const;
 }
 
-// Everybody's list holds their own, so the only one in it is theirs. With
-// somebody else's beside it, only the server's answer tells them apart.
+// The person is in every organization listed, so a personal one with a single
+// member is theirs. Of any other, only the server can say whose it is.
 function findOnlyPersonal(orgs: Org[]) {
   const personal = orgs.filter((org) => org.isPersonal);
-  return personal.length === 1 ? personal[0].id : null;
+  return personal.length === 1 && personal[0].memberCount === 1
+    ? personal[0].id
+    : null;
 }
