@@ -48,3 +48,14 @@ def test_spam_reaches_the_caller_and_an_update_only_changes_records():
     assert {cls.__name__: cls().effect for cls in BLOCKS} == {
         cls.__name__: effects.get(cls.__name__, BlockEffect.READ) for cls in BLOCKS
     }
+
+
+def test_what_a_block_is_for_is_not_hidden_among_the_advanced_inputs():
+    shown = {
+        "CallRailUpdateCallBlock": {"note", "tags", "lead_status", "value"},
+        "CallRailFindCallsBlock": {"period", "answer_status"},
+    }
+    for cls in BLOCKS:
+        fields = cls().input_schema.jsonschema()["properties"]
+        for name in shown.get(cls.__name__, ()):
+            assert fields[name]["advanced"] is False, (cls.__name__, name)

@@ -1,8 +1,11 @@
 """Finding calls, and getting one."""
 
+import asyncio
+from collections.abc import Awaitable, Callable
+
 import pytest
 
-from backend.blocks.callrail import calls
+from backend.blocks.callrail import _scan
 from backend.blocks.callrail._calls import TEST_CALL
 from backend.blocks.callrail._fake_callrail_test import (
     ACCOUNT,
@@ -26,6 +29,22 @@ def call(number: int, source: str = "Google Ads") -> dict:
 
 def listed(*found: dict, more: bool = False) -> dict:
     return {"calls": list(found), "has_next_page": more}
+
+
+def paged(*found: dict) -> Callable[[dict[str, str]], Awaitable[dict]]:
+    """A call list that CallRail hands out page by page."""
+
+    async def answer(params: dict[str, str]) -> dict:
+        size = int(params["per_page"])
+        start = int(params["offset"]) * size
+        return listed(*found[start : start + size], more=start + size < len(found))
+
+    return answer
+
+
+async def never_answers(params: dict[str, str]) -> dict:
+    await asyncio.Event().wait()
+    return {}
 
 
 async def sent_params(**inputs) -> list[tuple[str, str]]:
@@ -110,7 +129,7 @@ async def test_a_start_date_takes_the_place_of_the_period():
     [
         ({"end_date": "2026-11-01"}, "Give a start_date"),
         ({"start_date": "2026-11-02", "end_date": "2026-11-01"}, "before the start"),
-        ({"time_zone": "America/Toronto"}, "no time zone 'America/Toronto'"),
+        ({"time_zone": "America/Toronto"}, "a bigger city with the same time"),
         ({"company_id": "Patel Plumbing"}, "not a CallRail company ID"),
         ({"tracker_id": "COM1"}, "not a CallRail tracker ID"),
     ],
@@ -143,32 +162,88 @@ async def test_a_list_that_does_not_say_whether_it_goes_on_is_not_called_complet
             await run(CallRailFindCallsBlock())
 
 
+def ids(found: dict) -> list[str]:
+    return [one["id"] for one in found["calls"]]
+
+
 async def test_a_source_is_looked_for_past_pages_without_it():
-    first = listed(call(1, "Bing"), more=True)
-    second = listed(call(2, "Google Ads"), call(3, "Google Organic"), more=True)
+    bing = [call(n, "Bing") for n in range(260)]
+    google = [call(300), call(301, "Google Organic"), call(302)]
     with fake_callrail() as callrail:
-        callrail.on(CALLS, first, second)
+        callrail.on(CALLS, paged(*bing, *google))
         found = await run(CallRailFindCallsBlock(), source=" google ", page_size=2)
-        offsets = [dict(sent["params"])["offset"] for sent in callrail.sent(CALLS)]
-    assert [one["id"] for one in found["calls"]] == ["CAL2", "CAL3"]
-    assert offsets == ["0", "1"]
-    assert (found["has_more"], found["next_page"]) == (True, 3)
+        asked = [dict(sent["params"]) for sent in callrail.sent(CALLS)]
+    assert ids(found) == ["CAL300", "CAL301"]
+    assert [(one["offset"], one["per_page"]) for one in asked] == [
+        ("0", "250"),
+        ("1", "250"),
+    ]
+    assert (found["has_more"], found["next_page"]) == (True, 132)
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 100, 130, 250])
+async def test_a_page_is_the_same_calls_with_and_without_a_source(size: int):
+    """So next_page still leads to the right calls when the source is cleared."""
+    everything = [call(n, "Bing" if n % 3 else "Google Ads") for n in range(1200)]
+    with fake_callrail() as callrail:
+        callrail.on(CALLS, paged(*everything))
+        first = await run(CallRailFindCallsBlock(), source="google", page_size=size)
+        rest = await run(
+            CallRailFindCallsBlock(), page=first["next_page"], page_size=size
+        )
+    looked_through = (first["next_page"] - 1) * size
+    assert ids(first) == [f"CAL{n}" for n in range(0, looked_through, 3)]
+    assert size <= len(first["calls"]) < 2 * size
+    assert ids(rest)[0] == f"CAL{looked_through}"
+
+
+@pytest.mark.parametrize("size", [2, 50, 180])
+async def test_pages_of_a_source_leave_no_call_out_and_repeat_none(size: int):
+    everything = [call(n, "Bing" if n % 2 else "Google Ads") for n in range(533)]
+    seen: list[str] = []
+    page: int | None = 1
+    with fake_callrail() as callrail:
+        callrail.on(CALLS, paged(*everything))
+        while page:
+            found = await run(
+                CallRailFindCallsBlock(), source="google", page_size=size, page=page
+            )
+            seen += ids(found)
+            page = found.get("next_page")
+    assert seen == [f"CAL{n}" for n in range(0, 533, 2)]
 
 
 async def test_a_call_pushed_onto_the_next_page_is_shown_once():
     with fake_callrail() as callrail:
         callrail.on(CALLS, listed(call(1), more=True), listed(call(1), call(2)))
         found = await run(CallRailFindCallsBlock(), source="google")
-    assert [one["id"] for one in found["calls"]] == ["CAL1", "CAL2"]
+    assert ids(found) == ["CAL1", "CAL2"]
 
 
 async def test_a_long_search_for_a_source_stops_and_says_there_is_more(monkeypatch):
-    monkeypatch.setattr(calls, "MAX_SCAN_PAGES", 2)
+    monkeypatch.setattr(_scan, "MAX_SCAN_PAGES", 2)
     with fake_callrail() as callrail:
         callrail.on(CALLS, listed(call(1, "Bing"), more=True))
         found = await run(CallRailFindCallsBlock(), source="google")
         assert len(callrail.sent(CALLS)) == 2
-    assert found == {"calls": [], "has_more": True, "next_page": 3}
+    assert found == {"calls": [], "has_more": True, "next_page": 11}
+
+
+async def test_a_slow_search_for_a_source_gives_what_it_has_so_far(monkeypatch):
+    monkeypatch.setattr(_scan, "MAX_SCAN_SECONDS", 0)
+    with fake_callrail() as callrail:
+        callrail.on(CALLS, listed(call(1), more=True), never_answers)
+        found = await run(CallRailFindCallsBlock(), source="google")
+    assert ids(found) == ["CAL1"]
+    assert (found["has_more"], found["next_page"]) == (True, 6)
+
+
+async def test_a_search_for_a_source_that_gets_nowhere_is_an_error(monkeypatch):
+    monkeypatch.setattr(_scan, "MAX_SCAN_SECONDS", 0)
+    with fake_callrail() as callrail:
+        callrail.on(CALLS, never_answers)
+        with pytest.raises(BlockUnknownError, match="took too long"):
+            await run(CallRailFindCallsBlock(), source="google")
 
 
 async def test_a_call_with_nothing_filled_in_is_still_listed():
@@ -192,6 +267,9 @@ async def test_a_call_with_nothing_filled_in_is_still_listed():
         (b'"--"', ""),
         (b"NaN", ""),
         (b"Infinity", ""),
+        (b'"999,999,999,999"', "999999999999.00"),
+        (b'"1e50000000"', ""),
+        (b'"1e-50000000"', "0.00"),
     ],
 )
 async def test_a_value_is_shown_as_an_amount_or_not_at_all(raw: bytes, shown: str):

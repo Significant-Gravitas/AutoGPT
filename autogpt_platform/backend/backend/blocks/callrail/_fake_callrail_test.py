@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from inspect import iscoroutinefunction
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -64,6 +65,8 @@ class FakeCallRail:
         answer = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(answer, Exception):
             raise answer
+        if iscoroutinefunction(answer):
+            answer = await answer(dict(kwargs["params"]))
         return answer if isinstance(answer, Mock) else reply(answer)
 
 
@@ -76,6 +79,9 @@ def fake_callrail() -> Iterator[FakeCallRail]:
         patch("backend.blocks.callrail._api.sleep", fake.sleep),
     ):
         yield fake
+        # Only one try: a second one could make the same change twice.
+        one_try = {"raise_for_status": False, "retry_max_attempts": 1}
+        assert all(call.kwargs == one_try for call in client.call_args_list)
 
 
 async def run(block: Block, **inputs: Any) -> dict[str, Any]:
