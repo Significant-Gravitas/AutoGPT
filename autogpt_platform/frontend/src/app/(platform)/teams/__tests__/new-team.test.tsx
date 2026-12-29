@@ -1,0 +1,355 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import { expectTypingKept } from "@/tests/integrations/typing";
+
+import {
+  ELENA,
+  EVERYONE,
+  GRACE,
+  LEE,
+  NADIA,
+  NICHOLAS,
+  PRIYA,
+  orgMember,
+  signInAs,
+  signOut,
+  serveTeam,
+  teamMember,
+} from "../[teamId]/__tests__/place";
+import TeamPlacePage from "../[teamId]/page";
+import AllTeamsPage from "../page";
+import { DESIGN, GENERAL } from "./fixtures";
+
+const TEAMS_PATH = "/api/proxy/api/orgs/:orgId/workspaces";
+const HIRING = "team-hiring";
+
+const route = vi.hoisted(() => ({ push: vi.fn() }));
+
+vi.mock("next/navigation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("next/navigation")>();
+  return {
+    ...actual,
+    useParams: () => ({ teamId: "team-hiring" }),
+    useRouter: () => ({
+      push: route.push,
+      replace: vi.fn(),
+      prefetch: vi.fn(),
+    }),
+    usePathname: () => "/teams",
+    useSearchParams: () => new URLSearchParams(),
+  };
+});
+
+let sent: unknown[];
+let refused: string[];
+let hiring: TeamResponse | null;
+let members: TeamMemberResponse[];
+
+/** Acme, where a team can be made and filled. */
+function serveAcme(people = EVERYONE) {
+  serveTeam();
+  server.use(
+    http.get("/api/proxy/api/orgs/:orgId/members", () =>
+      HttpResponse.json(people.map(orgMember)),
+    ),
+    http.get(TEAMS_PATH, () =>
+      HttpResponse.json([GENERAL, DESIGN, ...(hiring ? [hiring] : [])]),
+    ),
+    http.post(TEAMS_PATH, async ({ request }) => {
+      const body = (await request.json()) as Partial<TeamResponse>;
+      sent.push(body);
+      hiring = {
+        ...DESIGN,
+        ...body,
+        id: HIRING,
+        member_count: 1,
+        is_team_admin: true,
+        created_at: new Date(),
+      } as TeamResponse;
+      members = [
+        teamMember(NICHOLAS, { is_admin: true, joined_at: new Date() }),
+      ];
+      return HttpResponse.json(hiring);
+    }),
+    http.get(`${TEAMS_PATH}/:wsId`, () => HttpResponse.json(hiring)),
+    http.get(`${TEAMS_PATH}/:wsId/members`, () => HttpResponse.json(members)),
+    http.post(`${TEAMS_PATH}/:wsId/members`, async ({ request }) => {
+      const { user_id } = (await request.json()) as { user_id: string };
+      sent.push(user_id);
+      if (refused.includes(user_id)) {
+        return HttpResponse.json({ detail: "no" }, { status: 500 });
+      }
+      const person = EVERYONE.find((each) => each.id === user_id)!;
+      members = [...members, teamMember(person, { joined_at: new Date() })];
+      return HttpResponse.json(teamMember(person));
+    }),
+  );
+}
+
+async function openNewTeam() {
+  render(
+    <>
+      <AllTeamsPage />
+      <Toaster />
+    </>,
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "New team" }),
+  );
+  return within(await screen.findByRole("dialog"));
+}
+
+async function goToPeople(
+  dialog: Awaited<ReturnType<typeof openNewTeam>>,
+  name = "Hiring",
+) {
+  await userEvent.type(dialog.getByLabelText("Name"), name);
+  await userEvent.click(
+    dialog.getByRole("button", { name: "Next: who's in it" }),
+  );
+}
+
+async function tick(
+  dialog: Awaited<ReturnType<typeof openNewTeam>>,
+  ...names: string[]
+) {
+  for (const name of names) {
+    await userEvent.click(await dialog.findByRole("checkbox", { name }));
+  }
+}
+
+beforeEach(() => {
+  sent = [];
+  refused = [];
+  hiring = null;
+  members = [];
+  route.push.mockClear();
+  signInAs(NICHOLAS);
+  serveAcme();
+});
+
+afterEach(signOut);
+
+describe("New team", () => {
+  it.each([
+    ["the owner", NICHOLAS, true],
+    ["an admin", ELENA, true],
+    ["a billing manager", PRIYA, false],
+    ["a member who is a team admin", NADIA, false],
+    ["a member", GRACE, false],
+  ])("is for %s: %s", async (_who, person, isOffered) => {
+    signInAs(person);
+    render(<AllTeamsPage />);
+
+    await screen.findByRole("region", { name: "Your teams" });
+    if (isOffered) {
+      expect(
+        await screen.findByRole("button", { name: "New team" }),
+      ).toBeDefined();
+    } else {
+      expect(screen.queryByRole("button", { name: "New team" })).toBeNull();
+    }
+  });
+
+  it("makes a team, adds who was ticked, and opens its members", async () => {
+    const dialog = await openNewTeam();
+    const next = dialog.getByRole<HTMLButtonElement>("button", {
+      name: "Next: who's in it",
+    });
+    expect(next.disabled).toBe(true);
+
+    await userEvent.type(
+      dialog.getByLabelText("What is it for?"),
+      "Interviews and offers",
+    );
+    await userEvent.click(
+      dialog.getByRole("radio", { name: "Only people who are added" }),
+    );
+    await goToPeople(dialog);
+
+    expect(
+      await dialog.findByRole("heading", { name: "Who is in Hiring?" }),
+    ).toBeDefined();
+    expect(
+      dialog.getByText("You're in it too, as its team admin."),
+    ).toBeDefined();
+    expect(dialog.queryByRole("checkbox", { name: "Nicholas" })).toBeNull();
+    await tick(dialog, "Nadia Rahman", "Lee Chen");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create team with 3 members" }),
+    );
+
+    expect(await screen.findByText("Hiring is ready")).toBeDefined();
+    expect(screen.getByText("Nadia and Lee can open it now.")).toBeDefined();
+    expect(sent).toEqual([
+      {
+        name: "Hiring",
+        description: "Interviews and offers",
+        join_policy: "PRIVATE",
+      },
+      NADIA.id,
+      LEE.id,
+    ]);
+    await waitFor(() =>
+      expect(route.push).toHaveBeenCalledWith("/teams/team-hiring?tab=members"),
+    );
+    expect(useOrgTeamStore.getState().teams.map((each) => each.id)).toContain(
+      HIRING,
+    );
+  });
+
+  it("counts more than three people, and names nobody for a team of one", async () => {
+    let dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await tick(
+      dialog,
+      "Nadia Rahman",
+      "Lee Chen",
+      "Grace Kim",
+      "Elena Petrova",
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create team with 5 members" }),
+    );
+    expect(await screen.findByText("4 people can open it now.")).toBeDefined();
+
+    hiring = null;
+    await userEvent.click(screen.getByRole("button", { name: "New team" }));
+    dialog = within(await screen.findByRole("dialog"));
+    await goToPeople(dialog, "Solo");
+    await userEvent.click(dialog.getByRole("button", { name: "Create team" }));
+    expect(await screen.findByText("Solo is ready")).toBeDefined();
+  });
+
+  it("goes back with everything kept", async () => {
+    const dialog = await openNewTeam();
+    await expectTypingKept(
+      dialog.getByLabelText<HTMLInputElement>("What is it for?"),
+      "Offers",
+    );
+    await goToPeople(dialog);
+    await tick(dialog, "Lee Chen");
+    await userEvent.click(dialog.getByRole("button", { name: "Back" }));
+
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe(
+      "Hiring",
+    );
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Next: who's in it" }),
+    );
+    expect(
+      dialog.getByRole("button", { name: "Create team with 2 members" }),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["Design", "Another team is called Design."],
+    ["GENERAL", "General is the team everyone is in. Pick another name."],
+  ])("doesn't take the name %s", async (name, reason) => {
+    const dialog = await openNewTeam();
+    await userEvent.type(dialog.getByLabelText("Name"), name);
+
+    expect(await dialog.findByText(reason)).toBeDefined();
+    expect(
+      dialog.getByRole<HTMLButtonElement>("button", {
+        name: "Next: who's in it",
+      }).disabled,
+    ).toBe(true);
+  });
+
+  it("returns to the name when the server refuses it", async () => {
+    server.use(
+      http.post(TEAMS_PATH, () =>
+        HttpResponse.json({ detail: "That name is taken." }, { status: 400 }),
+      ),
+    );
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Create team" }),
+    );
+
+    expect(await dialog.findByText("That name is taken.")).toBeDefined();
+    expect(dialog.getByLabelText("Name")).toBeDefined();
+    expect(route.push).not.toHaveBeenCalled();
+  });
+
+  it("stays on its second step when making the team fails", async () => {
+    server.use(
+      http.post(TEAMS_PATH, () =>
+        HttpResponse.json({ detail: "no" }, { status: 503 }),
+      ),
+    );
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await tick(dialog, "Lee Chen");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create team with 2 members" }),
+    );
+
+    expect(await screen.findByText("Failed to create team")).toBeDefined();
+    expect(
+      await dialog.findByRole("button", { name: "Create team with 2 members" }),
+    ).toBeDefined();
+  });
+
+  it("says who to invite when nobody else is at the organization", async () => {
+    serveAcme([NICHOLAS]);
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+
+    expect(await dialog.findByText("Nobody else is at Acme yet")).toBeDefined();
+    expect(
+      dialog.getByText(
+        "Invite people from Members. Then add them from Hiring's own page.",
+      ),
+    ).toBeDefined();
+    expect(dialog.getByRole("button", { name: "Create team" })).toBeDefined();
+  });
+
+  it("says over the new team's members who couldn't be added, and tries again", async () => {
+    refused = [LEE.id];
+    const dialog = await openNewTeam();
+    await goToPeople(dialog);
+    await tick(dialog, "Nadia Rahman", "Lee Chen");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create team with 3 members" }),
+    );
+    await waitFor(() => expect(route.push).toHaveBeenCalled());
+    expect(screen.queryByText("Hiring is ready")).toBeNull();
+
+    render(
+      <NuqsTestingAdapter searchParams="?tab=members" hasMemory>
+        <TeamPlacePage />
+      </NuqsTestingAdapter>,
+    );
+    expect(await screen.findByText("Lee couldn't be added")).toBeDefined();
+    expect(
+      screen.getByText(/Hiring was made with 2 of its 3 members/),
+    ).toBeDefined();
+    expect(screen.getByText("Team admin · made it just now")).toBeDefined();
+    expect(screen.getByText("Added just now")).toBeDefined();
+
+    refused = [];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Lee couldn't be added")).toBeNull(),
+    );
+    expect(await screen.findByText("Lee Chen")).toBeDefined();
+  });
+});
