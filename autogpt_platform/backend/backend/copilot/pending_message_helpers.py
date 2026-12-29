@@ -53,6 +53,7 @@ from backend.copilot.service import EmptyUserMessage, normalise_user_message
 from backend.copilot.stream_registry import STOP_HOLD_FIELD, ActiveSession
 from backend.copilot.stream_registry import get_session as get_active_session_meta
 from backend.copilot.stream_registry import get_session_meta_key
+from backend.copilot.tree import without_trees
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
     chat_db,
@@ -999,7 +1000,9 @@ def drained_rows_entry(
         drainedCount=len(pending),
         messages=[
             StreamPendingDrainedMessage(
-                id=pm.id, content=content_of(pm), metadata=pm.metadata or None
+                id=pm.id,
+                content=content_of(pm),
+                metadata=without_trees(pm.metadata) or None,
             )
             for pm in pending
         ],

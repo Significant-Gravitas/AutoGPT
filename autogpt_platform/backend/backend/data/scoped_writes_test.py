@@ -487,6 +487,8 @@ def test_the_writes_checked_in_their_call_are_these():
         "upsert_execution_output",
         "spend_credits",
         "spend_org_credits",
+        "share_execution",
+        "unshare_execution",
         "create_activity_event",
         "append_expert_run_message",
         "add_chat_message",

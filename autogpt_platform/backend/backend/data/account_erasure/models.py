@@ -41,6 +41,13 @@ class StepReport(BaseModel):
     note: str = ""
 
 
+class ReportableStepError(Exception):
+    """A step's failure whose message holds counts and IDs only, never an
+    email, a name or a storage path, so its step's note quotes it, and so
+    does the page about an erasure that stopped (`stops.py`). Any other
+    exception is reported by its type only."""
+
+
 class Blocker(BaseModel):
     """Something the routine will not decide on its own. Any blocker stops an
     --apply before it deletes anything."""

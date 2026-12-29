@@ -10,7 +10,13 @@ import pytest_mock
 from fastapi import HTTPException
 
 from backend.api.features.chat import routes as chat_routes
-from backend.api.features.chat.routes import StreamChatRequest, _apply_llm_endpoint
+from backend.api.features.chat.routes import StreamChatRequest
+from backend.copilot.chats import llm_endpoint_pick
+from backend.copilot.chats.llm_endpoint_pick import (
+    check_llm_endpoint_pick,
+    save_llm_endpoint_pick,
+)
+from backend.copilot.chats.team_expert import MODEL_IS_FIXED
 from backend.copilot.llm_endpoints import LlmEndpoint
 from backend.copilot.model import (
     ChatSessionInfo,
@@ -21,6 +27,7 @@ from backend.copilot.onboarding_interview import (
     INTERVIEW_NO_CONNECTION_CHANGE,
     ONBOARDING_INTERVIEW_KIND,
 )
+from backend.util.exceptions import RedisError
 
 USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
 
@@ -51,6 +58,16 @@ def _request(**fields) -> StreamChatRequest:
     return StreamChatRequest(message="hi", **fields)
 
 
+async def _apply_llm_endpoint(
+    session, user_id, request, *, turn_in_flight: bool = False
+) -> None:
+    """A check and its save, as a send that is taken runs them."""
+    pick = check_llm_endpoint_pick(
+        session, user_id, request, turn_in_flight=turn_in_flight
+    )
+    await save_llm_endpoint_pick(session, user_id, pick)
+
+
 @pytest.fixture(autouse=True)
 def registry():
     with patch("backend.copilot.llm_endpoints._registered", return_value=ENDPOINTS):
@@ -60,7 +77,9 @@ def registry():
 @pytest.fixture
 def persist(mocker: pytest_mock.MockerFixture) -> AsyncMock:
     return mocker.patch.object(
-        chat_routes, "update_session_llm_endpoint", new=AsyncMock(return_value=True)
+        llm_endpoint_pick,
+        "update_session_llm_endpoint",
+        new=AsyncMock(return_value=True),
     )
 
 
@@ -189,9 +208,45 @@ async def test_resending_the_current_pick_in_flight_is_fine(persist):
 
 
 @pytest.mark.asyncio
-async def test_null_without_a_pick_is_a_noop(persist):
+async def test_a_retried_reset_rewrites_the_cached_endpoint(persist):
+    """The database can already say default while Redis holds the old pick."""
     await _apply_llm_endpoint(_session(), USER_ID, _request(llm_endpoint_id=None))
+    persist.assert_awaited_once_with("sess-1", USER_ID, None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_retried_reset_in_flight_is_not_refused(persist):
+    await _apply_llm_endpoint(
+        _session(), USER_ID, _request(llm_endpoint_id=None), turn_in_flight=True
+    )
     persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_team_experts_chat_cannot_be_pointed_at_an_endpoint(persist):
+    with pytest.raises(HTTPException) as exc:
+        await _apply_llm_endpoint(
+            _session(team_expert=True), USER_ID, _request(llm_endpoint_id="ollama")
+        )
+    assert exc.value.status_code == 409
+    assert exc.value.detail == MODEL_IS_FIXED
+    persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_busy_session_lock_is_a_retryable_503(
+    mocker: pytest_mock.MockerFixture,
+):
+    mocker.patch.object(
+        llm_endpoint_pick,
+        "update_session_llm_endpoint",
+        new=AsyncMock(side_effect=RedisError("no lock")),
+    )
+    with pytest.raises(HTTPException) as exc:
+        await _apply_llm_endpoint(
+            _session(), USER_ID, _request(llm_endpoint_id="ollama")
+        )
+    assert exc.value.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -240,7 +295,9 @@ async def test_non_platform_auth_chat_is_refused(persist):
 @pytest.mark.asyncio
 async def test_missing_session_row_is_404(mocker: pytest_mock.MockerFixture):
     mocker.patch.object(
-        chat_routes, "update_session_llm_endpoint", new=AsyncMock(return_value=False)
+        llm_endpoint_pick,
+        "update_session_llm_endpoint",
+        new=AsyncMock(return_value=False),
     )
     with pytest.raises(HTTPException) as exc:
         await _apply_llm_endpoint(

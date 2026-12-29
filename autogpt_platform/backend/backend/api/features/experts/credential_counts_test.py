@@ -181,7 +181,7 @@ async def test_roster_includes_providers_only_when_metrics_are_requested(
         patch.object(experts_db, "_latest_runs", new=AsyncMock(return_value={})),
         patch.object(experts_db, "_weekly_spends", new=AsyncMock(return_value={})),
         patch.object(
-            experts_db, "_to_model", return_value=Expert.model_construct(id=row.id)
+            experts_db, "to_model", return_value=Expert.model_construct(id=row.id)
         ),
         patch.object(
             experts_db,
@@ -230,7 +230,7 @@ async def test_single_expert_includes_providers_only_when_asked(
         patch.object(experts_db, "_latest_runs", new=AsyncMock(return_value={})),
         patch.object(experts_db, "get_weekly_spend", new=AsyncMock(return_value=0)),
         patch.object(
-            experts_db, "_to_model", return_value=Expert.model_construct(id=row.id)
+            experts_db, "to_model", return_value=Expert.model_construct(id=row.id)
         ),
         patch.object(
             experts_db,
@@ -266,6 +266,7 @@ def _hired(
 ) -> prisma.models.Expert:
     return prisma.models.Expert.model_construct(
         id=expert_id,
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId=owner,
         organizationId=organization_id,
         isTemplate=False,

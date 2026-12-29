@@ -254,10 +254,11 @@ class LlmEndpointGateway:
     def _redact(self, text: str) -> str:
         """Hide the key if the server echoed it. A short or empty key (a local
         server's placeholder) would also match ordinary words, so it is left."""
-        key = self._endpoint.api_key.get_secret_value()
-        if len(key) < _MIN_REDACTED_KEY_CHARS:
+        # Held as ``api_key``, a name Sentry masks in frame variables.
+        api_key = self._endpoint.api_key.get_secret_value()
+        if len(api_key) < _MIN_REDACTED_KEY_CHARS:
             return text
-        return text.replace(key, "[REDACTED]")
+        return text.replace(api_key, "[REDACTED]")
 
     def _upstream_failure(self, exc: Exception) -> web.Response:
         status, error_type, message = self._describe(exc)

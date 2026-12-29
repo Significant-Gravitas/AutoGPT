@@ -64,7 +64,7 @@ vi.mock("@/lib/auth/helpers", async (importOriginal) => ({
   reloadPage: () => harness.navigate("reload"),
 }));
 vi.mock("@/lib/react-query/queryClient", () => ({
-  getQueryClient: () => ({ clear() {}, invalidateQueries: async () => {} }),
+  getQueryClient: () => ({ clear() {}, resetQueries: async () => {} }),
 }));
 vi.mock("@/services/analytics/reset-identity", () => ({
   resetAnalyticsIdentity() {},

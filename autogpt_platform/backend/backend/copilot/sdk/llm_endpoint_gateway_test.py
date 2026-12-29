@@ -311,5 +311,6 @@ def test_a_short_or_empty_key_does_not_mangle_the_error():
             name="E",
             base_url="http://localhost:1/v1",
             api_key=key,  # type: ignore[arg-type]
+            models=("m",),
         )
         assert gw._redact("localhost refused") == "localhost refused"

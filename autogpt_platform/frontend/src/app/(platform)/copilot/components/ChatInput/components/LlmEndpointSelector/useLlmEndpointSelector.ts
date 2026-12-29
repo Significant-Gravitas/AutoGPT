@@ -4,10 +4,7 @@ import {
   useGetV2ListChatLlmEndpoints,
   useGetV2ListChatTransports,
 } from "@/app/api/__generated__/endpoints/chat/chat";
-import {
-  getTeamScopedQueryKey,
-  getTenantRequestInit,
-} from "@/components/contextual/TeamPicker/helpers";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -19,6 +16,7 @@ import {
   useLlmEndpointChoice,
   useLlmEndpointStore,
 } from "../../../../llmEndpointStore";
+import { useChatRequestScope } from "../../../../useChatRequestScope";
 import {
   isOnboardingInterviewSession,
   isRememberedInterviewSession,
@@ -42,23 +40,18 @@ export function useLlmEndpointSelector(sessionId: string | null) {
       enabled: scopeReady,
     },
   });
-  // Same query the page already runs, so this reads its cache.
+  // The page's own read of the chat, from its cache: fetched here too, it
+  // would be retried and refused on this hook's terms, not the page's.
+  const pageScope = useChatRequestScope();
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
     query: {
-      enabled: !!sessionId && scopeReady,
+      enabled: false,
       queryKey: getTeamScopedQueryKey(
         getGetV2GetSessionQueryKey(sessionId ?? ""),
-        tenantScope.organizationId,
-        tenantScope.teamId,
+        pageScope.requestOrganizationId,
+        pageScope.requestTeamId,
       ),
-      refetchOnMount: false,
-      refetchOnWindowFocus: false,
     },
-    request: getTenantRequestInit(
-      tenantScope.organizationId,
-      tenantScope.teamId,
-      scopeReady,
-    ),
   });
   const choice = useLlmEndpointChoice(sessionId);
   const choose = useLlmEndpointStore((state) => state.choose);
@@ -104,8 +97,11 @@ export function useLlmEndpointSelector(sessionId: string | null) {
     !!sessionId &&
     (isOnboardingInterviewSession(metadata) ||
       isRememberedInterviewSession(sessionId));
+  // A team's expert keeps the platform's model too.
   const isUnsupportedChat = sessionId
-    ? (metadata?.llm_auth_provider ?? "platform") !== "platform" || isInterview
+    ? (metadata?.llm_auth_provider ?? "platform") !== "platform" ||
+      isInterview ||
+      !!metadata?.team_expert
     : newChatConnection !== null &&
       newChatConnection.authProvider !== "platform";
 

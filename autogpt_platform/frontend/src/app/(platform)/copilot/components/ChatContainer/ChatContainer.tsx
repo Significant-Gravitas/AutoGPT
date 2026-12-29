@@ -35,6 +35,7 @@ import { getLatestTaskList } from "../TaskProgressBar/helpers";
 import { ContextPanelToggle } from "../ContextPanel/ContextPanelToggle";
 import { useShareChatExpert } from "../ContextPanel/useShareChatExpert";
 import { ArchivedExpertNotice } from "./components/ArchivedExpertNotice";
+import { RoutineRunNotice } from "./components/RoutineRunNotice";
 import { SessionNotFound } from "./components/SessionNotFound";
 import type { RemovedChat } from "../../helpers/removedChat";
 import { cn } from "@/lib/utils";
@@ -172,6 +173,8 @@ export interface ChatContainerProps {
   floatingControls?: FloatingControls;
   /** The chat runs on the user's Local PC, so it has no cloud computer. */
   isLocalSession?: boolean;
+  /** The chat is a run of a team expert's routine, which nobody writes in. */
+  isRoutineRun?: boolean;
 }
 
 const NO_OP_SEND = () => undefined;
@@ -233,6 +236,7 @@ export const ChatContainer = ({
   onBackendTurn,
   floatingControls,
   isLocalSession = false,
+  isRoutineRun = false,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
   useAutoOpenArtifacts({
@@ -290,7 +294,8 @@ export const ChatContainer = ({
       ? { id: expertIdentity.id, name: expertIdentity.name }
       : null;
   useShareChatExpert(chatExpert);
-  const isTurnLocked = isExpertArchived || !!isResolvingExpertIdentity;
+  const isTurnLocked =
+    isExpertArchived || isRoutineRun || !!isResolvingExpertIdentity;
   const isSendLocked = isTurnLocked || isLimitReached;
   // The usage limit pauses the composer only. A card's answers, a review
   // approval, a retry or a voice turn still go to the server, which refuses
@@ -642,19 +647,28 @@ export const ChatContainer = ({
                     isResolvingExpertIdentity={isResolvingExpertIdentity}
                     floatingControls={floatingControls}
                   />
-                  {archivedExpertIdentity ? (
+                  {isRoutineRun || archivedExpertIdentity ? (
                     <>
                       {hasComposerTab && (
                         <div className="mx-auto w-full max-w-3xl px-3">
                           <ComposerPanelTab expert={null} />
                         </div>
                       )}
-                      <ArchivedExpertNotice
-                        expertName={archivedExpertIdentity.name}
-                        reason={
-                          archivedExpertIdentity.readOnlyReason ?? "fired"
-                        }
-                      />
+                      {isRoutineRun ? (
+                        <RoutineRunNotice
+                          isRunning={isStreaming}
+                          onStop={handleStop}
+                        />
+                      ) : (
+                        archivedExpertIdentity && (
+                          <ArchivedExpertNotice
+                            expertName={archivedExpertIdentity.name}
+                            reason={
+                              archivedExpertIdentity.readOnlyReason ?? "fired"
+                            }
+                          />
+                        )
+                      )}
                     </>
                   ) : (
                     <ChatComposerFrame

@@ -374,6 +374,23 @@ describe("LLM endpoint selector", { timeout: 15_000 }, () => {
     expect(bodies[0]).not.toHaveProperty("llm_endpoint_id");
   });
 
+  it("is hidden on a chat with a team's expert, which keeps the platform's model", async () => {
+    useEndpoints();
+
+    renderHost({
+      sessionOverride: { metadata: { dry_run: false, team_expert: true } },
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText(/chat message input/i)).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+
+    await openMoreOptions();
+    expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
+  });
+
   it("hides endpoint picks on an onboarding interview", async () => {
     useEndpoints();
 

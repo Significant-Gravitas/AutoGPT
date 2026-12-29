@@ -7,6 +7,7 @@ patches; no network access is required.
 """
 
 import json as stdlib_json
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,6 +20,9 @@ from backend.copilot.baseline.service import (
     _upload_final_transcript,
     should_upload_transcript,
 )
+from backend.copilot.graphiti.context_marker import mark_injected_memory_block
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
+from backend.copilot.legacy_first_turn_memory_test_data import bucket_storage
 from backend.copilot.model import ChatMessage
 from backend.copilot.service import config
 from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
@@ -225,6 +229,86 @@ class TestLoadPriorTranscript:
         assert dl.message_count == 2
         assert builder.entry_count == 2
         assert builder.last_entry_type == "assistant"
+
+    @pytest.mark.asyncio
+    async def test_drops_the_memory_block_and_skill_hint_an_sdk_turn_kept(self):
+        """An SDK turn's session keeps its query's hints for the prompt cache;
+        the baseline engine has no such cache, so its restore keeps none,
+        however recent the SDK turn was."""
+        block = mark_injected_memory_block(
+            "<temporal_context>a fact</temporal_context>"
+        )
+        hint = (
+            "\n\n<matched_skills>\nPossible procedures for this request, "
+            "selected from your current skills.\n- skill:x: y\n</matched_skills>"
+        )
+        now = datetime.now(UTC).isoformat()
+        query, answer = (
+            stdlib_json.loads(line)
+            for line in _make_transcript_content("user", "assistant").splitlines()
+        )
+        query["message"]["content"][0]["text"] = f"user message 0{hint}\n\n{block}"
+        query["timestamp"] = answer["timestamp"] = now
+        stored = f"{stdlib_json.dumps(query)}\n{stdlib_json.dumps(answer)}\n"
+        # A record that would let the SDK engine keep the block.
+        began = datetime.now(UTC) - timedelta(days=3)
+        record = with_forget_record(FakeRedis(), "user-1", began=began)
+
+        with (
+            patch(
+                "backend.copilot.transcript.get_workspace_storage",
+                new=AsyncMock(return_value=bucket_storage(stored.encode())),
+            ),
+            patch(
+                "backend.copilot.graphiti.forget_marker.get_redis_async",
+                new=AsyncMock(return_value=record),
+            ),
+        ):
+            covers, dl = await _load_prior_transcript(
+                user_id="user-1",
+                session_id="session-1",
+                session_messages=_make_session_messages("user", "assistant", "user"),
+                transcript_builder=TranscriptBuilder(),
+            )
+
+        assert covers is True
+        assert dl is not None
+        assert "user message 0" in str(dl.content)
+        assert "a fact" not in str(dl.content)
+        assert "matched_skills" not in str(dl.content)
+
+    @pytest.mark.asyncio
+    async def test_a_call_a_current_transcript_ends_on_gets_its_result(self):
+        """The transcript was stored with an open call, and nothing came after."""
+        builder = TranscriptBuilder()
+        stored = TranscriptBuilder()
+        stored.append_user("one")
+        stored.append_assistant(
+            [{"type": "tool_use", "id": "a", "name": "t", "input": {}}]
+        )
+        restore = TranscriptDownload(
+            content=stored.to_jsonl().encode(), message_count=2, mode="baseline"
+        )
+
+        with patch(
+            "backend.copilot.baseline.service.download_transcript",
+            new=AsyncMock(return_value=restore),
+        ):
+            await _load_prior_transcript(
+                user_id="user-1",
+                session_id="session-1",
+                session_messages=_make_session_messages("user", "assistant", "user"),
+                transcript_builder=builder,
+            )
+
+        assert builder.entry_count == 3
+        assert builder.entries_as_dicts()[-1]["message"]["content"] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "a",
+                "content": INTERRUPTED_TOOL_RESULT,
+            }
+        ]
 
     @pytest.mark.asyncio
     async def test_fills_gap_when_transcript_is_behind(self):
