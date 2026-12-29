@@ -23,7 +23,7 @@ A keyword matches as a whole word in any case or letter style: `LEADS` finds "le
 
 For a scheduled check, save the newest comment's `timestamp` with Persist Information, and read it back with Retrieve Information as the next run's `posted_after`. Set `limit` to 1,000 for this, the most a run can reach, and check a busy post often enough that fewer arrive in between: when `has_more` is still true, the oldest were missed. Don't run the same period again to catch up, as every run starts from the newest comment and would answer the same people twice. A comment posted in the same second as the saved one, but after the run read the list, is not picked up.
 
-The saved time moves on even when an answer fails, and the next run then leaves that comment out. Save the `comment_id` of each one that fails, for a retry or to answer by hand. If the error says to check Instagram first, the message may have arrived.
+The saved time moves on even when an answer fails, and the next run then leaves that comment out. Before saving the time, save the `comment_id` of each one that failed, for a retry or to answer by hand. Keep those whose error says to check Instagram apart: the message may have arrived, so look before trying again.
 
 Your account's own comments are left out unless you ask for them, so that a pinned "Comment LEADS below" doesn't get a reply. Each match is also given one at a time as `comment` and `comment_id`, which run the next block once per comment.
 <!-- END MANUAL -->
