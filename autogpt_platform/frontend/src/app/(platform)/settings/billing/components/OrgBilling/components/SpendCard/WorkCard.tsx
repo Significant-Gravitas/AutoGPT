@@ -8,7 +8,7 @@ import { DaysButton } from "./components/DaysButton";
 import { NothingUsedCard, SpendFrame } from "./components/SpendFrame";
 import { SpendRow } from "./components/SpendRow";
 import { PlaceTile } from "./components/Tiles";
-import { sumOf, teamKey, teamsOf } from "./spend-scope";
+import { teamKey, teamsOf } from "./spend-scope";
 import { placeName, placeNote } from "./spend-words";
 
 interface Props {
@@ -21,7 +21,7 @@ export function WorkCard({ orgName }: Props) {
   const { describeTeam } = useOrgTeams();
   const usage = useSpendOfDays({
     spendDays,
-    countOf: (spend) => sumOf(yourTeams(spend)),
+    rowsOf: yourTeams,
   });
   const rows = usage.spend ? yourTeams(usage.spend) : [];
   const cents = usage.cents ?? 0;

@@ -1,5 +1,6 @@
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import type { PersonSpend } from "@/app/api/__generated__/models/personSpend";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 
 export function teamKey(team: TeamSpend) {
@@ -14,6 +15,19 @@ export function personKey(person: PersonSpend) {
 // also sent their own use elsewhere, which belongs on their side.
 export function wholeTeams(spend: OrgSpend) {
   return spend.teams.filter((team) => team.includes_everyone);
+}
+
+// The teams somebody manages: those they are an admin of, used or not, and
+// those sent whole, since a team's own billing manager is named nowhere else.
+export function managedTeamNames(orgTeams: TeamResponse[], whole: TeamSpend[]) {
+  const names = new Map(
+    orgTeams
+      .filter((team) => team.is_team_admin)
+      .map((team) => [team.id, team.name]),
+  );
+  for (const team of whole)
+    if (team.team_id && team.team_name) names.set(team.team_id, team.team_name);
+  return [...names.values()];
 }
 
 export function sumOf(rows: { total_spent: number }[]) {

@@ -148,13 +148,15 @@ describe("Where an organization's credits went", () => {
     const { asked } = await openAsOwner();
 
     const region = await card();
-    expect(rowsOf(region)).toEqual([
-      "SSales2 people used credits$400.00",
-      "FFinancePrivate2 people used credits$100.00",
-      "AAcmeCompany-wide1 person used credits$60.00",
-      "GGeneralEveryone1 person used credits$40.00",
-      "A deleted team1 person used credits$5.00",
-    ]);
+    await waitFor(() =>
+      expect(rowsOf(region)).toEqual([
+        "SSales2 people used credits$400.00",
+        "FFinancePrivate2 people used credits$100.00",
+        "AAcmeCompany-wide1 person used credits$60.00",
+        "GGeneralEveryone1 person used credits$40.00",
+        "A deleted team1 person used credits$5.00",
+      ]),
+    );
     expect(region.getByText("Total").parentElement?.textContent).toBe(
       "Total$605.00",
     );
@@ -385,6 +387,37 @@ describe("Where an organization's credits went", () => {
     expect(screen.queryByRole("button", { name: "Dec 1 to 23" })).toBeNull();
   });
 
+  it("still lets you pick days when refunds took back all that was used", async () => {
+    const { user } = await openAsOwner({
+      month: NOTHING,
+      before: NOVEMBER,
+      ever: spendOf("org", [spentIn("team-sales", "Sales", [used(SAM, 0)])]),
+    });
+
+    const region = await card();
+    expect(
+      region.getByText("No workflow runs or paid tools from Dec 1 to 23."),
+    ).toBeDefined();
+    await user.click(region.getByRole("button", { name: "Dec 1 to 23" }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Last month" }),
+    );
+    expect(
+      await (await card()).findByText("$505.00 in November"),
+    ).toBeDefined();
+  });
+
+  it("lists a team whose use was taken back, and doesn't call it no use", async () => {
+    await openAsOwner({
+      month: spendOf("org", [spentIn("team-sales", "Sales", [used(SAM, 0)])]),
+    });
+
+    const region = await card();
+    expect(rowsOf(region)).toEqual(["SSales1 person used credits$0.00"]);
+    expect(region.queryByText(/^No workflow runs/)).toBeNull();
+    expect(screen.queryByText("Nothing yet")).toBeNull();
+  });
+
   it("can be asked for again when it can't be read", async () => {
     openOrgBilling({
       viewer: NICHOLAS,
@@ -486,6 +519,24 @@ describe("The spend of someone who doesn't look after the plan", () => {
     expect(rowsOf(await card("What your work used"))).toEqual([
       "PPlatform$160.00",
       "GGrowth$50.00",
+    ]);
+  });
+
+  it("shows a team's own billing manager the same, though no admin", async () => {
+    const { handler } = spendByDays({ month: PLATFORM_AND_ELSEWHERE });
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: [
+        teamOf("team-platform", "Platform"),
+        teamOf("team-growth", "Growth"),
+      ],
+      handlers: [handler],
+    });
+
+    expect(rowsOf(await card("Where Platform's credits went"))).toEqual([
+      "Sam Okafor (you)$160.00",
+      "Nadia Rahman$40.00",
     ]);
   });
 
