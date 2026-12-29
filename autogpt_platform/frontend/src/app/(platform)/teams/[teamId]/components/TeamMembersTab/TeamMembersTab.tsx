@@ -32,6 +32,7 @@ interface Props {
   onAddPeople: () => void;
 }
 
+/** Who is in the team. Shown to people outside it too, inside its box. */
 export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
   const {
     now,
@@ -56,6 +57,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
     refetch,
   } = useTeamMembersTab({ orgID, team });
   const teamName = teamInSentence(team.name);
+  const isOutside = !team.is_member;
 
   if (team.is_default) {
     return (
@@ -83,32 +85,37 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
   return (
     <div className="flex max-w-[46rem] flex-col gap-3">
       <NotAddedStrip orgID={orgID} team={team} members={members} />
-      <div className="flex items-center justify-between gap-3">
-        {hasSearch ? (
-          <SearchInput
-            size="small"
-            value={query}
-            onChange={setQuery}
-            placeholder={`Search ${countMembers(members.length)}`}
-            aria-label={`Search ${countMembers(members.length)}`}
-            className="min-w-0 flex-1"
-          />
-        ) : (
-          <Text variant="body" tone="secondary">
-            {countMembers(members.length)} of {teamName}
-          </Text>
-        )}
-        {mayChange ? (
-          <Button
-            size="small"
-            leadingIcon={UserAdd01Icon}
-            className="shrink-0"
-            onClick={onAddPeople}
-          >
-            Add people
-          </Button>
-        ) : null}
-      </div>
+      {/* A box around it has said how many they are. */}
+      {isOutside && !mayChange && !hasSearch ? null : (
+        <div className="flex items-center justify-between gap-3">
+          {hasSearch ? (
+            <SearchInput
+              size="small"
+              value={query}
+              onChange={setQuery}
+              placeholder={`Search ${countMembers(members.length)}`}
+              aria-label={`Search ${countMembers(members.length)}`}
+              className="min-w-0 flex-1"
+            />
+          ) : (
+            <Text variant="body" tone="secondary">
+              {isOutside
+                ? `Members of ${teamName}`
+                : `${countMembers(members.length)} of ${teamName}`}
+            </Text>
+          )}
+          {mayChange ? (
+            <Button
+              size="small"
+              leadingIcon={UserAdd01Icon}
+              className="shrink-0"
+              onClick={onAddPeople}
+            >
+              Add people
+            </Button>
+          ) : null}
+        </div>
+      )}
       {shown.length ? (
         <ul className="flex flex-col divide-y divide-separator overflow-hidden rounded-lg border border-separator bg-surface">
           {shown.map((member) => {
@@ -163,7 +170,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
           </Text>
         </div>
       ))}
-      {mayChange ? null : (
+      {mayChange || isOutside ? null : (
         <Text variant="small" tone="muted" className="mx-1">
           To add someone or change the team, ask {whomToAsk(members)}.
         </Text>

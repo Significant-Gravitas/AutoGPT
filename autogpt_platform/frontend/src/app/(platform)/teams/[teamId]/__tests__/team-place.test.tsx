@@ -11,6 +11,7 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import {
   getGetV2GetWorkspaceDetailsMockHandler,
+  getGetV2ListWorkspaceMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
   getPostV2RecordWorkspaceUseMockHandler,
   getPostV2SelfJoinOpenWorkspaceMockHandler,
@@ -133,6 +134,7 @@ beforeEach(() => {
   });
   server.use(
     getPostV2RecordWorkspaceUseMockHandler(),
+    getGetV2ListWorkspaceMembersMockHandler([]),
     getGetV2ListSessionsMockHandler({
       sessions: [OWN_CHAT],
       total: 1,
@@ -271,7 +273,7 @@ describe("A team place for someone not in the team", () => {
       ),
     ).toHaveLength(0);
 
-    await userEvent.click(screen.getByRole("button", { name: "Join team" }));
+    await userEvent.click(screen.getByRole("button", { name: "Join Ops" }));
 
     expect(await screen.findByRole("tab", { name: "Chats" })).toBeDefined();
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
@@ -290,7 +292,7 @@ describe("A team place for someone not in the team", () => {
 
     render(<TeamPlacePage />);
     await userEvent.click(
-      await screen.findByRole("button", { name: "Join team" }),
+      await screen.findByRole("button", { name: "Join Ops" }),
     );
 
     expect(await screen.findByRole("tab", { name: "Chats" })).toBeDefined();

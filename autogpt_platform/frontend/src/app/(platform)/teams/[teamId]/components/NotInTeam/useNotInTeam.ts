@@ -1,10 +1,13 @@
 "use client";
 
-import { usePostV2SelfJoinOpenWorkspace } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { okData } from "@/app/api/helpers";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { toast } from "@/components/molecules/Toast/use-toast";
 
-import { useRefreshTeams } from "../../../useRefreshTeams";
+import { countLabel, isPrivate } from "../../../helpers";
+import { useTeamRights } from "../../../useTeamRights";
+import { countMembers } from "../../helpers";
+import { whomToAsk } from "../TeamMembersTab/helpers";
 
 interface Args {
   orgID: string;
@@ -12,32 +15,26 @@ interface Args {
 }
 
 export function useNotInTeam({ orgID, team }: Args) {
-  const refreshTeams = useRefreshTeams(orgID);
-  const { mutateAsync: joinTeam, isPending: isJoining } =
-    usePostV2SelfJoinOpenWorkspace({
-      mutation: {
-        onError: (error) => {
-          toast({
-            title: "Couldn't join the team",
-            description:
-              error instanceof Error ? error.message : "Please try again.",
-            variant: "destructive",
-          });
-        },
-      },
-    });
+  const { userID, ownerID } = useTeamRights(orgID);
+  const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
+    query: { select: okData },
+  });
+  const isLookingIn = isPrivate(team);
+  const people = countMembers(team.member_count);
+  const isOne = team.member_count === 1;
 
-  async function join() {
-    try {
-      await joinTeam({ orgId: orgID, wsId: team.id });
-    } catch {
-      // onError has told them.
-      return;
+  function describeSharing() {
+    if (!isLookingIn) {
+      return `Its ${people} ${isOne ? "shares" : "share"} its workflows and experts`;
     }
-    toast({ title: `You joined ${team.name}`, variant: "success" });
-    // The page becomes the member's own once the team reads back.
-    await refreshTeams(team.id);
+    if (team.workflow_count == null) return people;
+    return `${people} ${isOne ? "shares" : "share"} ${countLabel(team.workflow_count, "workflow")}`;
   }
 
-  return { join, isJoining };
+  return {
+    isLookingIn,
+    isOwner: userID !== null && userID === ownerID,
+    askFor: whomToAsk(members ?? []),
+    sharing: describeSharing(),
+  };
 }

@@ -1,4 +1,8 @@
-import { ArrowLeft02Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowLeft02Icon,
+  Settings01Icon,
+  SquareLock01Icon,
+} from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -9,6 +13,7 @@ import { Text } from "@/components/atoms/Text/Text";
 
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
+import { isPrivate } from "../../../helpers";
 import { describeTeamPlace } from "../../helpers";
 
 interface Props {
@@ -45,9 +50,19 @@ export function TeamPlaceHeader({ team, orgName, onEdit }: Props) {
               {team.name}
             </Text>
             {about ? (
-              <Text variant="body" tone="secondary" className="break-words">
-                {about}
-              </Text>
+              <div className="flex min-w-0 items-start gap-1.5">
+                {!team.is_member && isPrivate(team) ? (
+                  <Icon
+                    icon={SquareLock01Icon}
+                    size={14}
+                    tone="secondary"
+                    className="mt-1 shrink-0"
+                  />
+                ) : null}
+                <Text variant="body" tone="secondary" className="break-words">
+                  {about}
+                </Text>
+              </div>
             ) : onEdit ? (
               <Button
                 variant="link"

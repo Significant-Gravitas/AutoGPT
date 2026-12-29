@@ -119,7 +119,12 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
           </TabsLineContent>
         </TabsLine>
       ) : (
-        <NotInTeam orgID={orgID} team={team} />
+        <NotInTeam
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          onAddPeople={() => setDialog("add-people")}
+        />
       )}
       {dialog === "settings" ? (
         <TeamSettingsDialog
