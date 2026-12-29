@@ -916,6 +916,69 @@ async def test_storing_a_shared_file_reads_no_skills(world, fake_learning_store)
 
 
 @pytest.mark.asyncio
+async def test_two_owners_shared_files_do_not_share_a_working_folder(
+    world, fake_learning_store, monkeypatch
+):
+    _, patched = world
+    await skills.store_shared_file(USER, "lint.sh", b"otto")
+    await skills.store_shared_file(USER, "only.md", b"otto only")
+    await skills.store_shared_file(USER, "lint.sh", b"expert", expert_id="expert-1")
+    await _sibling_skill("dev", "Run ../_shared/lint.sh")
+    await skills.store_user_skill(
+        USER,
+        name="review",
+        description="review skill",
+        body="Run ../_shared/lint.sh",
+        expert_id="expert-1",
+    )
+    session = ChatSession.new(USER, dry_run=False)
+    assert isinstance(await _load("dev"), skills.ReadSkillResponse)
+
+    owner = skills.SkillOwner(expert_id="expert-1", scope=None)
+    monkeypatch.setattr(skills, "resolve_skill_owner", AsyncMock(return_value=owner))
+    response = await skills.ReadSkillTool()._execute(
+        USER, session, name="review", expert_id="expert-1"
+    )
+
+    assert isinstance(response, skills.ReadSkillResponse)
+    assert _read(_on_disk(patched, "_shared", "lint.sh")) == "otto"
+    assert _read(_on_disk(patched, "_shared", "only.md")) == "otto only"
+    theirs = os.path.join(patched.workdir, "skills-expert-1", "_shared", "lint.sh")
+    assert _read(theirs) == "expert"
+    assert os.path.dirname(theirs) in response.message
+
+
+@pytest.mark.asyncio
+async def test_removing_carried_files_works_out_usage_once(
+    world, fake_learning_store, monkeypatch
+):
+    manager, _ = world
+    for name in ("a.md", "b.md", "c.md"):
+        await skills.store_shared_file(USER, name, name.encode())
+    await _sibling_skill("alpha", "Read ../_shared/")
+    await skills.store_user_skill(
+        USER, name="old", description="d", body="b", expert_id="expert-1"
+    )
+    root = "/experts/expert-1/skills/old/SKILL.md"
+    del manager.metadata[root]["shared"]
+    monkeypatch.setattr(skills, "MAX_SKILLS_PER_EXPERT", 1)
+    original = manager.read_file
+    reads: list[str] = []
+
+    async def counting(path: str) -> bytes:
+        reads.append(path)
+        return await original(path)
+
+    manager.read_file = counting
+
+    with pytest.raises(skills.SkillLimitError):
+        await skills.copy_skill_to_expert(USER, "expert-1", "alpha")
+
+    assert reads.count(root) == 1
+    assert not [p for p in manager.files if p.startswith("/experts/expert-1/skills/_")]
+
+
+@pytest.mark.asyncio
 async def test_copying_a_skill_whose_shared_file_is_missing_names_it(
     world, fake_learning_store
 ):

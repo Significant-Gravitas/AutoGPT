@@ -3535,22 +3535,43 @@ async def _remove_carried_files(
     organization_id: str | None,
 ) -> None:
     """Best-effort removal of the files a refused skill copy wrote. One that
-    another skill now uses, or that has been replaced since, stays."""
-    for relative, checksum in added.items():
+    another skill now uses, or that has been replaced since, stays.
+
+    One lock and one look at usage for the whole batch, since that look can
+    read every skill the expert has.
+    """
+    if not added:
+        return
+    try:
+        manager, organization_id = await _shared_registry(
+            user_id, expert_id, None, organization_id
+        )
+        lock = await _acquire_skill_write_lock(
+            user_id, expert_id, organization_id=organization_id
+        )
+        if lock is None:
+            raise SkillWriteLockError("could not order the delete with skill writes")
         try:
-            await delete_shared_file(
-                user_id,
-                relative,
-                expert_id=expert_id,
-                organization_id=organization_id,
-                only_checksum=checksum,
-            )
-        except Exception:
-            logger.warning(
-                "[skills] left shared file %s after a refused copy",
-                relative,
-                exc_info=True,
-            )
+            async with _keeping_lease(lock):
+                usage = await _shared_usage(manager, expert_id)
+                for relative, checksum in added.items():
+                    info = await manager.get_file_info_by_path(
+                        f"{shared_folder(expert_id)}/{relative}"
+                    )
+                    if (
+                        info is not None
+                        and info.checksum == checksum
+                        and not _skills_using(usage, relative)
+                    ):
+                        await manager.delete_file(info.id)
+        finally:
+            await _release_skill_write_lock(lock, user_id)
+    except Exception:
+        logger.warning(
+            "[skills] left shared files %s after a refused copy",
+            ", ".join(added),
+            exc_info=True,
+        )
 
 
 def _different_shared_file(path: str) -> SkillPackageError:
@@ -5011,8 +5032,11 @@ async def _sync_skill_package(
     cannot tell a removed file from an unlisted one, so it prunes nothing.
     """
     workdir = workdir_root(session_id)
-    package_dir = f"{workdir}/skills/{slug}"
-    manifest_path = f"{workdir}/{_MANIFEST_DIR}/{slug}.json"
+    # One chat can load skills of several owners, and each owner's ``_shared/``
+    # sits beside its skills, so an expert's go under their own directory.
+    owner = "" if folder == SKILL_FOLDER else f"-{folder.split('/')[-2]}"
+    package_dir = f"{workdir}/skills{owner}/{slug}"
+    manifest_path = f"{workdir}/{_MANIFEST_DIR}{owner}/{slug}.json"
     prefix = f"{folder}/{slug}/"
     shared_prefix = f"{folder}/{SHARED_DIR}/"
     frozen = (
@@ -5661,11 +5685,8 @@ async def delete_shared_file(
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
     organization_id: str | None = None,
-    only_checksum: str | None = None,
 ) -> str:
     """Delete one shared file, unless a skill still lists it.
-
-    With *only_checksum*, a file whose content is no longer that is left alone.
 
     Blocked rather than left dangling: a skill pointing at a deleted file
     would refuse to load. Raises :class:`SharedFileInUseError` naming the
@@ -5696,8 +5717,6 @@ async def delete_shared_file(
             )
             if info is None:
                 raise SkillNotFoundError(f"Shared file '{path}' not found")
-            if only_checksum is not None and info.checksum != only_checksum:
-                return path
             users = _skills_using(await _shared_usage(manager, expert_id), path)
             if users:
                 raise SharedFileInUseError(path, users)
