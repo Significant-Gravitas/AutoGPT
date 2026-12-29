@@ -202,11 +202,20 @@ describe("the share box, first", () => {
     expect(await pillNames()).toHaveLength(5);
   });
 
-  it("names a team the person can't see no more than the server does", async () => {
+  it("shows a private team the person can't see without its name, square or size", async () => {
     acme.grants = [grant("legal")];
     openBox();
 
-    expect((await rows())[1]).toContain("A team");
+    const list = await sharedWith();
+    const hidden = within(list).getAllByRole("listitem")[1];
+    expect(hidden.textContent).toMatch(/^A private team/);
+    expect(hidden.textContent).not.toMatch(/member/);
+    expect(hidden.querySelector('[data-slot="team-tile"]')).toBeNull();
+    expect(
+      within(hidden).getByRole("button", {
+        name: "Stop sharing with a private team",
+      }),
+    ).toBeDefined();
   });
 
   it("counts the teams once more than three have it", async () => {

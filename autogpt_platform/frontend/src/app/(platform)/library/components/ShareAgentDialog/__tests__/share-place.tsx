@@ -15,7 +15,13 @@ const GRANTS_URL = `${API}/orgs/org-1/graphs/graph-1/grants`;
 export const day = (month: number, date: number, hour = 9) =>
   new Date(2026, month - 1, date, hour).toISOString();
 
-export function team(id: string, more: Partial<TeamResponse> = {}) {
+// Days travel as text, as the server sends them.
+type SentTeam = Omit<TeamResponse, "created_at" | "last_used_at"> & {
+  created_at: string;
+  last_used_at: string | null;
+};
+
+export function team(id: string, more: Partial<SentTeam> = {}): SentTeam {
   return {
     id,
     name: id[0].toUpperCase() + id.slice(1),

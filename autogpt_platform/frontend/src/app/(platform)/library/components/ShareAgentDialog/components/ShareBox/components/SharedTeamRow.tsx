@@ -2,13 +2,11 @@ import type { ReactNode } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { TeamRow, NamedRow } from "@/components/molecules/TeamRow/TeamRow";
-import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Team } from "@/services/org-team/store";
 
 interface Props {
-  teamId: string;
-  /** Null for a private team the person can't see. */
+  /** Null for a private team the person can't see: it isn't named to them. */
   team: Team | null;
   detail: string;
   level: string;
@@ -20,7 +18,6 @@ interface Props {
 
 /** A team that has the workflow, and what it may do with it. */
 export function SharedTeamRow({
-  teamId,
   team,
   detail,
   level,
@@ -29,18 +26,14 @@ export function SharedTeamRow({
   onStop,
   children,
 }: Props) {
-  const name = team?.name ?? "A team";
+  const name = team?.name ?? "A private team";
   return (
     <li className="flex flex-col gap-2.5 py-2" data-testid="share-grant-row">
       <div className="flex min-h-10 items-center gap-3">
         {team ? (
           <TeamRow team={team} detail={detail} />
         ) : (
-          <NamedRow
-            mark={<TeamTile teamId={teamId} name={name} isDefault={false} />}
-            name={name}
-            detail={detail}
-          />
+          <NamedRow mark={null} name={name} detail={detail} isPrivate />
         )}
         <div className="flex shrink-0 items-center gap-1 max-md:flex-col max-md:items-end">
           <Text variant="small" tone="muted" className="px-2">
@@ -51,7 +44,7 @@ export function SharedTeamRow({
             size="row"
             tone="secondary"
             disabled={isDisabled}
-            aria-label={`Stop sharing with ${name}`}
+            aria-label={`Stop sharing with ${team?.name ?? "a private team"}`}
             onClick={onStop}
           >
             Stop sharing

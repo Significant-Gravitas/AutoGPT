@@ -61,7 +61,6 @@ export function SharedWith({
           return (
             <SharedTeamRow
               key={grant.id}
-              teamId={grant.principal_id}
               team={team ?? null}
               detail={[
                 team && formatTeamSize(team, organizationName),
@@ -76,7 +75,7 @@ export function SharedWith({
             >
               {justSharedIds.includes(grant.id) ? (
                 <JustShared
-                  teamName={team?.name ?? "A team"}
+                  teamName={team?.name ?? "A private team"}
                   canRun={grant.capability === GrantCapability.Execute}
                   href={getBuilderHref({
                     graphId: grant.agent_graph_id,
