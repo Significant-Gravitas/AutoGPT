@@ -31,6 +31,7 @@ export const useNewSaveControl = () => {
 
   const onSuccess = (graph: GraphModel) => {
     setSaveControlOpen(false);
+    teamSelection.forgetCompanyWide();
     form.reset({
       name: graph.name,
       description: graph.description,
@@ -39,13 +40,12 @@ export const useNewSaveControl = () => {
 
   // Only a brand-new agent gets a team owner; saving over an existing graph
   // (flowID present) reuses its ownership, so hide the picker then.
-  const selection = useCreateTeamSelection(tenantScope.organizationId);
-  const { teamId, setTeamId } = selection;
+  const teamSelection = useCreateTeamSelection(tenantScope.organizationId);
 
   const { saveGraph, isSaving } = useSaveGraph({
     showToast: true,
     onSuccess,
-    teamId,
+    teamId: teamSelection.teamId,
   });
 
   const [{ flowID, flowVersion }] = useQueryStates({
@@ -53,7 +53,7 @@ export const useNewSaveControl = () => {
     flowVersion: parseAsInteger,
   });
 
-  const isReady = flowID ? tenantScope.isReady : selection.isReady;
+  const isReady = flowID ? tenantScope.isReady : teamSelection.isReady;
 
   const { data: graph } = useGetV1GetSpecificGraph(
     flowID ?? "",
@@ -120,19 +120,12 @@ export const useNewSaveControl = () => {
     }
   }, [graph, form]);
 
-  // Show the picker only when creating a new agent (no flowID) and the user
-  // actually has teams to choose from.
-  const showTeamPicker = !flowID && selection.hasTeams;
-
   return {
     form,
     isSaving: isSaving,
     graphVersion: graph?.version,
     handleSave,
-    teamId,
-    setTeamId,
-    showTeamPicker,
-    teamsFailed: !flowID && selection.teamsFailed,
+    teamSelection: flowID ? null : teamSelection,
     isReady,
   };
 };
