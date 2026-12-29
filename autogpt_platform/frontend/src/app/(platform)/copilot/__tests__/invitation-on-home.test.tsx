@@ -336,8 +336,11 @@ describe("Home's bar for an invitation", () => {
         HttpResponse.json({ detail: "Down" }, { status: 500 }),
       ),
     );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     openHome();
 
+    // Past the pause before the list is asked for once more.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(await screen.findByText("Turn on notifications")).toBeDefined();
     expect(screen.queryByText(/invited/)).toBeNull();
   });
