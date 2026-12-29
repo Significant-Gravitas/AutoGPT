@@ -44,15 +44,9 @@ export function AccountMenu({
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
-  const { isAlone, listState, askForOwnPlace } = useOrganizationPlaces();
+  const { isAlone, listState } = useOrganizationPlaces();
   // On a phone the chip on the page holds them, once they have loaded.
   const showsPlaces = !isAlone && (!isPhone || listState === "failed");
-
-  function handleOpenChange(open: boolean) {
-    if (open) askForOwnPlace();
-    setIsOpen(open);
-  }
-
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
@@ -60,7 +54,7 @@ export function AccountMenu({
   };
 
   return (
-    <Popover open={isOpen} onOpenChange={handleOpenChange}>
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"

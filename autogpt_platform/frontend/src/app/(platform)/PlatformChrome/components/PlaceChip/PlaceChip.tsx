@@ -31,23 +31,13 @@ export function PlaceChip() {
 function Chip({ pathname }: { pathname: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const isHomeScrolled = useIsHomeScrolled();
-  const {
-    active,
-    organizations,
-    isInOrganization,
-    isInOwnPlace,
-    askForOwnPlace,
-  } = useOrganizationPlaces();
+  const { active, organizations, isInOrganization, isInOwnPlace } =
+    useOrganizationPlaces();
   const { data: profile } = useOwnProfile();
   const pageName = getPageName(pathname, useExpertsLabels().name);
   if (!active) return null;
   // Its own name while the server hasn't said it is the person's.
   const placeName = isInOwnPlace ? "Personal" : active.name;
-
-  function handleOpen() {
-    askForOwnPlace();
-    setIsOpen(true);
-  }
 
   const person = {
     name: profile?.name || profile?.username,
@@ -73,7 +63,7 @@ function Chip({ pathname }: { pathname: string }) {
           aria-haspopup="dialog"
           aria-expanded={isOpen}
           data-testid="place-chip"
-          onClick={handleOpen}
+          onClick={() => setIsOpen(true)}
           className="pointer-events-auto inline-flex h-9 max-w-[min(15rem,calc(100vw-9rem))] min-w-0 items-center gap-1.5 rounded-pill border border-border-base bg-surface pr-2.5 pl-1.5 shadow-md transition-colors outline-none hover:bg-surface-muted focus-visible:ring-1 focus-visible:ring-focus"
         >
           {isInOwnPlace ? (

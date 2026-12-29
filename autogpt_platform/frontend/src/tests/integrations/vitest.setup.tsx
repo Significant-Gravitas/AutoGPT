@@ -92,6 +92,7 @@ beforeEach(async () => {
     lookupRetries: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
+    missesPersonalOrg: false,
   });
 });
 afterEach(async () => {

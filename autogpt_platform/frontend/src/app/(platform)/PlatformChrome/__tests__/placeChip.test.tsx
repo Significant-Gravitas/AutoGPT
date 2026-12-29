@@ -311,13 +311,13 @@ test("in your own place the chip and its sheet say Personal", async () => {
   expect(within(sheet).getByRole("button", { name: /Acme/ })).toBeDefined();
 });
 
-test("a personal organization the server hasn't named as yours goes by its own name, and opening the sheet asks", async () => {
-  openPage("/library", { active: OWN });
+test("a personal organization goes by its own name until it is known whose it is, and the sheet asks", async () => {
+  const theirs = { ...OWN, id: "org-theirs", name: "Priya's organization" };
+  openPage("/library", { active: OWN, orgs: [theirs, OWN, ACME] });
   act(() => useOrgTeamStore.setState({ personalOrgID: null }));
-  const before = useOrgTeamStore.getState().lookupRetries;
   const sheet = await openSheet(OWN.name);
 
   expect(within(sheet).queryByText("Just you")).toBeNull();
   expect(within(sheet).queryByRole("link")).toBeNull();
-  expect(useOrgTeamStore.getState().lookupRetries).toBe(before + 1);
+  expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
 });
