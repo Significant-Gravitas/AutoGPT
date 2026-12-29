@@ -42,7 +42,7 @@ def of_the_call(
     blocks = [
         fence(_WHERE, _where_it_runs(subject)),
         *(
-            fence("CODE" if len(code) == 1 else f"CODE: {name}", text)
+            fence("CODE" if len(code) == 1 else f"CODE: {one_line(name)}", text)
             for name, text in code
         ),
     ]

@@ -21,7 +21,7 @@ _QUERY = "query"
 _SQL_BLOCK = "block:4dc35c0f-4fd8-465e-9616-5a216f1ba2bc"
 # By the shape of a statement, as a person asks to "create a summary" or to "update me" too.
 _READS_AS_SQL = re.compile(
-    r"(?:^|\()\s*(?:select\b.+?\bfrom\b|(?:insert|merge)\s+into\b|delete\s+from\b"
+    r"(?:^|\()[^\S\n]*(?:select\b.+?\bfrom\b|(?:insert|merge)\s+into\b|delete\s+from\b"
     r"|update\s+(?:only\s+)?[\w.\"`\[\]]+(?:\s+(?:as\s+)?\w+)?\s+set\b[^=]{1,200}="
     r"|(?:create|alter|drop)\s+(?:(?:or\s+replace|temp(?:orary)?|unique|materialized)\s+)*"
     r"(?:table|view|schema|database|index|function|procedure)\b(?!\s+(?:of|for)\b)"

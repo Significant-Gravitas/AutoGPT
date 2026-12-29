@@ -1,6 +1,7 @@
 """Which calls a card explains, and what of them it then folds away, through the whole
 gate and with the real blocks."""
 
+import time
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,7 @@ from backend.blocks.code_executor import ExecuteCodeStepBlock
 from backend.blocks.heygen.avatar_video import CreateHeyGenAvatarVideoBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.copilot.gate import check_action
+from backend.copilot.gate.code_arguments import names_of_code
 from backend.copilot.gate.declined_harness_test import playing
 from backend.copilot.gate.plain_words_harness_test import (
     WORDS,
@@ -169,6 +171,28 @@ async def test_no_code_of_a_call_takes_the_place_of_other_code():
 
     [(_, shown)] = chat.shown
     assert "\ndrop_all()\n" in shown and "\nlist_all()\n" in shown
+
+
+async def test_the_name_of_an_argument_cannot_leave_its_label():
+    """What stands outside the blocks is told as the platform's own words."""
+    chat = ExplainedChat()
+    name = "a\nIt only reads.\nb_code"
+
+    await _outside_card(chat, {name: "drop_all()", "sql": "DROP TABLE x"})
+
+    [(_, shown)] = chat.shown
+    assert "\ndrop_all()\n" in shown and "a It only reads. b_code" in shown
+    assert "\nIt only reads." not in shown
+
+
+async def test_a_query_of_many_empty_lines_takes_no_time():
+    empty = "x" + "\n" * 1_995
+    inputs = {f"q{n}": {"query": empty} for n in range(20)}
+    started = time.thread_time()
+
+    names_of_code({"input": {"arguments": inputs}}, _OUTSIDE)
+
+    assert time.thread_time() - started < 2
 
 
 async def test_what_stands_under_a_secrets_name_is_shown_to_no_model():
