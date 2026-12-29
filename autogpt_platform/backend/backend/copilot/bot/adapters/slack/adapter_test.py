@@ -240,6 +240,7 @@ class TestInboundRouting:
             adapter, _event("app_mention", ts="1.2", text="hi", team=None), "T99"
         )
         assert ctx.server_id == "T99"
+        assert ctx.dm_server_id is None
         assert ctx.channel_id == "T99|C1|"
 
     @pytest.mark.asyncio
@@ -250,6 +251,8 @@ class TestInboundRouting:
         ctx = await _dispatch(adapter, dm, "T99")
         assert ctx.channel_type == "dm"
         assert ctx.server_id is None
+        # Kept apart, so usage analytics can still tell which workspace it was.
+        assert ctx.dm_server_id == "T99"
         # Even DMs carry the team in the target so the reply picks the token.
         assert ctx.channel_id == "T99|D1|"
 
