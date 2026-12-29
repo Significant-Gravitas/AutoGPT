@@ -1,17 +1,11 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   makeCronExpression,
-  expandMonthDays,
-  expandWeekDays,
-  isDayStep,
-  isEveryWeekDay,
   parseCustomInterval,
 } from "@/lib/cron-expression-utils";
 import { type CustomIntervalDraft } from "@/lib/hooks/useCustomIntervalField";
-import { getKeptScheduleNote, useSavedCron } from "@/lib/hooks/useSavedCron";
-import { Text } from "@/components/atoms/Text/Text";
 import { FrequencySelect } from "./FrequencySelect";
 import { WeeklyPicker } from "./WeeklyPicker";
 import { MonthlyPicker } from "./MonthlyPicker";
@@ -35,11 +29,8 @@ type Props = {
 
 export function CronScheduler({
   onCronExpressionChange,
-  initialCronExpression: initialValue,
+  initialCronExpression,
 }: Props) {
-  // The modal echoes the draft back as a prop. Only the original value
-  // can be preserved, including while the fields are being initialized.
-  const [initialCronExpression] = useState(initialValue);
   const [frequency, setFrequency] = useState<CronFrequency>("daily");
   const [selectedMinute, setSelectedMinute] = useState<string>("0");
   const [selectedTime, setSelectedTime] = useState<string>("09:00");
@@ -51,20 +42,12 @@ export function CronScheduler({
     unit: "minutes",
   });
 
-  // A recommendation is sent untouched only when it can be described exactly,
-  // so the note below says what will run; otherwise what the fields show is
-  // sent (`* 9 * * 1-5` would otherwise run every minute from 9:00 to 9:59).
-  const { preservedCron, edit } = useSavedCron(initialCronExpression, {
-    onlyWhenDescribed: true,
-  });
-
-  // Stays false until the effect below has read the initial expression into
-  // the fields, so the default fields (Daily at 09:00) are never reported to
-  // the modal or compared against the kept schedule in the meantime.
-  const [initialized, setInitialized] = useState(false);
+  // Parse provided cron only once to avoid feedback loops
+  const parsedOnceRef = useRef(false);
 
   useEffect(() => {
-    setInitialized(true);
+    if (parsedOnceRef.current) return;
+    parsedOnceRef.current = true;
 
     if (!initialCronExpression) {
       setFrequency("daily");
@@ -77,12 +60,7 @@ export function CronScheduler({
     const parts = initialCronExpression.trim().split(/\s+/);
     if (parts.length !== 5) return;
 
-    const [minute, hour, dayOfMonth, month, listedWeekDays] = parts;
-    // A day-of-week field naming all seven days (`0-6`, `1-7`) is every day.
-    const dayOfWeek =
-      dayOfMonth === "*" && isEveryWeekDay(listedWeekDays)
-        ? "*"
-        : listedWeekDays;
+    const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
     setSelectedWeekDays([]);
     setSelectedMonthDays([]);
     setSelectedMonths([]);
@@ -139,7 +117,7 @@ export function CronScheduler({
     }
 
     if (
-      isDayStep(dayOfMonth) &&
+      dayOfMonth.startsWith("*/") &&
       month === "*" &&
       dayOfWeek === "*" &&
       !minute.includes("/") &&
@@ -178,7 +156,11 @@ export function CronScheduler({
         setSelectedTime(
           `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
         );
-      setSelectedWeekDays(expandWeekDays(dayOfWeek) ?? []);
+      const days = dayOfWeek
+        .split(",")
+        .map((d) => parseInt(d))
+        .filter((d) => !isNaN(d));
+      setSelectedWeekDays(days);
       return;
     }
 
@@ -190,13 +172,10 @@ export function CronScheduler({
         setSelectedTime(
           `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
         );
-      // A list with a step (`*/10,5`) is shown as the days it runs on.
-      const days =
-        expandMonthDays(dayOfMonth) ??
-        dayOfMonth
-          .split(",")
-          .map((d) => parseInt(d))
-          .filter((d) => !isNaN(d) && d >= 1 && d <= 31);
+      const days = dayOfMonth
+        .split(",")
+        .map((d) => parseInt(d))
+        .filter((d) => !isNaN(d) && d >= 1 && d <= 31);
       setSelectedMonthDays(days);
       return;
     }
@@ -253,60 +232,45 @@ export function CronScheduler({
   );
 
   useEffect(() => {
-    if (initialized) onCronExpressionChange(preservedCron ?? cronExpression);
-  }, [initialized, preservedCron, cronExpression, onCronExpressionChange]);
-
-  const keptNote = initialized
-    ? getKeptScheduleNote(
-        preservedCron,
-        cronExpression,
-        "Uses the suggested schedule",
-      )
-    : undefined;
+    onCronExpressionChange(cronExpression);
+  }, [cronExpression, onCronExpressionChange]);
 
   return (
     <div>
       <FrequencySelect
         value={frequency}
-        onChange={edit(setFrequency)}
+        onChange={setFrequency}
         selectedMinute={selectedMinute}
-        onMinuteChange={edit(setSelectedMinute)}
+        onMinuteChange={setSelectedMinute}
       />
 
       {frequency === "custom" && (
-        <CustomInterval
-          preserveSavedTiming={!!preservedCron}
-          value={customInterval}
-          onChange={edit(setCustomInterval)}
-        />
+        <CustomInterval value={customInterval} onChange={setCustomInterval} />
       )}
 
       {frequency === "weekly" && (
         <WeeklyPicker
           values={selectedWeekDays}
-          onChange={edit(setSelectedWeekDays)}
+          onChange={setSelectedWeekDays}
         />
       )}
 
       {frequency === "monthly" && (
         <MonthlyPicker
           values={selectedMonthDays}
-          onChange={edit(setSelectedMonthDays)}
+          onChange={setSelectedMonthDays}
         />
       )}
 
       {frequency === "yearly" && (
-        <YearlyPicker
-          values={selectedMonths}
-          onChange={edit(setSelectedMonths)}
-        />
+        <YearlyPicker values={selectedMonths} onChange={setSelectedMonths} />
       )}
 
       {frequency !== "hourly" &&
         !(frequency === "custom" && customInterval.unit !== "days") && (
           <TimeAt
             value={selectedTime}
-            onChange={edit(setSelectedTime)}
+            onChange={setSelectedTime}
             label={
               frequency === "custom" && customInterval.unit === "days"
                 ? "Starting at"
@@ -314,12 +278,6 @@ export function CronScheduler({
             }
           />
         )}
-
-      {keptNote && (
-        <Text variant="body" tone="muted">
-          {keptNote}
-        </Text>
-      )}
     </div>
   );
 }

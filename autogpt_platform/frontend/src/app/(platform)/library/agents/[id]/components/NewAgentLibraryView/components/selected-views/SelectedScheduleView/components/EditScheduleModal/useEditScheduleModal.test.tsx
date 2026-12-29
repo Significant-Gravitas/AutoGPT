@@ -162,10 +162,10 @@ describe("useEditScheduleModal", () => {
       () => useEditScheduleModal("graph-xyz", unevenSchedule),
       { wrapper },
     );
+    expect(result.current.canEditTiming).toBe(false);
     expect(result.current.recurrenceLabel).toBe(
       "At minutes 00 and 45 of every hour",
     );
-    expect(result.current.canEditTiming).toBe(false);
     act(() => {
       result.current.setName("Renamed");
     });
@@ -186,7 +186,7 @@ describe("useEditScheduleModal", () => {
     );
     const weekdays = {
       ...schedule,
-      cron: "0 8 * * 1-5",
+      cron: "0 8 * * 1,5",
     } as GraphExecutionJobInfo;
 
     const { result } = renderHook(
@@ -205,42 +205,6 @@ describe("useEditScheduleModal", () => {
     });
 
     await waitFor(() => expect(body).toEqual({ name: "Renamed" }));
-  });
-
-  test("a timing set back to its opened value is sent after the schedule changed elsewhere", async () => {
-    let body: unknown;
-    server.use(
-      getPatchV1UpdateExecutionScheduleMockHandler(async ({ request }) => {
-        body = await request.json();
-        return schedule;
-      }),
-    );
-    const weekdays = {
-      ...schedule,
-      cron: "0 8 * * 1-5",
-    } as GraphExecutionJobInfo;
-    const { result, rerender } = renderHook(
-      ({ current }) => useEditScheduleModal("graph-xyz", current),
-      { wrapper, initialProps: { current: weekdays } },
-    );
-    act(() => {
-      result.current.setIsOpen(true);
-    });
-    // Another tab retimes the schedule while this dialog is open.
-    rerender({ current: { ...weekdays, cron: "0 10 * * 1-5" } });
-    act(() => {
-      result.current.setTime("09:00");
-    });
-    act(() => {
-      result.current.setTime("08:00");
-    });
-    act(() => {
-      result.current.handleSave();
-    });
-
-    await waitFor(() =>
-      expect(body).toEqual({ name: schedule.name, cron: "0 8 * * 1,2,3,4,5" }),
-    );
   });
 
   test("a stored name over 200 characters asks for a shorter name instead of saving", () => {

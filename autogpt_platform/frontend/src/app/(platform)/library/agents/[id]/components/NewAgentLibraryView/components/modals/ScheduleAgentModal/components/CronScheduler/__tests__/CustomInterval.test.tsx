@@ -12,7 +12,6 @@ describe("CustomInterval", () => {
       <CustomInterval
         value={{ value: "5", unit: "minutes" }}
         onChange={onChange}
-        preserveSavedTiming={false}
       />,
     );
     return { ...view, onChange };
@@ -55,7 +54,6 @@ describe("CustomInterval", () => {
       <CustomInterval
         value={{ value: "31", unit: "days" }}
         onChange={vi.fn()}
-        preserveSavedTiming={false}
       />,
     );
     const error = container.querySelector("[data-slot=input-error]");

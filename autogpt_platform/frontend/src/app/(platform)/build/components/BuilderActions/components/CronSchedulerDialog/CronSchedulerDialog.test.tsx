@@ -39,10 +39,7 @@ vi.mock("@/components/molecules/Dialog/Dialog", () => ({ Dialog: MockDialog }));
 
 // The inline dialog mounts the scheduler in the same commit as the hook's
 // open effect, which resets the cron to the default one, so pass one.
-function renderDialog(
-  searchParams: string,
-  defaultCronExpression = "0 9 * * *",
-) {
+function renderDialog(searchParams: string) {
   return render(
     <NuqsTestingAdapter searchParams={searchParams}>
       <CronSchedulerDialog
@@ -50,7 +47,7 @@ function renderDialog(
         setOpen={vi.fn()}
         inputs={{}}
         credentials={{}}
-        defaultCronExpression={defaultCronExpression}
+        defaultCronExpression="0 9 * * *"
       />
     </NuqsTestingAdapter>,
   );
@@ -160,6 +157,7 @@ describe("CronSchedulerDialog interval", () => {
     renderDialog("?flowID=graph-xyz&flowVersion=2");
     const done = () => screen.getByRole("button", { name: "Done" });
 
+    await waitFor(() => expect(done()).toHaveProperty("disabled", false));
     await user.click(screen.getByRole("combobox", { name: "Repeats" }));
     await user.click(await screen.findByRole("option", { name: "Custom" }));
     const field = screen.getByRole<HTMLInputElement>("spinbutton", {
@@ -184,26 +182,5 @@ describe("CronSchedulerDialog interval", () => {
     });
     await user.click(done());
     await waitFor(() => expect(sent).toEqual(["*/30 * * * *"]));
-  });
-
-  it("keeps Done enabled for an untouched uneven default and sends it unchanged", async () => {
-    const sent = captureSentCrons();
-    renderDialog("?flowID=graph-xyz&flowVersion=2", "*/45 * * * *");
-    const field = await screen.findByRole<HTMLInputElement>("spinbutton", {
-      name: "Every",
-    });
-    expect(field.value).toBe("45");
-    expect(
-      screen.queryByText(
-        "Use a number that divides 60, such as 10, 15, 20 or 30",
-      ),
-    ).toBeNull();
-    fireEvent.change(screen.getByLabelText("Schedule Name"), {
-      target: { value: "Uneven run" },
-    });
-    const done = screen.getByRole("button", { name: "Done" });
-    expect(done).toHaveProperty("disabled", false);
-    fireEvent.click(done);
-    await waitFor(() => expect(sent).toEqual(["*/45 * * * *"]));
   });
 });

@@ -12,7 +12,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { validateSchedule } from "../../../../modals/ScheduleAgentModal/components/ModalScheduleSection/helpers";
 import {
-  cronToSave,
+  buildCron,
   DAY_ITEMS,
   type EditScheduleForm,
   formFromSchedule,
@@ -36,8 +36,8 @@ export function useEditScheduleModal(
   const { toast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState(() => formFromSchedule(schedule));
-  // Whether the user set the timing since the dialog opened, so a save sends
-  // it only then.
+  // A timing is sent only once the user set it: the scheduler builds the runs
+  // again from what it gets, so a rename must not send the old one back.
   const [timingEdited, setTimingEdited] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
   const scheduleKeys = useEditScheduleKeys({ agent, schedule, isOpen });
@@ -107,12 +107,13 @@ export function useEditScheduleModal(
     if (keysError) errorsNow.keys = keysError;
     setErrors(errorsNow);
     if (Object.keys(errorsNow).length > 0) return;
-    const cron = cronToSave(form, timingEdited);
     updateSchedule({
       scheduleId: schedule.id,
       data: {
         name: form.name,
-        ...(cron ? { cron } : {}),
+        ...(form.canEditTiming && timingEdited
+          ? { cron: buildCron(form) }
+          : {}),
         ...(credentials ? { credentials } : {}),
       },
     });

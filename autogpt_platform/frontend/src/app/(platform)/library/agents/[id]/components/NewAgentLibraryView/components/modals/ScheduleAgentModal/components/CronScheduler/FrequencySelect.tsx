@@ -2,10 +2,15 @@
 
 import React from "react";
 import { Select } from "@/components/atoms/Select/Select";
-import {
-  type CronFrequency,
-  isCronFrequency,
-} from "@/lib/cron-expression-utils";
+
+type CronFrequency =
+  | "hourly"
+  | "daily"
+  | "weekly"
+  | "monthly"
+  | "yearly"
+  | "custom"
+  | "every minute";
 
 export function FrequencySelect({
   value,
@@ -25,9 +30,7 @@ export function FrequencySelect({
         label="Repeats"
         size="small"
         value={value}
-        onValueChange={(v) => {
-          if (isCronFrequency(v)) onChange(v);
-        }}
+        onValueChange={(v) => onChange(v as CronFrequency)}
         options={[
           { label: "Every Hour", value: "hourly" },
           { label: "Daily", value: "daily" },
