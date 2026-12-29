@@ -2454,13 +2454,13 @@ class Settings(BaseModel):
             config_to_save = self.config.get_updates()
             config_path = os.path.join(get_data_path(), "config.json")
             if os.path.exists(config_path):
-                with open(config_path, "r+") as f:
+                with open(config_path, "r+", encoding="utf-8") as f:
                     existing_config: Dict[str, Any] = json.load(f)
                     existing_config.update(config_to_save)
                     f.seek(0)
                     json.dump(existing_config, f, indent=2)
                     f.truncate()
             else:
-                with open(config_path, "w") as f:
+                with open(config_path, "w", encoding="utf-8") as f:
                     json.dump(config_to_save, f, indent=2)
             self.config.clear_updates()
