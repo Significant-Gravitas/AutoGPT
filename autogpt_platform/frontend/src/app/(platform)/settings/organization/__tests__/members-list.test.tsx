@@ -529,7 +529,9 @@ describe("When something doesn't load", () => {
       }),
     );
     render(<OrganizationSettingsPage />);
-    expect(await screen.findByTestId("org-members-loading")).toBeDefined();
+    expect(
+      await screen.findByRole("status", { name: "Loading members" }),
+    ).toBeDefined();
     arrive();
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });

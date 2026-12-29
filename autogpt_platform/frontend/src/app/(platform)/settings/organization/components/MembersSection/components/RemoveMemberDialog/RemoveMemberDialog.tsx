@@ -63,6 +63,11 @@ export function RemoveMemberDialog({
       }}
     >
       <Dialog.Content>
+        {member.name ? (
+          <Text variant="small" tone="muted" className="-mt-4 pb-4 break-all">
+            {member.email}
+          </Text>
+        ) : null}
         {teamsToHandOver.length > 0 ? (
           <OnlyTeamAdmin name={name} teams={teamsToHandOver} />
         ) : (

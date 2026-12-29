@@ -4,7 +4,11 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 
 export function MembersSkeleton() {
   return (
-    <div className="flex flex-col gap-5" data-testid="org-members-loading">
+    <div
+      role="status"
+      aria-label="Loading members"
+      className="flex flex-col gap-5"
+    >
       <div className="flex flex-col gap-2">
         <Skeleton className="h-7 w-52" />
         <Skeleton className="h-4 w-64" />

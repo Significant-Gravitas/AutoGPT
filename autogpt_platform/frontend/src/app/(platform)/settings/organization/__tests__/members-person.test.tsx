@@ -254,6 +254,7 @@ describe("Removing someone", () => {
     render(<OrganizationSettingsPage />);
     const dialog = await askToRemove("Bob");
 
+    expect(dialog.getByText("bob@acme.test")).toBeDefined();
     expect(
       dialog.getByText(
         "Bob loses access to Acme Inc right away. This can't be undone.",
