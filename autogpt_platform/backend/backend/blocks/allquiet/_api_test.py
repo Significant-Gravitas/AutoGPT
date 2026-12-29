@@ -231,6 +231,19 @@ class TestListIncidents:
         assert len(incidents) == 1
         assert has_more is True
 
+    async def test_a_person_without_a_photo_does_not_hide_the_page(self):
+        without_photo = _incident_payload() | {
+            "id": "inc-2",
+            "onCallUsers": [{"id": "u-1", "displayName": "Ada", "avatarUrl": None}],
+        }
+        page = {"incidents": [_incident_payload(), without_photo], "hasMore": False}
+        client, _ = _client_with(_FakeResponse(payload=page))
+
+        incidents, _ = await client.list_incidents()
+
+        assert [incident.id for incident in incidents] == ["inc-1", "inc-2"]
+        assert incidents[1].on_call_users[0].avatar_url == ""
+
     async def test_omits_empty_filters(self):
         client, request = _client_with(_FakeResponse(payload={"incidents": []}))
 
