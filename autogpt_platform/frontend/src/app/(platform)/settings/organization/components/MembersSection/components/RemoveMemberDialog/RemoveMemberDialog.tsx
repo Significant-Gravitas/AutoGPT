@@ -100,7 +100,10 @@ export function RemoveMemberDialog({
             Keep {name}
           </Button>
           {teamsToHandOver.length > 0 ? (
-            <GoToTeams teams={teamsToHandOver} />
+            // Where a team's admins are changed until its own page can.
+            <Button as="NextLink" href="/settings/organization?tab=teams">
+              Go to Teams
+            </Button>
           ) : (
             <Button
               variant="destructive"
@@ -134,20 +137,6 @@ function OnlyTeamAdmin({
         come back and remove {name}. Nothing has been deleted.
       </AlertDescription>
     </Alert>
-  );
-}
-
-function GoToTeams({ teams }: { teams: TeamResponse[] }) {
-  if (teams.length === 1)
-    return (
-      <Button as="NextLink" href={`/teams/${teams[0].id}?tab=members`}>
-        Go to {teams[0].name}
-      </Button>
-    );
-  return (
-    <Button as="NextLink" href="/teams">
-      Go to All teams
-    </Button>
   );
 }
 

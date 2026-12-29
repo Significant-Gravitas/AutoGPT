@@ -356,19 +356,15 @@ describe("Removing someone", () => {
       "one team",
       [bob, jane],
       "Bob is the only team admin of MarketingGive Marketing another team admin, then come back and remove Bob. Nothing has been deleted.",
-      "Go to Marketing",
-      "/teams/team-marketing?tab=members",
     ],
     [
       "several teams",
       [bob],
       "Bob is the only team admin of Marketing and EngineeringGive them another team admin, then come back and remove Bob. Nothing has been deleted.",
-      "Go to All teams",
-      "/teams",
     ],
   ])(
     "leads to %s that would be left without a team admin",
-    async (_, engineeringAdmins, text, button, href) => {
+    async (_, engineeringAdmins, text) => {
       mockOrg();
       server.use(
         getGetV2ListWorkspacesMockHandler([
@@ -378,7 +374,10 @@ describe("Removing someone", () => {
         ]),
         http.delete("*/api/orgs/:orgId/members/:uid", () =>
           HttpResponse.json(
-            { detail: "Cannot remove this member" },
+            {
+              detail:
+                "Cannot remove this member while they are the last admin of a workspace. Promote another workspace member first.",
+            },
             { status: 400 },
           ),
         ),
@@ -389,12 +388,44 @@ describe("Removing someone", () => {
 
       expect((await dialog.findByRole("alert")).textContent).toBe(text);
       expect(
-        dialog.getByRole("link", { name: button }).getAttribute("href"),
-      ).toBe(href);
+        dialog.getByRole("link", { name: "Go to Teams" }).getAttribute("href"),
+      ).toBe("/settings/organization?tab=teams");
       expect(dialog.queryByRole("button", { name: "Remove Bob" })).toBeNull();
       expect(dialog.queryByText("Bob's chats")).toBeNull();
     },
   );
+});
+
+it("shows another refusal as it is, though the person is a team's only admin", async () => {
+  mockOrg();
+  server.use(
+    getGetV2ListWorkspacesMockHandler([
+      {
+        ...MARKETING_TEAM,
+        admins: [
+          {
+            user_id: PLAIN_MEMBER.user_id,
+            name: "Bob",
+            email: "bob@acme.test",
+          },
+        ],
+      },
+    ]),
+    http.delete("*/api/orgs/:orgId/members/:uid", () =>
+      HttpResponse.json(
+        { detail: "They would be locked out." },
+        { status: 400 },
+      ),
+    ),
+  );
+  render(<OrganizationSettingsPage />);
+  const dialog = await askToRemove("Bob");
+  await userEvent.click(dialog.getByRole("button", { name: "Remove Bob" }));
+
+  expect((await dialog.findByRole("alert")).textContent).toBe(
+    "They would be locked out.",
+  );
+  expect(dialog.queryByRole("link", { name: "Go to Teams" })).toBeNull();
 });
 
 describe("Everyone else opens a person", () => {
