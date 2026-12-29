@@ -1,6 +1,9 @@
+import asyncio
+import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from backend.copilot.budget_gate import (
@@ -19,7 +22,6 @@ from backend.copilot.rate_limit import (
 )
 from backend.copilot.turn_pause import TurnPause, pause_of
 from backend.util.exceptions import ExpertRunPausedError
-from backend.util.service import MissingRouteError
 
 _MOD = "backend.copilot.budget_gate"
 WEEKLY_RESET = datetime(2026, 10, 19, tzinfo=UTC)
@@ -449,21 +451,36 @@ async def test_a_chatgpt_expert_turn_still_checks_the_expert_budget(allowance, q
     limits.assert_not_awaited()
 
 
-async def test_a_manager_without_the_expert_gate_yet_lets_the_turn_run() -> None:
-    """A database manager on the previous release has no route for the check:
-    a rolling deploy must not fail every expert chat turn."""
-    manager = MagicMock()
-    manager.enforce_expert_chat_budget = AsyncMock(
-        side_effect=MissingRouteError("enforce_expert_chat_budget", "http://db")
-    )
+def _manager_answer(status: int, body: object) -> httpx.Response:
+    request = httpx.Request("POST", "http://db")
+    return httpx.Response(status, content=json.dumps(body), request=request)
+
+
+@pytest.mark.parametrize(
+    ("answers", "requests"),
+    [
+        # A manager on the previous release, mid-rollout, has no such route:
+        # the turn must not wait while the client asks it again and again.
+        ([_manager_answer(404, {"detail": "Not Found"})], 1),
+        # A lost answer is asked for once more.
+        ([httpx.ConnectError("reset"), _manager_answer(200, None)], 2),
+    ],
+    ids=["no-route", "lost-answer"],
+)
+async def test_the_executor_does_not_wait_on_the_database_manager(
+    answers: list[object], requests: int
+) -> None:
+    post = AsyncMock(side_effect=answers)
     with (
         patch("backend.data.db.is_connected", return_value=False),
-        patch(
-            "backend.util.clients.get_database_manager_async_client",
-            return_value=manager,
-        ),
+        patch("httpx.AsyncClient.post", post),
     ):
-        assert await expert_refusal_for("u-1", "expert-1") is None
+        refusal = await asyncio.wait_for(
+            expert_refusal_for("u-1", "expert-1"), timeout=5
+        )
+
+    assert refusal is None
+    assert post.await_count == requests
 
 
 def test_a_saved_message_with_a_new_id_is_not_added_twice() -> None:

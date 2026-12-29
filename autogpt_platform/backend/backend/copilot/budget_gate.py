@@ -37,6 +37,8 @@ from backend.data.entitlement_limits import (
     no_allowance_reading,
 )
 from backend.data.expert_spend import SpendWindow, spend_now, window_end
+from backend.util.retry import create_retry_decorator
+from backend.util.service import UNANSWERED_CALL_ERRORS, MissingRouteError
 
 logger = logging.getLogger(__name__)
 
@@ -143,9 +145,25 @@ async def _check_expert_chat_budget(
             user_id, expert_id, short_windows=short_windows
         )
         return
+    await _ask_database_manager(user_id, expert_id, short_windows=short_windows)
+
+
+def _worth_another_try(error: BaseException) -> bool:
+    return isinstance(error, UNANSWERED_CALL_ERRORS) and not isinstance(
+        error, MissingRouteError
+    )
+
+
+# Asked again here, once and soon, not by the client, which would go on asking an
+# older database manager for a route it lacks while the turn waits.
+@create_retry_decorator(max_attempts=2, max_wait=0.5, retry_if=_worth_another_try)
+async def _ask_database_manager(
+    user_id: str, expert_id: str, *, short_windows: bool
+) -> None:
     from backend.util.clients import get_database_manager_async_client
 
-    await get_database_manager_async_client().enforce_expert_chat_budget(
+    client = get_database_manager_async_client(should_retry=False)
+    await client.enforce_expert_chat_budget(
         user_id, expert_id, short_windows=short_windows
     )
 
@@ -162,7 +180,6 @@ async def expert_refusal_for(
     if not user_id or not expert_id:
         return None
     from backend.util.exceptions import ExpertRunPausedError
-    from backend.util.service import MissingRouteError
 
     try:
         await _check_expert_chat_budget(user_id, expert_id, short_windows=short_windows)
