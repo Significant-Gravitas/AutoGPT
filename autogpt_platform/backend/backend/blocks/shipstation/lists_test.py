@@ -233,6 +233,7 @@ async def test_only_dates_are_read_as_none():
     level = {"sku": "0001-01-01T-hat", "on_hand": 5, "allocated": 2, "available": 3}
     with fake_shipstation() as fake:
         fake.on(STOCK, page("inventory", [level]))
+        fake.on(WAREHOUSES, {"inventory_warehouses": []})
         out = await run(ShipStationListInventoryBlock())
     assert out["inventory"][0]["sku"] == "0001-01-01T-hat"
 
