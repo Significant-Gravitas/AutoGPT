@@ -89,8 +89,8 @@ const NOTED = "releases:noted:";
 const BOT_FLAIR_SET = "releases:bot-flair-set";
 // When the app last posted a release by itself.
 const POSTED_BY_ITSELF = "releases:posted-by-itself";
-// The tag of the release where the last run with ping reads due ran out of
-// them.
+// The tag the next run with ping reads due starts after, kept by the last
+// run that ran out of them.
 const PING_READS_STOPPED = "releases:ping-reads-stopped-at";
 
 function parse<T>(stored: Record<string, string>): Map<string, T> {

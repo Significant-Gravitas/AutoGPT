@@ -87,7 +87,7 @@ The app requests one domain:
 The app keeps, in its own storage on Reddit, separate for each subreddit:
 
 - in r/AutoGPT, one record per release: the release's id, tag and creation date; the id of its post and when it went up; a hash of the post's text; the post's state; how many runs in a row the release was missing from GitHub; whether the app highlighted the post and whether Reddit's filters hold it; the last note it sent; and, until the release is posted, for each of its Discord announcement's records on GitHub, the record's id, when GitHub made it, and whether it says the ping went out, says it didn't, or still says neither 2 hours after it was made;
-- in r/AutoGPT also: when it last read GitHub, since when reads have failed, when GitHub asked it to wait, how many reads it made and how many GitHub refused, when it last posted a release by itself, and, when a run runs out of reads of those records, the tag of the release it stopped at;
+- in r/AutoGPT also: when it last read GitHub, since when reads have failed, when GitHub asked it to wait, how many reads it made and how many GitHub refused, when it last posted a release by itself, and, when a run runs out of reads of those records, the tag of the release the next run starts after;
 - in other subreddits, one record per crosspost: the post's title, the ids of r/AutoGPT's post and of the crosspost, the crosspost's state, when it went up, whether the app highlighted it and whether Reddit's filters hold it, and the last note it sent about it;
 - which one-time notes it has sent, and whether its account wears the Bot flair.
 

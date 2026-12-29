@@ -80,6 +80,15 @@ function pingReads(world: World, from = 0): string[] {
     .filter((url) => url.includes("/deployments"));
 }
 
+// The time, as hh:mm, of the run that made the first post, within `runs` runs.
+async function firstPostAt(world: World, runs: number): Promise<string | null> {
+  for (let i = 0; i < runs; i++) {
+    await tick(world);
+    if (world.reddit.own().length) return new Date(world.clock.now).toISOString().slice(11, 16);
+  }
+  return null;
+}
+
 function urls(world: World): string[] {
   return world.github.requests.map((request) => request.url);
 }
@@ -109,6 +118,7 @@ async function clean(): Promise<void> {
   for (const key of [
     "releases:records",
     "releases:posted-by-itself",
+    "releases:ping-reads-stopped-at",
     "releases:bot-flair-set",
     "releases:github:reads",
     "releases:github:refused",
@@ -766,6 +776,62 @@ describe("the reads", () => {
     await tick(world);
     expect(pingReads(world, before)).toEqual([recordsOf(TAG), statusesOf(pinged), recordsOf(TAG_2), statusesOf(stuck[3])]);
     expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out"]);
+  });
+
+  test("a run that runs out before reading any status of a release keeps the tag before it, so the next run starts with that release", async () => {
+    const world = onSchedule();
+    // Three newer releases wait, all over 2 hours old; the oldest has a ping.
+    const tags = [1, 2, 3, 4].map((patch) => `autogpt-platform-beta-v0.13.${patch}`);
+    tags.forEach((tag, index) => world.github.add(tag, { hoursAgo: 10 - index }));
+    const ping = world.github.ping(tags[0], [PINGED], { minutesAgo: 9 * 60 });
+    // 12:07: the three newer releases' records, then the oldest's, and no read left for its record's statuses.
+    await tick(world);
+    expect(pingReads(world)).toEqual([tags[3], tags[2], tags[1], tags[0]].map((tag) => recordsOf(tag)));
+    expect(await redis.get("releases:ping-reads-stopped-at")).toBe(tags[1]);
+
+    // 13:07 starts with the oldest.
+    const before = urls(world).length;
+    for (let i = 0; i < 4; i++) await tick(world);
+    expect(pingReads(world, before)).toEqual([recordsOf(tags[0]), statusesOf(ping), recordsOf(tags[3]), recordsOf(tags[2])]);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.13.1 is out"]);
+  });
+
+  test("with 3, 7 or 11 newer releases waiting, an older release's ping is read and posted within a few runs at :07", async () => {
+    const cases: [number, string][] = [
+      [3, "13:07"],
+      [7, "14:07"],
+      [11, "15:07"],
+    ];
+    for (const [newer, at] of cases) {
+      const label = `${newer} newer`;
+      await clean();
+      const world = onSchedule();
+      const tags = Array.from({ length: newer + 1 }, (_, index) => `autogpt-platform-beta-v0.13.${index + 1}`);
+      tags.forEach((tag, index) => world.github.add(tag, { hoursAgo: 20 - index }));
+      world.github.ping(tags[0], [PINGED], { minutesAgo: 19 * 60 });
+      expect(await firstPostAt(world, 4 * 6), label).toBe(at);
+      expect(world.reddit.own().map((post) => post.title), label).toEqual(["AutoGPT Platform v0.13.1 is out"]);
+    }
+  });
+
+  test("a run that reads only releases under 2 hours old leaves the kept tag as it was, so the next run at :07 goes on from it", async () => {
+    const world = onSchedule();
+    // Three newer releases wait, the newest under 2 hours old; the oldest has a ping.
+    const tags = [1, 2, 3, 4].map((patch) => `autogpt-platform-beta-v0.13.${patch}`);
+    tags.forEach((tag, index) => world.github.add(tag, { hoursAgo: index === 3 ? 0.5 : 10 - index }));
+    world.github.ping(tags[0], [PINGED], { minutesAgo: 9 * 60 });
+    // 12:07 keeps v0.13.2.
+    await tick(world);
+
+    // 12:22, 12:37 and 12:52 read only the newest, and pass over the rest.
+    for (let i = 0; i < 3; i++) {
+      const before = urls(world).length;
+      await tick(world);
+      expect(pingReads(world, before)).toEqual([recordsOf(tags[3])]);
+      expect(await redis.get("releases:ping-reads-stopped-at")).toBe(tags[1]);
+    }
+    await tick(world);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.13.1 is out"]);
   });
 
   test("a run that finishes its reads starts the next at the newest again, and one that fails leaves where the last stopped", async () => {

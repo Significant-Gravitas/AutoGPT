@@ -418,22 +418,30 @@ async function readingOrder(asking: Waiting[], live: Release[]): Promise<Waiting
 // For releases with no ping known yet, in readingOrder: the ping records on
 // the release's tag when they're due, then the statuses of those with no
 // known status, newest record first, PING_READS reads in all. A run that runs
-// out of reads keeps the tag it stopped at, and one that finishes them clears
-// it. A read that fails ends this run's reads, and is never taken as no ping.
+// out of reads keeps the tag the next run starts after: the release it
+// stopped at, or the one before it when none of that release's statuses was
+// read. One that finishes them clears it, unless it passed over a waiting
+// release that wasn't due. A read that fails ends this run's reads, and is
+// never taken as no ping.
 async function askGitHub(run: Home, asking: Waiting[], live: Release[]): Promise<void> {
   const { deps, config } = run;
   let reads = 0;
   let due = false;
+  let passedOver = false;
   // The release of the run's last read.
   let last: string | null = null;
   for (const item of await readingOrder(asking, live)) {
     const { release, published } = item;
-    if (!recordsDue(published, deps.now())) continue;
+    if (!recordsDue(published, deps.now())) {
+      passedOver = true;
+      continue;
+    }
     due = true;
     if (reads === PING_READS) {
       await setPingReadsStoppedAt(last);
       return;
     }
+    const before = last;
     reads += 1;
     last = release.tag;
     let page: { items: unknown[]; full: boolean };
@@ -460,9 +468,9 @@ async function askGitHub(run: Home, asking: Waiting[], live: Release[]): Promise
       if (item.kept[String(record.id)]?.state === "no known form") item.unconfirmedSince = Math.min(item.unconfirmedSince ?? record.at, record.at);
     }
     const unread = own.filter((record) => !Object.hasOwn(item.kept, String(record.id))).sort((a, b) => b.id - a.id);
-    for (const record of unread) {
+    for (const [index, record] of unread.entries()) {
       if (reads === PING_READS) {
-        await setPingReadsStoppedAt(last);
+        await setPingReadsStoppedAt(index === 0 ? before : last);
         return;
       }
       reads += 1;
@@ -490,7 +498,7 @@ async function askGitHub(run: Home, asking: Waiting[], live: Release[]): Promise
       }
     }
   }
-  if (due) await setPingReadsStoppedAt(null);
+  if (due && !passedOver) await setPingReadsStoppedAt(null);
 }
 
 // As for the release list: counted, and GitHub's wait kept. It marks no
