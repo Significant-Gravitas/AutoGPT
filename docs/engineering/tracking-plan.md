@@ -661,8 +661,9 @@ WHERE event = 'bot_workspace_used'
 
 Not counted:
 
-- the bot joining or leaving a workspace, its own replies, a refused turn and
-  an error;
+- the bot joining or leaving a workspace, and the separate `BotEvent` rows for
+  its replies, refusals and errors. The message that led to one still counts,
+  because a person used the bot;
 - a message the bot does not answer, including one from a person or workspace
   not linked to an account yet;
 - a message that only picks an expert or a mode, and a click that approves or
