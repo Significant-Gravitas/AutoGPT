@@ -30,6 +30,7 @@ from backend.api.features.local_executor.organization import (
 )
 
 from .config import ChatConfig
+from .local_executor import missing_folders_notice
 from .local_folders import folder_session_id
 from .model import (
     ChatSession,
@@ -151,6 +152,27 @@ async def _current_folders(user_id: str, chat: ChatSession) -> list[LocalFolderG
     return (stored or chat).metadata.local_folders
 
 
+async def missing_folders_note(user_id: str, parent: ChatSession, child_id: str) -> str:
+    """What to tell the caller if the helper chat lacks some of its folders,
+    else "". Said after the chat has its work, so it never raises."""
+    if not isinstance(parent.metadata.execution_target, LocalExecutionTargetMetadata):
+        return ""
+    try:
+        child = await get_chat_session_metadata(child_id, user_id)
+        if child is None:
+            return ""
+        held = {folder.root_fingerprint for folder in child.metadata.local_folders}
+        missing = [
+            folder.allowed_root
+            for folder in await _current_folders(user_id, parent)
+            if folder.root_fingerprint not in held
+        ]
+    except Exception:
+        logger.warning("Could not compare a helper chat's folders", exc_info=True)
+        return ""
+    return missing_folders_notice(missing) if missing else ""
+
+
 @asynccontextmanager
 async def child_runtime(
     user_id: str, parent: ChatSession
@@ -207,12 +229,14 @@ async def child_runtime(
                 )
             )
             inherited = [
-                await _inherit_folder(
-                    attachments, presence, child_id, parent.session_id, folder
+                (
+                    folder,
+                    await _inherit_folder(
+                        attachments, presence, child_id, parent.session_id, folder
+                    ),
                 )
                 for folder in await _current_folders(user_id, parent)
             ]
-            added = [folder for folder in inherited if folder is not None]
             opened = True
             yield ChildRuntime(
                 session_id=child_id,
@@ -225,8 +249,7 @@ async def child_runtime(
                     revision=attached.revision,
                 ),
             )
-            if added:
-                await _store_added_folders(child_id, user_id, added)
+            await _store_added_folders(user_id, parent, child_id, inherited)
     except BaseException:
         # A cancel or failure from here on means the caller never gets the id
         # of a chat that may already be saved.
@@ -318,8 +341,26 @@ async def _inherit_folder(
 
 
 async def _store_added_folders(
-    child_id: str, user_id: str, folders: list[LocalFolderGrant]
+    user_id: str,
+    parent: ChatSession,
+    child_id: str,
+    inherited: list[tuple[LocalFolderGrant, LocalFolderGrant | None]],
 ) -> None:
+    """Store the child's grants for the folders the parent still holds: one may
+    have been removed while the others were attaching."""
+    if not any(grant for _, grant in inherited):
+        return
+    held = {
+        (folder.folder_id, folder.root_fingerprint)
+        for folder in await _current_folders(user_id, parent)
+    }
+    folders = [
+        grant
+        for source, grant in inherited
+        if grant and (source.folder_id, source.root_fingerprint) in held
+    ]
+    if not folders:
+        return
     stored = await update_session_local_folders(child_id, user_id, lambda _: folders)
     if stored is None:
         raise LocalRuntimeUnavailable(

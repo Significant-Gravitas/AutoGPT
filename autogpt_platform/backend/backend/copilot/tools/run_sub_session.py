@@ -39,6 +39,7 @@ from backend.copilot.local_child_session import (
     RUNTIME_MISMATCH,
     LocalRuntimeUnavailable,
     child_runtime,
+    missing_folders_note,
     same_runtime,
 )
 from backend.copilot.model import (
@@ -223,6 +224,9 @@ class RunSubSessionTool(BaseTool):
                     "when it finishes, you are woken in this chat to carry on with its "
                     "result. Use the subtask's Stop control to cancel it. No polling "
                     "is needed."
+                    + await missing_folders_note(
+                        user_id, session, task.child_session_id
+                    )
                 ),
             ).from_outside()
 
@@ -389,6 +393,9 @@ class RunSubSessionTool(BaseTool):
             return ErrorResponse(
                 message=outcome_response.message, session_id=session.session_id
             ).from_outside()
+        outcome_response.message += await missing_folders_note(
+            user_id, session, inner_session_id
+        )
         return outcome_response
 
 

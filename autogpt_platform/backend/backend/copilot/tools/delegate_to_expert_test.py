@@ -2112,6 +2112,19 @@ class TestDelegatedRuntime:
         assert mock_turn.await_args.kwargs["session_id"] == thread.session_id
 
     @pytest.mark.asyncio
+    async def test_otto_is_told_which_folders_the_thread_lacks(
+        self, monkeypatch, roster, mock_turn, mock_sessions, computer
+    ):
+        monkeypatch.setattr(
+            "backend.copilot.tools.delegate_to_expert.missing_folders_note",
+            AsyncMock(return_value=" LACKS /data"),
+        )
+        result = await DelegateToExpertTool()._execute(
+            user_id="alice", session=_session(), expert_id="expert-b", prompt="hi"
+        )
+        assert result.message.endswith(" LACKS /data")
+
+    @pytest.mark.asyncio
     async def test_a_cloud_parent_delegates_in_the_cloud(
         self, roster, mock_turn, mock_sessions, computer
     ):

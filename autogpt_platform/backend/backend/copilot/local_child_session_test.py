@@ -11,6 +11,7 @@ from .local_child_session import (
     ChildRuntime,
     LocalRuntimeUnavailable,
     child_runtime,
+    missing_folders_note,
     same_runtime,
 )
 from .model import (
@@ -426,6 +427,48 @@ async def test_a_computer_that_fails_at_an_added_folder_opens_no_child(machine, 
     with pytest.raises(LocalRuntimeUnavailable):
         async with child_runtime("user-1", _chat(_local(), folders=[_extra()])):
             pytest.fail("a child must not be created")
+
+
+@pytest.mark.asyncio
+async def test_a_folder_removed_while_the_child_opens_is_not_given_to_it(machine):
+    kept, removed = _extra("f1"), _extra("f2", "d" * 64)
+    machine.stored.side_effect = [
+        _chat(_local(), folders=[kept, removed]),
+        _chat(_local(), folders=[kept]),
+    ]
+    store = AsyncMock(side_effect=lambda _id, _user, change: change([]))
+    with patch(f"{_MOD}.update_session_local_folders", store):
+        async with child_runtime("user-1", _chat(_local())):
+            pass
+
+    assert store.await_args is not None
+    assert [f.folder_id for f in store.await_args.args[2]([])] == ["f1"]
+
+
+@pytest.mark.asyncio
+async def test_the_folders_a_child_lacks_are_named(machine):
+    parent = _chat(_local(), folders=[_extra("f1"), _extra("f2", "d" * 64)])
+    child = _chat(_local(), "child-1", folders=[_extra("f1")])
+    machine.stored.side_effect = lambda session_id, _user: (
+        child if session_id == "child-1" else None
+    )
+    note = await missing_folders_note("user-1", parent, "child-1")
+    assert "/data/f2" in note
+    assert "/data/f1" not in note
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_said_when_no_folder_is_lacking(machine):
+    parent = _chat(_local(), folders=[_extra("f1")])
+    machine.stored.side_effect = lambda session_id, _user: (
+        _chat(_local(), folders=[_extra("f1")]) if session_id == "child-1" else None
+    )
+    assert await missing_folders_note("user-1", parent, "child-1") == ""
+    assert await missing_folders_note("user-1", parent, "gone") == ""
+    cloud = _chat(CloudExecutionTargetMetadata())
+    assert await missing_folders_note("user-1", cloud, "child-1") == ""
+    machine.stored.side_effect = RuntimeError("database is down")
+    assert await missing_folders_note("user-1", parent, "child-1") == ""
 
 
 @pytest.mark.asyncio

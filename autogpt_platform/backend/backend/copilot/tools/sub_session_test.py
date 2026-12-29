@@ -844,6 +844,34 @@ class TestSubSessionRuntime:
         computer.detach.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("background", [False, True])
+    async def test_otto_is_told_which_folders_the_helper_lacks(
+        self, monkeypatch, mock_queue, mock_waiter, mock_model, computer, background
+    ):
+        module = "backend.copilot.tools.run_sub_session"
+        note = AsyncMock(return_value=" LACKS /data")
+        monkeypatch.setattr(f"{module}.missing_folders_note", note)
+        monkeypatch.setattr(
+            f"{module}.start_background_subtask",
+            AsyncMock(
+                return_value=MagicMock(
+                    outcome=None, child_session_id="inner-1", id="task-1"
+                )
+            ),
+        )
+        parent = _session("alice")
+        result = await RunSubSessionTool()._execute(
+            user_id="alice",
+            session=parent,
+            prompt="hi",
+            wait_for_result=0,
+            background=background,
+        )
+        assert result.message.endswith(" LACKS /data")
+        assert note.await_args is not None
+        assert note.await_args.args[:2] == ("alice", parent)
+
+    @pytest.mark.asyncio
     async def test_a_cloud_parent_starts_its_helper_in_the_cloud(
         self, mock_queue, mock_waiter, mock_model, computer
     ):

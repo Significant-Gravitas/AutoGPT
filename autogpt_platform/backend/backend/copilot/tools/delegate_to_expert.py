@@ -43,6 +43,7 @@ from backend.copilot.local_child_session import (
     RUNTIME_MISMATCH,
     LocalRuntimeUnavailable,
     child_runtime,
+    missing_folders_note,
     same_runtime,
 )
 from backend.copilot.model import (
@@ -464,6 +465,7 @@ async def run_delegated_turn(
     )
     delegated.task_id = task_id
     delegated.message += await _spawn_note()
+    delegated.message += await missing_folders_note(user_id, session, inner_session_id)
     return _of_target(delegated, target)
 
 

@@ -30,7 +30,11 @@ from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.context import get_current_permissions
 from backend.copilot.expert_reach import reaches_expert
 from backend.copilot.gate import child_autopilot_mode
-from backend.copilot.local_child_session import LocalRuntimeUnavailable, child_runtime
+from backend.copilot.local_child_session import (
+    LocalRuntimeUnavailable,
+    child_runtime,
+    missing_folders_note,
+)
 from backend.copilot.model import (
     ChatSession,
     child_session_origin,
@@ -237,6 +241,9 @@ class HandoffToExpertTool(BaseTool):
             team_id=target.team_id,
         )
         transferred.message += await build_spawn_state_note()
+        transferred.message += await missing_folders_note(
+            user_id, session, inner.session_id
+        )
         return apply_delegated_expert(
             transferred,
             # Identity for the ToolChain card, so it names the new owner.

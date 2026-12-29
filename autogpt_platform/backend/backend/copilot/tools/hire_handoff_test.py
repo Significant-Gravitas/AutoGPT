@@ -305,6 +305,18 @@ class TestHireAndHandOffInOneApproval:
         ) in resp.message
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_otto_is_told_which_folders_the_thread_lacks(self):
+        note = AsyncMock(return_value=" LACKS /data")
+        with _env(), patch(
+            "backend.copilot.tools.hire_handoff.missing_folders_note", note
+        ):
+            session = make_session(_USER)
+            preview = await _propose_with_task(session)
+            resp = await _confirm(_approve(session), preview.handoff_confirmation_id)
+
+        assert resp.message.endswith(" LACKS /data")
+        note.assert_awaited_once_with(_USER, session, "thread-1")
+
     async def test_a_hire_with_no_task_points_at_the_chat_button(self):
         """SECRT-3401: no chat exists until the user opens one from the
         card's Chat with <name> button, so Otto must not send them looking
