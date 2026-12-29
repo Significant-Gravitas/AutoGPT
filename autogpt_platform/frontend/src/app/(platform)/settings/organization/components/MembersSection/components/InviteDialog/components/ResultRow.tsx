@@ -3,12 +3,14 @@ import {
   Tick02Icon,
   UserCheck01Icon,
 } from "@hugeicons/core-free-icons";
+import { useState } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { ASK_FOR_SEATS_URL } from "../../../plan";
+import { LinkBox } from "../../LinkBox";
 import { ShareLinkButton } from "../../ShareLinkButton";
 import type { Outcome, Result } from "../results";
 
@@ -21,44 +23,51 @@ interface Props {
 
 export function ResultRow({ result, orgName, isRetrying, onRetry }: Props) {
   const { email, outcome } = result;
+  const [isLinkShown, setIsLinkShown] = useState(false);
   return (
-    <li className="flex items-center gap-3 py-3">
-      <OutcomeIcon outcome={outcome} />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <Text as="span" variant="body" weight="medium" className="truncate">
-          {email}
-        </Text>
-        <Text as="span" variant="small" tone="secondary">
-          {outcomeText(outcome)}
-        </Text>
-      </span>
-      {outcome.kind === "sent" ? (
-        <ShareLinkButton
-          sent={outcome.sent}
-          orgName={orgName}
-          variant="secondary"
-          size="small"
-        />
-      ) : null}
-      {outcome.kind === "no-seat" ? (
-        <Button
-          as="NextLink"
-          href={ASK_FOR_SEATS_URL}
-          variant="secondary"
-          size="small"
-        >
-          Ask for more seats
-        </Button>
-      ) : null}
-      {outcome.kind === "failed" ? (
-        <Button
-          variant="secondary"
-          size="small"
-          loading={isRetrying}
-          onClick={onRetry}
-        >
-          Try again
-        </Button>
+    <li className="flex flex-col gap-3 py-3">
+      <div className="flex items-center gap-3">
+        <OutcomeIcon outcome={outcome} />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <Text as="span" variant="body" weight="medium" className="truncate">
+            {email}
+          </Text>
+          <Text as="span" variant="small" tone="secondary">
+            {outcomeText(outcome)}
+          </Text>
+        </span>
+        {outcome.kind === "sent" ? (
+          <ShareLinkButton
+            sent={outcome.sent}
+            orgName={orgName}
+            variant="secondary"
+            size="small"
+            onFailed={() => setIsLinkShown(true)}
+          />
+        ) : null}
+        {outcome.kind === "no-seat" ? (
+          <Button
+            as="NextLink"
+            href={ASK_FOR_SEATS_URL}
+            variant="secondary"
+            size="small"
+          >
+            Ask for more seats
+          </Button>
+        ) : null}
+        {outcome.kind === "failed" ? (
+          <Button
+            variant="secondary"
+            size="small"
+            loading={isRetrying}
+            onClick={onRetry}
+          >
+            Try again
+          </Button>
+        ) : null}
+      </div>
+      {isLinkShown && outcome.kind === "sent" ? (
+        <LinkBox link={outcome.sent.link} />
       ) : null}
     </li>
   );

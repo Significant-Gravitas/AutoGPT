@@ -12,6 +12,7 @@ interface Props {
   orgName: string;
   variant: "primary" | "secondary";
   size?: "small" | "large";
+  onFailed?: () => void;
 }
 
 // A phone shares the link, where it can; a computer copies it.
@@ -20,17 +21,24 @@ export function ShareLinkButton({
   orgName,
   variant,
   size = "large",
+  onFailed,
 }: Props) {
   const canShare =
     !isLargeScreen(useBreakpoint()) && typeof navigator.share === "function";
+
+  async function handleClick() {
+    const isDone = canShare
+      ? await shareLink(sent, orgName)
+      : await copyLink(sent.link);
+    if (!isDone) onFailed?.();
+  }
+
   return (
     <Button
       variant={variant}
       size={size}
       leadingIcon={canShare ? Share03Icon : Copy01Icon}
-      onClick={() =>
-        canShare ? shareLink(sent, orgName) : copyLink(sent.link)
-      }
+      onClick={handleClick}
     >
       {canShare ? "Share link" : "Copy link"}
     </Button>
