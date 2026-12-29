@@ -150,6 +150,55 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
     expect(sent[0]).toEqual({ name: "Renamed" });
   });
 
+  test.each([true, false])(
+    "reconciles a lost save response (committed: %s)",
+    async (committed) => {
+      let stored: Record<string, unknown> = { webhook_id: "hook-1" };
+      const sent: Record<string, unknown>[] = [];
+      respondWithPresets({ stored: () => stored });
+      server.use(
+        http.patch(PRESET_PATH, async ({ request, params }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          sent.push(body);
+          if (sent.length === 1) {
+            if (committed) stored = { ...stored, ...body };
+            return HttpResponse.error();
+          }
+          return HttpResponse.json(preset(String(params.presetId), stored));
+        }),
+      );
+
+      const { result, client } = renderView(useView, { presetId: "preset-1" });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+      act(() => {
+        result.current.setDescription("Saved remotely");
+        result.current.setInputValue("topic", "news");
+      });
+      act(() => result.current.handleSaveChanges());
+      await waitFor(() =>
+        expect(toastMock).toHaveBeenCalledWith(
+          expect.objectContaining({ variant: "destructive" }),
+        ),
+      );
+
+      // Another tab renamed the preset. Only our submitted fields should
+      // become the new baseline, leaving that rename alone.
+      stored = { ...stored, name: "Remote rename" };
+      await act(() => client.refetchQueries());
+      await waitFor(() =>
+        expect(readUpdatedAt(result.current)).toBe("2026-12-01T00:00:02.000Z"),
+      );
+      act(() => result.current.setDescription(""));
+      act(() => result.current.handleSaveChanges());
+      await waitFor(() => expect(sent).toHaveLength(2));
+      if (committed) {
+        expect(sent[1]).toEqual({ description: "" });
+      } else {
+        expect(sent[1]).toEqual({ inputs: sent[0].inputs, credentials: {} });
+      }
+    },
+  );
+
   test("sends a name changed back before the refetch on the next save", async () => {
     const { sent } = storeSavedNames();
     const { release } = respondWithPresets({ answered: 1 });

@@ -102,7 +102,7 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     setCredentials(preset.credentials || {});
   }
 
-  const { applySaved, seededPreset } = useSeedPresetForm({
+  const { applySaved, rememberFailedSave, seededPreset } = useSeedPresetForm({
     presetId: triggerId,
     preset: query.data,
     seed: seedForm,
@@ -138,7 +138,8 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
           });
         }
       },
-      onError: (error: any) => {
+      onError: (error: any, { presetId, data }) => {
+        rememberFailedSave(presetId, data);
         toast({
           title: "Failed to update trigger",
           description: error.message || "An unexpected error occurred.",

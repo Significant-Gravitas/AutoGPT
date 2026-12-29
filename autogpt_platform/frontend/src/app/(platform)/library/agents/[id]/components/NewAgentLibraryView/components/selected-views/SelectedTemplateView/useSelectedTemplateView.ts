@@ -90,7 +90,7 @@ export function useSelectedTemplateView({
     setCredentials(preset.credentials || {});
   }
 
-  const { applySaved, seededPreset } = useSeedPresetForm({
+  const { applySaved, rememberFailedSave, seededPreset } = useSeedPresetForm({
     presetId: templateId,
     preset: query.data,
     seed: seedForm,
@@ -126,7 +126,8 @@ export function useSelectedTemplateView({
           });
         }
       },
-      onError: (error: any) => {
+      onError: (error: any, { presetId, data }) => {
+        rememberFailedSave(presetId, data);
         toast({
           title: "Failed to update template",
           description: error.message || "An unexpected error occurred.",
