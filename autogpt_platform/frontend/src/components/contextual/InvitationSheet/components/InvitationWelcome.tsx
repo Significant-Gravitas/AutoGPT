@@ -1,4 +1,4 @@
-import { ArrowRight02Icon, LockIcon } from "@hugeicons/core-free-icons";
+import { ArrowRight02Icon, SquareLock01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef } from "react";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -166,7 +166,7 @@ function TeamRow({ team }: { team: TeamResponse }) {
       </Text>
       <span className="flex shrink-0 items-center gap-1 text-foreground-secondary">
         {team.join_policy === "PRIVATE" ? (
-          <Icon icon={LockIcon} size={14} />
+          <Icon icon={SquareLock01Icon} size={14} />
         ) : null}
         <Text as="span" variant="small" tone="muted">
           {describeTeamSize(team)}
