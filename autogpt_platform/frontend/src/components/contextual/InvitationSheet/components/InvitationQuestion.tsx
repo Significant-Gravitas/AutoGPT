@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
@@ -35,6 +37,18 @@ export function InvitationQuestion({
   onKeep,
 }: Props) {
   const { org_name } = invitation;
+  const declineRef = useRef<HTMLDivElement>(null);
+  const wasDeclining = useRef(false);
+
+  // "Keep it" goes with the confirmation, so the focus returns to where that
+  // was opened from.
+  useEffect(() => {
+    if (wasDeclining.current && !isDeclining) {
+      declineRef.current?.querySelector("button")?.focus();
+    }
+    wasDeclining.current = isDeclining;
+  }, [isDeclining]);
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-3">
@@ -87,7 +101,10 @@ export function InvitationQuestion({
               Not now
             </Button>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div
+            ref={declineRef}
+            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+          >
             <Text variant="small" tone="muted">
               Open until {formatInvitationDay(invitation.expires_at)}.
             </Text>
@@ -114,11 +131,18 @@ interface DeclineConfirmProps {
 }
 
 function DeclineConfirm({ isSending, onDecline, onKeep }: DeclineConfirmProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
+
   return (
     <div
+      ref={ref}
       role="group"
-      aria-label="Decline this invitation"
-      className="flex flex-col gap-3 rounded-lg bg-surface-muted p-4"
+      aria-label="Decline this invitation? To join later you would need a new one."
+      tabIndex={-1}
+      className="flex flex-col gap-3 rounded-lg bg-surface-muted p-4 outline-none"
     >
       <Text variant="body">
         Decline this invitation? To join later you would need a new one.
