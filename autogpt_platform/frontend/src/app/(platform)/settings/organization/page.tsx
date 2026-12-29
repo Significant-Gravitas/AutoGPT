@@ -5,10 +5,12 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { MembersSkeleton } from "./components/MembersSection/components/MembersSkeleton";
 import { MyInvitationsSection } from "./components/MyInvitationsSection/MyInvitationsSection";
 import { PersonalOrgSettings } from "./components/PersonalOrgSettings/PersonalOrgSettings";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
+import { resolveTab } from "./components/TeamOrgSettings/helpers";
 import { useOrganizationSettingsPage } from "./useOrganizationSettingsPage";
 
 export default function OrganizationSettingsPage() {
@@ -19,9 +21,16 @@ export default function OrganizationSettingsPage() {
 }
 
 function OrganizationSettingsSkeleton() {
-  if (useSearchParams().get("tab") === "members")
+  const tab = resolveTab(useSearchParams().get("tab"));
+  const { activeOrgID, orgs } = useOrgTeamStore();
+  const org = orgs.find((org) => org.id === activeOrgID);
+  if (org && !org.isPersonal && tab === "members")
     return (
-      <div className="py-6">
+      <div className="flex flex-col gap-8 py-6">
+        <div className="flex flex-col gap-3">
+          <Skeleton className="h-10 w-48" />
+          <Skeleton className="h-4 w-40" />
+        </div>
         <MembersSkeleton />
       </div>
     );
@@ -61,25 +70,9 @@ function OrganizationSettingsPageContent() {
         />
       </div>
     );
-  return (
-    <div className="flex flex-col gap-8 py-6">
-      <div>
-        <Text variant="h3" as="h1">
-          Organization
-        </Text>
-        <Text variant="body" tone="muted">
-          Manage {org.name}
-          {org.is_personal ? ", your personal organization" : ""}
-        </Text>
-      </div>
-      <MyInvitationsSection />
-      {org.is_personal ? (
-        <PersonalOrgSettings
-          org={org}
-          isAdmin={isAdmin}
-          onOrgChanged={refetchOrg}
-        />
-      ) : (
+  if (!org.is_personal)
+    return (
+      <div className="py-6">
         <TeamOrgSettings
           org={org}
           members={members}
@@ -89,7 +82,24 @@ function OrganizationSettingsPageContent() {
           onOrgChanged={refetchOrg}
           onMembersChanged={refetchMembers}
         />
-      )}
+      </div>
+    );
+  return (
+    <div className="flex flex-col gap-8 py-6">
+      <div>
+        <Text variant="h3" as="h1">
+          Organization
+        </Text>
+        <Text variant="body" tone="muted">
+          Manage {org.name}, your personal organization
+        </Text>
+      </div>
+      <MyInvitationsSection />
+      <PersonalOrgSettings
+        org={org}
+        isAdmin={isAdmin}
+        onOrgChanged={refetchOrg}
+      />
     </div>
   );
 }

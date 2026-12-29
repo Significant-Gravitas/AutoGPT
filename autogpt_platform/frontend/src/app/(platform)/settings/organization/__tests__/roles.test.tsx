@@ -55,7 +55,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
 });
 
 async function tabNames() {
-  await screen.findByTestId("org-profile-section");
+  await screen.findByTestId("org-members-section");
   return screen.getAllByRole("tab").map((tab) => tab.textContent);
 }
 
@@ -76,11 +76,11 @@ describe("Organization settings by role", () => {
     ["a plain member", PLAIN_MEMBER],
     ["an admin", ADMIN_MEMBER],
     ["a billing manager", BILLING_MEMBER],
-  ])("gives %s General, Members, Teams and Spend", async (_, viewer) => {
+  ])("gives %s Members, Teams and Spend", async (_, viewer) => {
     mockOrg({ members: membersViewedAs(viewer) });
     render(<OrganizationSettingsPage />);
 
-    expect(await tabNames()).toEqual(["General", "Members", "Teams", "Spend"]);
+    expect(await tabNames()).toEqual(["Members", "Teams", "Spend"]);
   });
 
   it("opens Spend from a ?tab=billing link for a plain member", async () => {

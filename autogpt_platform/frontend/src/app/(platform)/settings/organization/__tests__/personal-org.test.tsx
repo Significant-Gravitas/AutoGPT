@@ -5,13 +5,17 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { getPostV2CreateOrganizationMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { expectTypingKept } from "@/tests/integrations/typing";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import OrganizationSettingsPage from "../page";
 import {
+  OTHER_ORG,
   OWNER_MEMBER,
   PENDING_INVITATION_FROM_OTHER_ORG,
   PERSONAL_ORG,
@@ -41,12 +45,8 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
   };
 });
 
-function mockPersonalOrg(canCreateOrganization = true) {
-  mockOrg({
-    org: PERSONAL_ORG,
-    members: [OWNER_MEMBER],
-    canCreateOrganization,
-  });
+function mockPersonalOrg(args: Parameters<typeof mockOrg>[0] = {}) {
+  mockOrg({ org: PERSONAL_ORG, members: [OWNER_MEMBER], ...args });
 }
 
 afterEach(() => {
@@ -140,7 +140,7 @@ describe("Personal organization settings", () => {
   });
 
   it("hides creating a team organization from an account that can't create one", async () => {
-    mockPersonalOrg(false);
+    mockPersonalOrg({ canCreateOrganization: false });
     render(<OrganizationSettingsPage />);
 
     await screen.findByTestId("org-profile-section");
@@ -149,25 +149,97 @@ describe("Personal organization settings", () => {
     });
   });
 
-  it("still shows pending invitations, each with Accept and Decline", async () => {
-    mockOrg({
-      org: PERSONAL_ORG,
-      members: [OWNER_MEMBER],
-      myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG],
-    });
+  it("lets an invitee accept from their list, and takes them into the organization", async () => {
+    let acceptedId = "";
+    mockPersonalOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
+    server.use(
+      http.post(
+        "/api/proxy/api/invitations/by-id/:invitationId/accept",
+        ({ params }) => {
+          acceptedId = String(params.invitationId);
+          return HttpResponse.json({
+            orgId: OTHER_ORG.id,
+            message: "Invitation accepted",
+          });
+        },
+      ),
+      http.get("/api/proxy/api/orgs", () =>
+        HttpResponse.json([PERSONAL_ORG, OTHER_ORG]),
+      ),
+    );
     render(<OrganizationSettingsPage />);
 
-    const invitations = await screen.findByTestId("my-invitations-section");
-    expect(within(invitations).getByText("Other Corp")).toBeDefined();
-    expect(
-      within(invitations).getByRole("button", {
+    const section = await screen.findByTestId("my-invitations-section");
+    expect(within(section).getByText("Other Corp")).toBeDefined();
+    await userEvent.click(
+      within(section).getByRole("button", {
         name: "Accept the invitation to Other Corp",
       }),
-    ).toBeDefined();
-    expect(
-      within(invitations).getByRole("button", {
+    );
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(OTHER_ORG.id),
+    );
+    expect(acceptedId).toBe(PENDING_INVITATION_FROM_OTHER_ORG.id);
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "You joined Other Corp" }),
+    );
+  });
+
+  it("lets an invitee decline from their list", async () => {
+    let declinedId = "";
+    let invitations = [PENDING_INVITATION_FROM_OTHER_ORG];
+    mockPersonalOrg();
+    server.use(
+      getGetV2ListPendingInvitationsForCurrentUserMockHandler(
+        () => invitations,
+      ),
+      http.post(
+        "/api/proxy/api/invitations/by-id/:invitationId/decline",
+        ({ params }) => {
+          declinedId = String(params.invitationId);
+          invitations = [];
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+
+    const section = await screen.findByTestId("my-invitations-section");
+    await userEvent.click(
+      within(section).getByRole("button", {
         name: "Decline the invitation to Other Corp",
       }),
-    ).toBeDefined();
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("my-invitations-section")).toBeNull(),
+    );
+    expect(declinedId).toBe(PENDING_INVITATION_FROM_OTHER_ORG.id);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+
+  it("says why an invitation can't be answered from the list", async () => {
+    const refusal =
+      "Verify your email address to answer invitations here, or open the invitation's link. If it makes you an admin or billing manager and you can't verify your address, ask whoever invited you to invite you as a member and then give you the role.";
+    mockPersonalOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
+    server.use(
+      http.post("/api/proxy/api/invitations/by-id/:invitationId/accept", () =>
+        HttpResponse.json({ detail: refusal }, { status: 403 }),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+
+    const section = await screen.findByTestId("my-invitations-section");
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Accept the invitation to Other Corp",
+      }),
+    );
+
+    expect((await within(section).findByRole("alert")).textContent).toBe(
+      refusal,
+    );
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
   });
 });

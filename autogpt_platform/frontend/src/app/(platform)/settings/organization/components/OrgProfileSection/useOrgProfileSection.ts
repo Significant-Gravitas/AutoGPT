@@ -6,7 +6,6 @@ import { z } from "zod";
 
 import { usePatchV2UpdateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
-import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
@@ -25,12 +24,11 @@ const orgProfileSchema = z.object({
       /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
       "Lowercase letters, numbers and dashes only",
     ),
-  description: companyAboutSchema.optional(),
 });
 
 export type OrgProfileFormValues = z.infer<typeof orgProfileSchema>;
 
-const FIELDS = ["name", "slug", "description"] as const;
+const FIELDS = ["name", "slug"] as const;
 
 interface Args {
   org: OrgResponse;
@@ -45,7 +43,6 @@ export function useOrgProfileSection({ org, onSaved }: Args) {
     defaultValues: {
       name: org.name,
       slug: org.slug,
-      description: org.description ?? "",
     },
     mode: "onChange",
   });
@@ -64,7 +61,6 @@ export function useOrgProfileSection({ org, onSaved }: Args) {
   });
 
   async function handleSubmit(values: OrgProfileFormValues) {
-    const about = values.description ?? "";
     const sent = form.getValues();
     let response;
     try {
@@ -73,11 +69,6 @@ export function useOrgProfileSection({ org, onSaved }: Args) {
         data: {
           name: values.name !== org.name ? values.name : undefined,
           slug: values.slug !== org.slug ? values.slug : undefined,
-          // Empty clears it. A personal space has no such text.
-          description:
-            !org.is_personal && about !== (org.description ?? "")
-              ? about
-              : undefined,
         },
       });
     } catch {
@@ -102,7 +93,6 @@ export function useOrgProfileSection({ org, onSaved }: Args) {
     form.reset({
       name: updated.name,
       slug: updated.slug,
-      description: updated.description ?? "",
     });
     // What was typed while the save was on its way stays, still to be saved.
     for (const field of FIELDS) {

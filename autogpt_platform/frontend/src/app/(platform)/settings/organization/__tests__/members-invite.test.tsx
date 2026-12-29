@@ -610,7 +610,9 @@ describe("An invitation's link", () => {
     );
     const dialog = await openInvite();
     await user.type(field(dialog), "hana@acme.test kim@acme.test ");
-    await user.click(dialog.getByRole("button", { name: "Send 2 invitations" }));
+    await user.click(
+      dialog.getByRole("button", { name: "Send 2 invitations" }),
+    );
 
     vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(
       new Error("Not allowed"),
