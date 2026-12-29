@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from functools import partial
 from typing import Any
 
+import httpx
 import pytest
 from agentmail import AsyncAgentMail
 from agentmail.environment import AgentMailEnvironment
@@ -40,7 +41,8 @@ async def agentmail_api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
             }
         )
 
-    async def file(_: web.Request) -> web.Response:
+    async def file(request: web.Request) -> web.Response:
+        assert "Authorization" not in request.headers
         return web.Response(body=FILE)
 
     async def expired(_: web.Request) -> web.Response:
@@ -51,10 +53,15 @@ async def agentmail_api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
         app.router.add_get(f"/v0/inboxes/i1/{owner}/attachments/{{id}}", attachment)
     app.router.add_get("/a1", file)
     app.router.add_get("/old", expired)
-    async with TestServer(app, host="127.0.0.1") as server:
+    async with (
+        TestServer(app, host="127.0.0.1") as server,
+        httpx.AsyncClient() as http,
+    ):
         base = f"http://127.0.0.1:{server.port}"
         client = AsyncAgentMail(
-            api_key="k", environment=AgentMailEnvironment(http=base, websockets=base)
+            api_key="k",
+            environment=AgentMailEnvironment(http=base, websockets=base),
+            httpx_client=http,
         )
         monkeypatch.setattr(attachments, "_client", lambda _credentials: client)
         monkeypatch.setattr(
