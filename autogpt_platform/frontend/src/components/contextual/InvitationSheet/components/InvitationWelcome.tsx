@@ -1,14 +1,14 @@
-import { ArrowRight02Icon, SquareLock01Icon } from "@hugeicons/core-free-icons";
+import { ArrowRight02Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef } from "react";
 
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import Avatar, { AvatarFallback } from "@/components/atoms/Avatar/Avatar";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
-import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
+import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
+import { TeamRow } from "@/components/molecules/TeamRow/TeamRow";
 import { cn } from "@/lib/utils";
 import {
   buttonWithName,
@@ -16,11 +16,7 @@ import {
   type InvitedRole,
 } from "@/services/org-team/invitation-words";
 
-import {
-  describeTeamSize,
-  type toWelcomePeople,
-  type toWelcomeTeams,
-} from "../helpers";
+import type { toWelcomePeople, toWelcomeTeams } from "../helpers";
 import { useInvitationWelcome } from "./useInvitationWelcome";
 
 interface Props {
@@ -87,7 +83,7 @@ export function InvitationWelcome({
         <LoadingLists />
       ) : (
         <>
-          {teams ? <TeamsList teams={teams} /> : null}
+          {teams ? <TeamsList teams={teams} orgName={orgName} /> : null}
           {people ? <PeopleLine people={people} /> : null}
         </>
       )}
@@ -138,13 +134,20 @@ function ListHeading({ label, count }: { label: string; count?: number }) {
   );
 }
 
-function TeamsList({ teams }: { teams: ReturnType<typeof toWelcomeTeams> }) {
+interface TeamsListProps {
+  teams: ReturnType<typeof toWelcomeTeams>;
+  orgName: string;
+}
+
+function TeamsList({ teams, orgName }: TeamsListProps) {
   return (
     <div className="flex flex-col gap-2">
       <ListHeading label="Your teams" count={teams.count} />
       <ul className="flex flex-col divide-y divide-separator rounded-lg border border-border-base">
         {teams.listed.map((team) => (
-          <TeamRow key={team.id} team={team} />
+          <li key={team.id} className="px-3 py-2.5">
+            <TeamRow team={team} detail={formatTeamSize(team, orgName)} />
+          </li>
         ))}
         {teams.more > 0 ? (
           <li className="px-3 py-2.5">
@@ -155,25 +158,6 @@ function TeamsList({ teams }: { teams: ReturnType<typeof toWelcomeTeams> }) {
         ) : null}
       </ul>
     </div>
-  );
-}
-
-function TeamRow({ team }: { team: TeamResponse }) {
-  return (
-    <li className="flex items-center gap-3 px-3 py-2.5">
-      <TeamTile teamId={team.id} name={team.name} isDefault={team.is_default} />
-      <Text variant="body" weight="medium" className="min-w-0 flex-1 truncate">
-        {team.name}
-      </Text>
-      <span className="flex shrink-0 items-center gap-1 text-foreground-secondary">
-        {team.join_policy === "PRIVATE" ? (
-          <Icon icon={SquareLock01Icon} size={14} />
-        ) : null}
-        <Text as="span" variant="small" tone="muted">
-          {describeTeamSize(team)}
-        </Text>
-      </span>
-    </li>
   );
 }
 
@@ -215,8 +199,10 @@ function LoadingLists() {
           {[0, 1].map((row) => (
             <div key={row} className="flex items-center gap-3 px-3 py-2.5">
               <Skeleton className="size-6" />
-              <Skeleton className="h-4 w-24" />
-              <Skeleton className="ml-auto h-3 w-14" />
+              <span className="flex flex-col gap-1.5">
+                <Skeleton className="h-4 w-24" />
+                <Skeleton className="h-3 w-32" />
+              </span>
             </div>
           ))}
         </div>

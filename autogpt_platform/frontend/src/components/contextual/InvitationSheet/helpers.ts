@@ -1,5 +1,6 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { normalizeTeam } from "@/services/org-team/normalize";
 
 export const INVITATION_PARAM = "invitation";
 export const ANY_INVITATION = "waiting";
@@ -18,21 +19,14 @@ const LISTED_TEAMS = 4;
 export function toWelcomeTeams(teams: TeamResponse[]) {
   const own = teams
     .filter((team) => team.is_member)
-    .toSorted((a, b) => Number(b.is_default) - Number(a.is_default));
+    .map(normalizeTeam)
+    .toSorted((a, b) => Number(b.isDefault) - Number(a.isDefault));
   return {
     count: own.length,
     listed: own.slice(0, LISTED_TEAMS),
     more: Math.max(0, own.length - LISTED_TEAMS),
-    first: own.find((team) => !team.is_default) ?? null,
+    first: own.find((team) => !team.isDefault) ?? null,
   };
-}
-
-/** A team's size, as its row says it. */
-export function describeTeamSize(team: TeamResponse) {
-  const members = `${team.member_count} ${team.member_count === 1 ? "member" : "members"}`;
-  if (team.is_default) return `Everyone · ${members}`;
-  if (team.join_policy === "PRIVATE") return `Private · ${members}`;
-  return members;
 }
 
 const FACES = 4;

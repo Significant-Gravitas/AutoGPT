@@ -550,7 +550,7 @@ describe("the welcome after joining", () => {
     expect(within(dialog).getByText("You're a member.")).toBeDefined();
     const rows = await within(dialog).findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("GeneralEveryone · 13 members"),
+      expect.stringContaining("GeneralEveryone at Acme · 13 members"),
       expect.stringContaining("Design6 members"),
       expect.stringContaining("FinancePrivate · 3 members"),
     ]);
