@@ -27,16 +27,19 @@ export function sentInvitation(
   };
 }
 
+// Each says whether the link went anywhere, for a caller that hasn't shown it.
 export async function copyLink(link: string) {
   try {
     await navigator.clipboard.writeText(link);
     toast({ title: "Invitation link copied", variant: "success" });
+    return true;
   } catch {
     toast({
       title: "Couldn't copy the link",
       description: "Select the link and copy it by hand.",
       variant: "destructive",
     });
+    return false;
   }
 }
 
@@ -46,8 +49,9 @@ export async function shareLink(sent: SentInvitation, orgName: string) {
       text: `Your invitation to ${orgName} on AutoGPT. It is open until ${sent.until}.`,
       url: sent.link,
     });
+    return true;
   } catch (error) {
     const wasClosed = error instanceof Error && error.name === "AbortError";
-    if (!wasClosed) await copyLink(sent.link);
+    return wasClosed || copyLink(sent.link);
   }
 }

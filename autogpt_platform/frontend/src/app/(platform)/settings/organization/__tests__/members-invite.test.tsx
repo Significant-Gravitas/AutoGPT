@@ -9,6 +9,7 @@ import type { InvitationCreateResponse } from "@/app/api/__generated__/models/in
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import { server } from "@/mocks/mock-server";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -556,6 +557,72 @@ describe("An invitation's link", () => {
     );
     expect(window.location.href).not.toContain("invite");
     expect(JSON.stringify({ ...window.localStorage })).not.toContain("invite/");
+  });
+
+  it("is handed to a phone's own share sheet, and copied when that fails", async () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
+    const share = vi.fn<(data: ShareData) => Promise<void>>();
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: share,
+    });
+    try {
+      const user = userEvent.setup();
+      await navigator.clipboard.writeText("");
+      mockOrg();
+      serveInvitations();
+      const dialog = await openInvite();
+      field(dialog).focus();
+      await user.keyboard("hana@acme.test ");
+      // The drawer's own drag handling can't take jsdom's pointer events.
+      fireEvent.click(dialog.getByRole("button", { name: "Send invitation" }));
+
+      share.mockRejectedValueOnce(new DOMException("Closed", "AbortError"));
+      const button = await dialog.findByRole("button", { name: "Share link" });
+      expect(dialog.queryByRole("button", { name: "Copy link" })).toBeNull();
+      fireEvent.click(button);
+      expect(share).toHaveBeenCalledWith({
+        text: "Your invitation to Acme Inc on AutoGPT. It is open until Wed, Dec 30.",
+        url: linkFor("hana@acme.test"),
+      });
+      await waitFor(() => expect(share.mock.settledResults).toHaveLength(1));
+      expect(await navigator.clipboard.readText()).toBe("");
+
+      share.mockRejectedValueOnce(new Error("Can't share"));
+      fireEvent.click(button);
+      await waitFor(async () =>
+        expect(await navigator.clipboard.readText()).toBe(
+          linkFor("hana@acme.test"),
+        ),
+      );
+    } finally {
+      window.innerWidth = width;
+      Reflect.deleteProperty(navigator, "share");
+    }
+  });
+
+  it("is shown among several results when it can't be copied", async () => {
+    const user = userEvent.setup();
+    mockOrg();
+    serveInvitations((email) =>
+      made(email, { email_sent: email !== "kim@acme.test" }),
+    );
+    const dialog = await openInvite();
+    await user.type(field(dialog), "hana@acme.test kim@acme.test ");
+    await user.click(dialog.getByRole("button", { name: "Send 2 invitations" }));
+
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(
+      new Error("Not allowed"),
+    );
+    const kim = within(
+      (await dialog.findByText("kim@acme.test")).closest("li")!,
+    );
+    await user.click(kim.getByRole("button", { name: "Copy link" }));
+
+    const link = await kim.findByText(linkFor("kim@acme.test"));
+    expect(link.closest(".ph-no-capture")).not.toBeNull();
+    expect(dialog.queryByText(linkFor("hana@acme.test"))).toBeNull();
   });
 
   it("is shown when the only email didn't go", async () => {
