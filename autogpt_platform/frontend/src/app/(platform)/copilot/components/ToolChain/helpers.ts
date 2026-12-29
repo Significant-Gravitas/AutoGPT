@@ -45,6 +45,8 @@ export interface ChainRow {
   held?: HeldRowInfo;
   /** A lookup that found nothing, which the label already says. */
   emptyResult?: boolean;
+  /** The tool said why it did not do the work; the label says so too. */
+  declined?: boolean;
 }
 
 const SUB_SESSION_CARD_TOOLS = new Set([
@@ -391,7 +393,10 @@ export function getChainHeading(
   const seenPhrases = new Set<string>();
   for (const row of rows) {
     if (row.category === "narration") continue;
-    const phrase = CATEGORY_SUMMARY[row.category];
+    // The category's verb would claim the work was done.
+    const phrase = row.declined
+      ? row.text.charAt(0).toLowerCase() + row.text.slice(1)
+      : CATEGORY_SUMMARY[row.category];
     if (!seenPhrases.has(phrase)) {
       seenPhrases.add(phrase);
       phrases.push(phrase);
