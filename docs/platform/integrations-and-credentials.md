@@ -48,7 +48,7 @@ Open **Settings → Integrations** ([platform.agpt.co/settings/integrations](htt
 
 Some apps offer both, as tabs such as **OAuth** and **API key**.
 
-The page lists your connections under **Tools your experts and workflows use**, and more apps under **Available integrations**. A connection marked **For chats** uses the app's MCP server: Otto and your Experts can work with it, but the app's own blocks in the builder need a separate connection. **AI subscriptions**, at the top, is for something else: it links a ChatGPT subscription, if you're on AutoGPT's Max plan, or Microsoft 365 Copilot, to power Otto and your Experts.
+The page lists your connections under **Tools your experts and workflows use**, and more apps under **Available integrations**. A connection marked **For chats** uses the app's MCP server: Otto and your Experts can work with it, but the app's own blocks in the builder need a separate connection. **AI subscriptions**, at the top, is for something else: running your chats on your own ChatGPT or Microsoft 365 Copilot subscription.
 
 ## Connect an MCP server
 
@@ -63,6 +63,8 @@ Many apps in **Connect a service** connect through their MCP server, among them 
 - **No sign-in** is for servers with public tools. **Check connection** shows how many tools the server offers. Nothing is saved: ask Otto or an Expert to use it, or add it to a workflow.
 
 If the app asks, choose your account's **Server region**. An app marked **Setup required** needs details from your own account, such as your instance's address or a setting switched on in the app. The dialog says what to do and links to the app's **Official documentation**.
+
+For catalog updates, see [Maintaining MCP Integrations](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/docs/engineering/hosted-mcp-catalog.md).
 
 ### Any other MCP server
 
@@ -80,7 +82,7 @@ In the builder, add the **MCP Tool** block. Enter the server's address in **Serv
 
 ## Give a block an account
 
-In the builder, a block that works with an app, such as a Gmail or Notion block, asks which account to use. Choose one you've connected, or add one with the button there, such as **Add account** or **Add API key**.
+In the builder, a block that works with an app, such as a Gmail or Notion block, asks which account to use. The form for starting a workflow asks the same. Choose an account you've connected, or add one with the button there, such as **Add account** or **Add API key**. A few services take a username and password.
 
 Some services, such as AI models, come set up with AutoGPT and use your credits, so their blocks don't ask for an account.
 
@@ -101,7 +103,7 @@ Otto looks for a way in and offers what fits:
 - **A similar app** that AutoGPT already connects.
 - **A feature request.** Say "Ask the AutoGPT team to add this app." Otto files it with the team, or adds yours to an existing request.
 
-Zapier and Composio are both in **Connect a service** as MCP servers, and each works with many more apps. If your app works with one of them, connect it there first. Then connect Zapier or Composio to AutoGPT, and Otto can use your app through it.
+Zapier and Composio are both in **Connect a service** as MCP servers, and each works with many more apps. If your app works with one of them, connect it in your Zapier or Composio account, and connect that account to AutoGPT. Otto can then use your app through it.
 
 You can also ask for an app with the **Request an integration** form at [agpt.co/integrations](https://agpt.co/integrations/#request). Requests go to the team that builds AutoGPT's integrations.
 
