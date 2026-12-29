@@ -33,13 +33,6 @@ export function formatPlanWeekday(timestamp: Date | string) {
   });
 }
 
-// As the server warns of it (ENDING_WARNING_DAYS, data/org_plan_status.py).
-const ENDING_WARNING_MS = 14 * 24 * 60 * 60_000;
-
-export function endsWithinTwoWeeks(timestamp: Date | string, now = Date.now()) {
-  return new Date(timestamp).getTime() - now <= ENDING_WARNING_MS;
-}
-
 // Staff can extend or end a plan at any time, so a page left open asks again
 // this often; it asks right after the plan's own next boundary too.
 const PLAN_STATUS_POLL_MS = 5 * 60_000;

@@ -5,6 +5,7 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import type { Org } from "@/services/org-team/store";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { needsPlanToInvite, planLine, roleOf } from "./helpers";
 
 /** What the person is in the open organization, its plan, and what they can
@@ -13,6 +14,9 @@ export function useOrganizationFacts(org: Org) {
   const { user } = useAuth();
   const isBillingEnabled = useIsBillingEnabled();
   const { plan, isLoading: isPlanLoading } = useTeamPlan();
+  const { status, isLoading: isStatusLoading } = useOrgPlanStatus();
+  const endsSoonAt =
+    status?.state === "ending" ? (status.ends_at ?? null) : null;
   const { data: members, isLoading: isRoleLoading } =
     useGetV2ListOrganizationMembers(org.id, {
       request: getTenantRequestInit(org.id, null),
@@ -24,8 +28,8 @@ export function useOrganizationFacts(org: Org) {
   return {
     role: member ? roleOf(member) : null,
     isRoleLoading,
-    planLine: planLine(plan, org.memberCount),
-    isPlanLoading,
+    planLine: planLine(plan, org.memberCount, endsSoonAt),
+    isPlanLoading: isPlanLoading || isStatusLoading,
     canInvite,
     isInviteOff: canInvite && needsPlanToInvite(plan),
     canManageBilling:

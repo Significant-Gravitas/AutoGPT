@@ -2,7 +2,6 @@ import { formatTierLabel } from "@/app/(platform)/copilot/components/usageHelper
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import {
-  endsWithinTwoWeeks,
   formatPlanDay,
   formatPlanWeekday,
 } from "@/services/org-team/plan-status";
@@ -27,15 +26,20 @@ export function membersText(count: number) {
 }
 
 /** The plan and who fills it: its seats for those the server tells of them,
- *  the members for everybody else. */
-export function planLine(plan: OrgPlanResponse | undefined, count: number) {
+ *  the members for everybody else. `endsSoonAt` is its end while the server
+ *  warns of it, which it tells every member. */
+export function planLine(
+  plan: OrgPlanResponse | undefined,
+  count: number,
+  endsSoonAt: Date | null,
+) {
   const members = membersText(count);
   if (!plan) return members;
   const name = `${formatTierLabel(plan.tier) ?? "Team"} plan`;
   switch (plan.state) {
     case "active":
-      if (plan.ends_at && endsWithinTwoWeeks(plan.ends_at)) {
-        return `${name}, last day ${formatPlanWeekday(plan.ends_at)} · ${members}`;
+      if (endsSoonAt) {
+        return `${name}, last day ${formatPlanWeekday(endsSoonAt)} · ${members}`;
       }
       return plan.seats != null && plan.seats_in_use != null
         ? `${name} · ${plan.seats_in_use} of ${plan.seats} seats taken`

@@ -1,11 +1,13 @@
 import {
   getGetV2GetOrganizationPlanMockHandler,
+  getGetV2GetOrganizationPlanStatusMockHandler,
   getGetV2GetPersonalOrganizationContextMockHandler,
   getGetV2GetPersonalOrganizationContextResponseMock,
   getGetV2ListOrganizationMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { getAccountMenuItems } from "@/components/layout/Navbar/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -94,6 +96,21 @@ function planIs(plan: Partial<OrgPlanResponse>) {
   );
 }
 
+function planStandsAt(status: Partial<OrgPlanStatus>) {
+  server.use(
+    getGetV2GetOrganizationPlanStatusMockHandler({
+      state: "none",
+      ends_at: null,
+      full_access_until: null,
+      org_id: ACME.id,
+      org_name: ACME.name,
+      owner_name: null,
+      can_renew: false,
+      ...status,
+    }),
+  );
+}
+
 function mayCreate(can_create_organization: boolean) {
   server.use(
     getGetV2GetPersonalOrganizationContextMockHandler(
@@ -149,6 +166,7 @@ beforeEach(() => {
   server.use(getGetPlatformConfigMockHandler({ payment_enabled: true }));
   iAm({ is_owner: true });
   planIs({ can_renew: true, seats: 15, seats_in_use: 14 });
+  planStandsAt({});
   mayCreate(true);
 });
 
@@ -246,11 +264,6 @@ test.each([
 
 test.each([
   {
-    plan: { state: "active", ends_at: new Date("2027-01-01T00:00:00Z") },
-    line: "Team plan, last day Thu, Dec 31 · 12 members",
-    canInvite: true,
-  },
-  {
     plan: { state: "ended", ends_at: new Date("2026-12-21T00:00:00Z") },
     line: "Plan ended Dec 20 · 12 members",
     canInvite: false,
@@ -292,6 +305,29 @@ test.each([
       ).toBe(true);
       expect(within(card()).getByText("Needs a plan")).toBeDefined();
     }
+  },
+);
+
+test.each([
+  { who: "the owner", role: { is_owner: true }, seats: 15, seats_in_use: 14 },
+  { who: "a member", role: {}, seats: null, seats_in_use: null },
+])(
+  "$who reads the plan's last day while the server warns of it",
+  async ({ role, seats, seats_in_use }) => {
+    iAm(role);
+    planIs({ seats, seats_in_use });
+    planStandsAt({
+      state: "ending",
+      ends_at: new Date("2027-01-01T00:00:00Z"),
+    });
+    inPlaces(ACME, [OWN, ACME]);
+    await openMenu();
+
+    expect(
+      await within(card()).findByText(
+        "Team plan, last day Thu, Dec 31 · 12 members",
+      ),
+    ).toBeDefined();
   },
 );
 
