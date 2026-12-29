@@ -11,8 +11,6 @@ then use these blocks to retrieve the file content as base64.
 
 import base64
 
-import httpx
-
 from backend.sdk import (
     APIKeyCredentials,
     Block,
@@ -22,46 +20,19 @@ from backend.sdk import (
     BlockSchemaInput,
     BlockSchemaOutput,
     CredentialsMetaInput,
+    Requests,
     SchemaField,
 )
 
 from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, _client, agent_mail
 
 
-class _AttachmentResolver:
-    """Turn an AgentMail ``get_attachment`` result into raw bytes.
-
-    The pinned ``agentmail`` SDK returns an ``AttachmentResponse`` model
-    carrying metadata and a signed ``download_url``; it does not return the
-    file content itself. Bytes/str results are still accepted so older SDK
-    shapes keep working.
-    """
-
-    @staticmethod
-    async def download_attachment(download_url: str) -> bytes:
-        if not download_url.startswith("https://"):
-            raise ValueError("Attachment download_url must be an https URL")
-        async with httpx.AsyncClient(follow_redirects=True, timeout=60) as client:
-            response = await client.get(download_url)
-            response.raise_for_status()
-            return response.content
-
-    async def resolve_attachment_content(self, data) -> bytes:
-        if isinstance(data, bytes):
-            return data
-        if isinstance(data, str):
-            return data.encode("utf-8")
-        download_url = (
-            data.get("download_url")
-            if isinstance(data, dict)
-            else getattr(data, "download_url", None)
-        )
-        if download_url:
-            return await self.download_attachment(download_url)
-        raise TypeError(f"Unexpected attachment data type: {type(data).__name__}")
+async def _download(url: str) -> bytes:
+    """AgentMail answers with a signed link to the file, not the file itself."""
+    return (await Requests().get(url)).content
 
 
-class AgentMailGetMessageAttachmentBlock(Block, _AttachmentResolver):
+class AgentMailGetMessageAttachmentBlock(Block):
     """
     Download a file attachment from a specific email message.
 
@@ -112,15 +83,7 @@ class AgentMailGetMessageAttachmentBlock(Block, _AttachmentResolver):
                 ("attachment_id", "test-attach"),
             ],
             test_mock={
-                # The real SDK returns an AttachmentResponse with a signed
-                # download_url, not raw bytes.
-                "get_attachment": lambda *a, **kw: {
-                    "attachment_id": "test-attach",
-                    "filename": "test.txt",
-                    "content_type": "text/plain",
-                    "download_url": "https://example.com/test-attach",
-                },
-                "download_attachment": lambda *a, **kw: b"test",
+                "get_attachment": lambda *a, **kw: b"test",
             },
             effect=BlockEffect.READ,
         )
@@ -131,13 +94,14 @@ class AgentMailGetMessageAttachmentBlock(Block, _AttachmentResolver):
         inbox_id: str,
         message_id: str,
         attachment_id: str,
-    ):
+    ) -> bytes:
         client = _client(credentials)
-        return await client.inboxes.messages.get_attachment(
+        attachment = await client.inboxes.messages.get_attachment(
             inbox_id=inbox_id,
             message_id=message_id,
             attachment_id=attachment_id,
         )
+        return await _download(attachment.download_url)
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -149,16 +113,13 @@ class AgentMailGetMessageAttachmentBlock(Block, _AttachmentResolver):
                 message_id=input_data.message_id,
                 attachment_id=input_data.attachment_id,
             )
-            content = await self.resolve_attachment_content(data)
-            encoded = base64.b64encode(content).decode()
-
-            yield "content_base64", encoded
+            yield "content_base64", base64.b64encode(data).decode()
             yield "attachment_id", input_data.attachment_id
         except Exception as e:
             yield "error", str(e)
 
 
-class AgentMailGetThreadAttachmentBlock(Block, _AttachmentResolver):
+class AgentMailGetThreadAttachmentBlock(Block):
     """
     Download a file attachment from a conversation thread.
 
@@ -207,15 +168,7 @@ class AgentMailGetThreadAttachmentBlock(Block, _AttachmentResolver):
                 ("attachment_id", "test-attach"),
             ],
             test_mock={
-                # The real SDK returns an AttachmentResponse with a signed
-                # download_url, not raw bytes.
-                "get_attachment": lambda *a, **kw: {
-                    "attachment_id": "test-attach",
-                    "filename": "test.txt",
-                    "content_type": "text/plain",
-                    "download_url": "https://example.com/test-attach",
-                },
-                "download_attachment": lambda *a, **kw: b"test",
+                "get_attachment": lambda *a, **kw: b"test",
             },
             effect=BlockEffect.READ,
         )
@@ -226,13 +179,14 @@ class AgentMailGetThreadAttachmentBlock(Block, _AttachmentResolver):
         inbox_id: str,
         thread_id: str,
         attachment_id: str,
-    ):
+    ) -> bytes:
         client = _client(credentials)
-        return await client.inboxes.threads.get_attachment(
+        attachment = await client.inboxes.threads.get_attachment(
             inbox_id=inbox_id,
             thread_id=thread_id,
             attachment_id=attachment_id,
         )
+        return await _download(attachment.download_url)
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -244,10 +198,7 @@ class AgentMailGetThreadAttachmentBlock(Block, _AttachmentResolver):
                 thread_id=input_data.thread_id,
                 attachment_id=input_data.attachment_id,
             )
-            content = await self.resolve_attachment_content(data)
-            encoded = base64.b64encode(content).decode()
-
-            yield "content_base64", encoded
+            yield "content_base64", base64.b64encode(data).decode()
             yield "attachment_id", input_data.attachment_id
         except Exception as e:
             yield "error", str(e)
