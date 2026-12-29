@@ -2819,6 +2819,61 @@ async def test_a_stopped_turns_refresh_goes_out_after_the_credential_checkpoint(
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_turn_still_owed_its_marker_is_not_reported_saved():
+    """The engine's save held the lock through the marker step, then commits
+    during the credential release. While the marker is retried the completion
+    must not say the turn is saved: the refresh after it waits for the marker."""
+    order: list[str] = []
+    lock_free = asyncio.Event()
+    attempts = 0
+    engine_saved: list = []
+
+    async def keep_saver(on_turn_saved) -> None:
+        engine_saved.append(on_turn_saved)
+
+    async def extend_saved(_session_id, _extend) -> bool:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            # The engine's save still holds the chat's lock.
+            return False
+        await lock_free.wait()
+        order.append("marker")
+        return True
+
+    async def save() -> None:
+        order.append("saved")
+
+    async def checkpoint() -> None:
+        await write_then_notify(save(), engine_saved[0])
+
+    async def complete(*_args, **_kwargs) -> bool:
+        order.append("completed")
+        lock_free.set()
+        return True
+
+    async def notify(*_args) -> bool:
+        order.append("refresh")
+        return True
+
+    refresh = AsyncMock(side_effect=notify)
+    _, mark, spawned = await _stop_a_codex_turn(
+        on_aclose=keep_saver,
+        release=checkpoint,
+        extend_saved=extend_saved,
+        complete=complete,
+        notify=refresh,
+    )
+
+    assert len(spawned) == 1 and spawned[0].done()
+    mark.assert_awaited_once()
+    assert mark.await_args.kwargs["turn_saved"] is False
+    refresh.assert_awaited()
+    assert order[:2] == ["saved", "completed"]
+    assert order.index("marker") < order.index("refresh")
+
+
+@pytest.mark.asyncio
 async def test_codex_release_failure_does_not_fail_successful_turn():
     published = _TrackedStream(events=[])
     lease = MagicMock()

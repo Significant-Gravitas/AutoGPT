@@ -71,6 +71,11 @@ class StoppedReply:
                 f"Failed to mark the reply in {chat.session_id} as stopped: {e}"
             )
 
+    @property
+    def marker_missed(self) -> bool:
+        """The marker is still owed: its step could not look at the reply."""
+        return self._missed
+
     async def retry_missed_marker(self) -> None:
         """Try the marker again after a save that may have held the chat's
         lock through the first attempt. A reader told the turn is saved must

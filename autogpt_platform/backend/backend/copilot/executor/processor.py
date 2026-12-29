@@ -1473,7 +1473,13 @@ class CoPilotProcessor:
                     await deferred.finish(finish_background_execution(entry, error_msg))
                 except Exception as finish_err:
                     log.error(f"Failed to save background completion: {finish_err}")
-                turn_saved = save_tracker is not None and save_tracker.saved
+                # A marker that missed the save's lock is still owed. The
+                # refresh after the completion waits for it, so say unsaved.
+                turn_saved = (
+                    save_tracker is not None
+                    and save_tracker.saved
+                    and not (stopped_reply is not None and stopped_reply.marker_missed)
+                )
                 if stopped_refresh is not None:
                     stopped_refresh.report(turn_saved)
                 completion_sent = False
