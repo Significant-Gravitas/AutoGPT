@@ -1,5 +1,7 @@
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 
+import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Tone } from "@/components/styles/tones";
 import { cn } from "@/lib/utils";
@@ -14,7 +16,7 @@ interface Props {
   when: ReactNode;
   // Which of the two a phone shows under the title.
   phoneShows: "role" | "when";
-  end?: ReactNode;
+  onOpen?: () => void;
 }
 
 // One person or invitation: on a computer in the columns GroupHeading names,
@@ -28,10 +30,10 @@ export function ListRow({
   role,
   when,
   phoneShows,
-  end,
+  onOpen,
 }: Props) {
-  return (
-    <div className="grid w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 py-2 text-left lg:grid-cols-[2rem_minmax(0,1fr)_13.25rem_8.75rem_4.5rem]">
+  const row = (
+    <span className="grid w-full grid-cols-[2rem_minmax(0,1fr)_1rem] items-center gap-x-3 py-2 text-left lg:grid-cols-[2rem_minmax(0,1fr)_10.75rem_8.75rem_1rem]">
       <span className="row-span-2">{picture}</span>
       <Text
         as="span"
@@ -66,9 +68,24 @@ export function ListRow({
       >
         {when}
       </span>
-      <span className="col-start-3 row-span-2 row-start-1 flex justify-end lg:col-start-5">
-        {end}
-      </span>
-    </div>
+      {onOpen ? (
+        <Icon
+          icon={ArrowRight01Icon}
+          size={16}
+          tone="secondary"
+          className="col-start-3 row-span-2 row-start-1 lg:col-start-5"
+        />
+      ) : null}
+    </span>
+  );
+  if (!onOpen) return row;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="block w-full rounded-sm transition-colors hover:bg-surface-hover/50 focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+    >
+      {row}
+    </button>
   );
 }
