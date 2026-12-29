@@ -38,10 +38,10 @@ from .store import StripeObject, new_id, now, public
 
 logger = logging.getLogger("scripted_model.fake_stripe")
 
-# The platform's Stripe SDK (stripe 11) pins this version, and the fake's
-# objects take its shapes: a subscription's period on the subscription, an
-# invoice's subscription on the invoice.
-API_VERSION = "2025-02-24.acacia"
+# The platform's Stripe SDK (stripe 17) pins this version, and the fake's
+# objects take its shapes: a subscription's period on its items, an invoice's
+# subscription under its parent, its payments listed only when expanded.
+API_VERSION = "2026-11-18.endive"
 DELIVERY_TIMEOUT_S = 30
 BODY_SNIPPET_LENGTH = 300
 

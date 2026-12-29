@@ -24,14 +24,12 @@ const agent = getGetV2GetLibraryAgentResponseMock({
   id: "library-agent",
   graph_id: "graph-1",
   has_human_in_the_loop: true,
-  has_sensitive_action: true,
   settings: {
     human_in_the_loop_safe_mode: true,
-    sensitive_action_safe_mode: false,
   },
 });
 
-test("names each safe-mode switch after its setting", () => {
+test("names the safe-mode switch after its setting, and shows no other", () => {
   render(
     <AgentSettingsModal agent={agent} controlledOpen onOpenChange={vi.fn()} />,
   );
@@ -41,26 +39,13 @@ test("names each safe-mode switch after its setting", () => {
     description:
       "The workflow will pause at human-in-the-loop blocks and wait for your review before continuing",
   });
-  const sensitiveActions = screen.getByRole("switch", {
-    name: "Sensitive action approval",
-    description:
-      "The workflow will pause at sensitive action blocks and wait for your review before continuing",
-  });
 
   expect(humanInTheLoop.getAttribute("aria-checked")).toBe("true");
-  expect(sensitiveActions.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getAllByRole("switch")).toHaveLength(1);
 });
 
-test.each([
-  {
-    name: "Human-in-the-loop approval",
-    saves: { human_in_the_loop_safe_mode: false },
-  },
-  {
-    name: "Sensitive action approval",
-    saves: { sensitive_action_safe_mode: true },
-  },
-])("the $name switch saves its own setting", async ({ name, saves }) => {
+test("the Human-in-the-loop approval switch saves its own setting", async () => {
+  const saves = { human_in_the_loop_safe_mode: false };
   const saved = vi.fn();
   server.use(
     getPatchV1UpdateGraphSettingsMockHandler(async ({ request, params }) => {
@@ -73,7 +58,9 @@ test.each([
     <AgentSettingsModal agent={agent} controlledOpen onOpenChange={vi.fn()} />,
   );
 
-  await user.click(screen.getByRole("switch", { name }));
+  await user.click(
+    screen.getByRole("switch", { name: "Human-in-the-loop approval" }),
+  );
 
   await waitFor(() => expect(saved).toHaveBeenCalledWith("graph-1", saves));
   expect(saved).toHaveBeenCalledOnce();

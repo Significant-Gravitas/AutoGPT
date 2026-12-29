@@ -1,6 +1,6 @@
 {
   "name": "frontend",
-  "version": "0.3.4",
+  "version": "0.12.27",
   "private": true,
   "engines": {
     "node": "24.x"
@@ -16,6 +16,8 @@
     "format": "next lint --fix; prettier --write .",
     "types": "tsc --noEmit",
     "knip": "knip",
+    "knip:check": "node scripts/knip-check.mjs",
+    "knip:baseline": "node scripts/knip-check.mjs --update",
     "test": "NEXT_PUBLIC_PW_TEST=true next build --turbo && pnpm test:e2e:no-build",
     "test-ui": "NEXT_PUBLIC_PW_TEST=true next build --turbo && pnpm test:e2e:ui",
     "test:unit": "vitest run --coverage",
@@ -77,7 +79,6 @@
     "@tanstack/react-query": "5.104.5",
     "@tanstack/react-virtual": "3.14.21",
     "@types/jaro-winkler": "0.2.4",
-    "@vercel/speed-insights": "1.2.0",
     "@xyflow/react": "12.12.0",
     "ai": "7.0.143",
     "bcryptjs": "3.0.3",
@@ -217,7 +218,8 @@
       "eslint-plugin-react-hooks": "7.0.1"
     },
     "patchedDependencies": {
-      "next@~15.5.28": "patches/next@15.5.28.patch"
+      "next@~15.5.28": "patches/next@15.5.28.patch",
+      "happy-dom@20.8.9": "patches/happy-dom@20.8.9.patch"
     }
   },
   "packageManager": "pnpm@10.34.9+sha512.f49b5a8ea0fdedb44bb3c0c1d6575092a53c2950d95b7ad15df11f17974877a2de3a01c07e934e9b28ce716e51c09a94962c7306d09be2e1e4b18a8c8762fd32"

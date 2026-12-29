@@ -72,6 +72,10 @@ function streamedMessages(reply: string) {
 }
 
 const baseProps: ChatContainerProps = {
+  createTeamId: null,
+  onCreateTeamChange: () => {},
+  isTeamContextReady: true,
+  canSelectCreateTeam: false,
   messages: streamedMessages("Here"),
   status: "streaming",
   error: undefined,

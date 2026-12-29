@@ -1,6 +1,6 @@
 "use client";
 
-import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
+import { toastIfConnectPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -233,10 +233,7 @@ export function useDeviceAuthConnect({
     } catch (error) {
       if (isUnmountedRef.current || runId !== runIdRef.current) return;
       setPhase("error");
-      if (
-        toastIfPlanRequired(error, "Connecting a service needs an active plan")
-      )
-        return;
+      if (toastIfConnectPlanRequired(error, provider)) return;
       if (onError) {
         onError(error);
         return;

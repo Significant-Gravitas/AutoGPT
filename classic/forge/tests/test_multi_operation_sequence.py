@@ -167,6 +167,8 @@ OPENAI_TEST_MODELS = [
     OpenAIModelName.GPT5_PRO,
     OpenAIModelName.GPT5_3_PRO,
     OpenAIModelName.GPT5_4_PRO,
+    OpenAIModelName.GPT6_2_SOL,
+    OpenAIModelName.GPT6_LUNA,
 ]
 
 
@@ -361,6 +363,7 @@ class TestOpenAIMultiOperationSequence:
             model_val.startswith("o1")
             or model_val.startswith("o3")
             or model_val.startswith("o4")
+            or model_val.startswith("gpt-6")
             or model_val.startswith("gpt-5")
             or model_val.startswith("gpt-4.1")
             or model_val.startswith("gpt-4o")
@@ -381,14 +384,7 @@ class TestOpenAIMultiOperationSequence:
 # ---------------------------------------------------------------------------
 # Anthropic multi-operation sequence
 # ---------------------------------------------------------------------------
-ANTHROPIC_TEST_MODELS = [
-    AnthropicModelName.CLAUDE3_HAIKU_v1,
-    AnthropicModelName.CLAUDE3_5_SONNET_v2,
-    AnthropicModelName.CLAUDE4_SONNET_v1,
-    AnthropicModelName.CLAUDE4_OPUS_v1,
-    AnthropicModelName.CLAUDE4_5_OPUS_v1,
-    AnthropicModelName.CLAUDE4_6_OPUS_v1,
-]
+ANTHROPIC_TEST_MODELS = list(AnthropicModelName)
 
 
 def _make_anthropic_response(
@@ -408,6 +404,8 @@ def _make_anthropic_response(
     response.usage = MagicMock()
     response.usage.input_tokens = input_tok
     response.usage.output_tokens = output_tok
+    response.usage.cache_creation_input_tokens = 0
+    response.usage.cache_read_input_tokens = 0
     response.model_dump = MagicMock(
         return_value={
             "role": "assistant",

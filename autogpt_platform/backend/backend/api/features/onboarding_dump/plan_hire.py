@@ -1,9 +1,11 @@
 """The hire that follows the trial: the plan's team joins the user's.
 
 ``hire_plan`` settles the plan first, so the team hired is the one whose
-tasks Home lists. It is idempotent and never fails the request for one bad
-template: whoever could not join is reported, and their tasks read as
-Otto's on Home. Each call that hired anyone is sent to PostHog as
+tasks Home lists. The team joins the organization the request works in, as
+any other hire does: a company's invitee onboarding there gets their team
+there, under the company's plan. It is idempotent and never fails the request
+for one bad template: whoever could not join is reported, and their tasks
+read as Otto's on Home. Each call that hired anyone is sent to PostHog as
 ``plan_experts_hired``, and so is the first one to fail anyone.
 """
 
@@ -34,8 +36,9 @@ _FAILURE_REPORTED_TTL_SECONDS = 24 * 60 * 60
 _FAILURE_CLAIM_TIMEOUT_SECONDS = 1.0
 
 
-async def hire_plan(user_id: str) -> PlanHireResponse:
-    """Hire the plan's team, skipping anyone already on it.
+async def hire_plan(user_id: str, *, organization_id: str) -> PlanHireResponse:
+    """Hire the plan's team into *organization_id*, skipping anyone already
+    on it there.
 
     A second call hires nobody and reports the same people. One failed hire
     is reported and the rest go ahead; the active expert limit stops the
@@ -45,18 +48,22 @@ async def hire_plan(user_id: str) -> PlanHireResponse:
     """
     # Settled first: a team hired while the pipeline still runs is the one
     # whose tasks Home then lists, not a team a later plan would replace.
-    plan = await plan_service.settle_plan(user_id)
+    plan = await plan_service.settle_plan(user_id, organization_id=organization_id)
     if not plan.ready:
         raise ConflictError("The plan is still changing, try again")
     team = plan.team
-    active = _on_team(await suggested_tasks.roster_by_template(user_id))
+    active = _on_team(
+        await suggested_tasks.roster_by_template(
+            user_id, organization_id=organization_id
+        )
+    )
     outcome = _HireOutcome()
     for position, expert in enumerate(team):
         if expert.template_id in active:
             outcome.hired.append(active[expert.template_id])
             continue
         try:
-            await _hire(user_id, expert, outcome)
+            await _hire(user_id, expert, outcome, organization_id)
         except ExpertLimitExceededError:
             # Nobody else can join; teammates already on the team still are.
             for rest in team[position:]:
@@ -76,12 +83,23 @@ class _HireOutcome(BaseModel):
     joined: int = 0
 
 
-async def _hire(user_id: str, expert: RecommendedExpert, outcome: _HireOutcome) -> None:
-    """Hire one teammate into ``outcome``. A failed hire is recorded there;
-    only the active expert limit, which stops the whole hire, is raised."""
+async def _hire(
+    user_id: str,
+    expert: RecommendedExpert,
+    outcome: _HireOutcome,
+    organization_id: str,
+) -> None:
+    """Hire one teammate into *organization_id*, recording it in
+    ``outcome``. A failed hire is recorded there; only the active expert
+    limit, which stops the whole hire, is raised."""
     try:
         result = await experts_db.hire_expert(
-            user_id, expert.template_id, None, surface="onboarding", via="plan"
+            user_id,
+            expert.template_id,
+            None,
+            surface="onboarding",
+            via="plan",
+            organization_id=organization_id,
         )
     except ExpertLimitExceededError:
         raise

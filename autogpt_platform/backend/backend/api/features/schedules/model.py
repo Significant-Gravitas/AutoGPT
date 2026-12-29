@@ -5,11 +5,12 @@ import pydantic
 
 from backend.data.model import CredentialsMetaInput
 from backend.data.schedule import ScheduleName
+from backend.util.models import GraphVersion
 from backend.util.timezone_utils import MAX_TIMEZONE_LENGTH
 
 
 class ScheduleCreationRequest(pydantic.BaseModel):
-    graph_version: Optional[int] = None
+    graph_version: Optional[GraphVersion] = None
     name: ScheduleName
     cron: str
     inputs: dict[str, Any]
@@ -26,6 +27,16 @@ class ScheduleCreationRequest(pydantic.BaseModel):
     schedule_id: Optional[uuid.UUID] = pydantic.Field(
         default=None,
         description="A key for this create, sent again on a retry, that becomes the schedule's id: a retried create that was already applied returns that schedule instead of adding another.",
+    )
+
+    team_id: Optional[str] = pydantic.Field(
+        default=None,
+        description=(
+            "Team to create the schedule under. Must be a team in the caller's "
+            "org that the caller is an active member of. Omit to use the "
+            "active team from the request context, falling back to the "
+            "scheduled agent's team."
+        ),
     )
 
 

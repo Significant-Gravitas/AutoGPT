@@ -48,7 +48,6 @@ def _fake_library_agent(agent_id: str, name: str = "A"):
         credentials_input_schema=None,
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,
@@ -56,6 +55,8 @@ def _fake_library_agent(agent_id: str, name: str = "A"):
         is_favorite=False,
         created_at=datetime.datetime(2024, 1, 1),
         updated_at=datetime.datetime(2024, 1, 1),
+        organization_id="org-1",
+        team_id="team-1",
     )
     return library_model.LibraryAgentResponse(
         agents=[agent],
@@ -78,6 +79,8 @@ def _fake_workspace_file(file_id: str = "f1"):
         storage_path="ws-1/documents/report.pdf",
         mime_type="application/pdf",
         size_bytes=123,
+        organization_id="org-1",
+        team_id="team-1",
     )
 
 
@@ -91,16 +94,23 @@ def _fake_chat_session(session_id: str = "s1", title: str | None = "Title"):
         usage=[],
         started_at=datetime.datetime(2024, 1, 1),
         updated_at=datetime.datetime(2024, 1, 5),
+        organization_id="org-1",
+        team_id="team-1",
     )
 
 
 @pytest.fixture(autouse=True)
-def _clear_recent_cache():
-    """The empty-query branch is decorated with ``@cached`` — clear the
-    cache between tests so stale entries don't leak."""
-    service._cached_recent_buckets.cache_clear()
-    yield
-    service._cached_recent_buckets.cache_clear()
+def _isolate_recent_cache(monkeypatch):
+    uncached = service._cached_recent_buckets.__wrapped__
+    entries = {}
+
+    async def cached_recent_buckets(user_id, organization_id, team_id, limit):
+        key = (user_id, organization_id, team_id, limit)
+        if key not in entries:
+            entries[key] = await uncached(user_id, organization_id, team_id, limit)
+        return entries[key]
+
+    monkeypatch.setattr(service, "_cached_recent_buckets", cached_recent_buckets)
 
 
 def _mock_recent_sources(
@@ -153,32 +163,22 @@ def _mock_recent_sources(
 
 @pytest.mark.asyncio
 async def test_global_search_buckets_results_by_content_type(mocker):
-    """One hybrid call for agents; files & chats use direct DB queries —
-    rows are sorted into the right bucket regardless of the source path."""
+    """Store agents use hybrid search; private buckets use scoped DB reads."""
 
     def hybrid_side_effect(*, content_types, **_):
-        type_set = {ct.value for ct in content_types}
-        if "LIBRARY_AGENT" in type_set or "STORE_AGENT" in type_set:
-            return (
-                [
-                    {
-                        "content_id": "agent-1",
-                        "content_type": ContentType.LIBRARY_AGENT,
-                        "metadata": {"name": "My Agent"},
-                        "combined_score": 0.8,
-                        "updated_at": datetime.datetime(2024, 1, 1),
-                    },
-                    {
-                        "content_id": "store-1",
-                        "content_type": ContentType.STORE_AGENT,
-                        "metadata": {"name": "Store Agent", "categories": ["ai"]},
-                        "combined_score": 0.7,
-                        "updated_at": datetime.datetime(2024, 1, 2),
-                    },
-                ],
-                2,
-            )
-        return ([], 0)
+        assert content_types == [ContentType.STORE_AGENT]
+        return (
+            [
+                {
+                    "content_id": "store-1",
+                    "content_type": ContentType.STORE_AGENT,
+                    "metadata": {"name": "Store Agent", "categories": ["ai"]},
+                    "combined_score": 0.7,
+                    "updated_at": datetime.datetime(2024, 1, 2),
+                }
+            ],
+            1,
+        )
 
     _mock_recent_sources(
         mocker,
@@ -191,20 +191,37 @@ async def test_global_search_buckets_results_by_content_type(mocker):
     mock_shim.unified_hybrid_search = AsyncMock(side_effect=hybrid_side_effect)
     with patch("backend.api.features.search.service.search", return_value=mock_shim):
         result = await service.global_search(
-            query="anything", user_id="u1", per_type_limit=4
+            query="anything",
+            user_id="u1",
+            organization_id="org-1",
+            team_id="team-1",
+            per_type_limit=4,
         )
 
-    # Only the agents bucket still goes through unified_hybrid_search;
-    # files and chats now route through direct DB queries (see
-    # _files_bucket / _chats_bucket).
     assert mock_shim.unified_hybrid_search.await_count == 1
 
-    assert [a.id for a in result.agents] == ["agent-1", "store-1"]
+    assert [a.id for a in result.agents] == ["a-1", "store-1"]
     assert [a.type for a in result.agents] == ["library_agent", "store_agent"]
+    assert (result.agents[0].organization_id, result.agents[0].team_id) == (
+        "org-1",
+        "team-1",
+    )
+    assert (result.agents[1].organization_id, result.agents[1].team_id) == (
+        None,
+        None,
+    )
     assert [f.id for f in result.files] == ["file-1"]
     assert result.files[0].type == "workspace_file"
+    assert (result.files[0].organization_id, result.files[0].team_id) == (
+        "org-1",
+        "team-1",
+    )
     assert [c.id for c in result.chats] == ["chat-1"]
     assert result.chats[0].type == "chat_session"
+    assert (result.chats[0].organization_id, result.chats[0].team_id) == (
+        "org-1",
+        "team-1",
+    )
 
 
 @pytest.mark.asyncio
@@ -230,13 +247,24 @@ async def test_global_search_respects_per_type_limit(mocker):
     # Agents/chats are out of scope here — stub them to empty so the
     # gather() in global_search resolves cleanly.
     patcher, _ = _patch_hybrid(([], 0))
+    mocker.patch.object(
+        service,
+        "_library_agents_bucket",
+        new=AsyncMock(return_value=[]),
+    )
     mocker.patch(
         "backend.api.features.search.service.get_user_sessions",
         new=AsyncMock(return_value=([], 0)),
     )
 
     with patcher:
-        result = await service.global_search(query="x", user_id="u1", per_type_limit=3)
+        result = await service.global_search(
+            query="x",
+            user_id="u1",
+            organization_id="org-1",
+            team_id="team-1",
+            per_type_limit=3,
+        )
 
     # Rendered response is trimmed to per_type_limit even though the
     # bucket fetched more for reranking.
@@ -264,21 +292,43 @@ async def test_global_search_bucket_failure_does_not_kill_other_buckets(mocker):
     )
 
     patcher, _ = _patch_hybrid(([], 0))
+    mocker.patch.object(
+        service,
+        "_library_agents_bucket",
+        new=AsyncMock(return_value=[]),
+    )
     with patcher:
-        result = await service.global_search(query="x", user_id="u1")
+        result = await service.global_search(
+            query="x", user_id="u1", organization_id="org-1", team_id="team-1"
+        )
 
     assert result.files == []  # failed bucket -> empty, not 500
     assert [c.id for c in result.chats] == ["chat-1"]
 
 
 @pytest.mark.asyncio
-async def test_global_search_forwards_user_id_to_every_bucket():
-    patcher, mock_shim = _patch_hybrid(([], 0))
-    with patcher:
-        await service.global_search(query="x", user_id="user-42")
+async def test_global_search_forwards_scope_to_every_bucket():
+    agents = AsyncMock(return_value=[])
+    store_agents = AsyncMock(return_value=[])
+    files = AsyncMock(return_value=[])
+    chats = AsyncMock(return_value=[])
+    with (
+        patch.object(service, "_library_agents_bucket", agents),
+        patch.object(service, "_search_bucket", store_agents),
+        patch.object(service, "_files_bucket", files),
+        patch.object(service, "_chats_bucket", chats),
+    ):
+        await service.global_search(
+            query="x",
+            user_id="user-42",
+            organization_id="org-1",
+            team_id="team-1",
+        )
 
-    for call in mock_shim.unified_hybrid_search.await_args_list:
-        assert call.kwargs["user_id"] == "user-42"
+    agents.assert_awaited_once_with("x", "user-42", "org-1", "team-1", 4)
+    store_agents.assert_awaited_once_with("x", "user-42", [ContentType.STORE_AGENT], 4)
+    files.assert_awaited_once_with("user-42", "org-1", "team-1", 4, query="x")
+    chats.assert_awaited_once_with("user-42", "org-1", "team-1", 4, query="x")
 
 
 # ============================================================================
@@ -300,7 +350,9 @@ async def test_global_search_empty_query_returns_recent_buckets(mocker):
     # Patch the hybrid shim too so we can assert it's NOT invoked.
     patcher, mock_shim = _patch_hybrid(([], 0))
     with patcher:
-        result = await service.global_search(query="   ", user_id="u1")
+        result = await service.global_search(
+            query="   ", user_id="u1", organization_id="org-1", team_id="team-1"
+        )
 
     assert isinstance(result, GlobalSearchResponse)
     assert [a.id for a in result.agents] == ["a-1"]
@@ -314,15 +366,33 @@ async def test_global_search_empty_query_returns_recent_buckets(mocker):
 
 
 @pytest.mark.asyncio
-async def test_global_search_empty_query_caches_per_user(mocker):
-    """Two empty-query calls with the same args reuse the cached response."""
+async def test_global_search_empty_query_caches_per_tenant_scope(mocker):
+    """The cache is shared within, but never across, exact tenant scopes."""
     mock_lib = _mock_recent_sources(mocker)
 
-    await service.global_search(query="", user_id="u1", per_type_limit=3)
-    await service.global_search(query="", user_id="u1", per_type_limit=3)
+    await service.global_search(
+        query="",
+        user_id="u1",
+        organization_id="org-1",
+        team_id="team-1",
+        per_type_limit=3,
+    )
+    await service.global_search(
+        query="",
+        user_id="u1",
+        organization_id="org-1",
+        team_id="team-1",
+        per_type_limit=3,
+    )
+    await service.global_search(
+        query="",
+        user_id="u1",
+        organization_id="org-1",
+        team_id="team-2",
+        per_type_limit=3,
+    )
 
-    # Underlying list_library_agents was hit once — second call was cached.
-    assert mock_lib.list_library_agents.await_count == 1
+    assert mock_lib.list_library_agents.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -331,7 +401,9 @@ async def test_global_search_empty_query_handles_user_without_workspace(mocker):
     creating a workspace as a side-effect."""
     _mock_recent_sources(mocker)  # workspace=None by default
 
-    result = await service.global_search(query="", user_id="u1")
+    result = await service.global_search(
+        query="", user_id="u1", organization_id="org-1", team_id="team-1"
+    )
     assert result.files == []
 
 
@@ -339,7 +411,9 @@ async def test_global_search_empty_query_handles_user_without_workspace(mocker):
 async def test_global_search_empty_query_untitled_chat_falls_back(mocker):
     _mock_recent_sources(mocker, sessions=[_fake_chat_session(title=None)])
 
-    result = await service.global_search(query="", user_id="u1")
+    result = await service.global_search(
+        query="", user_id="u1", organization_id="org-1", team_id="team-1"
+    )
     assert result.chats[0].title == "Untitled chat"
 
 
@@ -444,7 +518,9 @@ async def test_files_bucket_reranks_by_relevance_not_freshness(mocker):
         new=AsyncMock(return_value=MagicMock(id="ws-1")),
     )
 
-    result = await service._files_bucket("u1", limit=1, query="quarterly")
+    result = await service._files_bucket(
+        "u1", "org-1", "team-1", limit=1, query="quarterly"
+    )
 
     # The stale startswith match must outrank the fresh contains matches.
     assert [f.id for f in result] == ["f-old"]
@@ -470,7 +546,7 @@ async def test_files_bucket_leaves_out_ottos_working_files(mocker):
         new=AsyncMock(return_value=MagicMock(id="ws-1")),
     )
 
-    await service._files_bucket("u1", limit=5, query="build_state")
+    await service._files_bucket("u1", "org-1", "team-1", limit=5, query="build_state")
 
     assert mock_manager.list_files.await_args.kwargs["include_internal"] is False
 
@@ -490,7 +566,9 @@ async def test_chats_bucket_reranks_by_relevance_not_recency(mocker):
         new=AsyncMock(return_value=(sessions, len(sessions))),
     )
 
-    result = await service._chats_bucket("u1", limit=1, query="report")
+    result = await service._chats_bucket(
+        "u1", "org-1", "team-1", limit=1, query="report"
+    )
 
     # Exact case-insensitive match wins despite being older.
     assert [c.id for c in result] == ["s-old"]

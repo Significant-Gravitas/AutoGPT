@@ -1,3 +1,10 @@
+---
+description: Meta closed the Llama API on 6 July 2026; to use a Meta model in AutoGPT's AI blocks, choose a Muse model, Llama 4 Scout or Llama 4 Maverick.
+layout:
+  description:
+    visible: false
+---
+
 # LLM Providers
 
 There are several providers that AutoGPT users can use for running inference with LLM models.
