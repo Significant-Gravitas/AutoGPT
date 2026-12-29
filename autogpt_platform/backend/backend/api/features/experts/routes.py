@@ -23,11 +23,7 @@ from backend.api.features.experts.kickoff import (
     start_expert_kickoff,
 )
 from backend.api.features.experts.models import (
-    EXPERT_AVATAR_URL_MAX_LENGTH,
-    EXPERT_COLOR_MAX_LENGTH,
-    EXPERT_IDENTITY_MAX_LENGTH,
     MAX_RAISE_ATTACHMENTS,
-    WEEKLY_BUDGET_MAX_CREDITS,
     Expert,
     ExpertActivity,
     ExpertAvatarUpdate,
@@ -47,8 +43,8 @@ from backend.api.features.experts.models import (
     HireResult,
     HireSurface,
     RaiseAttachment,
+    RaisedExpertProfile,
     RaiseResult,
-    validate_avatar_url,
 )
 from backend.api.features.experts.reset import ExpertResetResult
 from backend.api.features.experts.tenancy import (
@@ -136,20 +132,7 @@ class AssignPodRequest(BaseModel):
     pod_id: str | None
 
 
-class CreateRaisedExpertRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
-    role: str | None = Field(default=None, max_length=100)
-    job_title: str | None = Field(default=None, max_length=100)
-    avatar_url: str | None = Field(
-        default=None, max_length=EXPERT_AVATAR_URL_MAX_LENGTH
-    )
-    # Opaque design token (e.g. "sky-300"); the client maps it to a palette.
-    color: str | None = Field(default=None, max_length=EXPERT_COLOR_MAX_LENGTH)
-    voice_preferences: str | None = Field(default=None, max_length=4_000)
-    # Free-text "about them" answer from the raise flow; becomes the identity.
-    about: str | None = Field(default=None, max_length=EXPERT_IDENTITY_MAX_LENGTH)
-    # Credits (100 = $1). Omitted/null keeps the platform default at read time.
-    weekly_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+class CreateRaisedExpertRequest(RaisedExpertProfile):
     attachments: list[RaiseAttachment] = Field(
         default_factory=list, max_length=MAX_RAISE_ATTACHMENTS
     )
@@ -159,30 +142,6 @@ class CreateRaisedExpertRequest(BaseModel):
     # True has the server send the new expert's hello, for a client that
     # opens no page which sends it.
     kickoff: bool = False
-
-    # "before" so the length bounds apply to the trimmed name and a blank one
-    # fails with the message below rather than the generic min_length error.
-    @field_validator("name", mode="before")
-    @classmethod
-    def strip_name(cls, value: object) -> object:
-        if not isinstance(value, str):
-            return value
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("Name must not be blank")
-        return stripped
-
-    @field_validator("avatar_url")
-    @classmethod
-    def check_avatar_url(cls, value: str | None) -> str | None:
-        return validate_avatar_url(value)
-
-    @field_validator("job_title", "color", "about", mode="before")
-    @classmethod
-    def strip_optional_text(cls, value: object) -> object:
-        if not isinstance(value, str):
-            return value
-        return value.strip() or None
 
 
 @public_router.get("/templates", operation_id="list_expert_templates")
@@ -480,7 +439,8 @@ async def get_expert_computer(
             status_code=404, detail=f"Expert {expert_id} not found"
         )
     return await describe_computer(
-        SandboxOwner(kind="expert", id=expert_id), mounts_for(user_id, expert_id)
+        SandboxOwner(kind="expert", id=expert_id),
+        mounts_for(user_id, expert_id, team_expert=False),
     )
 
 
@@ -514,7 +474,7 @@ async def start_expert_desktop(
     try:
         stream, _created, _shared = await open_desktop_from_ui(
             SandboxOwner(kind="expert", id=expert_id),
-            mounts_for(user_id, expert_id),
+            mounts_for(user_id, expert_id, team_expert=False),
             api_key,
             user_id=user_id,
             organization_id=expert.organization_id,

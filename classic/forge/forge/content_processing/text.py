@@ -145,7 +145,7 @@ async def _process_text(
     max_chunk_length = llm_provider.get_token_limit(model_name) - max_result_tokens - 50
     logger.debug(f"Max chunk length: {max_chunk_length} tokens")
 
-    if text_tlength < max_chunk_length:
+    if text_tlength <= max_chunk_length:
         prompt = ChatPrompt(
             messages=[
                 ChatMessage.system(
@@ -249,7 +249,7 @@ def split_text(
     """
     text_length = len(tokenizer.encode(text))
 
-    if text_length < max_chunk_length:
+    if text_length <= max_chunk_length:
         yield text, text_length
         return
 
@@ -280,7 +280,7 @@ def split_text(
             current_chunk.append(sentence)
             current_chunk_length = expected_chunk_length
 
-        elif sentence_length < max_chunk_length:
+        elif sentence_length <= max_chunk_length:
             if last_sentence:
                 yield " ".join(current_chunk), current_chunk_length
                 current_chunk = []

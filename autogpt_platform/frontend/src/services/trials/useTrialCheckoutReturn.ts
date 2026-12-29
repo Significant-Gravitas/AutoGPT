@@ -50,6 +50,9 @@ export function useTrialCheckoutReturn() {
           reportedTrialStart.current = userID;
           reportTrialStart(userID);
         }
+        // Its card was refused and another can start the trial: coming back
+        // from that Checkout must not ask to confirm this one.
+        if (response.data.eligible) dropTrialReturnParam();
         setResult({ userID, trial: response.data });
       })
       .catch((error: unknown) => {
