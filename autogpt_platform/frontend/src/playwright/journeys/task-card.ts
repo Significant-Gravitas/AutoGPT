@@ -30,10 +30,10 @@ export function taskChip(page: Page) {
   return page.getByTestId("task-chip");
 }
 
-/** The chip's count, "Write the weekly report: 1 of 3 done", as [done,
+/** The chip's count, "1 of 3 done · Write the weekly report", as [done,
  *  total], or null while it shows no count. */
 export async function chipSteps(chip: Locator) {
-  const match = /: (\d+) of (\d+) done/.exec(
+  const match = /(\d+) of (\d+) done/.exec(
     (await chip.textContent().catch(() => "")) ?? "",
   );
   return match ? [Number(match[1]), Number(match[2])] : null;

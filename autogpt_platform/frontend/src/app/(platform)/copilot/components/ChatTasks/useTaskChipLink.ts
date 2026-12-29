@@ -30,15 +30,17 @@ export function useTaskChipLink({
   const takeJump = useTaskChipStore((state) => state.takeJump);
   const publishes = enabled && !compact && Boolean(sessionId);
   const taskId = chip?.taskId ?? null;
+  const lead = chip?.lead ?? null;
+  const title = chip?.title ?? "";
   const label = chip?.label ?? "";
   const tone = chip?.tone ?? "quiet";
   const live = chip?.live ?? false;
 
   useEffect(() => {
     if (!publishes) return;
-    show(sessionId, taskId ? { taskId, label, tone, live } : null);
+    show(sessionId, taskId ? { taskId, lead, title, label, tone, live } : null);
     return () => show(sessionId, null);
-  }, [publishes, show, sessionId, taskId, label, tone, live]);
+  }, [publishes, show, sessionId, taskId, lead, title, label, tone, live]);
 
   useEffect(() => {
     if (!publishes || !asked || asked.sessionId !== sessionId) return;

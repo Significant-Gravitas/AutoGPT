@@ -27,10 +27,28 @@ export function TaskChip({ sessionId, withTab = false }: Props) {
         className="inline-flex max-w-full min-w-0 items-center gap-2 rounded-pill border border-border-base bg-surface px-3 py-1 transition-colors duration-fast ease-out hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface focus-visible:outline-none motion-reduce:transition-none"
       >
         <TaskStatusDot tone={chip.tone} place="line" live={chip.live} />
-        <Text as="span" variant="small" tone="secondary" className="truncate">
-          {chip.label}
-        </Text>
-        <span className="sr-only">. Go to its card.</span>
+        <span className="sr-only">{chip.label}. Go to its card.</span>
+        <span aria-hidden className="flex min-w-0 items-center gap-1.5">
+          {chip.lead ? (
+            <>
+              <Text
+                as="span"
+                variant="small"
+                weight="medium"
+                tone="primary"
+                className="shrink-0 whitespace-nowrap"
+              >
+                {chip.lead}
+              </Text>
+              <Text as="span" variant="small" tone="muted">
+                ·
+              </Text>
+            </>
+          ) : null}
+          <Text as="span" variant="small" tone="secondary" className="truncate">
+            {chip.title}
+          </Text>
+        </span>
       </button>
     </div>
   );

@@ -118,13 +118,16 @@ describe("the bar above the message box", () => {
     act(() =>
       useTaskChipStore.getState().show(SESSION, {
         taskId: "task-1",
-        label: "Plan my week: 1 of 3 done",
+        lead: "1 of 3 done",
+        title: "Plan my week",
+        label: "1 of 3 done: Plan my week",
         tone: "working",
         live: false,
       }),
     );
     const chip = screen.getByTestId("task-chip");
-    expect(within(chip).getByText("Plan my week: 1 of 3 done")).toBeDefined();
+    expect(within(chip).getByText("1 of 3 done")).toBeDefined();
+    expect(within(chip).getByText("Plan my week")).toBeDefined();
 
     act(() => chip.click());
     expect(useTaskChipStore.getState().jumpAsked).toEqual({
@@ -139,7 +142,9 @@ describe("the bar above the message box", () => {
     act(() =>
       useTaskChipStore.getState().show(SESSION, {
         taskId: "task-1",
-        label: "Plan my week: 1 of 3 done",
+        lead: "1 of 3 done",
+        title: "Plan my week",
+        label: "1 of 3 done: Plan my week",
         tone: "working",
         live: false,
       }),
@@ -163,7 +168,9 @@ describe("the bar above the message box", () => {
     act(() =>
       useTaskChipStore.getState().show(SESSION, {
         taskId: "task-1",
-        label: "Plan my week: 1 of 3 done",
+        lead: "1 of 3 done",
+        title: "Plan my week",
+        label: "1 of 3 done: Plan my week",
         tone: "working",
         live: false,
       }),
@@ -179,7 +186,9 @@ describe("the bar above the message box", () => {
     act(() =>
       useTaskChipStore.getState().show("another-chat", {
         taskId: "task-2",
-        label: "Something else: 0 of 2 done",
+        lead: "0 of 2 done",
+        title: "Something else",
+        label: "0 of 2 done: Something else",
         tone: "working",
         live: false,
       }),

@@ -47,19 +47,20 @@ export function chipFacts({
   const steps = overlayLiveSteps(recordSteps(view.steps), todos);
   const status = cardStatus(view, chatRunning, steps);
   const title = bareTitle(view.title);
+  const lead = chipLead(status, steps);
   return {
     taskId: view.id,
-    label: chipLabel(title, status, steps),
+    lead,
+    title,
+    label: lead ? `${lead}: ${title}` : title,
     tone: CHIP_TONES[status],
     live: status === "working" && replyRunning,
   };
 }
 
-function chipLabel(
-  title: string,
-  status: ExpertTaskStatus,
-  steps: ExpertTaskStep[],
-) {
-  if (status === "needs_you") return `${title}: needs you`;
-  return steps.length > 0 ? `${title}: ${stepsDone(steps)}` : title;
+/** What comes first on the chip: a narrow screen cuts the line from its
+ *  end, so what the task needs, or how far it got, is never what goes. */
+function chipLead(status: ExpertTaskStatus, steps: ExpertTaskStep[]) {
+  if (status === "needs_you") return "Needs you";
+  return steps.length > 0 ? stepsDone(steps) : null;
 }

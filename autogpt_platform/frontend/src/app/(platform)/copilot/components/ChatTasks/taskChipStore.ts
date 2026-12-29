@@ -4,7 +4,13 @@ import type { TaskStatusTone } from "./components/TaskStatusDot/TaskStatusDot";
 /** What the chip above the message box shows of a chat's newest open task. */
 export interface TaskChipFacts {
   taskId: string;
-  /** "Follow up on 10 open quotes: 1 of 3 done", in the card's own words. */
+  /** What the task needs or how far it got ("Needs you", "1 of 3 done"),
+   *  shown first and whole; null when there is neither. */
+  lead: string | null;
+  /** The task's title, the part a narrow screen cuts short. */
+  title: string;
+  /** Both as one line, lead first: "Needs you: Follow up on 10 open
+   *  quotes". The chip's name for a screen reader. */
   label: string;
   tone: TaskStatusTone;
   /** A turn works on it now: a working dot pulses. */

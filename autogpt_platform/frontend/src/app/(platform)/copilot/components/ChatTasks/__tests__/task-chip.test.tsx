@@ -117,7 +117,7 @@ describe("the chip above the message box", () => {
 
     const chip = await findChip();
     expect(chip.tagName).toBe("BUTTON");
-    expect(chip.textContent).toContain(`${TITLE}: 1 of 3 done`);
+    expect(chip.textContent).toContain(`1 of 3 done: ${TITLE}`);
     expect(
       within(chip).getByTestId("task-status-dot").dataset.tone,
     ).toBeDefined();
@@ -167,11 +167,16 @@ describe("the chip above the message box", () => {
     renderChatWithChip(ROWS);
 
     const chip = await screen.findByRole("button", {
-      name: new RegExp(`^${TITLE}: needs you\\b`),
+      name: new RegExp(`^Needs you: ${TITLE}\\b`),
     });
     expect(within(chip).getByTestId("task-status-dot").dataset.tone).toBe(
       "needs_you",
     );
+    // A narrow screen cuts the title, never what the task needs.
+    expect(within(chip).getByText("Needs you").className).not.toMatch(
+      /truncate/,
+    );
+    expect(within(chip).getByText(TITLE).className).toMatch(/truncate/);
   });
 
   test("no open task, no chip", async () => {
