@@ -42,13 +42,7 @@ export function AccountMenu({
 }: Props) {
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
-  const { isAlone, askForOwnPlace } = useOrganizationPlaces();
-
-  function handleOpenChange(open: boolean) {
-    if (open) askForOwnPlace();
-    setIsOpen(open);
-  }
-
+  const { isAlone } = useOrganizationPlaces();
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
@@ -56,7 +50,7 @@ export function AccountMenu({
   };
 
   return (
-    <Popover open={isOpen} onOpenChange={handleOpenChange}>
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"

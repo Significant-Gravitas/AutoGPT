@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import { InitialAvatar } from "../../AccountMenu/components/InitialAvatar";
 import { JUST_YOU, type Person, rowLine } from "../helpers";
 import { useOrganizationPlaces } from "../useOrganizationPlaces";
@@ -22,8 +22,12 @@ interface Props {
 export function SwitchToList({ person, onSwitch }: Props) {
   const labelID = useId();
   const { openOrganization } = useOrganizationNavigation();
-  const { organizations, ownPlace, active, listState } =
+  const { organizations, ownPlace, isOwnPlaceMissing, active, listState } =
     useOrganizationPlaces();
+  const missPersonalOrg = useOrgTeamStore((state) => state.missPersonalOrg);
+  useEffect(() => {
+    if (isOwnPlaceMissing) missPersonalOrg();
+  }, [isOwnPlaceMissing, missPersonalOrg]);
   const names = organizations.map(({ name }) => name);
 
   function handleSwitch(orgID: string) {

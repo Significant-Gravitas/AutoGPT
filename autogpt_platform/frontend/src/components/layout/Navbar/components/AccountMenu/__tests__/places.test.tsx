@@ -15,6 +15,7 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -532,8 +533,8 @@ test("takes no personal organization for the person's own until the server names
   expect(rows()).toEqual(["NNorthwind7 members", "Create organization"]);
 });
 
-test("a personal organization, open, is nobody's in particular until the server says whose", async () => {
-  inPlaces(OWN, [OWN, ACME]);
+test("a personal organization, open, is nobody's in particular until it is known whose", async () => {
+  inPlaces(OWN, [THEIRS, OWN, ACME]);
   useOrgTeamStore.setState({ personalOrgID: null });
   await openMenu();
 
@@ -542,20 +543,29 @@ test("a personal organization, open, is nobody's in particular until the server 
   expect(within(card()).queryByRole("link")).toBeNull();
 });
 
-test.each([
-  { named: false, asks: 1 },
-  { named: true, asks: 0 },
-])(
-  "opening the menu asks for the person's own place again only while it is missing (named: $named)",
-  async ({ named, asks }) => {
-    inPlaces(ACME, [OWN, ACME]);
-    if (!named) useOrgTeamStore.setState({ personalOrgID: null });
-    const before = useOrgTeamStore.getState().lookupRetries;
-    await openMenu();
+test("the only personal organization in the list is the person's own, with nothing asked", async () => {
+  inPlaces(OWN, [OWN, ACME]);
+  useOrgTeamStore.setState({ personalOrgID: null });
+  await openMenu();
 
-    expect(useOrgTeamStore.getState().lookupRetries).toBe(before + asks);
-  },
-);
+  expect(within(card()).getByText("Personal · just you")).toBeDefined();
+  expect(card().getAttribute("aria-current")).toBe("true");
+  expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(false);
+});
+
+test("a menu opened before the list loaded places the person once it has", async () => {
+  inPlaces(null, [], false);
+  await openMenu();
+  expect(within(card()).queryByText("Personal · just you")).toBeNull();
+
+  act(() => {
+    inPlaces(OWN, [OWN, ACME]);
+    useOrgTeamStore.setState({ personalOrgID: null });
+  });
+
+  expect(await within(card()).findByText("Personal · just you")).toBeDefined();
+  expect(card().getAttribute("aria-current")).toBe("true");
+});
 
 test("someone in no organization keeps today's menu", async () => {
   inPlaces(OWN, [OWN]);
