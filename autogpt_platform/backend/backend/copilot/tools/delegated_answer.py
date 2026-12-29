@@ -441,14 +441,24 @@ def _last_words(rows: list[ChatMessage], actor: str) -> list[str] | None:
     result = json.loads(last.content or "", fallback=None)
     if not isinstance(result, dict):
         return None
-    if result.get("type") == ResponseType.APPROVAL_REQUIRED.value and result.get(
-        "review_id"
-    ):
+    if _is_card(result):
         reason = result.get("reason") or ""
         return [f"{actor} waits for the user's approval in that chat. {reason}"]
     if result.get("type") == ResponseType.AGENT_BUILDER_CLARIFICATION_NEEDED.value:
         return [f"{actor} asked the user in that chat: {result.get('message')}"]
     return None
+
+
+def is_approval_card(output: str) -> bool:
+    """Whether a call gave back a card for the user to answer."""
+    result = json.loads(output, fallback=None)
+    return isinstance(result, dict) and _is_card(result)
+
+
+def _is_card(result: dict[str, Any]) -> bool:
+    return result.get("type") == ResponseType.APPROVAL_REQUIRED.value and bool(
+        result.get("review_id")
+    )
 
 
 async def _sent_at(session_id: str, message: ChatMessage | None) -> datetime | None:

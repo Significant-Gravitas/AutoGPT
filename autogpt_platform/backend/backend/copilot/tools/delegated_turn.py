@@ -30,8 +30,8 @@ from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
 from .models import ResponseType
 from .seen_capabilities import call_name_and_args
 
-# The only tool that starts a background subtask.
-_LAUNCHER = "run_sub_session"
+# The tools that start a background subtask.
+_LAUNCHERS = {"run_sub_session", "delegate_to_expert"}
 
 
 class DelegatedTurn(BaseModel):
@@ -154,7 +154,7 @@ class _Task(BaseModel):
         if card not in self.cards:
             return False
         self.cards.remove(card)
-        self._note_opened(late_output(row), launches=answered_tool(row) == _LAUNCHER)
+        self._note_opened(late_output(row), launches=answered_tool(row) in _LAUNCHERS)
         return True
 
     def _note_opened(self, output: str, *, launches: bool) -> None:
@@ -173,7 +173,7 @@ def _is_launch(call: dict[str, Any]) -> bool:
     """A saved call names the tool, or how it was reached."""
     name, args = call_name_and_args(call)
     dispatched = resolve_tool_dispatch(name, args)
-    return (dispatched.name if dispatched else name) == _LAUNCHER
+    return (dispatched.name if dispatched else name) in _LAUNCHERS
 
 
 def _asked_at(

@@ -3296,6 +3296,21 @@ class TestBackgroundDelegation:
         mock_turn.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_its_link_opens_the_teammates_workspace(
+        self, roster, mock_turn, mock_sessions, launched
+    ):
+        result = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=_session(),
+            expert_id="expert-b",
+            prompt="do the thing",
+            background=True,
+        )
+        assert isinstance(result, SubSessionStatusResponse)
+        link = result.sub_autopilot_session_link or ""
+        assert "org-1" in link and "team-1" in link
+
+    @pytest.mark.asyncio
     async def test_the_teammate_gets_the_framed_task_and_sent_from_metadata(
         self, roster, mock_turn, mock_sessions, launched
     ):

@@ -11,7 +11,7 @@ from backend.copilot.sdk.session_waiter import SessionResult
 from ._test_data import mock_session
 from .delegate_to_expert import DelegateToExpertTool
 from .get_sub_session_result import GetSubSessionResultTool
-from .models import SubSessionStatusResponse
+from .models import ApprovalRequiredResponse, SubSessionStatusResponse
 from .sub_session_test import _session
 
 
@@ -380,3 +380,34 @@ async def test_a_task_asked_for_by_name_is_not_read_from_a_background_record(
 
     read.assert_not_awaited()
     assert "A later background answer" not in polled.model_dump_json()
+
+
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.asyncio
+async def test_a_task_that_stopped_on_an_approval_card_says_so(monkeypatch, held):
+    """The record reads ``completed``, and what follows an approval neither
+    joins it nor wakes this chat."""
+    card = ApprovalRequiredResponse(
+        message="Waiting for approval.",
+        review_id="card-1",
+        tool_name="send_email",
+        reason="Sends an email.",
+    ).model_dump_json()
+    record = BackgroundChildResult(
+        outcome="completed",
+        response_text="Before the email.",
+        tool_outputs=[card] if held else ['{"type": "error"}', "plain text"],
+        parent_session_id="launch-chat",
+    )
+    _patch_teammate_poll(monkeypatch, AsyncMock(return_value=record))
+
+    polled = await GetSubSessionResultTool()._execute(
+        user_id="alice",
+        session=_session("alice", session_id="launch-chat"),
+        sub_session_id="child-1",
+        wait_if_running=0,
+    )
+
+    assert isinstance(polled, SubSessionStatusResponse)
+    assert (polled.response or "").startswith("Before the email.")
+    assert ("approval in that chat" in (polled.response or "")) is held

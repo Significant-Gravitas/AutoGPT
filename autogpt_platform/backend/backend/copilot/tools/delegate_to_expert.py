@@ -412,7 +412,9 @@ async def start_background_delegation(
             ),
             sub_session_id=task.child_session_id,
             sub_autopilot_session_id=task.child_session_id,
-            sub_autopilot_session_link=f"/copilot?sessionId={task.child_session_id}",
+            sub_autopilot_session_link=_sub_session_link(
+                task.child_session_id, target.organization_id, target.team_id
+            ),
             background_task_id=task.id,
             message=(
                 f"{target.name} has the task in the background. You can finish "

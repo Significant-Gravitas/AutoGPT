@@ -25,8 +25,9 @@ class _TurnWindow(BaseModel):
 
 
 class _RecordedRow(_TurnWindow):
-    """An assistant row of the recorded turn, with the turn's window."""
+    """An assistant or tool row of the recorded turn, with the turn's window."""
 
+    role: str
     content: str | None = None
     tool_calls: Any = None
 
@@ -155,25 +156,33 @@ async def background_child_result(
             parent_session_id=task.parent_session_id,
         )
     rows = await db.query_raw_with_schema(
-        """SELECT message.content, message."toolCalls",
+        """SELECT message.role, message.content, message."toolCalls",
           launch."createdAt" AS "writtenFrom", (
             SELECT min(next."createdAt") FROM {schema_prefix}"ChatMessage" next
             WHERE next."sessionId"=$1 AND next.role='user' AND next.sequence>$3
           ) AS "writtenUntil"
         FROM {schema_prefix}"ChatMessage" message
         JOIN {schema_prefix}"ChatMessage" launch ON launch.id=$2
-        WHERE message."sessionId"=$1 AND message.role='assistant'
-          AND message.sequence>launch.sequence AND message.sequence<=$3
+        WHERE message."sessionId"=$1 AND message.role IN ('assistant','tool')
+          AND message.sequence>launch.sequence
+          -- The results of the answer row's own calls follow it.
+          AND (message.sequence<=$3 OR (message.role='tool' AND NOT EXISTS (
+            SELECT 1 FROM {schema_prefix}"ChatMessage" other
+            WHERE other."sessionId"=$1 AND other.role<>'tool'
+              AND other.sequence>$3 AND other.sequence<message.sequence
+          )))
         ORDER BY message.sequence""",
         session_id,
         task.child_turn_id,
         task.result_sequence,
         model=_RecordedRow,
     )
+    said = [row for row in rows if row.role == "assistant"]
     return BackgroundChildResult(
         outcome=task.outcome,
-        response_text=(rows[-1].content or "") if rows else "",
-        tool_calls=[call for row in rows for call in _tool_calls_of(row.tool_calls)],
+        response_text=(said[-1].content or "") if said else "",
+        tool_calls=[call for row in said for call in _tool_calls_of(row.tool_calls)],
+        tool_outputs=[row.content or "" for row in rows if row.role == "tool"],
         written_from=rows[0].written_from if rows else None,
         written_until=rows[0].written_until if rows else None,
         parent_session_id=task.parent_session_id,

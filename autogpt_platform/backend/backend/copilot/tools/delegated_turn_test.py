@@ -519,3 +519,20 @@ def _loaded_from(sequence: int, rows: list[ChatMessage]) -> ChatSession:
         for index, row in enumerate(rows)
     ]
     return thread
+
+
+@pytest.mark.parametrize(
+    "launch",
+    [
+        _starting("t1", "delegate_to_expert", background=True),
+        [
+            _held("card"),
+            _late("card", output=_launched("t1"), tool="delegate_to_expert"),
+        ],
+    ],
+    ids=["called", "approved"],
+)
+def test_background_work_the_teammate_delegated_is_the_tasks(launch):
+    rows = [_ASKED, *launch, _said("Handed it on"), _followup("t1"), _said("b")]
+
+    assert delegated_turn(_loaded_from(0, rows), "delegator") is None

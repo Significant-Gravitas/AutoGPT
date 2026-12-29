@@ -70,6 +70,7 @@ from .delegated_answer import (
     files_of_the_task,
     has_last_words,
     has_spoken,
+    is_approval_card,
     refusal_in,
     tool_call_entries,
 )
@@ -602,6 +603,15 @@ def _recorded_result(
         result = SessionResult()
         result.response_text = recorded.response_text
         result.tool_calls = tool_call_entries(recorded.tool_calls)
+        if any(is_approval_card(output) for output in recorded.tool_outputs):
+            # Approving runs a later turn, which this record does not cover.
+            note = (
+                f"{actor} held an action for the user's approval in that chat. "
+                "What follows an approval stays there and does not wake this chat."
+            )
+            result.response_text = "\n\n".join(
+                filter(None, [recorded.response_text, note])
+            )
         return "completed", result
     label = "timed out" if recorded.outcome == "timed_out" else recorded.outcome
     return "refused", SessionResult(

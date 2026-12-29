@@ -1,10 +1,12 @@
 """Which background record a poll of a reused child chat reads."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from backend.copilot.background_child_lookup import (
+    _RecordedRow,
     _task_for_poll,
     background_child_result,
 )
@@ -113,3 +115,35 @@ async def test_in_flight_poll_reports_the_launching_parent():
     assert recorded is not None
     assert recorded.parent_session_id == "launch-chat"
     assert recorded.outcome is None
+
+
+@pytest.mark.asyncio
+async def test_the_record_carries_what_the_turns_calls_gave_back():
+    """A held call's approval card is a tool row, which can come after the row
+    that holds the answer."""
+    done = _task(task_id="old", outcome="completed", result_sequence=4)
+    rows = [
+        _row(role="assistant", content="I need approval."),
+        _row(role="tool", content="the card"),
+    ]
+    queries = AsyncMock(return_value=rows)
+    with (
+        patch(
+            "backend.copilot.background_child_lookup._task_for_poll",
+            AsyncMock(return_value=done),
+        ),
+        patch(
+            "backend.copilot.background_child_lookup.db.query_raw_with_schema",
+            queries,
+        ),
+    ):
+        recorded = await background_child_result("child-1", "alice")
+
+    assert recorded is not None
+    assert recorded.response_text == "I need approval."
+    assert recorded.tool_outputs == ["the card"]
+    assert "'tool'" in queries.await_args.args[0]
+
+
+def _row(*, role: str, content: str) -> _RecordedRow:
+    return _RecordedRow(role=role, content=content, written_from=datetime.now(UTC))
