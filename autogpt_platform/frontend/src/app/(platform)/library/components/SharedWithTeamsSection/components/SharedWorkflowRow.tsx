@@ -34,73 +34,75 @@ export function SharedWorkflowRow({ grant, team, organizationId }: Props) {
 
   return (
     <li
-      className="relative flex items-start justify-between gap-4 p-4 max-md:hover:bg-surface-muted"
+      className="relative flex flex-col gap-1.5 px-4 py-3.5 max-md:hover:bg-surface-muted"
       data-testid="shared-with-teams-row"
     >
-      <div className="min-w-0 flex-1">
-        <Text variant="body" weight="medium" className="break-words">
-          <bdi>{name}</bdi>
-        </Text>
-        {grant.graph_description ? (
-          <Text variant="small" tone="muted" className="truncate">
-            {grant.graph_description}
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <Text variant="body" weight="medium" className="break-words">
+            <bdi>{name}</bdi>
           </Text>
-        ) : null}
-        <div className="mt-1.5 flex items-center gap-1.5">
-          <TeamTile
-            teamId={grant.principal_id}
-            name={teamName}
-            isDefault={team?.isDefault ?? false}
-            size="row"
-          />
-          <Text variant="small" tone="secondary" className="min-w-0">
-            <bdi>{teamName}</bdi> can {canRun ? "run" : "view"} it · shared{" "}
-            {formatDayInSentence(grant.created_at, new Date())}
-          </Text>
+          {grant.graph_description ? (
+            <Text variant="small" tone="muted" className="truncate">
+              {grant.graph_description}
+            </Text>
+          ) : null}
         </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-2">
-        {canRun ? (
-          <>
-            {/* On a phone the row itself opens it, under the button. */}
-            <NextLink
-              href={href}
-              aria-label={lookInside}
-              className="absolute inset-0 focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none focus-visible:ring-inset md:hidden"
-            />
+        <div className="flex shrink-0 items-center gap-2">
+          {canRun ? (
+            <>
+              {/* On a phone the row itself opens it, under the button. */}
+              <NextLink
+                href={href}
+                aria-label={lookInside}
+                className="absolute inset-0 focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none focus-visible:ring-inset md:hidden"
+              />
+              <Button
+                as="NextLink"
+                href={href}
+                variant="ghost"
+                size="small"
+                aria-label={lookInside}
+                className="max-md:hidden"
+              >
+                Look inside
+              </Button>
+              <Button
+                as="NextLink"
+                href={href}
+                size="small"
+                leadingIcon={PlayIcon}
+                aria-label={`Run ${name}`}
+                className="relative"
+              >
+                Run
+              </Button>
+            </>
+          ) : (
             <Button
               as="NextLink"
               href={href}
-              variant="ghost"
+              variant="secondary"
               size="small"
               aria-label={lookInside}
-              className="max-md:hidden"
+              className="max-md:after:absolute max-md:after:inset-0"
             >
               Look inside
             </Button>
-            <Button
-              as="NextLink"
-              href={href}
-              size="small"
-              leadingIcon={PlayIcon}
-              aria-label={`Run ${name}`}
-              className="relative"
-            >
-              Run
-            </Button>
-          </>
-        ) : (
-          <Button
-            as="NextLink"
-            href={href}
-            variant="secondary"
-            size="small"
-            aria-label={lookInside}
-            className="max-md:after:absolute max-md:after:inset-0"
-          >
-            Look inside
-          </Button>
-        )}
+          )}
+        </div>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <TeamTile
+          teamId={grant.principal_id}
+          name={teamName}
+          isDefault={team?.isDefault ?? false}
+          size="row"
+        />
+        <Text variant="small" tone="secondary" className="min-w-0">
+          <bdi>{teamName}</bdi> can {canRun ? "run" : "view"} it · shared{" "}
+          {formatDayInSentence(grant.created_at, new Date())}
+        </Text>
       </div>
     </li>
   );
