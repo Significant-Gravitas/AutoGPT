@@ -124,6 +124,8 @@ async def summarized(
 
 
 async def _asked(prompt: str, user_id: str, session: ChatSession) -> Summary:
+    """The second model writes the words wherever the first's can't be shown, also those
+    that ``_read`` drops: its own have to pass the same."""
     said_by = partial(_said_by, prompt=prompt, user_id=user_id, session=session)
     first = await said_by(config.gate_tuned_llm_model, timeout_s=TIMEOUT_S)
     if first.words or first.missing == "timeout":

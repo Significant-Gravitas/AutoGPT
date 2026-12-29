@@ -121,7 +121,20 @@ async def test_the_words_go_nowhere_but_on_the_card():
     assert (event["plain_words"], event["plain_words_second_look"]) == ("said", False)
     assert event["plain_words_version"] == plain_words.VERSION
     assert event["code_chars"] == len(DELETE)
-    assert event["plain_words_ms"] >= 0
+
+
+async def test_how_long_the_card_waited_for_them_is_recorded():
+    async def takes_its_time() -> Any:
+        await asyncio.sleep(0.1)
+        return reply(SAID)
+
+    chat = ExplainedChat()
+    chat.written[SONNET] = takes_its_time
+
+    await _card(chat)
+
+    [event] = chat.events(PostHogEvent.CHAT_GATE_DECISION)
+    assert event["plain_words_ms"] >= 50
 
 
 @pytest.mark.parametrize("written, said", [(SAID, "said"), ("", "unparsed")])
@@ -422,6 +435,17 @@ def test_a_linked_channel_which_shows_no_command_says_what_it_does():
         "code before you answer."
     ]
     assert _in_a_channel(plain_words=None, plain_words_missing=None) == []
+
+
+@pytest.mark.parametrize(
+    "title", ["Delete the folder old.", "Delete all that is in the…"]
+)
+def test_a_title_there_ends_in_one_mark(title):
+    words = WORDS.model_copy(update={"title": title}).model_dump()
+
+    [line] = _in_a_channel(plain_words=words)
+
+    assert f"): {title} It deletes" in line
 
 
 def test_the_prompt_is_as_it_was_measured():

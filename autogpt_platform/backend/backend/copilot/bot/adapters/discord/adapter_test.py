@@ -1737,7 +1737,7 @@ class TestReplyContext:
         assert out == "[Replying to an approval card: Run a command]\n\nno, leave it"
 
     def test_a_card_in_another_form_is_known_by_its_buttons(self):
-        """One that was sent before the form of its first line changed."""
+        """One of ours, whose first line isn't as ``card_for`` writes it."""
         adapter, _ = _bare_adapter()
         replied = _a_card("buttons")
         replied.message_snapshots, replied.content = [], "Run a command?\nrm -rf old"

@@ -41,6 +41,7 @@ _RECEIPTS: dict[Choice, str] = {
     "reject": "Rejected",
 }
 _PASSAGE_CHARS = 500
+_ENDS_A_SENTENCE = (".", "!", "?", "…")
 _CONTINUE_AFTER_SECONDS = 3
 
 
@@ -195,8 +196,9 @@ def _what_it_does(payload: dict[str, Any]) -> list[str]:
     if words := payload.get("plain_words"):
         said = PlainWords.model_validate(words)
         folded = payload.get("folded") or {}
+        stop = "" if said.title.endswith(_ENDS_A_SENTENCE) else "."
         return [
-            f"What it does (automatic summary, can be wrong): {said.title}. "
+            f"What it does (automatic summary, can be wrong): {said.title}{stop} "
             f"{said.does} {said.undo}",
             *(folded.get("lines") or []),
         ]
