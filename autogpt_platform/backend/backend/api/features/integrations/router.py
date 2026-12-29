@@ -162,6 +162,7 @@ from backend.integrations.service_identity import (
     service_for_provider,
 )
 from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
+from backend.integrations.webhooks.dedupe import one_run_per_event
 from backend.integrations.webhooks.utils import (
     loggable_event_type,
 )
@@ -1879,10 +1880,11 @@ async def webhook_ingress_generic(
 
     await complete_onboarding_step(user_id, OnboardingStep.TRIGGER_WEBHOOK)
 
+    event_id = webhook_manager.event_id(payload)
     await asyncio.gather(
         *(
             _execute_webhook_node_trigger(
-                node, webhook, webhook_id, event_type, payload
+                node, webhook, webhook_id, event_type, payload, event_id=event_id
             )
             for node in await get_webhook_triggered_nodes(webhook_id)
         ),
@@ -1894,7 +1896,7 @@ async def webhook_ingress_generic(
         await asyncio.gather(
             *(
                 _execute_webhook_preset_trigger(
-                    preset, webhook, webhook_id, event_type, payload
+                    preset, webhook, webhook_id, event_type, payload, event_id=event_id
                 )
                 for preset in presets
             ),
@@ -2006,6 +2008,7 @@ async def _execute_webhook_node_trigger(
     webhook_id: str,
     event_type: str,
     payload: dict,
+    event_id: str | None = None,
 ) -> None:
     """Execute a webhook-triggered node."""
     logger.debug("Webhook-attached node: #%s", node.id)
@@ -2060,7 +2063,12 @@ async def _execute_webhook_node_trigger(
             return
         if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
-        async with _live_node_webhook_trigger(node, webhook) as active:
+        async with (
+            one_run_per_event(webhook_id, node.id, event_id) as may_start,
+            _live_node_webhook_trigger(node, webhook) as active,
+        ):
+            if not may_start:
+                return
             if not active:
                 logger.info(
                     "Skipping detached webhook node %s for webhook %s",
@@ -2107,6 +2115,7 @@ async def _execute_webhook_preset_trigger(
     webhook_id: str,
     event_type: str,
     payload: dict,
+    event_id: str | None = None,
 ) -> None:
     """Execute a webhook-triggered preset."""
     logger.debug("Webhook-attached preset: #%s", preset.id)
@@ -2222,7 +2231,12 @@ async def _execute_webhook_preset_trigger(
             return
         if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
-        async with _live_preset_webhook_trigger(preset, webhook) as live_preset:
+        async with (
+            one_run_per_event(webhook_id, preset.id, event_id) as may_start,
+            _live_preset_webhook_trigger(preset, webhook) as live_preset,
+        ):
+            if not may_start:
+                return
             if live_preset is None:
                 logger.info(
                     "Skipping inactive or detached preset %s for webhook %s",

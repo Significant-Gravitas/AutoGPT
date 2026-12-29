@@ -218,7 +218,7 @@ Create an OAuth handler in `_oauth.py`: a subclass of `BaseOAuthHandler` (export
 
 ### Webhook Support
 
-Create a webhook manager in `_webhook.py`: a subclass of `BaseWebhooksManager` (exported by `backend.sdk`) that implements `validate_payload`, `_register_webhook` and `_deregister_webhook`. Override `verify_signature` too if the service signs its deliveries. [`airtable/_webhook.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/airtable/_webhook.py) is an example. For a webhook the user sets up by hand at the service, subclass `ManualWebhookManagerBase` instead, as [`generic_webhook/_webhook.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/generic_webhook/_webhook.py) does.
+Create a webhook manager in `_webhook.py`: a subclass of `BaseWebhooksManager` (exported by `backend.sdk`) that implements `validate_payload`, `_register_webhook` and `_deregister_webhook`. Override `verify_signature` too if the service signs its deliveries, and `event_id` if it sends an event again when it gets no answer in time, so that a workflow runs once per event. [`airtable/_webhook.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/airtable/_webhook.py) is an example. For a webhook the user sets up by hand at the service, subclass `ManualWebhookManagerBase` instead, as [`generic_webhook/_webhook.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/generic_webhook/_webhook.py) does.
 
 ## File Organization
 
