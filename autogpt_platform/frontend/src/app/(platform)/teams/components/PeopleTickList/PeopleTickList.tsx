@@ -75,7 +75,7 @@ export function PeopleTickList({
       {shown.length ? (
         <ul
           ref={listRef}
-          className="flex max-h-[19.5rem] flex-col divide-y divide-separator overflow-y-auto"
+          className="flex max-h-[19.5rem] flex-col divide-y divide-separator overflow-y-auto lg:max-h-[25rem]"
         >
           {shown.map((person) => {
             const id = tickID(person.user_id);
