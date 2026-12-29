@@ -1,0 +1,34 @@
+import type { ReactNode } from "react";
+
+import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
+import { Text } from "@/components/atoms/Text/Text";
+
+interface Props {
+  orgName: string;
+  avatarUrl: string | null;
+  facts: string[];
+  // The button of someone who can make a team.
+  action: ReactNode;
+}
+
+/** The organization itself, over its teams. */
+export function AllTeamsHead({ orgName, avatarUrl, facts, action }: Props) {
+  return (
+    <header className="overflow-hidden rounded-lg border border-separator bg-surface">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 p-4 md:p-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <OrgTile name={orgName} avatarUrl={avatarUrl} size="large" />
+          <div className="flex min-w-0 flex-col">
+            <Text variant="h3" as="h1" className="break-words">
+              <bdi>{orgName}</bdi>
+            </Text>
+            <Text variant="small" tone="secondary">
+              {facts.join(" · ")}
+            </Text>
+          </div>
+        </div>
+        {action}
+      </div>
+    </header>
+  );
+}

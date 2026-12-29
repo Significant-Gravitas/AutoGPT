@@ -16,8 +16,8 @@ export default function AllTeamsPage() {
 
 function AllTeamsSkeleton() {
   return (
-    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-4 px-4 py-6 sm:px-8">
-      <Skeleton className="h-8 w-48" />
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-5 px-4 py-6 sm:px-8 md:px-12">
+      <Skeleton className="h-28 w-full" />
       <Skeleton className="h-64 w-full" />
     </div>
   );

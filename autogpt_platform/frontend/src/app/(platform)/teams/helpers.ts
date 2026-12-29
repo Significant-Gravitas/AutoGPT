@@ -1,5 +1,8 @@
 import { FILES_TEAM_PARAM } from "@/app/(platform)/artifacts/useFilesScope";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+
+import { firstName, joinNames } from "./people";
 
 // Past this many letters a team's name leaves sentences and buttons.
 const MAX_NAME_IN_SENTENCE = 24;
@@ -66,62 +69,58 @@ export function sortTeams(teams: TeamResponse[]) {
   );
 }
 
-/** The person's own teams, then every other team the list shows them. */
-export function splitTeams(teams: TeamResponse[]) {
+export function isPrivate(team: TeamResponse) {
+  return !team.is_default && team.join_policy !== "OPEN";
+}
+
+/** The list's three groups. `joined`: the teams joined on this visit, which
+ *  stay where they are until the page opens again. */
+export function groupTeams(teams: TeamResponse[], joined: string[]) {
   const sorted = sortTeams(teams);
+  const isElsewhere = (team: TeamResponse) =>
+    !team.is_member || joined.includes(team.id);
   return {
-    own: sorted.filter((team) => team.is_member),
-    others: sorted.filter((team) => !team.is_member),
+    own: sorted.filter((team) => !isElsewhere(team)),
+    open: sorted.filter((team) => isElsewhere(team) && !isPrivate(team)),
+    privateOnes: sorted.filter((team) => isElsewhere(team) && isPrivate(team)),
   };
 }
 
-/** The server names each team's admins to owners and admins only. */
-export function isAdminView(teams: TeamResponse[]) {
-  return teams.some((team) => team.admins != null);
-}
-
-export function getTotals(teams: TeamResponse[]) {
-  // Everyone in a company is in its default team.
-  const general = teams.find((team) => team.is_default);
-  return {
-    teams: teams.length,
-    members: general?.member_count ?? 0,
-    workflows: teams.reduce((sum, team) => sum + (team.workflow_count ?? 0), 0),
-    privateTeams: teams.filter((team) => team.join_policy !== "OPEN").length,
-  };
-}
-
-export function formatAdmins(team: TeamResponse) {
-  const names = (team.admins ?? []).map(
-    (admin) => admin.name?.trim() || admin.email,
-  );
-  return names.length ? names.join(", ") : "No admins";
-}
-
-export function formatMembers(team: TeamResponse) {
-  if (team.is_default) return "Everyone";
-  return String(team.member_count);
-}
-
-function countLabel(count: number, noun: string) {
+export function countLabel(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** One line for a narrow screen: access, members and workflows. */
-export function describeTeam(team: TeamResponse) {
-  return [
-    team.join_policy === "OPEN" ? "Open" : "Private",
-    team.is_default ? "Everyone" : countLabel(team.member_count, "member"),
-    team.workflow_count == null
-      ? null
-      : countLabel(team.workflow_count, "workflow"),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+export function formatSize(team: TeamResponse) {
+  return team.is_default ? "Everyone" : countLabel(team.member_count, "member");
 }
 
-export function canJoin(team: TeamResponse) {
-  return !team.is_member && team.join_policy === "OPEN";
+export function formatWorkflows(team: TeamResponse) {
+  return team.workflow_count == null
+    ? ""
+    : countLabel(team.workflow_count, "workflow");
+}
+
+/** The grey line under a team's name in the list. */
+export function describeRow(team: TeamResponse, orgName: string) {
+  if (!team.is_member && isPrivate(team)) {
+    return "You're not in it. You can add people and change it.";
+  }
+  const purpose = team.description?.trim();
+  if (purpose) return purpose;
+  return team.is_default ? generalPurpose(orgName) : formatWorkflows(team);
+}
+
+/** Who can start a team, by first name: "Nicholas, Elena or Jonas", and no
+ *  more than four of them. */
+export function whoCanStart(members: OrgMemberResponse[]) {
+  const names = members
+    .filter((member) => member.is_owner || member.is_admin)
+    .sort((a, b) => Number(b.is_owner) - Number(a.is_owner))
+    .map(firstName);
+  return joinNames(
+    names.length > 4 ? [...names.slice(0, 3), "another admin"] : names,
+    "or",
+  );
 }
 
 export function getTeamHref(teamId: string) {

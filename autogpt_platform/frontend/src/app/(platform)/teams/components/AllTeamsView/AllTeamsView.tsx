@@ -2,14 +2,17 @@
 
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
-import { AllTeamsTotals } from "../AllTeamsTotals/AllTeamsTotals";
+import { AllTeamsHead } from "../AllTeamsHead/AllTeamsHead";
+import { GroupRow } from "../GroupRow/GroupRow";
 import { NewTeamDialog } from "../NewTeamDialog/NewTeamDialog";
-import { TeamList } from "../TeamList/TeamList";
+import { OnlyGeneral } from "../OnlyGeneral/OnlyGeneral";
+import { TeamGroup } from "../TeamGroup/TeamGroup";
 import { useAllTeamsView } from "./useAllTeamsView";
 
 interface Props {
@@ -19,44 +22,62 @@ interface Props {
 
 export function AllTeamsView({ orgID, orgName }: Props) {
   const {
+    avatarUrl,
+    facts,
     own,
-    others,
-    isAdminView,
-    totals,
+    open,
+    openCount,
+    privateOnes,
+    isOnlyGeneral,
+    whoCanStart,
     isLoading,
     isError,
     refetch,
-    joiningID,
-    handleJoin,
+    hasJoined,
+    isJoining,
+    join,
     isOrgAdmin,
     isNewTeamOpen,
     setIsNewTeamOpen,
   } = useAllTeamsView({ orgID });
 
+  function renderRow(team: TeamResponse) {
+    return (
+      <GroupRow
+        key={team.id}
+        team={team}
+        orgName={orgName}
+        hasJoined={hasJoined(team)}
+        isJoining={isJoining(team)}
+        onJoin={join}
+      />
+    );
+  }
+
   return (
     <main className="mx-auto flex w-full max-w-[1180px] flex-col gap-5 px-4 pt-6 pb-16 sm:px-8 md:px-12">
-      <header className="flex flex-col items-start justify-between gap-3 sm:flex-row">
-        <div className="flex flex-col gap-1">
-          <Text variant="h3" as="h1">
-            All teams
-          </Text>
-          <Text variant="body" tone="secondary">
-            {isAdminView
-              ? `Every team in ${orgName}, private ones included.`
-              : `Your teams, and the open teams anyone in ${orgName} can join. A private team shows only to its members.`}
-          </Text>
-        </div>
-        {isOrgAdmin ? (
-          <Button
-            size="small"
-            leadingIcon={PlusSignIcon}
-            className="shrink-0"
-            onClick={() => setIsNewTeamOpen(true)}
-          >
-            New team
-          </Button>
-        ) : null}
-      </header>
+      <div className="flex flex-col gap-2">
+        <Text variant="small" tone="muted" className="mx-1">
+          All teams
+        </Text>
+        <AllTeamsHead
+          orgName={orgName}
+          avatarUrl={avatarUrl}
+          facts={facts}
+          action={
+            isOrgAdmin ? (
+              <Button
+                size="small"
+                leadingIcon={PlusSignIcon}
+                className="shrink-0"
+                onClick={() => setIsNewTeamOpen(true)}
+              >
+                New team
+              </Button>
+            ) : null
+          }
+        />
+      </div>
 
       {isError ? (
         <ErrorCard
@@ -68,22 +89,29 @@ export function AllTeamsView({ orgID, orgName }: Props) {
         <Skeleton className="h-64 w-full" />
       ) : (
         <>
-          {isAdminView ? <AllTeamsTotals totals={totals} /> : null}
-          <TeamList
-            title="Your teams"
-            teams={own}
-            showAdmins={isAdminView}
-            joiningID={joiningID}
-            onJoin={handleJoin}
-          />
-          {others.length ? (
-            <TeamList
-              title="Other teams"
-              teams={others}
-              showAdmins={isAdminView}
-              joiningID={joiningID}
-              onJoin={handleJoin}
-            />
+          <TeamGroup
+            title={isOnlyGeneral ? "Teams" : "Your teams"}
+            count={own.length}
+          >
+            {own.map(renderRow)}
+          </TeamGroup>
+          {isOnlyGeneral ? <OnlyGeneral whoCanStart={whoCanStart} /> : null}
+          {open.length ? (
+            <TeamGroup
+              title="Teams you can join"
+              count={openCount}
+              hint="Join a team to use its workflows and start chats in it. Its members will see that you joined."
+            >
+              {open.map(renderRow)}
+            </TeamGroup>
+          ) : null}
+          {privateOnes.length ? (
+            <TeamGroup
+              title="Private teams you're not in"
+              count={privateOnes.length}
+            >
+              {privateOnes.map(renderRow)}
+            </TeamGroup>
           ) : null}
         </>
       )}
