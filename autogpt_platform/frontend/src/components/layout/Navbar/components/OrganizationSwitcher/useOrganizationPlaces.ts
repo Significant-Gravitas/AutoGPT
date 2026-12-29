@@ -13,12 +13,17 @@ export function useOrganizationPlaces() {
   const personalOrgID = useOrgTeamStore((state) => state.personalOrgID);
   const isLoaded = useOrgTeamStore((state) => state.isLoaded);
 
-  const organizations = orgs.filter((org) => !org.isPersonal);
+  const ownPlace = findOwnPlace(orgs, personalOrgID);
+  const organizations = orgs.filter((org) => org.id !== ownPlace?.id);
+  const active = orgs.find((org) => org.id === activeOrgID) ?? null;
   return {
     isAlone: !isEnabled || (orgs.length > 0 && organizations.length === 0),
     organizations,
-    ownPlace: findOwnPlace(orgs, personalOrgID),
-    active: orgs.find((org) => org.id === activeOrgID) ?? null,
+    ownPlace,
+    active,
+    // With no organization open, requests name none, and the server answers
+    // them from the person's own place.
+    isActiveKnown: active !== null || (isLoaded && activeOrgID === null),
     listState: orgs.length > 0 ? "ready" : isLoaded ? "failed" : "loading",
   } as const;
 }
