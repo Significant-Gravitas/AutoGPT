@@ -7,6 +7,7 @@ import { environment } from "@/services/environment";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { MenuItemGroup } from "../../helpers";
+import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
@@ -42,7 +43,10 @@ export function AccountMenu({
 }: Props) {
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
-  const { isAlone } = useOrganizationPlaces();
+  const isPhone = useOptionalSidebar()?.isMobile ?? false;
+  const { isAlone, listState } = useOrganizationPlaces();
+  // On a phone the chip on the page holds them, once they have loaded.
+  const showsPlaces = !isAlone && (!isPhone || listState === "failed");
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
@@ -77,16 +81,17 @@ export function AccountMenu({
         collisionPadding={{ top: 16 }}
         variant="menu"
         className={cn(
-          isAlone
+          !showsPlaces
             ? "w-72 overflow-hidden"
             : "max-h-[var(--radix-popover-content-available-height)] w-80 overflow-y-auto",
         )}
         data-testid="account-menu-popover"
       >
         <div className="py-2">
-          {isAlone ? (
+          {!showsPlaces ? (
             <div className="px-2">
               <AccountMenuHeader
+                hasOrgList={isAlone}
                 userName={userName}
                 userHandle={userHandle}
                 userEmail={userEmail}
@@ -112,7 +117,7 @@ export function AccountMenu({
                 {showDivider && (
                   <div className="mx-3 my-1 h-px bg-surface-active" />
                 )}
-                {groupIndex === 0 && !isAlone && (
+                {groupIndex === 0 && showsPlaces && (
                   <AccountMenuYourLine person={person} email={userEmail} />
                 )}
                 <div className="px-2 py-1">

@@ -29,7 +29,8 @@ export function AllTeamsView({ orgID, orgName }: Props) {
   return (
     <main className="mx-auto flex w-full max-w-[1180px] flex-col gap-5 px-4 pt-6 pb-16 sm:px-8 md:px-12">
       <header className="flex flex-col gap-1">
-        <Text variant="h3" as="h1">
+        {/* On a phone the name stands beside the organization's chip. */}
+        <Text variant="h3" as="h1" className="max-md:sr-only">
           All teams
         </Text>
         <Text variant="body" tone="secondary">

@@ -50,7 +50,13 @@ test.each([
   "at %ipx the organization switcher opens where the screen has room",
   async (width, side) => {
     window.innerWidth = width;
-    render(<AccountMenuHeader userName="Jane" userEmail="jane@acme.test" />);
+    render(
+      <AccountMenuHeader
+        hasOrgList
+        userName="Jane"
+        userEmail="jane@acme.test"
+      />,
+    );
     await userEvent.click(
       await screen.findByTestId("account-menu-org-trigger"),
     );

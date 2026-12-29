@@ -15,6 +15,8 @@ import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 interface Props {
+  /** The person's name opens the list of organizations. */
+  hasOrgList: boolean;
   userName?: string;
   userHandle?: string;
   userEmail?: string;
@@ -23,6 +25,7 @@ interface Props {
 }
 
 export function AccountMenuHeader({
+  hasOrgList,
   userName,
   userHandle,
   userEmail,
@@ -66,7 +69,7 @@ export function AccountMenuHeader({
     </>
   );
 
-  if (!collaborationEnabled) {
+  if (!collaborationEnabled || !hasOrgList) {
     return (
       <div className="flex w-full items-center gap-3 px-3 py-3 text-left">
         {profile}
