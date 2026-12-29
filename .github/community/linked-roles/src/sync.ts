@@ -71,7 +71,8 @@ export interface CronReport {
 
 // Every five minutes: keep the installation token fresh, then recount members
 // with new PRs, set roles that are due, and recount anyone not checked for a
-// day, up to the batch size.
+// day, up to the batch size. Members who aren't in the server, or haven't
+// accepted the rules, are recounted only when a PR arrives.
 export async function runCron(env: Env, deps: Deps): Promise<CronReport> {
   const now = deps.now();
   let token: string | null = null;
