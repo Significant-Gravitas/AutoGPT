@@ -6,11 +6,14 @@ for all FastAPI services in the AutoGPT platform.
 """
 
 import logging
+import os
 from typing import Optional
 
 from fastapi import FastAPI
-from prometheus_client import Counter, Gauge, Histogram, Info
+from prometheus_client import Counter, Gauge, Histogram, Info, start_http_server
 from prometheus_fastapi_instrumentator import Instrumentator, metrics
+
+from backend.util.settings import Config
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,13 @@ WEBSOCKET_CONNECTIONS = Gauge(
     "autogpt_websocket_connections_total",
     "Total number of active WebSocket connections",
     # Removed user_id label - track total only to prevent cardinality explosion
+)
+
+# What slow WebSocket clients hold in this process, waiting to be sent to them;
+# bounded by ws_outbox.MAX_QUEUED_BYTES_PER_PROCESS.
+WEBSOCKET_QUEUED_BYTES = Gauge(
+    "autogpt_websocket_queued_bytes",
+    "Bytes of events waiting for WebSocket clients that read slower than they come",
 )
 
 SCHEDULER_JOBS = Gauge(
@@ -132,10 +142,37 @@ RATE_LIMIT_HITS = Counter(
     labelnames=["endpoint"],  # Removed user_id to prevent cardinality explosion
 )
 
+ONBOARDING_VOICE_REFUSALS = Counter(
+    "autogpt_onboarding_voice_refusals_total",
+    "Onboarding voice calls refused at a budget, by scope (voice_interview: "
+    "the account's voice budget; voice_start: the start budget) and the "
+    "window that refused it (hour or day for the start budget, lifetime for "
+    "the voice budget, which has no window)",
+    labelnames=["scope", "window"],
+)
+
 SERVICE_INFO = Info(
     "autogpt_service",
     "Service information",
 )
+
+METRICS_ENV_VAR = "ENABLE_METRICS"
+
+
+def metrics_enabled() -> bool:
+    """The switch the HTTP instrumentation obeys, read the way it reads it."""
+    return os.getenv(METRICS_ENV_VAR, "False").lower() in ("true", "1")
+
+
+def start_metrics_server(port: int) -> None:
+    """Serve this process's metrics on a listener of their own, when they are on.
+
+    The public servers call this instead of routing /metrics on their app, so
+    no client of theirs can read the metrics. Bound like the executors'
+    metrics: pyro_host is every service's internal listener address.
+    """
+    if metrics_enabled():
+        start_http_server(port, addr=Config().pyro_host)
 
 
 def instrument_fastapi(
@@ -186,7 +223,7 @@ def instrument_fastapi(
         should_respect_env_var=True,
         should_instrument_requests_inprogress=True,
         excluded_handlers=excluded_handlers or ["/health", "/readiness"],
-        env_var_name="ENABLE_METRICS",
+        env_var_name=METRICS_ENV_VAR,
         inprogress_name=f"autogpt_{service_subsystem}_http_requests_inprogress",
         inprogress_labels=True,
     )
@@ -289,6 +326,11 @@ def update_websocket_connections(user_id: str, delta: int):
         WEBSOCKET_CONNECTIONS.dec(abs(delta))
 
 
+def update_websocket_queued_bytes(delta: int) -> None:
+    """Change the bytes waiting for WebSocket clients by ``delta``."""
+    WEBSOCKET_QUEUED_BYTES.inc(delta)
+
+
 def record_stripe_request(resource: str, method: str, outcome: str, duration: float):
     """Record one Stripe API call. ``outcome`` is one of ok / rate_limited /
     connection_error / timeout / api_error (see backend.data.stripe_client)."""
@@ -324,6 +366,13 @@ def record_rate_limit_hit(endpoint: str, user_id: str):
         user_id: User identifier (kept for future sampling/debugging)
     """
     RATE_LIMIT_HITS.labels(endpoint=endpoint).inc()
+
+
+def record_onboarding_voice_refusal(scope: str, window: str):
+    """Record an onboarding voice call refused at the budget *scope*, by
+    the *window* that refused it: ``hour`` or ``day`` for the start budget,
+    ``lifetime`` for the account's voice budget."""
+    ONBOARDING_VOICE_REFUSALS.labels(scope=scope, window=window).inc()
 
 
 def record_graph_operation(operation: str, status: str):

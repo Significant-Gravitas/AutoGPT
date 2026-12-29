@@ -1,9 +1,14 @@
 import { getGetV2GetSessionMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import type { Expert } from "@/app/api/__generated__/models/expert";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { render, screen } from "@/tests/integrations/test-utils";
-import { cleanup } from "@testing-library/react";
+import { cleanup, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { SubSessionCard } from "../AgentCards";
 import { ToolResult } from "../ToolResult";
 
@@ -66,8 +71,149 @@ function subSession(
   });
 }
 
+function rosterExpert(extra: Partial<Expert>): Expert {
+  return {
+    id: "exp-1",
+    name: "Ada",
+    avatar_url: null,
+    role: "Market & Competitor Intelligence",
+    tagline: null,
+    bio: null,
+    skills: [],
+    identity: "You are Ada.",
+    voice_preferences: "Warm.",
+    boundaries: "Honest.",
+    protected_soul_rules: [],
+    is_template: false,
+    source_template_id: null,
+    is_archived: false,
+    workflows: [],
+    ...extra,
+  };
+}
+
+function renderPendingHandoff() {
+  render(
+    <ToolResult
+      row={{
+        key: "delegate",
+        category: "agent",
+        text: "Handing off to a teammate",
+        state: "running",
+        tool: "delegate_to_expert",
+        input: { expert_id: "exp-1", prompt: "Size the market" },
+      }}
+    />,
+  );
+}
+
+function renderAnsweredHandoff(expertId: string) {
+  return (
+    <ToolResult
+      row={{
+        key: "delegate",
+        category: "agent",
+        text: "Teammate handled it",
+        state: "done",
+        tool: "delegate_to_expert",
+        input: { expert_id: expertId, prompt: "Size the market" },
+        output: {
+          status: "completed",
+          expert: {
+            id: expertId,
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+          },
+        },
+      }}
+    />
+  );
+}
+
 describe("SubSessionLive", () => {
   afterEach(cleanup);
+
+  it("keeps background live updates going past the foreground poll cap", async () => {
+    server.use(subSession([], { chat_status: "running" }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(
+        <SubSessionCard
+          output={{
+            status: "running",
+            sub_session_id: "sub-1",
+            background_task_id: "task",
+          }}
+        />,
+      );
+      await vi.advanceTimersByTimeAsync(POLL_CAP_MS + 1);
+      expect(screen.queryByText("Live updates paused")).toBeNull();
+      expect(screen.getByText("running")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a failure notice when Stop is declined by the server", async () => {
+    server.use(
+      subSession([], { chat_status: "running" }),
+      http.post(`${SESSION_ROUTE}/cancel`, () =>
+        HttpResponse.json({ cancelled: false, reason: "not_cancelled" }),
+      ),
+    );
+    render(
+      <>
+        <Toaster />
+        <SubSessionCard
+          output={{
+            status: "running",
+            sub_session_id: "sub-1",
+            background_task_id: "task",
+          }}
+        />
+      </>,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Stop background subtask" }),
+    );
+    expect(await screen.findByText("Could not stop subtask")).toBeDefined();
+  });
+
+  it("labels a background subtask and stops it through the existing endpoint", async () => {
+    let stopped = false;
+    server.use(
+      http.get(SESSION_ROUTE, () =>
+        HttpResponse.json({
+          id: "sub-1",
+          chat_status: stopped ? "idle" : "running",
+          active_stream: null,
+          background_outcome: stopped ? "cancelled" : null,
+          messages: [{ role: "user", content: "Work" }],
+        }),
+      ),
+      http.post(`${SESSION_ROUTE}/cancel`, () => {
+        stopped = true;
+        return HttpResponse.json({ cancelled: true, reason: "cancelled" });
+      }),
+    );
+    render(
+      <SubSessionCard
+        output={{
+          status: "running",
+          sub_session_id: "sub-1",
+          background_task_id: "task",
+        }}
+      />,
+    );
+    expect(screen.getByText("Background subtask")).toBeDefined();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Stop background subtask" }),
+    );
+    expect(await screen.findByText(/cancelled/i)).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Stop background subtask" }),
+    ).toBeNull();
+  });
 
   it.each([
     ["run_agent", "Daily briefing", "Running workflow", "Daily briefing"],
@@ -413,7 +559,9 @@ describe("SubSessionLive", () => {
       (
         await screen.findByRole("link", { name: "Open sub-session" })
       ).getAttribute("href"),
-    ).toBe("/copilot?sessionId=sub-live");
+    ).toBe(
+      "/copilot?sessionId=sub-live&organizationId=__personal__&teamId=__org_home__",
+    );
   });
 
   it("stays quiet once the sub-session has finished", () => {
@@ -429,6 +577,17 @@ describe("SubSessionLive", () => {
 
     expect(screen.getByText("All done")).toBeDefined();
     expect(screen.queryByText("Looking for the right agent now.")).toBeNull();
+  });
+
+  it("shows a queued delegation as running once its session runs", async () => {
+    server.use(subSession([], { chat_status: "running", active_stream: null }));
+
+    render(
+      <SubSessionCard output={{ status: "queued", sub_session_id: "sub-1" }} />,
+    );
+
+    expect(await screen.findByText("running")).toBeDefined();
+    expect(screen.queryByText("queued")).toBeNull();
   });
 
   it("says live updates failed instead of spinning on running forever", async () => {
@@ -447,7 +606,9 @@ describe("SubSessionLive", () => {
       screen
         .getByRole("link", { name: "Open sub-session" })
         .getAttribute("href"),
-    ).toBe("/copilot?sessionId=sub-1");
+    ).toBe(
+      "/copilot?sessionId=sub-1&organizationId=__personal__&teamId=__org_home__",
+    );
   });
 
   it("drops the running pill on the pending card when the poll fails", async () => {
@@ -468,5 +629,85 @@ describe("SubSessionLive", () => {
 
     expect(await screen.findByText("unknown")).toBeDefined();
     expect(screen.queryByText("running")).toBeNull();
+  });
+
+  it("names the expert by job title on the handoff row", async () => {
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        rosterExpert({ job_title: "Lead Market Analyst" }),
+      ]),
+    );
+
+    renderPendingHandoff();
+
+    expect(await screen.findByText("Lead Market Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("falls back to the role label when the expert has no job title", async () => {
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        rosterExpert({ role: "Partnerships", job_title: null }),
+      ]),
+    );
+
+    renderPendingHandoff();
+
+    expect(await screen.findByText("Partnerships")).toBeDefined();
+  });
+
+  it("maps a known role to its title when there is no job title", async () => {
+    server.use(
+      getListExpertIdentitiesMockHandler([rosterExpert({ job_title: null })]),
+    );
+
+    renderPendingHandoff();
+
+    expect(await screen.findByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("keeps the job title on the handoff row once the expert answers", async () => {
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        rosterExpert({ job_title: "Lead Market Analyst" }),
+      ]),
+    );
+
+    render(renderAnsweredHandoff("exp-1"));
+
+    expect(await screen.findByText("Lead Market Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("shows the role label on the answered row when the roster lacks the expert", async () => {
+    server.use(getListExpertIdentitiesMockHandler([]));
+
+    render(renderAnsweredHandoff("exp-gone"));
+
+    expect(await screen.findByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("leaves the viewer's roster unread on a shared chat", async () => {
+    let rosterReads = 0;
+    server.use(
+      getListExpertIdentitiesMockHandler(() => {
+        rosterReads += 1;
+        return [rosterExpert({ job_title: "Lead Market Analyst" })];
+      }),
+    );
+
+    render(
+      <CopilotChatActionsProvider onSend={vi.fn()} chatSurface="share">
+        {renderAnsweredHandoff("exp-1")}
+      </CopilotChatActionsProvider>,
+    );
+
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    await expect(
+      waitFor(() => expect(rosterReads).toBeGreaterThan(0), { timeout: 300 }),
+    ).rejects.toThrow();
+    expect(screen.queryByText("Lead Market Analyst")).toBeNull();
   });
 });

@@ -34,7 +34,7 @@ export function AutoPilotUsageSection({ userId }: Props) {
         </div>
       ) : !data ? (
         <div className="flex items-center justify-between gap-4">
-          <Text variant="small" className="text-zinc-500">
+          <Text variant="small" tone="muted">
             Couldn&apos;t load this user&apos;s usage.
           </Text>
           <Button
@@ -98,7 +98,7 @@ function UsageRow({
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <Text variant="small-medium" as="span">
+      <Text variant="small" weight="medium" as="span">
         {label}
       </Text>
       <UsageBar used={used} limit={limit} />

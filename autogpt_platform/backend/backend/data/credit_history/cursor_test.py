@@ -5,9 +5,12 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend.data.credit_history.cursor import (
+    ORGANIZATION_CURSOR,
+    PERSONAL_CURSOR,
     CreditHistoryCursor,
     as_utc,
     cursor_scope,
+    cursor_version,
     decode_cursor,
     encode_cursor,
 )
@@ -37,6 +40,32 @@ def test_cursor_is_bound_to_wallet_and_filter(user_id, org_id, kind):
     )
     with pytest.raises(ValueError, match="Invalid credit history cursor"):
         decode_cursor(encode_cursor(position), cursor_scope(user_id, org_id, kind))
+
+
+@pytest.mark.parametrize(
+    "made, read",
+    [(PERSONAL_CURSOR, ORGANIZATION_CURSOR), (ORGANIZATION_CURSOR, PERSONAL_CURSOR)],
+)
+def test_a_cursor_keyed_another_way_is_refused(made, read):
+    """An organization's pages are keyed by hashes of their groups' ids, a
+    personal wallet's by the ids, so a cursor made for one way of keying them
+    would skip or repeat charges read the other way."""
+    time = datetime(2026, 9, 5, tzinfo=timezone.utc)
+    position = CreditHistoryCursor(
+        version=made,
+        snapshot_at=time,
+        transaction_time=time,
+        group_id="execution:run",
+        scope="scope",
+    )
+    assert decode_cursor(encode_cursor(position), "scope", made) == position
+    with pytest.raises(ValueError, match="Invalid credit history cursor"):
+        decode_cursor(encode_cursor(position), "scope", read)
+
+
+def test_each_wallet_has_its_cursor_version():
+    assert cursor_version(None) == PERSONAL_CURSOR
+    assert cursor_version("org") == ORGANIZATION_CURSOR != PERSONAL_CURSOR
 
 
 @pytest.mark.parametrize("cursor", ["", "!!!", "a" * 5000, "e30", "bm90LWpzb24"])

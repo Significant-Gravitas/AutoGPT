@@ -21,7 +21,7 @@ bot via their DM link — enforced bridge-side.
 
 import logging
 from functools import lru_cache
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from backend.copilot.model import ChatSession
 from backend.platform_linking.models import Platform
@@ -44,6 +44,11 @@ logger = logging.getLogger(__name__)
 # token check in ``_any_chat_platform_configured``) when a new adapter ships —
 # the tool surface stays the same.
 SUPPORTED_PLATFORMS: tuple[str, ...] = ("discord", "slack", "telegram", "teams")
+
+# A search naming a platform ("discord") keeps a platform tool only when its
+# indexed text names that platform, so each one is indexed by name whatever
+# the description says; "microsoft" for "microsoft teams".
+_PLATFORM_KEYWORDS: tuple[str, ...] = (*SUPPORTED_PLATFORMS, "microsoft")
 
 # Telegram's Bot API can't enumerate a bot's chats, so name→ID resolution is
 # impossible there — posts must target a linked group's numeric chat ID.
@@ -123,9 +128,13 @@ _ERROR_MESSAGES: dict[str, str] = {
 }
 
 
-@lru_cache(maxsize=1)
 def _any_chat_platform_configured() -> bool:
-    """Whether any chat-platform bot is configured, gating tool availability.
+    return bool(_configured_chat_platforms())
+
+
+@lru_cache(maxsize=1)
+def _configured_chat_platforms() -> frozenset[str]:
+    """The chat platforms this deployment can deliver to.
 
     Cached because ``get_available_tools`` reads ``is_available`` for every tool
     on every request, and constructing ``Settings()`` re-parses the env each
@@ -159,11 +168,15 @@ def _any_chat_platform_configured() -> bool:
         and secrets.microsoft_client_secret
         and secrets.microsoft_tenant_id
     )
-    return bool(
-        secrets.autopilot_bot_discord_token
-        or slack_configured
-        or telegram_configured
-        or teams_configured
+    return frozenset(
+        platform
+        for platform, configured in {
+            "discord": bool(secrets.autopilot_bot_discord_token),
+            "slack": slack_configured,
+            "telegram": telegram_configured,
+            "teams": teams_configured,
+        }.items()
+        if configured
     )
 
 
@@ -212,6 +225,10 @@ def _resolve_platform(value: str | None) -> tuple[Platform | None, str]:
     return Platform(name.upper()), name
 
 
+# A validated post or edit's platform, its name and its target.
+_PlatformTarget = tuple[Platform, str, Literal["channel", "dm"]]
+
+
 class PostToChatPlatformTool(BaseTool):
     """Post a message or open a thread in a linked chat-platform channel."""
 
@@ -222,20 +239,24 @@ class PostToChatPlatformTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Post to a linked chat platform (Discord, Slack, Telegram or "
-            "Microsoft Teams). target='dm' sends to the user's own DMs with "
-            "the bot. mode='thread' opens a thread (needs thread_name; "
-            "channels only). 'channel' is a name (#standup) or numeric ID — "
-            "on Telegram, a linked group's numeric chat ID. Teams supports "
-            "target='dm' only; its channels cannot be posted to yet. Pair "
-            "with tool:schedule_followup for recurring posts; call "
+            "Send a message, report or update as the AutoGPT bot to Discord, "
+            "Slack, Telegram or Microsoft Teams where the user linked it; no "
+            "credential needed. target='dm' DMs the user from the bot. "
+            "mode='thread' opens a thread (needs thread_name; channels only). "
+            "'channel' is a name (#standup) or numeric ID — on Telegram, a "
+            "linked group's numeric chat ID. Teams supports target='dm' only. "
+            "Pair with tool:schedule_followup for recurring posts; call "
             "tool:list_chat_platform_channels if a Discord/Slack channel won't "
-            "resolve. Whatever this posts can later be changed with "
-            "tool:edit_chat_platform_message using the channel_id and ref_id it "
-            "returns — for mode='thread' those address the body message "
-            "inside the new thread, so posting again with that channel_id "
+            "resolve. Edit a post later with tool:edit_chat_platform_message "
+            "using the channel_id and ref_id it returns — for mode='thread' "
+            "those address the body message inside the new thread, so posting "
+            "again with that channel_id "
             "continues the thread."
         )
+
+    @property
+    def search_keywords(self) -> tuple[str, ...]:
+        return _PLATFORM_KEYWORDS
 
     @property
     def requires_auth(self) -> bool:
@@ -287,22 +308,14 @@ class PostToChatPlatformTool(BaseTool):
         }
 
     @staticmethod
-    def _validate_params(session_id: str | None, **kwargs) -> ErrorResponse | None:
-        """Return an ``ErrorResponse`` for the first invalid param, else None."""
-        _platform, platform_name = _resolve_platform(kwargs.get("platform"))
-        if _platform is None:
-            return ErrorResponse(
-                message=f"Unsupported platform '{platform_name}'.",
-                error="unsupported_platform",
-                session_id=session_id,
-            )
-        target: str = kwargs.get("target") or _default_target(platform_name)
-        if target not in ("channel", "dm"):
-            return ErrorResponse(
-                message="`target` must be 'channel' or 'dm'.",
-                error="invalid_target",
-                session_id=session_id,
-            )
+    def _validate_params(
+        session_id: str | None, **kwargs
+    ) -> _PlatformTarget | ErrorResponse:
+        """The call's platform and target, or the first invalid param's error."""
+        resolved = _resolve_platform_target(session_id, **kwargs)
+        if isinstance(resolved, ErrorResponse):
+            return resolved
+        _platform, platform_name, target = resolved
         if platform_name == "teams" and target != "dm":
             return ErrorResponse(
                 message=_TEAMS_TARGETING_HINT,
@@ -344,7 +357,7 @@ class PostToChatPlatformTool(BaseTool):
                     error="missing_thread_name",
                     session_id=session_id,
                 )
-        return None
+        return resolved
 
     async def _execute(
         self,
@@ -359,18 +372,11 @@ class PostToChatPlatformTool(BaseTool):
                 error="auth_required",
                 session_id=session_id,
             )
-        invalid = self._validate_params(session_id, **kwargs)
-        if invalid is not None:
-            return invalid
+        resolved = self._validate_params(session_id, **kwargs)
+        if isinstance(resolved, ErrorResponse):
+            return resolved
 
-        platform, platform_name = _resolve_platform(kwargs.get("platform"))
-        if platform is None:  # already validated; narrows the type
-            return ErrorResponse(
-                message=f"Unsupported platform '{platform_name}'.",
-                error="unsupported_platform",
-                session_id=session_id,
-            )
-        target: str = kwargs.get("target") or _default_target(platform_name)
+        platform, platform_name, target = resolved
         channel: str = kwargs.get("channel") or ""
         content: str = kwargs["content"]
         mode: str = kwargs.get("mode") or "message"
@@ -402,6 +408,8 @@ class PostToChatPlatformTool(BaseTool):
             return ErrorResponse(
                 message=_error_message(result.error, platform_name),
                 error=result.error or "chat_platform_post_failed",
+                # A scheduled chat's failure streak reads which platform.
+                details={"provider": platform_name},
                 session_id=session_id,
             )
 
@@ -437,7 +445,7 @@ class EditChatPlatformMessageTool(BaseTool):
             "the bot's replies to anyone, not another user's posts, and not a "
             "long post that was split across several messages. A failure "
             "(message too old, deleted, not yours, or the platform rejecting "
-            "the edit) is always reported, never silent."
+            "the edit) returns an error, never silent."
         )
 
     @property
@@ -489,21 +497,12 @@ class EditChatPlatformMessageTool(BaseTool):
         }
 
     @staticmethod
-    def _validate_params(session_id: str | None, **kwargs) -> ErrorResponse | None:
-        _platform, platform_name = _resolve_platform(kwargs.get("platform"))
-        if _platform is None:
-            return ErrorResponse(
-                message=f"Unsupported platform '{platform_name}'.",
-                error="unsupported_platform",
-                session_id=session_id,
-            )
-        target: str = kwargs.get("target") or _default_target(platform_name)
-        if target not in ("channel", "dm"):
-            return ErrorResponse(
-                message="`target` must be 'channel' or 'dm'.",
-                error="invalid_target",
-                session_id=session_id,
-            )
+    def _validate_params(
+        session_id: str | None, **kwargs
+    ) -> _PlatformTarget | ErrorResponse:
+        resolved = _resolve_platform_target(session_id, **kwargs)
+        if isinstance(resolved, ErrorResponse):
+            return resolved
         channel_id = kwargs.get("channel_id")
         if not channel_id or not str(channel_id).strip():
             return ErrorResponse(
@@ -525,7 +524,7 @@ class EditChatPlatformMessageTool(BaseTool):
                 error="missing_content",
                 session_id=session_id,
             )
-        return None
+        return resolved
 
     async def _execute(
         self,
@@ -540,20 +539,11 @@ class EditChatPlatformMessageTool(BaseTool):
                 error="auth_required",
                 session_id=session_id,
             )
-        invalid = self._validate_params(session_id, **kwargs)
-        if invalid is not None:
-            return invalid
+        resolved = self._validate_params(session_id, **kwargs)
+        if isinstance(resolved, ErrorResponse):
+            return resolved
 
-        platform, platform_name = _resolve_platform(kwargs.get("platform"))
-        if platform is None:  # already validated; narrows the type
-            return ErrorResponse(
-                message=f"Unsupported platform '{platform_name}'.",
-                error="unsupported_platform",
-                session_id=session_id,
-            )
-        target_value: str = kwargs.get("target") or _default_target(platform_name)
-        # Already validated to be one of these two literals above.
-        target = cast(Literal["channel", "dm"], target_value)
+        platform, platform_name, target = resolved
         channel_id = str(kwargs["channel_id"])
         ref_id = str(kwargs["ref_id"])
         content: str = kwargs["content"]
@@ -571,6 +561,7 @@ class EditChatPlatformMessageTool(BaseTool):
             return ErrorResponse(
                 message=_error_message(result.error, platform_name),
                 error=result.error or "chat_platform_edit_failed",
+                details={"provider": platform_name},
                 session_id=session_id,
             )
         return ChatPlatformEditedResponse(
@@ -669,3 +660,23 @@ class ListChatPlatformChannelsTool(BaseTool):
             count=len(summaries),
             session_id=session_id,
         )
+
+
+def _resolve_platform_target(
+    session_id: str | None, **kwargs
+) -> _PlatformTarget | ErrorResponse:
+    platform, platform_name = _resolve_platform(kwargs.get("platform"))
+    if platform is None:
+        return ErrorResponse(
+            message=f"Unsupported platform '{platform_name}'.",
+            error="unsupported_platform",
+            session_id=session_id,
+        )
+    target: str = kwargs.get("target") or _default_target(platform_name)
+    if target not in ("channel", "dm"):
+        return ErrorResponse(
+            message="`target` must be 'channel' or 'dm'.",
+            error="invalid_target",
+            session_id=session_id,
+        )
+    return platform, platform_name, target

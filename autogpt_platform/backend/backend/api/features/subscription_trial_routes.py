@@ -6,15 +6,12 @@ from autogpt_libs.auth import get_user_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Security
 from prisma.enums import SubscriptionTier
 
-from backend.api.features.billing.client_country import (  # noqa: F401 -- re-exported
-    CLIENT_COUNTRY_SCOPE,
-    ClientCountry,
-    attested_country,
-)
+from backend.api.features.billing.client_country import ClientCountry
 from backend.api.features.billing.credits_rate_limit import (
     enforce_subscription_status_rate_limit,
 )
 from backend.api.features.subscription_trial_models import (
+    CancelTrialRequest,
     TrialCheckoutRequest,
     TrialCheckoutResponse,
     TrialOfferResponse,
@@ -63,8 +60,7 @@ async def get_trial_status(
     if trial:
         return TrialStatusResponse(
             eligible=(
-                trial.status == "checkout_pending"
-                and trial.consumed_at is None
+                trial.can_start
                 and (offer := await get_trial_offer(user_id, country=country))
                 is not None
                 and await trial_seat_available(offer, trial_id=trial.id)
@@ -188,7 +184,9 @@ async def _track_trial_checkout_started(user_id: str, *, surface: str) -> None:
         502: {"description": "Stripe cancellation temporarily unavailable"},
     },
 )
-async def cancel_trial(user_id: CurrentUser) -> TrialStatusResponse:
+async def cancel_trial(
+    user_id: CurrentUser, body: CancelTrialRequest | None = None
+) -> TrialStatusResponse:
     trial = await get_subscription_trial(user_id)
     if (
         trial is None
@@ -198,7 +196,12 @@ async def cancel_trial(user_id: CurrentUser) -> TrialStatusResponse:
     ):
         raise HTTPException(409, "No trial subscription is available to cancel")
     await _apply_trial_change(
-        schedule_trial_cancellation(trial), "Unable to cancel your trial. Please retry."
+        schedule_trial_cancellation(
+            trial,
+            reason=body.reason if body else None,
+            comment=body.comment if body else None,
+        ),
+        "Unable to cancel your trial. Please retry.",
     )
     return await get_trial_status(user_id)
 

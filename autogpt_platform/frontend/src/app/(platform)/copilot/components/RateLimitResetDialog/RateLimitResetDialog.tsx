@@ -1,5 +1,6 @@
 "use client";
 
+import { useReadEveryRender } from "@/hooks/useReadEveryRender";
 import type { SubscriptionTier } from "@/app/api/__generated__/models/subscriptionTier";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -14,7 +15,10 @@ import {
   type UsageExperience,
 } from "@/services/usageExperience/helpers";
 import { formatPaymentDue } from "@/services/usageExperience/payment";
-import { usagePresentation } from "@/services/usageExperience/presentation";
+import {
+  LOST_ORGANIZATION_NOTE,
+  usagePresentation,
+} from "@/services/usageExperience/presentation";
 import {
   budgetOutTitle,
   budgetResetSentence,
@@ -35,6 +39,8 @@ interface Props {
   unavailable?: boolean;
   checking?: boolean;
   failureWindow?: string;
+  /** Why the chat's organization won't answer, when the person has lost it. */
+  lostOrganizationMessage?: string;
   onRetry?: () => void;
   isBillingEnabled?: boolean;
   alternative?: { display_name: string } | null;
@@ -58,6 +64,7 @@ export function RateLimitResetDialog({
   unavailable = false,
   checking = false,
   failureWindow,
+  lostOrganizationMessage,
   onRetry,
   isBillingEnabled = true,
   alternative,
@@ -79,10 +86,14 @@ export function RateLimitResetDialog({
       },
     });
   const copy = usagePresentation(model, offer?.usageMultiplier);
-  // A top-tier plan has no upgrade to lead with, so waiting for the reset
-  // leads instead.
+  // Where no upgrade is offered (a top tier, or a team's plan), waiting for the
+  // reset leads.
   const waitTitle =
-    wait && model.isTopTier ? budgetOutTitle(wait.window) : null;
+    wait && !model.offersUpgrade ? budgetOutTitle(wait.window) : null;
+  // Relative to the clock, so read on every render rather than cached.
+  const resetSentence = useReadEveryRender(() =>
+    wait ? budgetResetSentence(wait) : null,
+  );
   const payment = formatPaymentDue(model.payment);
   const fallbackTitle =
     failureWindow === "trial"
@@ -92,6 +103,29 @@ export function RateLimitResetDialog({
         : failureWindow === "daily"
           ? "You’ve hit today’s limit"
           : "We couldn’t check your usage.";
+  if (lostOrganizationMessage && !checking)
+    return (
+      <Dialog
+        variant="compact"
+        title={lostOrganizationMessage}
+        styling={{ maxWidth: "35rem", minWidth: "auto" }}
+        controlled={{
+          isOpen,
+          set: (open) => {
+            if (!open) onClose();
+          },
+        }}
+      >
+        <Dialog.Content>
+          <Text tone="muted" variant="body" leading="6">
+            {LOST_ORGANIZATION_NOTE}
+          </Text>
+          <Button variant="ghost" className="mt-3 w-full" onClick={onClose}>
+            Back to my work
+          </Button>
+        </Dialog.Content>
+      </Dialog>
+    );
   function upgrade() {
     if (onUpgrade) onUpgrade();
     else {
@@ -104,14 +138,14 @@ export function RateLimitResetDialog({
       variant="compact"
       title={
         <div className="pr-6">
-          <Text variant="small" className="mb-2 !text-xs !text-zinc-500">
+          <Text tone="muted" variant="small" leading="4" className="mb-2">
             {checking
               ? "Checking your allowance"
               : unavailable
                 ? "Usage temporarily unavailable"
                 : copy.eyebrow}
           </Text>
-          <Text as="span" variant="h3" className="!text-[26px] !leading-8">
+          <Text as="span" variant="h3" leading="8">
             {checking
               ? "One moment. Your work is saved."
               : unavailable
@@ -130,16 +164,12 @@ export function RateLimitResetDialog({
     >
       <Dialog.Content>
         {checking ? (
-          <Text
-            variant="body"
-            role="status"
-            className="!text-sm !text-zinc-500"
-          >
+          <Text tone="muted" variant="body" leading="5" role="status">
             Refreshing your plan and usage…
           </Text>
         ) : unavailable ? (
           <div className="space-y-5">
-            <Text variant="body" className="!text-sm !leading-6 !text-zinc-500">
+            <Text tone="muted" variant="body" leading="6">
               Your work is saved. Try again to check your allowance before
               continuing.
             </Text>
@@ -147,12 +177,8 @@ export function RateLimitResetDialog({
           </div>
         ) : (
           <>
-            <Text
-              variant="body"
-              unmask={!payment}
-              className="mb-5 !text-sm !leading-6 !text-zinc-500"
-            >
-              {waitTitle && wait ? budgetResetSentence(wait) : copy.description}
+            <Text tone="muted" variant="body" leading="6" className="mb-5">
+              {waitTitle && wait ? resetSentence : copy.description}
             </Text>
             {copy.trialSpent && (
               <div className="mb-5">
@@ -190,11 +216,18 @@ export function RateLimitResetDialog({
                   Review billing details
                 </Button>
               ))}
-            {isBillingEnabled && model.isTopTier && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 p-4">
+            {copy.teamNote && (
+              <Text variant="small" tone="muted">
+                {copy.teamNote}
+              </Text>
+            )}
+            {isBillingEnabled && model.isTopTier && !model.isTeamPlan && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-base p-4">
                 <div>
-                  <Text variant="small-medium">Need more capacity?</Text>
-                  <Text variant="small" className="mt-1 !text-zinc-500">
+                  <Text variant="small" weight="medium">
+                    Need more capacity?
+                  </Text>
+                  <Text tone="muted" variant="small" className="mt-1">
                     We’ll help find the right fit.
                   </Text>
                 </div>

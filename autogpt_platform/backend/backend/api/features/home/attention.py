@@ -6,15 +6,24 @@ from pydantic import ValidationError
 
 from backend.api.features.experts.models import Expert
 from backend.api.features.experts.spend_approval import is_spend_review
+from backend.api.features.experts.team_expert_attention import TeamExpertNeed
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.briefing.outcome import as_utc, run_link
 from backend.copilot.constants import AUTOPILOT_NAME
 from backend.copilot.gate.review import GATE_NODE_PREFIX, GateReviewPayload
 from backend.copilot.model import ChatSessionInfo, PendingQuestion
+from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
+from backend.util.tenancy_urls import copilot_path
 
 from .helpers import setup_count, to_home_expert
-from .models import HomeAction, HomeAttentionItem, HomeExpert, HomeHeadline
+from .models import (
+    HomeAction,
+    HomeAttentionItem,
+    HomeExpert,
+    HomeHeadline,
+    HomeTeamExpertAction,
+)
 
 # Longest payload preview we return before clipping it with an ellipsis.
 _PREVIEW_MAX = 140
@@ -28,19 +37,26 @@ def compose_attention_items(
     schedules: list[GraphExecutionJobInfo | CopilotTurnJobInfo],
     credits_balance: int | None,
     questions: list[ChatSessionInfo] | None = None,
+    paused_chats: list[PausedScheduledChat] | None = None,
+    team_expert_needs: list[TeamExpertNeed] | None = None,
 ) -> list[HomeAttentionItem]:
     expert_by_id = {expert.id: expert for expert in experts}
     items = [_review_attention(review, now) for review in reviews]
     items.extend(
         _expert_attention(expert) for expert in experts if _needs_attention(expert)
     )
+    items.extend(_paused_chat_attention(chat) for chat in paused_chats or [])
+    items.extend(_team_expert_attention(need) for need in team_expert_needs or [])
     items.extend(
         _question_attention(session, question, expert_by_id)
         for session, question in _open_questions(questions or [])
         if _is_answerable(session, expert_by_id)
     )
-    if credits_balance is not None and credits_balance <= 0 and schedules:
-        items.append(_credits_attention(len(schedules)))
+    # Chat follow-ups bill the plan's allowance, not credits; only workflow
+    # schedules stop on an empty balance.
+    workflow_schedules = sum(schedule.kind == "graph" for schedule in schedules)
+    if credits_balance is not None and credits_balance <= 0 and workflow_schedules:
+        items.append(_credits_attention(workflow_schedules))
     return sorted(items, key=_attention_sort_key)
 
 
@@ -90,7 +106,7 @@ def _gate_attention(
         priority=("high" if now - created_at > timedelta(hours=24) else "normal"),
         title=gate.headline.text,
         headline=HomeHeadline(ask=gate.headline.ask, object=gate.headline.object),
-        description=_gate_reason(gate),
+        description=_gate_reason(gate, review),
         why_it_matters="Nothing runs until you approve it.",
         expert=_review_expert(review),
         created_at=created_at,
@@ -127,12 +143,12 @@ def _gate_payload(review: PendingHumanReviewModel) -> GateReviewPayload | None:
         return None
 
 
-def _gate_reason(gate: GateReviewPayload) -> str:
+def _gate_reason(gate: GateReviewPayload, review: PendingHumanReviewModel) -> str:
     if gate.reason_kind == "supervisor" and gate.reason:
         return f"Not sure this is safe: {gate.reason}"
     if gate.reason_kind in ("subject", "rule", "content") and gate.reason:
         return gate.reason
-    return f"{AUTOPILOT_NAME} is waiting for your approval."
+    return f"{review.expert_name or AUTOPILOT_NAME} is waiting for your approval."
 
 
 def _named_value(gate: GateReviewPayload, key: str) -> str | None:
@@ -160,7 +176,7 @@ def _preview_value(value: object) -> str:
 
 def _waiting_on(review: PendingHumanReviewModel) -> str:
     if review.session_id:
-        return AUTOPILOT_NAME
+        return review.expert_name or AUTOPILOT_NAME
     if review.agent_name:
         return f"Workflow “{review.agent_name}”"
     return "A workflow"
@@ -206,6 +222,80 @@ def _expert_attention(expert: Expert) -> HomeAttentionItem:
     )
 
 
+def _paused_chat_attention(chat: PausedScheduledChat) -> HomeAttentionItem:
+    """A scheduled chat paused after failing the same way three runs in a
+    row (SECRT-2879). The fix is on the card in its chat, so that is where
+    the item goes."""
+    href = (
+        f"/copilot?sessionId={quote(chat.session_id)}"
+        if chat.session_id
+        else "/library/followups"
+    )
+    return HomeAttentionItem(
+        id=f"paused-chat-{chat.schedule_key}",
+        kind="paused",
+        priority="high",
+        title=f"Scheduled chat “{chat.title}”",
+        description=chat.summary,
+        why_it_matters="It won't run again until it is fixed and resumed.",
+        created_at=as_utc(chat.paused_at),
+        primary_action=HomeAction(label="Fix it", href=href),
+    )
+
+
+def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
+    """What a team's expert needs from anyone who manages the team's experts."""
+    name = need.expert.name
+    if need.action == "take_over":
+        id = f"team-routine-{need.routine_id}"
+        title = f"“{need.routine_title}” needs someone responsible"
+        gone = (
+            "has no account any more"
+            if need.why == "nobody_responsible"
+            else "no longer manages the team's experts"
+        )
+        description = f"{name} has stopped doing it: whoever was responsible {gone}."
+        why = "It doesn't run until someone takes it over."
+    elif need.action == "approve_more":
+        id = f"team-spending-{need.expert.id}"
+        title = f"{name} needs approval to spend more"
+        description = (
+            f"It has used {need.spent} credits, and works on past {need.limit} "
+            "only with approval."
+        )
+        why = "Its paid work is refused for the whole team until someone approves."
+    else:
+        id = f"team-paused-{need.expert.id}"
+        title = f"{name} is paused"
+        outside = ", from outside the team" if need.from_outside else ""
+        description = (
+            f"Weekly budget reached: {need.spent} of {need.limit} credits."
+            if need.paused_by is None
+            else f"{need.paused_by} paused it{outside}."
+        )
+        why = "Its routines, workflows and paid tools don't run for anyone in the team."
+    return HomeAttentionItem(
+        id=id,
+        kind="approval" if need.action == "approve_more" else "paused",
+        # One paused by hand is how somebody wanted it.
+        priority="normal" if need.paused_by else "high",
+        title=title,
+        description=description,
+        why_it_matters=why,
+        expert=to_home_expert(need.expert),
+        created_at=as_utc(need.since) if need.since else None,
+        team_expert=HomeTeamExpertAction(
+            action=need.action,
+            organization_id=need.organization_id,
+            team_id=need.team_id,
+            expert_id=need.expert.id,
+            routine_id=need.routine_id,
+            paused_by_a_person=need.paused_by is not None,
+        ),
+        primary_action=HomeAction(label="Open team", href="/team"),
+    )
+
+
 def _open_questions(
     sessions: list[ChatSessionInfo],
 ) -> list[tuple[ChatSessionInfo, PendingQuestion]]:
@@ -247,7 +337,11 @@ def _question_attention(
         created_at=as_utc(question.asked_at),
         primary_action=HomeAction(
             label="Answer",
-            href=f"/copilot?sessionId={quote(session.session_id)}",
+            href=copilot_path(
+                session.session_id,
+                session.organization_id,
+                session.team_id,
+            ),
         ),
     )
 
@@ -304,7 +398,7 @@ def _clip(text: str) -> str:
     compact = " ".join(text.split())
     if len(compact) <= _PREVIEW_MAX:
         return compact
-    return f"{compact[:_PREVIEW_MAX - 3]}…"
+    return f"{compact[: _PREVIEW_MAX - 3]}…"
 
 
 def _attention_sort_key(item: HomeAttentionItem) -> tuple[int, datetime]:
@@ -315,7 +409,19 @@ def _attention_sort_key(item: HomeAttentionItem) -> tuple[int, datetime]:
 
 def _review_link(review: PendingHumanReviewModel) -> str:
     if review.session_id:
-        return f"/copilot?sessionId={quote(review.session_id)}"
+        return copilot_path(
+            review.session_id,
+            review.organization_id,
+            review.team_id,
+        )
     if review.library_agent_id and review.graph_exec_id:
-        return run_link(review.library_agent_id, review.graph_exec_id) or "/library"
+        return (
+            run_link(
+                review.library_agent_id,
+                review.graph_exec_id,
+                review.organization_id,
+                review.team_id,
+            )
+            or "/library"
+        )
     return "/library"

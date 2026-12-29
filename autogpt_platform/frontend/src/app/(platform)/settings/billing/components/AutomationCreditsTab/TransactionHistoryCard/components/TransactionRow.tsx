@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import {
   activityDescription,
   activityName,
+  chargedTo,
   formatActivityDate,
   isRunActive,
   libraryHref,
@@ -41,25 +42,22 @@ export function TransactionRow({
   const posted = formatActivityDate(transaction.transaction_time);
   return (
     <>
-      <tr className="border-b border-zinc-100">
-        <td className="py-4 pl-3 pr-2 sm:pl-5">
+      <tr className="border-b border-separator">
+        <td className="py-4 pr-2 pl-3 sm:pl-5">
           <TransactionActivity transaction={transaction} />
         </td>
         <td className="p-0 sm:px-2 sm:py-4">
-          <Text
-            variant="small"
-            title={posted.full}
-            unmask={false}
-            className="hidden sm:block"
-          >
+          <Text variant="small" title={posted.full} className="hidden sm:block">
             {posted.date}
-            <span className="mt-1 block text-zinc-600">{posted.time}</span>
+            <span className="mt-1 block text-foreground-secondary">
+              {posted.time}
+            </span>
           </Text>
         </td>
         <td className="px-2 py-4 text-right">
           <TransactionAmount amount={transaction.amount} />
           {isRunActive(transaction) && (
-            <Text variant="small" className="text-zinc-600">
+            <Text variant="small" tone="secondary">
               so far
             </Text>
           )}
@@ -69,8 +67,9 @@ export function TransactionRow({
             id={`transaction-details-${transaction.id}`}
             variant="ghost"
             size="small"
-            unmask={false}
-            className="min-h-11 w-full min-w-0 px-1 text-zinc-600"
+            tone="secondary"
+            // oxlint-disable-next-line design-system/no-restyle -- a text toggle with 4px side padding; no Button size has it at the small height
+            className="min-h-11 w-full min-w-0 px-1"
             onClick={() => onToggle(transaction.id)}
             aria-label={`${open ? "Close" : "Open"} details for ${activityName(transaction)}, ${posted.date} at ${posted.time}`}
             aria-expanded={open}
@@ -84,7 +83,7 @@ export function TransactionRow({
         </td>
       </tr>
       {open && (
-        <tr className="border-b border-zinc-100">
+        <tr className="border-b border-separator">
           <td colSpan={4} className="p-0">
             <TransactionReceipt
               transaction={transaction}
@@ -104,12 +103,22 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
   const name = activityName(transaction);
   const posted = formatActivityDate(transaction.transaction_time);
   const agent = transaction.activity_type === "agent_run";
+  const detail = [
+    isRunActive(transaction)
+      ? statusLabel(transaction.execution_status || "")
+      : activityDescription(transaction),
+    chargedTo(transaction),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <div className="flex items-center gap-3">
       <span
         className={cn(
           "hidden size-8 shrink-0 items-center justify-center rounded-small sm:flex",
-          agent ? "bg-purple-50 text-purple-700" : "bg-zinc-100 text-zinc-600",
+          agent
+            ? "bg-accent-surface text-accent-strong"
+            : "bg-surface-hover text-foreground-secondary",
         )}
       >
         <Icon icon={agent ? Robot01Icon : CreditCardIcon} size={16} />
@@ -118,25 +127,24 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
         {href ? (
           <Link
             href={href}
-            className="inline-flex min-h-6 items-center break-words text-purple-700"
+            tone="accent"
+            className="inline-flex min-h-6 items-center break-words"
           >
             {name}
           </Link>
         ) : (
-          <Text variant="body-medium" unmask={false} className="break-words">
+          <Text variant="body" weight="medium" className="break-words">
             {name}
           </Text>
         )}
-        <Text variant="small" unmask={false} className="mt-1 text-zinc-600">
-          {isRunActive(transaction)
-            ? statusLabel(transaction.execution_status || "")
-            : activityDescription(transaction)}
+        <Text variant="small" tone="secondary" className="mt-1">
+          {detail}
         </Text>
         <Text
           variant="small"
-          unmask={false}
           title={posted.full}
-          className="mt-2 text-zinc-600 sm:hidden"
+          tone="secondary"
+          className="mt-2 sm:hidden"
         >
           {posted.date} · {posted.time}
         </Text>

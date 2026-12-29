@@ -18,6 +18,8 @@ import {
 
 import { useCopilotUIStore } from "../../../store";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { deploymentOffer } from "../../ChatInput/components/__tests__/maxUpgradeFixtures";
+import { useChatConnections } from "../../ChatInput/components/ConnectionPicker/useChatConnections";
 import { CurrentPauseContext } from "../CurrentPauseContext";
 import { TurnPausedCard } from "../TurnPausedCard";
 
@@ -39,6 +41,10 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
     typeof import("@/services/feature-flags/use-get-flag")
   >()),
   useGetFlag: () => true,
+}));
+
+vi.mock("@/hooks/usePlatformPayment", () => ({
+  usePlatformPayment: () => ({ isPaymentEnabled: true, isResolved: true }),
 }));
 
 const SESSION_ID = "chat-1";
@@ -203,6 +209,11 @@ function cardTree(
   );
 }
 
+/** The tier the card's Keep going would send, once the offers are in. */
+function TierInUse() {
+  return <p>Runs at {useChatConnections().tier}</p>;
+}
+
 function renderCard(data: Record<string, unknown>, options: CardOptions = {}) {
   const onBackendTurn = vi.fn();
   const view = render(cardTree(data, options, onBackendTurn));
@@ -273,15 +284,15 @@ describe("TurnPausedCard — what it says and offers", () => {
     [
       "a budget with no plan behind it, which never refills",
       pause({ reason: "weekly", resets_at: null }),
-      "Paused · out of AutoPilot budget",
+      "Paused · out of budget",
       "Otto saved its progress above.",
       ["Upgrade"],
     ],
     [
       "a turn refused on a budget that never refills",
       pause({ reason: "weekly", resets_at: null, started: false }),
-      "Not started · out of AutoPilot budget",
-      "Otto didn't start this because you're out of AutoPilot budget.",
+      "Not started · out of budget",
+      "Otto didn't start this because you're out of budget.",
       ["Upgrade"],
     ],
     [
@@ -337,7 +348,7 @@ describe("TurnPausedCard — what it says and offers", () => {
     const calls = backend({ offers: [PLATFORM, CHATGPT] });
     renderCard(pause({ reason: "weekly", resets_at: null }));
     const card = await screen.findByRole("region", {
-      name: "Paused · out of AutoPilot budget",
+      name: "Paused · out of budget",
     });
 
     await waitFor(() =>
@@ -391,6 +402,28 @@ describe("TurnPausedCard — Keep going", () => {
       }),
     ).toBeDefined();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("picks the task up on Balanced where the chat's plan locks Advanced", async () => {
+    const calls = backend({ offers: [deploymentOffer()] });
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    render(
+      <>
+        <TierInUse />
+        {cardTree(
+          pause({ reason: "steps", resets_at: null, steps: 450 }),
+          {},
+          vi.fn(),
+        )}
+      </>,
+    );
+    await screen.findByText("Runs at standard");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
+
+    await waitFor(() =>
+      expect(calls.continued).toEqual([{ model: "standard" }]),
+    );
   });
 
   it("follows the turn that is already running instead of failing", async () => {
@@ -650,6 +683,23 @@ describe("TurnPausedCard — Resume at the reset", () => {
       detail: "Rate limit service degraded, retry shortly",
       title: "Couldn't check your budget",
       description: "Try again in a moment.",
+    },
+    // The server's own words for a plan or an organization refusal.
+    {
+      status: 402,
+      detail:
+        "Acme Robotics needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan.",
+      title: "Couldn't set the resume",
+      description:
+        "Acme Robotics needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan.",
+    },
+    {
+      status: 403,
+      detail:
+        "This is in Acme Robotics, where you're not an active member, so you can't use this feature.",
+      title: "Couldn't set the resume",
+      description:
+        "This is in Acme Robotics, where you're not an active member, so you can't use this feature.",
     },
   ])(
     "says why it couldn't set the resume ($status $detail)",

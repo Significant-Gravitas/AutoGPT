@@ -9,6 +9,7 @@ from backend.copilot.budget_gate import (
     record_refusal,
     refusal_for,
 )
+from backend.copilot.limit_tracking import LimitReading
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.rate_limit import (
     RateLimitExceeded,
@@ -36,7 +37,7 @@ def allowance():
 
 def _usage_state(tier: SubscriptionTier):
     return patch(
-        f"{_MOD}.get_ready_usage_state",
+        "backend.copilot.rate_limit.get_ready_usage_state",
         AsyncMock(return_value=MagicMock(tier=tier)),
     )
 
@@ -53,31 +54,35 @@ def _session() -> ChatSession:
 @pytest.mark.asyncio
 async def test_a_turn_with_allowance_left_runs(allowance):
     _, check = allowance
-    assert await refusal_for("u-1") is None
+    assert await refusal_for("u-1", None) is None
     check.assert_awaited_once_with(
         user_id="u-1",
         daily_cost_limit=3_000_000,
         weekly_cost_limit=6_000_000,
         expected_tier=SubscriptionTier.PRO,
+        org_id=None,
     )
 
 
 @pytest.mark.asyncio
 async def test_a_turn_without_a_user_is_not_checked(allowance):
     limits, _ = allowance
-    assert await refusal_for(None) is None
+    assert await refusal_for(None, None) is None
     limits.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_a_used_up_window_refuses_the_turn_until_it_refills(allowance):
     _, check = allowance
-    check.side_effect = RateLimitExceeded("weekly", WEEKLY_RESET)
-    assert await refusal_for("u-1") == TurnPause(
+    reading = LimitReading(tier="PRO", used=6.0, cap=6.0)
+    check.side_effect = RateLimitExceeded("weekly", WEEKLY_RESET, reading=reading)
+    pause = await refusal_for("u-1", None)
+    assert pause == TurnPause(
         reason="weekly",
         resets_at=WEEKLY_RESET,
         checkpoint_saved=False,
         started=False,
+        reading=reading,
     )
 
 
@@ -86,7 +91,7 @@ async def test_a_spent_trial_refuses_the_turn_with_no_reset(allowance):
     # The trial's end rides on the exception, but it is not a refill.
     _, check = allowance
     check.side_effect = RateLimitExceeded("trial", WEEKLY_RESET)
-    pause = await refusal_for("u-1")
+    pause = await refusal_for("u-1", None)
     assert pause is not None
     assert (pause.reason, pause.resets_at, pause.started) == ("trial", None, False)
 
@@ -99,7 +104,7 @@ async def test_a_window_that_allows_nothing_refuses_with_no_reset(allowance):
     limits.return_value = (0, 0, SubscriptionTier.NO_TIER)
     check.side_effect = RateLimitExceeded("weekly", WEEKLY_RESET)
     with _usage_state(SubscriptionTier.NO_TIER):
-        pause = await refusal_for("u-1")
+        pause = await refusal_for("u-1", None)
     assert pause is not None
     assert (pause.reason, pause.resets_at, pause.started) == ("weekly", None, False)
 
@@ -114,10 +119,14 @@ async def test_an_ended_trial_is_refused_without_reading_its_stale_tier(allowanc
     limits.return_value = (0, 0, SubscriptionTier.NO_TIER)
     check.side_effect = RateLimitUnavailable("Subscription changed")
     with _usage_state(SubscriptionTier.TRIAL):
-        pause = await refusal_for("u-1")
+        pause = await refusal_for("u-1", None)
     # Named as the trial, which is what ended: Upgrade, not a reset.
     assert pause == TurnPause(
-        reason="trial", resets_at=None, checkpoint_saved=False, started=False
+        reason="trial",
+        resets_at=None,
+        checkpoint_saved=False,
+        started=False,
+        reading=LimitReading(tier="TRIAL", cap=0.0),
     )
     check.assert_not_awaited()
 
@@ -127,7 +136,7 @@ async def test_an_unreadable_allowance_is_raised_for_the_caller(allowance):
     _, check = allowance
     check.side_effect = RateLimitUnavailable()
     with pytest.raises(RateLimitUnavailable):
-        await refusal_for("u-1")
+        await refusal_for("u-1", None)
 
 
 @pytest.mark.asyncio
@@ -202,7 +211,10 @@ async def test_queued_messages_wait_when_the_allowance_is_used_up(allowance, que
     assert gate.pause is not None and not gate.pause.started
     assert (gate.pause.reason, gate.pause.resets_at) == ("weekly", WEEKLY_RESET)
     # Recorded in the chat; the queue itself was only looked at, never drained.
-    assert pause_of(session.messages[-1]) == gate.pause
+    # The marker keeps what the card shows, not the analytics reading.
+    assert pause_of(session.messages[-1]) == gate.pause.model_copy(
+        update={"reading": None}
+    )
     save.assert_awaited_once_with(session)
     queued.assert_awaited_once_with(session.session_id)
 

@@ -4,6 +4,7 @@ import tweepy
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
@@ -57,21 +58,16 @@ class TwitterUnfollowListBlock(Block):
                 ("success", True),
             ],
             test_mock={"unfollow_list": lambda *args, **kwargs: True},
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
     def unfollow_list(credentials: TwitterCredentials, list_id: str):
-        try:
-            client = tweepy.Client(
-                bearer_token=credentials.access_token.get_secret_value()
-            )
+        client = tweepy.Client(bearer_token=credentials.access_token.get_secret_value())
 
-            client.unfollow_list(list_id=list_id, user_auth=False)
+        client.unfollow_list(list_id=list_id, user_auth=False)
 
-            return True
-
-        except tweepy.TweepyException:
-            raise
+        return True
 
     async def run(
         self,
@@ -119,21 +115,16 @@ class TwitterFollowListBlock(Block):
                 ("success", True),
             ],
             test_mock={"follow_list": lambda *args, **kwargs: True},
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
     def follow_list(credentials: TwitterCredentials, list_id: str):
-        try:
-            client = tweepy.Client(
-                bearer_token=credentials.access_token.get_secret_value()
-            )
+        client = tweepy.Client(bearer_token=credentials.access_token.get_secret_value())
 
-            client.follow_list(list_id=list_id, user_auth=False)
+        client.follow_list(list_id=list_id, user_auth=False)
 
-            return True
-
-        except tweepy.TweepyException:
-            raise
+        return True
 
     async def run(
         self,

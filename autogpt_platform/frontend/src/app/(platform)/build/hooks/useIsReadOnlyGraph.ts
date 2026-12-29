@@ -1,14 +1,24 @@
-import { useGetV1GetSpecificGraph } from "@/app/api/__generated__/endpoints/graphs/graphs";
+import {
+  getGetV1GetSpecificGraphQueryKey,
+  useGetV1GetSpecificGraph,
+} from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { useBuilderTenantScope } from "./useBuilderTenantScope";
 import { retryUnlessClientError } from "../helpers/graphLoadError";
+import { canEditGraph } from "../helpers/graphOwnership";
 
 // Read-only detection is a UX affordance only — the backend is the security
 // boundary and already rejects mutations (save, etc.) from non-owners. This
 // hook just hides controls that would otherwise fail silently.
 export function useIsReadOnlyGraph() {
   const { user, isUserLoading } = useAuth();
+  const tenantScope = useBuilderTenantScope();
 
   const [{ flowID, flowVersion }] = useQueryStates({
     flowID: parseAsString,
@@ -24,9 +34,22 @@ export function useIsReadOnlyGraph() {
     {
       query: {
         select: (res) => res.data as GraphModel,
-        enabled: !!flowID,
+        enabled: !!flowID && tenantScope.isReady,
+        queryKey: getTeamScopedQueryKey(
+          getGetV1GetSpecificGraphQueryKey(
+            flowID ?? "",
+            flowVersion !== null ? { version: flowVersion } : {},
+          ),
+          tenantScope.organizationId,
+          tenantScope.teamId,
+        ),
         retry: retryUnlessClientError,
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
     },
   );
 
@@ -35,10 +58,11 @@ export function useIsReadOnlyGraph() {
   // anyone who isn't the confirmed owner (including a logged-out viewer) is
   // read-only — failing safe toward read-only rather than toward editable. A
   // fetch failure also fails safe to read-only, so a graph that couldn't load
-  // never falls into the fully-editable "new agent" state.
+  // never falls into the fully-editable "new agent" state. A refetch that fails
+  // (window focus, a network blip) keeps the graph it had, so it changes none.
   const isReadOnly =
-    (!!flowID && isGraphError) ||
-    (!!graph && !isUserLoading && (!user || graph.user_id !== user.id));
+    (!!flowID && isGraphError && !graph) ||
+    (!!graph && !isUserLoading && (!user || !canEditGraph(graph, user.id)));
 
   return { isReadOnly };
 }

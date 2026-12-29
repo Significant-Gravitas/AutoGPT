@@ -3,48 +3,112 @@
 import { useGetSubscriptionStatus } from "@/app/api/__generated__/endpoints/credits/credits";
 import { useCopilotUsage } from "@/app/(platform)/copilot/components/UsageLimits/useCopilotUsage";
 import { useTrialStatus } from "@/services/trials/useTrialStatus";
-import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { usePlatformPayment } from "@/hooks/usePlatformPayment";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import {
+  isLostOrganizationResponse,
+  organizationRefusalMessage,
+} from "@/services/org-team/lost-organization";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { getUsageBudget } from "./budget";
 import { getUsageExperience } from "./helpers";
+import { usePlanCheck } from "./usePlanCheck";
 
 export type UsageSnapshot = Pick<
   ReturnType<typeof useUsageExperience>,
   "budget" | "usage" | "experience"
 >;
 
-export function useUsageExperience() {
-  const usage = useCopilotUsage();
-  const trial = useTrialStatus();
+/**
+ * The usage and plan of the open workspace, or, in a chat, of
+ * `organizationId`, the chat's own organization: null for the person's own.
+ */
+export function useUsageExperience(organizationId?: string | null) {
+  const isChat = organizationId !== undefined;
+  const hasOpenOrg = useOrgTeamStore((state) => state.activeOrgID !== null);
+  const scope = usePlanScope(organizationId);
+  // Null names the person's own, whichever organization is open.
+  const planScope = organizationId === null && hasOpenOrg ? "personal" : scope;
+  const isTeamOrg = planScope === "team";
+  // In a team organization the usage answers for its plan; the person's own
+  // plan and trial say nothing about it, nor about a chat in an organization
+  // that isn't, or isn't yet, among theirs.
+  const readsOwnPlan = isChat
+    ? planScope === "personal" ||
+      (planScope === "unknown" && organizationId === null)
+    : !isTeamOrg;
+  const usage = useCopilotUsage(organizationId);
+  const trial = useTrialStatus({ enabled: readsOwnPlan });
+  const trialData = readsOwnPlan ? trial.data : undefined;
   const subscription = useGetSubscriptionStatus({
     query: {
+      enabled: readsOwnPlan,
+      // The full-page plan picker goes by this answer, so a notice that
+      // appears mid-work doesn't ask for it again.
+      refetchOnMount: false,
       select: (response) =>
         response.status === 200 ? response.data : undefined,
     },
   });
-  const isBillingEnabled = useGetFlag(Flag.ENABLE_PLATFORM_PAYMENT);
-  const experience = getUsageExperience(
-    usage.data,
-    trial.data,
-    subscription.data?.tier,
-  );
+  const subscriptionData = readsOwnPlan ? subscription.data : undefined;
+  const plan = usePlanCheck({
+    enabled: readsOwnPlan,
+    usageTier: usage.data?.tier,
+    subscriptionTier: subscriptionData?.tier,
+    isSubscriptionLoading: subscription.isLoading,
+  });
+  const payment = usePlatformPayment();
+  const isBillingEnabled = payment.isPaymentEnabled;
+  const experience = getUsageExperience(usage.data, trialData, plan.tier, {
+    isTeamPlan: isTeamOrg,
+    isPlanRequired: isBillingEnabled,
+    offersPlans: planScope === "personal",
+  });
+  // Whether a team with no plan needs one or only waits for its usage to
+  // refresh turns on this setting, so not knowing it is not "payments off".
+  const asksPayment = isTeamOrg && experience.tier === "NO_TIER";
   const trialUnavailable =
-    experience.tier === "TRIAL" && (trial.isError || !trial.data);
+    readsOwnPlan &&
+    experience.tier === "TRIAL" &&
+    (trial.isError || !trialData);
+  const refusal = usage.error instanceof ApiError ? usage.error : null;
+  const isOrganizationLost =
+    isChat &&
+    refusal !== null &&
+    isLostOrganizationResponse(refusal.status, refusal.response);
   return {
     experience,
     budget: getUsageBudget(usage.data),
     usage: usage.data,
-    trial: trial.data,
-    subscription: subscription.data,
+    trial: trialData,
+    subscription: subscriptionData,
     isBillingEnabled,
+    // Why the chat's organization won't say: the person isn't in it any more,
+    // or it was deleted. Asking again can't help.
+    lostOrganizationMessage: isOrganizationLost
+      ? organizationRefusalMessage(refusal.status, refusal.response)
+      : undefined,
     isLoading:
-      usage.isLoading || (experience.tier === "TRIAL" && trial.isLoading),
+      usage.isLoading ||
+      plan.isChecking ||
+      (experience.tier === "TRIAL" && trial.isLoading) ||
+      (asksPayment && payment.isPending),
     isError:
-      usage.isError || (!usage.isLoading && !usage.data) || trialUnavailable,
+      usage.isError ||
+      (!usage.isLoading && !usage.data) ||
+      trialUnavailable ||
+      (asksPayment && payment.isError),
     retry: (throwOnError = false) =>
       Promise.all([
         usage.refetch({ throwOnError }),
-        trial.refetch({ throwOnError }),
-        subscription.refetch({ throwOnError }),
+        ...(payment.isError ? [payment.retry({ throwOnError })] : []),
+        ...(readsOwnPlan
+          ? [
+              trial.refetch({ throwOnError }),
+              subscription.refetch({ throwOnError }),
+            ]
+          : []),
       ]),
   };
 }

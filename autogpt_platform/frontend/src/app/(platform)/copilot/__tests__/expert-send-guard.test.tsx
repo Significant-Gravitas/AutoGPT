@@ -16,14 +16,13 @@ const expertMapState = vi.hoisted(() => ({
 const sendNewMessage = vi.hoisted(() => vi.fn());
 const queueFollowUpMessage = vi.hoisted(() => vi.fn());
 
-vi.mock("@/services/feature-flags/use-get-flag", () => ({
-  Flag: {
-    CHAT_MODE_OPTION: "chat-mode-option",
-    HIRE_EXPERTS: "hire-experts",
-    ONBOARDING_BRAIN_DUMP: "onboarding-brain-dump",
-  },
-  useGetFlag: (flag: string) => flag === "hire-experts",
-}));
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/services/feature-flags/use-get-flag")
+    >();
+  return { ...actual, useGetFlag: () => false };
+});
 
 vi.mock("nuqs", () => ({
   parseAsString: {},
@@ -47,6 +46,12 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   return { ...actual, useExpertMap: () => expertMapState };
 });
 
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: "session-1",

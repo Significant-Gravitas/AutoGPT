@@ -16,7 +16,10 @@ One connection's life:
 4. ``request``: placeholders are swapped for the owner's values (``swap.py``),
    fetched from the backend for this user and this host (``source.py``).  By
    default only in the ``Authorization`` header; anywhere else only for a
-   credential with ``swap_anywhere``, which nothing sets yet.
+   credential with ``swap_anywhere``, which nothing sets yet.  A request that
+   gets a value counts against the box's and the user's quota
+   (``quota.py``); past it, the request is not sent and the box is answered
+   with why.
 5. ``response``: known values are scrubbed back into placeholders.  Websocket
    messages get the same two steps, one per direction (the swap into a
    message only with ``swap_anywhere``).
@@ -47,14 +50,22 @@ first, for any body not known to fit:
   ``MAX_DECODED_BYTES`` (``decode.py``), never through mitmproxy's unbounded
   ``.content``.  Past that, or in an encoding that cannot be decoded within a
   bound, a response is refused like one too large to scrub, and a request
-  body goes out as it is, audited as not swapped.
+  body goes out as it is, audited as not swapped.  Brotli is never decoded,
+  so a box that gets swaps asks a bound host not to send it
+  (``refuse_brotli``).
 
 The audit records a swap only for bytes that have not left yet.
 
 What is scrubbed is the owner's current values for the host plus those
-swapped into the flow itself.  When the backend cannot say what the owner's
-values are, a text response is refused and a server websocket message is
-dropped, for an owner who gets swaps: an empty answer is not an empty set.
+swapped into the flow itself, and the last saved value of every other connection
+the box was given, which goes into no request any more.  When the backend cannot
+say what the owner's values are, or knows only some of them, a text response is
+refused and a server websocket message is dropped, for an owner who gets swaps:
+an empty answer is not an empty set.  By then the request has been sent, so the
+box reads that in place of an answer held whole (``withheld``), rather than
+losing the connection and sending it again.  An answer of unknown length ends
+the exchange: mitmproxy cannot stop reading it once the box has been answered,
+and it may never end.
 
 A value is swapped only into a request that is provably going to the bound
 host: the scheme is https, mitmproxy has verified the upstream certificate
@@ -87,6 +98,7 @@ from OpenSSL import SSL
 from swap_proxy.decode import DecodedTooLarge, Undecodable, bounded_decode
 from swap_proxy.egress import EgressGuard
 from swap_proxy.owners import Owner, OwnerDirectory
+from swap_proxy.quota import QuotaVerdict, RequestQuota
 from swap_proxy.source import CredentialSource, SourceUnavailable
 from swap_proxy.swap import (
     PLACEHOLDER_RE,
@@ -118,6 +130,12 @@ MAX_BODY_BYTES = 5 * 1024 * 1024
 MAX_DECODED_BYTES = 4 * MAX_BODY_BYTES
 
 _HEAD_SWAPPED = "swap_proxy_head_swapped"
+# Set by ``requestheaders`` when its swap was over quota: the verdict, which
+# ``request`` answers with.  And whether this flow's request was counted.
+_OVER_QUOTA = "swap_proxy_over_quota"
+_COUNTED = "swap_proxy_counted"
+# The response is the proxy's own answer, not a provider's: nothing to scrub.
+_OWN_ANSWER = "swap_proxy_own_answer"
 # The credentials whose values went into this flow, by name, and the swapped
 # Basic pairs (``RequestSwap.encoded``).
 _SWAPPED = "swap_proxy_swapped"
@@ -189,9 +207,15 @@ class _Lookup:
 
     @property
     def unavailable(self) -> bool:
-        """The backend could not say, for some name or all of them: what the
-        owner has for this host is unknown, which is not the same as nothing."""
-        return self.blanket == _UNAVAILABLE or _UNAVAILABLE in self.refused.values()
+        """The backend could not say, for some name or all of them, or not for
+        every connection of one: what the owner has for this host is unknown,
+        which is not the same as nothing.  What it did say can still be swapped
+        in."""
+        return (
+            self.blanket == _UNAVAILABLE
+            or _UNAVAILABLE in self.refused.values()
+            or any(c.incomplete for c in self.credentials.values())
+        )
 
     def refusals(self, names: set[str]) -> list[SwapEvent]:
         return [
@@ -230,10 +254,42 @@ def plain_copy(message: http.Message) -> http.Message:
     return plain
 
 
+def refuse_brotli(headers: http.Headers) -> None:
+    """Take ``br`` out of the codings a request offers, and rule it out with
+    ``br;q=0`` (which also overrides a ``*``).  ``decode.py`` does not decode
+    Brotli, so a ``br`` answer from a host whose responses are scrubbed would
+    be refused; servers answer in gzip or uncompressed instead.  A request
+    with no ``Accept-Encoding`` accepts any coding, so it gets ``br;q=0``
+    alone, which leaves it uncompressed, as such a client expects."""
+    offered = headers.get_all("accept-encoding")
+    kept = [
+        coding.strip()
+        for value in offered
+        for coding in value.split(",")
+        if coding.strip() and coding.split(";")[0].strip().lower() != "br"
+    ]
+    headers["accept-encoding"] = ", ".join([*kept, "br;q=0"])
+
+
 def put_back(message: http.Message, plain: http.Message) -> None:
     """Re-encode what was changed in a ``plain_copy`` into the message."""
     if plain is not message:
         message.content = plain.raw_content
+
+
+def withheld(response: http.Response) -> http.Response:
+    """What the box gets for an answer it may not see.
+
+    The request was sent, so it may have changed something at the provider: said
+    here with the provider's status, or the box would do it twice.  424, because
+    clients that retry by themselves do so on 429 and most 5xx."""
+    return http.Response.make(
+        424,
+        "swap-proxy: the answer is withheld, because it can't be checked for the "
+        "user's keys. The request was sent and may have gone through (the service "
+        f"answered {response.status_code}): check before you repeat it.\n",
+        {"content-type": "text/plain; charset=utf-8"},
+    )
 
 
 def is_address(host: str) -> bool:
@@ -285,11 +341,14 @@ class SwapProxyAddon:
         source: CredentialSource,
         guard: EgressGuard,
         *,
+        quota: Optional[RequestQuota] = None,
         allow_insecure_swap: bool = False,
     ):
         self._directory = owners
         self._source = source
         self._guard = guard
+        # None: no quota (tests only; ``__main__`` always passes one).
+        self._quota = quota
         # Tests only: lets a swap happen over plain http to a local upstream.
         self._allow_insecure_swap = allow_insecure_swap
         self._owners: weakref.WeakKeyDictionary[connection.Client, Owner] = (
@@ -421,6 +480,8 @@ class SwapProxyAddon:
             self._audit(owner, request.pretty_host, "refused-request", reason="no-sni")
             flow.kill()
             return
+        if owner.swap_user_id is not None and await self._may_scrub(flow):
+            refuse_brotli(request.headers)
         size = known_size(request, None)
         if size is not None and size <= MAX_BODY_BYTES:
             return
@@ -430,7 +491,18 @@ class SwapProxyAddon:
         if names:
             lookup = await self._lookup(flow, owner, host, names)
             swap = RequestSwap(lookup.credentials, host, request.method, request.path)
+            headers, path = request.headers.copy(), request.path
             swap.head(request)
+            verdict = await self._quota_verdict(flow, owner, host, swap)
+            if verdict is not None:
+                # Put the placeholders back and let the request carry on.  If
+                # its body turns out not to stream (an HTTP/2 GET, most of all,
+                # has no length and no body), ``request`` answers it with why;
+                # if it streams, it goes out with no value in it and fails at
+                # the provider.  Either way nothing is sent with a credential.
+                request.headers, request.path = headers, path
+                flow.metadata[_OVER_QUOTA] = verdict
+                return
             self._record_swap(flow, owner, host, lookup, names, swap)
         if not is_scrubbable(request.headers.get("content-type", "")):
             return  # binary: streams through as it is
@@ -480,6 +552,9 @@ class SwapProxyAddon:
             # Streamed: its bytes have left.  ``requestheaders`` swapped what
             # could be swapped; a swap now would reach no wire, only the audit.
             return
+        if (over := flow.metadata.get(_OVER_QUOTA)) is not None:
+            self._answer_over_quota(flow, over)
+            return
         head = not flow.metadata.get(_HEAD_SWAPPED)
         host = request.pretty_host
         names = placeholder_names(request, head=head, body=False)
@@ -506,6 +581,10 @@ class SwapProxyAddon:
             swap.body(plain)
             if plain.raw_content != before:
                 put_back(request, plain)
+        verdict = await self._quota_verdict(flow, owner, host, swap)
+        if verdict is not None:
+            self._answer_over_quota(flow, verdict)
+            return
         self._record_swap(flow, owner, host, lookup, names, swap)
 
     async def websocket_message(self, flow: http.HTTPFlow) -> None:
@@ -593,7 +672,7 @@ class SwapProxyAddon:
     async def response(self, flow: http.HTTPFlow) -> None:
         owner = self._owners.get(flow.client_conn)
         response = flow.response
-        if owner is None or response is None:
+        if owner is None or response is None or flow.metadata.get(_OWN_ANSWER):
             return
         if (
             response.status_code == 101
@@ -612,7 +691,7 @@ class SwapProxyAddon:
             return
         credentials = await self._scrub_credentials(flow, owner)
         if credentials is None:
-            self._refuse_response(flow, owner, _UNAVAILABLE)
+            self._withhold_response(flow, owner, _UNAVAILABLE)
             return
         try:
             if self._scrub(response, credentials, flow.metadata.get(_ENCODED, ())):
@@ -620,7 +699,7 @@ class SwapProxyAddon:
         except (DecodedTooLarge, Undecodable) as e:
             # A body that cannot be read cannot be vouched for: the box could
             # decode what the proxy would not.  Not passed on.
-            self._refuse_response(flow, owner, _NOT_READABLE[type(e)])
+            self._withhold_response(flow, owner, _NOT_READABLE[type(e)])
 
     # ------------------------------------------------------------ helpers
 
@@ -675,7 +754,70 @@ class SwapProxyAddon:
         swapped: dict[str, Credential] = flow.metadata.get(_SWAPPED, {})
         return [*credentials, *swapped.values()]
 
+    async def _may_scrub(self, flow: http.HTTPFlow) -> bool:
+        """Could this flow's response be scrubbed: is a credential bound to the
+        host it names or the one its connection named?  Yes when the bindings
+        cannot be read, as the scrub then refuses rather than passes."""
+        hosts = {flow.request.pretty_host.lower()}
+        if flow.server_conn.sni:
+            hosts.add(flow.server_conn.sni.lower())
+        try:
+            for host in hosts:
+                if await self._source.bound_names(host):
+                    return True
+        except SourceUnavailable:
+            return True
+        return False
+
+    async def _quota_verdict(
+        self, flow: http.HTTPFlow, owner: Owner, host: str, swap: RequestSwap
+    ) -> Optional[QuotaVerdict]:
+        """Count a request that got a value, once per flow; the refusal
+        (audited) if it must not be sent with it, else ``None``.
+
+        Called after the swap and before anything leaves.  A body swapped
+        later, while it streams (``swap_anywhere`` only), is not counted.
+        """
+        if (
+            self._quota is None
+            or flow.metadata.get(_COUNTED)
+            or not any(e.kind == "swapped" for e in swap.events)
+        ):
+            return None
+        verdict = await self._quota.take(owner.label, owner.user_id)
+        if verdict.allowed:
+            flow.metadata[_COUNTED] = True
+            return None
+        self._audit(
+            owner, host, "refused-request", reason=verdict.reason, scope=verdict.scope
+        )
+        return verdict
+
+    @staticmethod
+    def _answer_over_quota(flow: http.HTTPFlow, verdict: QuotaVerdict) -> None:
+        """Answer instead of the provider, so the box reads why: set in
+        ``request``, the answer is what mitmproxy sends and the request is
+        not."""
+        headers = {"content-type": "text/plain; charset=utf-8"}
+        if verdict.retry_after:
+            headers["retry-after"] = str(verdict.retry_after)
+        status = 429 if verdict.reason == "quota-exceeded" else 503
+        flow.response = http.Response.make(status, verdict.message(), headers)
+        flow.metadata[_OWN_ANSWER] = True
+
+    def _withhold_response(
+        self, flow: http.HTTPFlow, owner: Owner, reason: str
+    ) -> None:
+        """Refuse a response held whole, none of it passed on: the box is told so
+        in its place."""
+        assert flow.response is not None
+        self._audit(owner, flow.request.pretty_host, "refused-response", reason=reason)
+        flow.metadata[_OWN_ANSWER] = True
+        flow.response = withheld(flow.response)
+
     def _refuse_response(self, flow: http.HTTPFlow, owner: Owner, reason: str) -> None:
+        """Refuse a response by ending the exchange: part of it may be out already,
+        or it is no longer HTTP, or its end is too far off, or may never come."""
         self._audit(owner, flow.request.pretty_host, "refused-response", reason=reason)
         if flow.killable:
             flow.kill()
@@ -762,7 +904,7 @@ class SwapProxyAddon:
         lookup = _Lookup()
         for name in sorted(wanted):
             try:
-                credential = await self._source.resolve(user_id, name, host)
+                credential = await self._source.resolve(user_id, name, host, owner.box)
             except SourceUnavailable:
                 lookup.refused[name] = _UNAVAILABLE
                 continue

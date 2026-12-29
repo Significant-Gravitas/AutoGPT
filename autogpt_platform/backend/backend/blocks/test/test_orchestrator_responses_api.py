@@ -1037,7 +1037,7 @@ async def test_agent_mode_conversation_valid_for_responses_api():
     ep.execution_stats_lock = threading.Lock()
     ns = MagicMock(error=None)
     ep.on_node_execution = AsyncMock(return_value=ns)
-    # Mock charge_node_usage (called after successful tool execution).
+    # Mock charge_node_usage (called before the tool executes).
     # Must be AsyncMock because it is async and is awaited in
     # _execute_single_tool_with_manager — a plain MagicMock would return a
     # non-awaitable tuple and TypeError out, then be silently swallowed by
@@ -1180,3 +1180,134 @@ async def test_traditional_mode_conversation_valid_for_responses_api():
             assert (
                 has_role or has_type
             ), f"conversations[{i}] has neither valid role nor type: {item!r}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_tokens, sent", [(250_000, True), (265_000, False)])
+async def test_agent_mode_counts_replayed_reasoning_toward_the_input_limit(
+    reasoning_tokens: int, sent: bool
+):
+    """Agent mode on GPT-5.6 Terra replays turn 1's reasoning item on turn 2,
+    and OpenAI bills the reasoning inside its encrypted blob as input. A
+    blob that carries the prompt past the 263,840-token input limit (272K
+    less the margin) must stop the loop before turn 2 reaches OpenAI; one
+    just under it goes out with the item intact."""
+    import backend.blocks.llm as llm_module
+    from backend.util.llm.conversions import ToolCall, ToolContentBlock
+    from backend.util.llm.providers import ProviderResponse
+
+    # ~4 characters of encrypted blob per billed token.
+    blob = "gAAAAAB" + "x" * (reasoning_tokens * 4 - 7)
+    arguments = (
+        '{"prompt_values___story": "draft", "prompt_values___improvement": "polish"}'
+    )
+    turn1 = ProviderResponse(
+        content="",
+        prompt_tokens=100,
+        completion_tokens=reasoning_tokens,
+        tool_calls=[
+            ToolContentBlock(
+                id="call_abc",
+                type="function",
+                function=ToolCall(name="story_improver", arguments=arguments),
+            )
+        ],
+        raw_response=_MockResponse(
+            output=[
+                _MockReasoning(encrypted_content=blob),
+                _MockFunctionCall("story_improver", arguments, call_id="call_abc"),
+            ]
+        ),
+    )
+    turn2 = ProviderResponse(
+        content="Done!",
+        prompt_tokens=reasoning_tokens,
+        completion_tokens=10,
+        raw_response=_MockResponse(output=[_MockOutputMessage("Done!")]),
+    )
+    call_provider = AsyncMock(side_effect=[turn1, turn2])
+
+    tool_sigs = [
+        {
+            "type": "function",
+            "function": {
+                "name": "story_improver",
+                "_sink_node_id": "sink-1",
+                "_field_mapping": {},
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt_values___story": {"type": "string"},
+                        "prompt_values___improvement": {"type": "string"},
+                    },
+                    "required": [
+                        "prompt_values___story",
+                        "prompt_values___improvement",
+                    ],
+                },
+            },
+        }
+    ]
+    mock_db = AsyncMock()
+    mock_db.get_node.return_value = MagicMock(block_id="bid")
+    mock_db.upsert_execution_input.return_value = (
+        MagicMock(node_exec_id="neid"),
+        {"prompt_values___story": "draft", "prompt_values___improvement": "polish"},
+    )
+    mock_db.get_execution_outputs_by_node_exec_id.return_value = {
+        "response": "polished"
+    }
+    ep = AsyncMock()
+    ep.running_node_execution = defaultdict(MagicMock)
+    ep.execution_stats = MagicMock()
+    ep.execution_stats_lock = threading.Lock()
+    ep.on_node_execution = AsyncMock(return_value=MagicMock(error=None))
+    ep.charge_node_usage = AsyncMock(return_value=(0, 0))
+
+    block = OrchestratorBlock()
+    outputs: dict[str, Any] = {}
+    with patch(
+        "backend.util.llm.providers.call_provider", new=call_provider
+    ), patch.object(
+        block, "_create_tool_node_signatures", return_value=tool_sigs
+    ), patch(
+        "backend.blocks.orchestrator.get_database_manager_async_client",
+        return_value=mock_db,
+    ), patch(
+        "backend.executor.manager.async_update_node_execution_status",
+        new_callable=AsyncMock,
+    ), patch(
+        "backend.integrations.creds_manager.IntegrationCredentialsManager"
+    ):
+        inp = OrchestratorBlock.Input(
+            prompt="Improve this",
+            model=llm_module.LLMModel("gpt-5.6-terra"),
+            credentials=llm_module.TEST_CREDENTIALS_INPUT,  # type: ignore
+            agent_mode_max_iterations=5,
+        )
+        async for name, data in block.run(
+            inp,
+            credentials=llm_module.TEST_CREDENTIALS,
+            graph_id="gid",
+            node_id="nid",
+            graph_exec_id="geid",
+            node_exec_id="neid",
+            user_id="uid",
+            graph_version=1,
+            execution_context=ExecutionContext(human_in_the_loop_safe_mode=False),
+            execution_processor=ep,
+        ):
+            outputs[name] = data
+
+    if sent:
+        assert call_provider.await_count == 2
+        replayed = [
+            item
+            for item in call_provider.call_args_list[1].kwargs["messages"]
+            if item.get("type") == "reasoning"
+        ]
+        assert [item["encrypted_content"] for item in replayed] == [blob]
+        assert outputs.get("finished") == "Done!"
+    else:
+        assert call_provider.await_count == 1
+        assert "the limit is 263,840" in outputs["error"]

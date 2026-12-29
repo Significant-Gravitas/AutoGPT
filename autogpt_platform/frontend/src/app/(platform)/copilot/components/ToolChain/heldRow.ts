@@ -3,7 +3,7 @@ import type {
   HeldOutcome,
 } from "../ChatMessagesContainer/heldCallRows";
 import type { HeldAnswer } from "../ApprovalQueue/heldAnswersStore";
-import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
+import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
 import { fallbackAsk } from "../ApprovalQueue/helpers";
 import { capabilityTargetRow } from "./capabilityRow";
 import type { ChainRow } from "./helpers";
@@ -17,7 +17,8 @@ export type HeldState =
   | "expired"
   | "closed"
   | "unknown"
-  | "not-run";
+  | "not-run"
+  | "stopped";
 
 export interface HeldRowInfo {
   state: HeldState;
@@ -26,6 +27,8 @@ export interface HeldRowInfo {
   read?: boolean;
   // What a settled action was asked to do; a read's card shows no arguments either.
   card?: HeldCard;
+  // The server's code for why a check stopped the call, with no card to answer.
+  stopped?: string;
 }
 
 // A held call's row names the action while it waits, then what became of it.
@@ -41,6 +44,12 @@ export function applyHeldOutcome(
   const ask = heldAskText(data, tool);
   const read = isHeldReadId(reviewId);
   const didnt = read ? ask : `Didn't ${lowerFirst(ask)}`;
+  const stopped = str(data, "stopped");
+  if (stopped) {
+    const settled = settle(row, didnt, "stopped", null);
+    const card = stoppedCommand(row);
+    return { ...settled, held: { state: "stopped", reviewId, stopped, card } };
+  }
   if (!reviewId) {
     return settle(
       row,
@@ -59,7 +68,7 @@ export function applyHeldOutcome(
   }
   if (!outcome) {
     return {
-      ...row,
+      ...withoutFullText(row),
       text: ask,
       requiresAction: true,
       held: { state: "waiting", reviewId, read },
@@ -73,11 +82,14 @@ export function applyHeldOutcome(
     return settle(row, didnt, outcome.outcome, reviewId, read, outcome.card);
   }
   const result = asObject(outcome.output);
-  const done = getCatalogLabel(tool, row.input, "done")?.text ?? ask;
+  const label = getCatalogLabel(tool, row.input, "done");
+  const done = label?.text ?? ask;
+  const doneInFull = label?.fullText && { fullText: label.fullText };
   // It ran and failed: the normal error row, still marked as approved.
   if (result?.type === "error") {
     return {
       ...settle(row, done, "approved", reviewId, read, outcome.card),
+      ...doneInFull,
       state: "error",
       detail: str(result, "message", "error") ?? undefined,
       output: outcome.output,
@@ -85,6 +97,7 @@ export function applyHeldOutcome(
   }
   return {
     ...settle(row, done, "approved", reviewId, read, outcome.card),
+    ...doneInFull,
     output: outcome.output,
   };
 }
@@ -121,11 +134,28 @@ function settle(
   card?: HeldCard,
 ): ChainRow {
   return {
-    ...row,
+    ...withoutFullText(row),
     text,
     requiresAction: false,
     held: { state, reviewId, read, card: read ? undefined : card },
   };
+}
+
+// No card was opened, so the server has no redacted copy of the call. A command can be
+// shown without one, as a card shows it as written.
+function stoppedCommand(row: ChainRow): HeldCard | undefined {
+  const { tool, input } = capabilityTargetRow(row);
+  const command = str(asObject(input) ?? {}, "command");
+  if (tool !== "bash_exec" || !command) return undefined;
+  const fields = [{ key: "command", label: "Command", format: null }];
+  return { args: { command }, fields, clipped: [] };
+}
+
+// The row's own line says the call ran and shows its raw input, so the hover
+// must not keep it once the row says something else.
+function withoutFullText(row: ChainRow): ChainRow {
+  const { fullText: _dropped, ...rest } = row;
+  return rest;
 }
 
 export function isHeldReadId(reviewId: string | null) {

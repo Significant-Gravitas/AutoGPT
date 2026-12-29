@@ -3,7 +3,7 @@
 import stripe
 from pydantic import BaseModel, RootModel, TypeAdapter
 
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 
 
 class InvoiceId(RootModel[str]):
@@ -21,6 +21,10 @@ class ExpandedInvoiceId(BaseModel):
 
 
 INVOICE_REFERENCE = TypeAdapter(InvoiceId | ExpandedInvoiceId)
+
+# Ending a trial early with trial_end="now" starts the paid period just after
+# trial_end (seen: one second). A renewal starts a billing period later.
+FIRST_PERIOD_START_TOLERANCE_SECONDS = 60
 
 
 def qualifying_invoice(
@@ -55,10 +59,15 @@ def qualifying_invoice(
             and line.get("quantity") == 1
             and not line.get("proration", False)
             and period.get("end", 0) > period.get("start", 0)
-            and (trial_end is None or period.get("start") == trial_end)
+            and (trial_end is None or _starts_at_trial_end(period, trial_end))
         ):
             return True
     return False
+
+
+def _starts_at_trial_end(period: dict, trial_end: int) -> bool:
+    start = period.get("start", 0)
+    return trial_end <= start <= trial_end + FIRST_PERIOD_START_TOLERANCE_SECONDS
 
 
 def settled_recurring_invoice(invoice: dict) -> bool:
@@ -148,7 +157,7 @@ async def first_settled_invoice(customer_id: str) -> dict | None:
     )
     first: dict | None = None
     async for raw in stripe_list_items(invoices):
-        invoice = dict(raw)
+        invoice = stripe_dict(raw)
         if not raw.id:
             raise ValueError("Stripe invoice has no durable identity")
         if invoice.get("lines", {}).get("has_more"):
@@ -156,7 +165,7 @@ async def first_settled_invoice(customer_id: str) -> dict | None:
                 stripe.Invoice.list_lines_async, raw.id, limit=100
             )
             invoice["lines"] = {
-                "data": [dict(line) async for line in stripe_list_items(lines)],
+                "data": [stripe_dict(line) async for line in stripe_list_items(lines)],
                 "has_more": False,
             }
         if not settled_recurring_invoice(invoice):

@@ -3,19 +3,29 @@ import type { MentionInput } from "./useChatMentions";
 import {
   PromptInputButton,
   PromptInputSubmit,
-} from "@/components/ai-elements/prompt-input";
+} from "@/components/organisms/PromptInput/PromptInput";
 import { isGuidedPrompt } from "@/components/contextual/guidedPrompts";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { InputGroup, InputGroupAddon } from "@/components/ui/input-group";
+import {
+  InputGroup,
+  InputGroupAddon,
+} from "@/components/molecules/InputGroup/InputGroup";
+import {
+  containsLikelySecret,
+  findSaveableSecret,
+  type SaveableSecret,
+} from "@/lib/secret-detection";
 import { cn } from "@/lib/utils";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import {
   ClipboardEvent,
   KeyboardEvent,
   ReactNode,
+  memo,
   useEffect,
   useState,
 } from "react";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import {
   type Attachment,
@@ -37,14 +47,19 @@ import {
 } from "./components/ComposerPlusMenu";
 import { DryRunToggleButton } from "./components/DryRunToggleButton";
 import { FileChips } from "./components/FileChips";
+import { MentionConnectDialog } from "./components/MentionConnectDialog";
 import { MentionDropdown } from "./components/MentionDropdown";
 import { ConnectionPickerDialog } from "./components/ConnectionPicker/ConnectionPickerDialog";
 import { NoAIConnectionNotice } from "./components/NoAIConnectionNotice/NoAIConnectionNotice";
 import { RecordingButton } from "./components/RecordingButton";
 import { RecordingIndicator } from "./components/RecordingIndicator";
+import { SaveSecretDialog } from "./components/SaveSecretDialog/SaveSecretDialog";
+import { replaceSecret } from "./components/SaveSecretDialog/helpers";
+import { SecretPasteNotice } from "./components/SecretPasteNotice";
 import { StopButton } from "./components/StopButton";
 import { TranscriptionErrorBar } from "./components/TranscriptionErrorBar";
 import { WorkspaceFilePicker } from "./components/WorkspaceFilePicker/WorkspaceFilePicker";
+import { serializeCredentialMention } from "../CredentialMention/helpers";
 import { useCopilotUIStore } from "../../store";
 import { isTokenDevtoolEnabled } from "../../tokenDevtool/gate";
 import { TokenDevtoolDialog } from "../TokenDevtoolBadge/TokenDevtoolDialog";
@@ -93,6 +108,8 @@ interface Props {
   className?: string;
   inputId?: string;
   draftKey?: string;
+  /** Off leaves keyboard focus where it is, on mount and when re-enabled. */
+  autoFocus?: boolean;
   /** Files dropped onto the chat window by the parent. */
   droppedFiles?: File[];
   /** Called after droppedFiles have been merged into internal state. */
@@ -103,7 +120,10 @@ interface Props {
   sessionId?: string | null;
   /** When true, the submit button is hidden until there is something to send. */
   hideSubmitWhenEmpty?: boolean;
-  /** Recipient picker chip rendered before the mode chips (new-task state). */
+  /** Id of text about the message, read out when the field takes focus. */
+  describedBy?: string;
+  /** The chips rendered beside the + (new-task state): who the chat goes to,
+   *  and where it starts. */
   recipientPicker?: ReactNode;
   /** Card composer: the text always keeps its own row above the controls,
    *  instead of sharing a single pill row until it wraps. Empty state only. */
@@ -126,15 +146,28 @@ interface Props {
   expertId?: string | null;
   /** Names that expert in the picker's filter row. */
   expertName?: string | null;
+  /** Who the message goes to, named in the secret warning: the expert, or
+   *  Otto when unset. */
+  assistantName?: string | null;
   /** Attachments stay open during a reply, and a message with attachments
    *  goes to `onSend`, which must hold it until the reply ends. */
   canAttachWhileStreaming?: boolean;
   /** Out of AutoPilot budget with a reset ahead: the text stays editable and
    *  submitting sets it to send at the reset. Text only. */
   atReset?: { onSchedule: (message: string) => Promise<void> };
+  /** For a host whose `onSend` takes text alone: no + menu, and neither a
+   *  paste nor `@` adds a file. */
+  textOnly?: boolean;
+  /** For a host whose messages are short answers: the on-screen keyboard's
+   *  Return sends, where it otherwise adds a line. */
+  submitOnTouchEnter?: boolean;
 }
 
-export function ChatInput({
+// memo-boundary: the chat page re-renders on every streamed flush, and the
+// composer's props stay the same while the reply streams in. The builder,
+// memory and team chats render it from folders the compiler does not cover,
+// so their parents do not cache its element.
+export const ChatInput = memo(function ChatInput({
   onSend,
   disabled = false,
   sendDisabled = false,
@@ -147,11 +180,13 @@ export function ChatInput({
   className,
   inputId = "chat-input",
   draftKey,
+  autoFocus = true,
   droppedFiles,
   onDroppedFilesConsumed,
   hasSession = false,
   sessionId = null,
   hideSubmitWhenEmpty = false,
+  describedBy,
   recipientPicker,
   stacked = false,
   voiceMode,
@@ -160,13 +195,17 @@ export function ChatInput({
   variant = "default",
   expertId = null,
   expertName = null,
+  assistantName = null,
   canAttachWhileStreaming = false,
   atReset,
+  textOnly = false,
+  submitOnTouchEnter = false,
 }: Props) {
-  const { isDryRun, setIsDryRun } = useCopilotUIStore();
+  const isDryRun = useCopilotUIStore((s) => s.isDryRun);
+  const setIsDryRun = useCopilotUIStore((s) => s.setIsDryRun);
   // Still the CHAT_MODE_OPTION flag, which no longer names what it gates: the
-  // Fast/Thinking control it was created for is gone. Renaming it means an
-  // LaunchDarkly change, so it is left until the combined picker restructures
+  // Fast/Thinking control it was created for is gone. Renaming it means a
+  // PostHog change, so it is left until the combined picker restructures
   // these controls anyway. Splitting it now would need two new flags and would
   // hide both survivors until someone created them.
   const showAdvancedComposerControls = useGetFlag(Flag.CHAT_MODE_OPTION);
@@ -176,6 +215,7 @@ export function ChatInput({
   const [refusedCount, setRefusedCount] = useState(0);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [isMultiline, setIsMultiline] = useState(false);
+  const [secretToSave, setSecretToSave] = useState<SaveableSecret | null>(null);
 
   function handleToggleDryRun() {
     const next = !isDryRun;
@@ -186,6 +226,31 @@ export function ChatInput({
         ? "New chats will run workflows in test mode."
         : "New chats will run workflows normally.",
     });
+  }
+
+  function addAttachments(incoming: Attachment[]) {
+    // Outside the updater: React re-invokes an updater (twice under
+    // StrictMode), which would toast the refusal more than once.
+    const { next, refused, refusedFolders } = appendWithinCap(
+      attachments,
+      incoming,
+    );
+    setAttachments(next);
+    setRefusedCount(refused);
+    if (refusedFolders > 0) {
+      toast({
+        title: `Up to ${MAX_FOLDER_ATTACHMENTS} folders per message`,
+        description: `${refusedFolders} not added.`,
+      });
+    }
+  }
+
+  function handleFilesSelected(newFiles: File[]) {
+    addAttachments(newFiles.map(toLocalAttachment));
+  }
+
+  function handleWorkspaceFileSelected(item: WorkspaceFileItem) {
+    addAttachments([workspaceItemToAttachment(item)]);
   }
 
   // Merge files dropped onto the chat window into internal state.
@@ -215,12 +280,11 @@ export function ChatInput({
     const sent = attachments;
     setAttachments([]);
     setRefusedCount(0);
+    const files = localFiles.length > 0 ? localFiles : undefined;
+    const workspaceFiles =
+      workspaceAttachments.length > 0 ? workspaceAttachments : undefined;
     try {
-      await onSend(
-        message,
-        localFiles.length > 0 ? localFiles : undefined,
-        workspaceAttachments.length > 0 ? workspaceAttachments : undefined,
-      );
+      await onSend(message, files, workspaceFiles);
     } catch (error) {
       setAttachments((prev) => (prev.length > 0 ? prev : sent));
       throw error;
@@ -238,6 +302,7 @@ export function ChatInput({
       canSendEmpty: hasAttachments && !atReset,
       inputId,
       draftKey,
+      autoFocus,
       failureTitle: atReset ? sendAtResetFailureTitle : undefined,
     });
 
@@ -253,7 +318,7 @@ export function ChatInput({
     expertId,
     // Files and folders become attachments, so the cap closes them off;
     // integrations only edit the text and stay available.
-    includeWorkspaceFiles: showWorkspaceFiles && !isAtCap,
+    includeWorkspaceFiles: showWorkspaceFiles && !isAtCap && !textOnly,
     integrations,
   });
 
@@ -262,10 +327,12 @@ export function ChatInput({
     isTranscribing,
     transcriptionError,
     hasFailedRecording,
+    isRecordingUnreadable,
     retryTranscription,
     downloadFailedRecording,
     dismissTranscriptionError,
     elapsedTime,
+    startRecording,
     toggleRecording,
     handleKeyDown: voiceHandleKeyDown,
     showMicButton,
@@ -278,6 +345,8 @@ export function ChatInput({
     inputId,
     isStreaming,
   });
+  // The mic button is also the Stop control, so Record again follows it.
+  const isMicDisabled = disabled || isTranscribing || isStreaming;
 
   const { isGlowing: isMicGlowing, dismissGlow } = useOnboardingMicGlow({
     isTranscribing,
@@ -295,11 +364,34 @@ export function ChatInput({
   }
 
   function handlePaste(e: ClipboardEvent<HTMLElement>) {
-    if (isBusy || atReset) return;
+    if (isBusy || atReset || textOnly) return;
     const files = getFilesFromClipboard(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
     handleFilesSelected(files);
+  }
+
+  const saveableSecret = findSaveableSecret(value);
+
+  // The key leaves the message for a reference to the saved connection, which
+  // shows as a badge and names the exact account to Otto. A change from
+  // outside the box, so the caret is put back after it.
+  function handleSecretSaved(credential: CredentialsMetaResponse) {
+    const secret = secretToSave;
+    setSecretToSave(null);
+    if (!secret) return;
+    const next = replaceSecret(
+      value,
+      secret.value,
+      serializeCredentialMention({
+        credentialId: credential.id,
+        provider: credential.provider,
+        name: credential.title?.trim() || secret.service,
+      }),
+    );
+    if (!next) return;
+    setValue(next.value);
+    mentions.placeCaret(next.caret);
   }
 
   const resolvedPlaceholder = isRecording
@@ -325,31 +417,6 @@ export function ChatInput({
     // Only discard untouched guided prompts — never a draft the user typed
     // or edited themselves.
     if (isGuidedPrompt(value)) setValue("");
-  }
-
-  function handleFilesSelected(newFiles: File[]) {
-    addAttachments(newFiles.map(toLocalAttachment));
-  }
-
-  function addAttachments(incoming: Attachment[]) {
-    // Outside the updater: React re-invokes an updater (twice under
-    // StrictMode), which would toast the refusal more than once.
-    const { next, refused, refusedFolders } = appendWithinCap(
-      attachments,
-      incoming,
-    );
-    setAttachments(next);
-    setRefusedCount(refused);
-    if (refusedFolders > 0) {
-      toast({
-        title: `Up to ${MAX_FOLDER_ATTACHMENTS} folders per message`,
-        description: `${refusedFolders} not added.`,
-      });
-    }
-  }
-
-  function handleWorkspaceFileSelected(item: WorkspaceFileItem) {
-    addAttachments([workspaceItemToAttachment(item)]);
   }
 
   function handlePickerConfirmed(items: PickedItem[]) {
@@ -430,6 +497,7 @@ export function ChatInput({
     <form onSubmit={handleSubmit} className={cn("relative flex-1", className)}>
       {mentions.isOpen && (
         <MentionDropdown
+          trigger={mentions.trigger}
           options={mentions.options}
           showFiles={mentions.showFiles}
           hasIntegrations={mentions.hasIntegrations}
@@ -447,15 +515,15 @@ export function ChatInput({
           keeps the controls pinned to the bottom edge as the textarea grows. */}
       <InputGroup
         className={cn(
-          "relative z-10 flex-col overflow-hidden !rounded-[2rem] border-zinc-200 shadow-[0_1px_2px_rgba(0,0,0,0.04),0_4px_20px_rgba(0,0,0,0.08)] has-[[data-slot=input-group-control]:focus-visible]:border-zinc-300 has-[[data-slot=input-group-control]:focus-visible]:ring-0 max-md:!rounded-3xl",
+          "relative z-raised flex-col overflow-hidden !rounded-4xl border-border-base shadow-composer has-[[data-slot=input-group-control]:focus-visible]:border-border-strong has-[[data-slot=input-group-control]:focus-visible]:ring-0 max-md:!rounded-3xl",
           // Card composer: a hairline border and a shallow drop instead of
           // the pill's deep shadow, so it reads as a surface the text sits on.
           stacked &&
-            "gap-3 !rounded-3xl border-zinc-200 px-3.5 pb-3.5 pt-3 shadow-[0_1px_2px_rgba(0,0,0,0.05),0_2px_4px_rgba(0,0,0,0.02)] has-[[data-slot=input-group-control]:focus-visible]:border-zinc-300",
+            "gap-3 !rounded-3xl border-border-base px-3.5 pt-3 pb-3.5 shadow-sm has-[[data-slot=input-group-control]:focus-visible]:border-border-strong",
           isCompact &&
-            "!rounded-xl border-zinc-200 shadow-[0_1px_2px_rgba(0,0,0,0.04)] has-[[data-slot=input-group-control]:focus-visible]:border-zinc-400",
+            "!rounded-xl border-border-base shadow-message-table has-[[data-slot=input-group-control]:focus-visible]:border-foreground-subtle",
           isRecording &&
-            "border-red-400 ring-1 ring-red-400 has-[[data-slot=input-group-control]:focus-visible]:border-red-400 has-[[data-slot=input-group-control]:focus-visible]:ring-red-400",
+            "border-error ring-1 ring-error has-[[data-slot=input-group-control]:focus-visible]:border-error has-[[data-slot=input-group-control]:focus-visible]:ring-error",
         )}
       >
         {voiceBar}
@@ -463,7 +531,9 @@ export function ChatInput({
           <TranscriptionErrorBar
             message={transcriptionError}
             isRetrying={isTranscribing}
-            onRetry={retryTranscription}
+            onRetry={isRecordingUnreadable ? undefined : retryTranscription}
+            onRecordAgain={isRecordingUnreadable ? startRecording : undefined}
+            isRecordAgainDisabled={isMicDisabled}
             onDownload={downloadFailedRecording}
             onDismiss={dismissTranscriptionError}
             className={stacked ? undefined : "mt-1.5"}
@@ -479,6 +549,13 @@ export function ChatInput({
         {atReset && hasAttachments && (
           <AtResetFilesNotice className={stacked ? undefined : "mt-1.5"} />
         )}
+        <SecretPasteNotice
+          visible={containsLikelySecret(value)}
+          assistantName={assistantName ?? "Otto"}
+          saveable={saveableSecret}
+          onSave={() => setSecretToSave(saveableSecret)}
+          className={stacked ? undefined : "mt-1.5"}
+        />
         <FileChips
           attachments={attachments}
           onRemove={handleRemoveAttachment}
@@ -489,37 +566,44 @@ export function ChatInput({
           className={cn(
             "flex w-full flex-wrap",
             stacked || isCompact ? "items-center" : "items-end",
+            // Space between rows when chips push the buttons onto a second
+            // one; the text above takes its share back (-mb-2).
+            stacked && "gap-y-2",
             // tailwind-merge drops `flex` for `hidden`: the draft and the
             // attachments survive the round trip through voice mode.
             voiceBar && "hidden",
           )}
         >
-          <InputGroupAddon
-            align="inline-start"
-            className={cn(
-              "relative order-none gap-1 py-1 pl-1.5",
-              stacked && "gap-1.5 p-0",
-              isCompact && "gap-0.5 py-1 pl-1",
-            )}
-          >
-            <ComposerPlusMenu
-              onFilesSelected={handleFilesSelected}
-              onUseWorkspaceFile={() => setIsPickerOpen(true)}
-              onClearGuidedPrompt={handleClearGuidedPrompt}
-              disabled={isBusy || !!atReset}
-              isAtCap={isAtCap}
-              extraItems={plusMenuItems}
-              className={
-                stacked
-                  ? cn(
-                      CARD_ICON_BUTTON_CLASS,
-                      "[&[aria-expanded=true]_svg]:rotate-45 [&_svg]:transition-transform [&_svg]:duration-200",
-                    )
-                  : iconButtonClass
-              }
-            />
-            {recipientPicker}
-          </InputGroupAddon>
+          {(!textOnly || recipientPicker) && (
+            <InputGroupAddon
+              align="inline-start"
+              className={cn(
+                "relative order-none gap-1 py-1 pl-1.5",
+                stacked && "gap-1.5 p-0",
+                isCompact && "gap-0.5 py-1 pl-1",
+              )}
+            >
+              {!textOnly && (
+                <ComposerPlusMenu
+                  onFilesSelected={handleFilesSelected}
+                  onUseWorkspaceFile={() => setIsPickerOpen(true)}
+                  onClearGuidedPrompt={handleClearGuidedPrompt}
+                  disabled={isBusy || !!atReset}
+                  isAtCap={isAtCap}
+                  extraItems={plusMenuItems}
+                  className={
+                    stacked
+                      ? cn(
+                          CARD_ICON_BUTTON_CLASS,
+                          "[&_svg]:transition-transform [&_svg]:duration-200 [&[aria-expanded=true]_svg]:rotate-45",
+                        )
+                      : iconButtonClass
+                  }
+                />
+              )}
+              {recipientPicker}
+            </InputGroupAddon>
+          )}
           {/* Must be a real flex item: `order`/`w-full` are ignored on a
               `display: contents` box, which is what PromptInputBody was. */}
           <div
@@ -528,10 +612,12 @@ export function ChatInput({
               stacked || isMultiline
                 ? "order-first w-full"
                 : "min-w-0 flex-1 max-md:order-first max-md:w-full max-md:basis-full",
+              stacked && "-mb-2",
             )}
           >
             <CredentialMentionEditor
               id={inputId}
+              describedBy={describedBy}
               value={value}
               onInputReady={mentions.bindInput}
               onChange={handleChange}
@@ -541,10 +627,11 @@ export function ChatInput({
               disabled={isInputDisabled}
               placeholder={resolvedPlaceholder}
               onMultilineChange={setIsMultiline}
+              submitOnTouchEnter={submitOnTouchEnter}
               className={cn(
                 "max-md:max-h-32",
                 stacked && "px-0.5 py-1",
-                isCompact && "text-sm leading-5 md:text-sm",
+                isCompact && "text-body leading-5 md:text-body md:leading-5",
               )}
             />
             {isRecording && !value && (
@@ -583,7 +670,7 @@ export function ChatInput({
                 isRecording={isRecording}
                 isTranscribing={isTranscribing}
                 isStreaming={isStreaming}
-                disabled={disabled || isTranscribing || isStreaming}
+                disabled={isMicDisabled}
                 highlight={isMicGlowing}
                 className={iconButtonClass}
                 onClick={() => {
@@ -603,7 +690,7 @@ export function ChatInput({
                   hasAttachments ? undefined : () => void handleEnqueue()
                 }
                 className={cn(
-                  "size-[2.625rem] rounded-full border-zinc-800 bg-zinc-800 text-white hover:border-zinc-900 hover:bg-zinc-900 disabled:border-zinc-200 disabled:bg-zinc-200 disabled:text-white disabled:opacity-100",
+                  "size-[2.625rem] rounded-pill border-action bg-action text-action-foreground hover:border-action-hover hover:bg-action-hover disabled:border-border-base disabled:bg-surface-active disabled:text-action-foreground disabled:opacity-100",
                   sendButtonClass,
                 )}
               >
@@ -663,9 +750,26 @@ export function ChatInput({
           expertName={expertName}
         />
       )}
+      {secretToSave && (
+        <SaveSecretDialog
+          secret={secretToSave}
+          assistantName={assistantName ?? "Otto"}
+          expertId={expertId}
+          expertName={expertName}
+          onCancel={() => setSecretToSave(null)}
+          onSaved={handleSecretSaved}
+        />
+      )}
+      <MentionConnectDialog
+        request={mentions.connectRequest}
+        expertId={expertId}
+        expertName={expertName}
+        onCancel={mentions.cancelConnect}
+        onConnected={mentions.resumeAfterConnect}
+      />
     </form>
   );
-}
+});
 
 function toLocalAttachment(file: File): Attachment {
   return { kind: "local", file };

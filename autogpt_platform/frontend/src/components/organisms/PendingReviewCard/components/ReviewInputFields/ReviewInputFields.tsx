@@ -1,6 +1,6 @@
 import { RunAgentInputs } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/RunAgentInputs/RunAgentInputs";
 import { Text } from "@/components/atoms/Text/Text";
-import type { ReviewField } from "./helpers";
+import { payloadValue, type ReviewField } from "./helpers";
 
 interface Props {
   fields: ReviewField[];
@@ -16,7 +16,7 @@ export function ReviewInputFields({
   readOnly = false,
 }: Props) {
   return (
-    <div className="flex flex-col gap-4">
+    <div data-slot="review-input-fields" className="flex flex-col gap-4">
       {fields.map((field) => (
         <ReviewInputField
           key={field.key}
@@ -52,13 +52,21 @@ function ReviewInputField({
         <RunAgentInputs
           schema={field.schema}
           value={value}
-          onChange={onChange}
+          onChange={(next) => onChange(payloadValue(field.schema, next))}
         />
       );
     case "group":
       return (
-        <fieldset className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-3">
-          <legend className="px-1 text-sm font-medium">{field.label}</legend>
+        <fieldset
+          data-slot="review-input-field-group"
+          className="flex flex-col gap-3 rounded-lg border border-border-base p-3"
+        >
+          <legend
+            data-slot="review-input-field-group-label"
+            className="px-1 text-body font-medium"
+          >
+            {field.label}
+          </legend>
           <ReviewInputFields
             fields={field.fields}
             values={(value ?? {}) as Record<string, unknown>}
@@ -92,11 +100,19 @@ function StaticField({
   mono?: boolean;
 }) {
   return (
-    <div className="flex flex-col gap-1">
-      <Text variant="large-medium">{label}</Text>
+    <div
+      data-slot="review-input-fields-static-field"
+      className="flex flex-col gap-1"
+    >
+      <Text variant="large" weight="medium">
+        {label}
+      </Text>
       <Text
         variant="body"
-        className={mono ? "whitespace-pre-wrap font-mono text-sm" : undefined}
+        mono={mono}
+        leading={mono ? "5" : undefined}
+        as="p"
+        className={mono ? "whitespace-pre-wrap" : undefined}
       >
         {text}
       </Text>

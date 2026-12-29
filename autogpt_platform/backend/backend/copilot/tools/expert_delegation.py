@@ -13,10 +13,18 @@ just passes the task on with the other tool.
 """
 
 import logging
+import re
 from typing import Any
 
 from backend.api.features.experts.models import Expert
-from backend.copilot.model import ChatSession, get_chat_session
+from backend.copilot.context import is_unattended_turn
+from backend.copilot.expert_reach import (
+    OWN_TEAM_ONLY_KEY,
+    own_team_only,
+    reaches_expert,
+    why_own_team_only,
+)
+from backend.copilot.model import ChatSession, get_chat_session, get_user_sessions
 from backend.copilot.tree import MAX_DEPTH
 from backend.data.db_accessors import experts_db
 
@@ -36,6 +44,18 @@ MAX_DELEGATION_DEPTH = MAX_DEPTH
 _FRAMING_DELIMITERS = str.maketrans("", "", "[]")
 
 
+# On the message that hands over a task, next to who sent it: a message sent with
+# ``message_session`` names its sender too, and can land in anyone's turn.
+DELEGATED_TASK_KEY = "delegated_task"  # Its value names the task; True on old ones.
+# What every such message starts with.
+SESSION_MESSAGE_OPENING = "<session_message from_session_id="
+
+
+def delegation_call_id(session_id: str) -> str:
+    """What the turn of a task delegated from *session_id* is registered under."""
+    return f"delegate:{session_id}"
+
+
 def sent_from_metadata(
     session: ChatSession, expert_name: str | None = None
 ) -> dict[str, Any]:
@@ -52,7 +72,24 @@ def sent_from_metadata(
     }
     if expert_name:
         metadata["from_expert_name"] = expert_name
+    if own_team_only(session):
+        metadata[OWN_TEAM_ONLY_KEY] = True
     return metadata
+
+
+def handles(sub_session_id: str | None, task_id: str | None) -> str:
+    """What to pass to ``get_sub_session_result`` to ask for a task."""
+    named = f", task_id: {task_id}" if task_id else ""
+    return f"(sub_session_id: {sub_session_id}{named})"
+
+
+def unconfirmed_send(task: str, where: str, asks: str) -> str:
+    """What to say of a send that failed when the task may have gone out."""
+    return (
+        f"{task} was sent to {where}, but whether it started could not be confirmed. "
+        f"Check it with tool:get_sub_session_result {asks} before anything else, and "
+        "don't hand it over again: it may already be running."
+    )
 
 
 def safe_caller_name(caller: str) -> str:
@@ -65,14 +102,62 @@ def safe_caller_name(caller: str) -> str:
     return one_line[:CALLER_NAME_LIMIT].strip() or "a teammate"
 
 
-async def resolve_target_expert(user_id: str, reference: str) -> Expert | None:
+async def is_first_task(user_id: str, expert_id: str) -> bool:
+    """Whether a task delegated to *expert_id* now opens as their first.
+
+    That turn opens with a one-line introduction, which is for the user
+    reading the new expert's chat. A scheduled or automated turn has nobody
+    reading, so its task starts with the work.
+    """
+    if is_unattended_turn():
+        return False
+    return not await has_chat_with(user_id, expert_id)
+
+
+def is_card_retry(session: ChatSession, expert_name: str) -> bool:
+    """Whether the turn answers the hire card's Try again for *expert_name*.
+
+    Try again reaches the new expert through Otto and ``delegate_to_expert``,
+    so this is how that path tells the card's hand-off from any other
+    delegation. The text is the one ``HandoffRetry.tsx`` sends; keep the two
+    in step.
+    """
+    for message in reversed(session.messages):
+        if message.role == "user":
+            pattern = rf"Try handing .+ to {re.escape(expert_name)} again\."
+            return re.fullmatch(pattern, (message.content or "").strip()) is not None
+    return False
+
+
+async def has_chat_with(user_id: str, expert_id: str) -> bool:
+    """Whether the user has any chat with *expert_id* yet, delegated ones
+    included: until they do, the expert's next turn is their first.
+
+    A read that fails counts as "yes", the claim that can't mislead: a first
+    turn without its introduction is a missed hello, while a "no chat yet"
+    that isn't true sends the expert into a chat already under way.
+    """
+    try:
+        sessions, _ = await get_user_sessions(
+            user_id, limit=1, expert_id=expert_id, pinned_first=False
+        )
+    except Exception:
+        logger.warning("Could not read whether an expert has a chat", exc_info=True)
+        return True
+    return bool(sessions)
+
+
+async def resolve_target_expert(
+    user_id: str, reference: str, session: ChatSession
+) -> Expert | None:
     """Resolve a teammate by id, falling back to a unique name match.
 
     The roster block that carries expert ids is injected only into the first
     user message, so a session opened before the team was hired knows its
     teammates by name alone. An id miss therefore retries as a
     case-insensitive name lookup; an ambiguous name stays unresolved so the
-    model is told the roster instead of the tool guessing between twins.
+    model is told of both (``unknown_target_message``) instead of the tool
+    guessing between twins.
 
     ``Expert.id`` is a plain string column, so a bare name simply misses here
     rather than raising — which leaves any exception meaning a real database
@@ -81,20 +166,39 @@ async def resolve_target_expert(user_id: str, reference: str) -> Expert | None:
     """
     expert = await experts_db().get_expert(user_id, reference, include_workflows=False)
     if expert is not None:
-        return expert
-    wanted = reference.strip().casefold()
-    if not wanted:
+        return expert if await reaches_expert(user_id, expert, session) else None
+    if not reference.strip():
         return None
-    matches = [
-        e
-        for e in await experts_db().list_experts(user_id, with_metrics=False)
-        if not e.is_archived and e.name.strip().casefold() == wanted
-    ]
+    matches = await _named(
+        user_id,
+        reference,
+        await experts_db().list_experts(
+            user_id, with_metrics=False, organization_id=session.organization_id
+        ),
+        session,
+    )
     return matches[0] if len(matches) == 1 else None
 
 
+async def _named(
+    user_id: str, name: str, experts: list[Expert], session: ChatSession
+) -> list[Expert]:
+    """The active ones called *name* that *session* may work with."""
+    wanted = name.strip().casefold()
+    return [
+        expert
+        for expert in experts
+        if not expert.is_archived
+        and expert.name.strip().casefold() == wanted
+        and await reaches_expert(user_id, expert, session)
+    ]
+
+
 async def unknown_target_message(
-    user_id: str, reference: str, exclude_expert_id: str | None
+    user_id: str,
+    reference: str,
+    exclude_expert_id: str | None,
+    session: ChatSession,
 ) -> str:
     """A lookup-failure message that carries the roster the model is missing.
 
@@ -105,28 +209,55 @@ async def unknown_target_message(
     refused by both delegation tools, so naming one here would just buy
     another failed call.
     """
-    fallback = (
-        f"No active expert matching {reference!r} on this team. Pick a "
-        "teammate from your team context."
-    )
+    unknown = f"No active expert matching {reference!r} you can work with here."
+    if why := why_own_team_only(session):
+        unknown += (
+            f" This chat can only work with its own team's experts, because {why}. "
+            "If the user has such an expert elsewhere, they can ask it in a chat of "
+            "their own in the AutoGPT app."
+        )
+    fallback = f"{unknown} Pick a teammate from your team context."
     try:
-        experts = await experts_db().list_experts(user_id, with_metrics=False)
+        experts = await experts_db().list_experts(
+            user_id, with_metrics=False, organization_id=session.organization_id
+        )
     except Exception as e:
         logger.warning(f"Roster lookup for delegation error failed: {e}")
         return fallback
-    teammates = [
-        e
-        for e in experts
-        if not e.is_archived
-        and e.id != exclude_expert_id
-        and e.schedules_paused_at is None
-    ]
+    twins = await _named(user_id, reference, experts, session)
+    if len(twins) > 1:
+        return await _which_one(user_id, reference, twins)
+    teammates = []
+    for candidate in experts:
+        if (
+            not candidate.is_archived
+            and candidate.id != exclude_expert_id
+            and candidate.schedules_paused_at is None
+            and await reaches_expert(user_id, candidate, session)
+        ):
+            teammates.append(candidate)
     if not teammates:
         return fallback
     roster = "; ".join(f"{e.name} (expert_id: {e.id})" for e in teammates)
+    return f"{unknown} Use one of these expert_ids: {roster}."
+
+
+async def _which_one(user_id: str, name: str, twins: list[Expert]) -> str:
+    try:
+        teams = await experts_db().expert_team_names(user_id, [e.id for e in twins])
+    except Exception as e:
+        logger.warning(f"Team names for a name two experts share failed: {e}")
+        teams = {}
+    each = "; ".join(
+        f"{e.name}, {e.role}"
+        f"{f', in the team {teams[e.id]}' if e.id in teams else ''}"
+        f" (expert_id: {e.id})"
+        for e in twins
+    )
     return (
-        f"No active expert matching {reference!r} on this team. "
-        f"Use one of these expert_ids: {roster}."
+        f"The user has {len(twins)} experts called {name.strip()!r}: {each}. "
+        "Unless it's clear from the chat which one is meant, ask them, naming the "
+        "teams. Then use that expert_id."
     )
 
 

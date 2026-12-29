@@ -34,6 +34,7 @@ import {
   setupSessionEventListeners,
   setWebSocketDisconnectIntent,
 } from "../helpers";
+import { OTHER_ACCOUNT_PATH } from "../link-account";
 
 beforeEach(() => {
   storageGet.mockReset();
@@ -47,6 +48,9 @@ afterEach(() => {
 });
 
 describe("isProtectedPage", () => {
+  it("requires sign-in to raise an expert", () => {
+    expect(isProtectedPage("/raise")).toBe(true);
+  });
   it("matches a protected page exactly", () => {
     expect(isProtectedPage("/copilot")).toBe(true);
   });
@@ -55,6 +59,21 @@ describe("isProtectedPage", () => {
     expect(isProtectedPage("/library/agents/123")).toBe(true);
   });
 
+  it("requires sign-in for All teams and a team's place", () => {
+    expect(isProtectedPage("/teams")).toBe(true);
+    expect(isProtectedPage("/teams/team-1")).toBe(true);
+  });
+
+  it("leaves an organization invitation's page open to a signed-out visitor", () => {
+    // The page itself sends them through sign-up or sign-in and back.
+    expect(isProtectedPage("/org/invite/3b2f8f0e-6a1d-4b7e")).toBe(false);
+    expect(getRedirectPath("/org/invite/3b2f8f0e-6a1d-4b7e")).toBeNull();
+  });
+
+  it("leaves the page for another account's link open after its sign-out", () => {
+    expect(isProtectedPage(OTHER_ACCOUNT_PATH)).toBe(false);
+    expect(getRedirectPath(OTHER_ACCOUNT_PATH)).toBeNull();
+  });
   it("rejects public pages", () => {
     expect(isProtectedPage("/marketplace")).toBe(false);
   });
@@ -89,16 +108,23 @@ describe("getRedirectPath", () => {
   it("returns null for public paths", () => {
     expect(getRedirectPath("/marketplace")).toBeNull();
   });
+
+  it("returns null instead of throwing when the path is missing", () => {
+    expect(getRedirectPath(undefined)).toBeNull();
+    expect(getRedirectPath(null)).toBeNull();
+    expect(getRedirectPath("")).toBeNull();
+  });
 });
 
 describe("broadcastLogout", () => {
-  it("writes a logout timestamp to the logout storage key", () => {
+  it("writes a fresh value to the logout storage key every time", () => {
+    broadcastLogout();
     broadcastLogout();
 
-    expect(storageSet).toHaveBeenCalledWith(
-      "supabase-logout",
-      expect.stringMatching(/^\d+$/),
-    );
+    // Other tabs only hear a write that changes the value.
+    const [first, second] = storageSet.mock.calls.map(([, value]) => value);
+    expect(storageSet).toHaveBeenCalledWith("supabase-logout", first);
+    expect(first).not.toBe(second);
   });
 });
 

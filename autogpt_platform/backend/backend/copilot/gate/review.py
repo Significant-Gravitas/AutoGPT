@@ -15,20 +15,23 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from prisma.enums import ReviewStatus
 from pydantic import BaseModel
+from pydantic_core import to_jsonable_python
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.blocks._preview import ChangePreview
 from backend.copilot.constants import (
     COPILOT_NODE_EXEC_ID_SEPARATOR,
     COPILOT_NODE_PREFIX,
 )
 from backend.copilot.model import ChatSession
 
-# Private name on purpose: the alternative is editing sharing/models.py to
-# add an alias, which shifts a docstring the secrets baseline trips on.
-from backend.copilot.sharing.models import _redact_secret_keys
+# The shared-chat redactor's key walk. It leaves strings as written, so the
+# card shows what the call will send.
+from backend.copilot.sharing.redaction import _redact_secret_keys
 from backend.data.db_accessors import review_db
 
-from .classifier import DecidedBy
+from .check_words import CUT_SHORT, CardWords
+from .classifier import DecidedBy, Judgement
 from .headline import Headline, headline_for
 from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible
 from .references import Reference, listed_ids, resolve_references
@@ -41,9 +44,20 @@ logger = logging.getLogger(__name__)
 # At least the largest call the supervisor judges whole (25,650 bytes beside a
 # short request, classifier._fit), so a card it opens shows the call entire.
 _MAX_ARG_CHARS = 26_000
+CARD_ARGUMENT_CHARS = _MAX_ARG_CHARS
+# For a reason in a judge's own words.
+_MAX_REASON_CHARS = 300
 
 GATE_NODE_PREFIX = f"{COPILOT_NODE_PREFIX}gate-"
+# Where a held call's card carries the generation of the park that opened it.
+HELD_GENERATION = "held_generation"
+# Where a card carries why a command asks that does again what the user rejected
+# (``declined.Repeat``).
+REPEAT = "repeat"
 
+# ``subject`` is a sentence to the person about the call, which every reader prints as
+# written: what the call acts on, or why the tuned judge asks. ``supervisor`` is the gate's
+# own judge, whose words follow a "Not sure this is safe".
 ReasonKind = Literal["mode", "subject", "supervisor", "rule", "spend", "content"]
 
 
@@ -62,6 +76,16 @@ class FieldLabel(BaseModel):
     label: str
     # How the card words the value, from the schema's ``format``.
     format: str | None = None
+
+
+class WorkflowStep(BaseModel):
+    """The workflow step a card answers: its row is the step's own review."""
+
+    graph_exec_id: str
+    node_exec_id: str
+    graph_id: str
+    graph_version: int
+    name: str
 
 
 class GateReviewPayload(BaseModel):
@@ -83,11 +107,23 @@ class GateReviewPayload(BaseModel):
     reason_kind: ReasonKind = "mode"
     # Which supervisor stage decided a ``supervisor`` card.
     decided_by: DecidedBy | None = None
+    # The judge that asks, where one does, and its code for why: for the events.
+    judge: Literal["own", "tuned"] | None = None
+    reason_code: str = ""
+    # The tuned judge's own words, and the lines under its reason, which quote them.
+    check_note: str = ""
+    details: list[str] = []
     # The rules this card can set on its subject, a bare tool included.
     chat_rules_allowed: list[Literal["allow", "judge"]] = []
+    # The card's main button is "Approve for this chat", and sends that rule.
+    approve_covers_chat: bool = False
     headline: Headline
     # A money card's estimate, spend so far and ceiling.
     spend: dict[str, int] | None = None
+    workflow: WorkflowStep | None = None
+    # What the block will create or change in a connected account; the card
+    # shows it in place of the arguments it covers.
+    preview: ChangePreview | None = None
 
 
 # An approval must not run a call long after the user gave it; the answered
@@ -111,7 +147,11 @@ def review_id_for(
     otherwise share one row, and across users the second caller would upsert
     onto the first's row and then be unable to read it back, wedging the gate.
     """
-    canonical = json.dumps(args, sort_keys=True, default=str)
+    # As a held call keeps them: its arguments come back from Redis as JSON
+    # (a datetime as ISO text, a set as a list), and its replay must name the
+    # same approval. For plain JSON arguments this must stay exactly
+    # json.dumps(args, sort_keys=True), or every open card's id would change.
+    canonical = json.dumps(to_jsonable_python(args, fallback=str), sort_keys=True)
     digest = hashlib.sha256(
         "\x00".join((session_id, user_id, tool_name, canonical)).encode()
     ).hexdigest()[:16]
@@ -126,11 +166,13 @@ def review_payload(
     *,
     reason: str = "",
     reason_kind: ReasonKind = "mode",
-    decided_by: DecidedBy | None = None,
+    judgement: Judgement | None = None,
     mode: str | None = None,
     tool_call_id: str = "",
     turn: int = 0,
     references: list[Reference] | None = None,
+    workflow: WorkflowStep | None = None,
+    offer_rules: bool = True,
 ) -> dict[str, Any]:
     """The subject is kept as decided when the card opened: what the user saw,
     not a recomputation over a tree that may have moved since."""
@@ -140,10 +182,15 @@ def review_payload(
         args = block_input if isinstance(block_input, dict) else {}
     redacted = _redact_secret_keys(args)
     shown = _clip_all(redacted, _MAX_ARG_CHARS)
+    clipped = [key for key in shown if shown[key] is not redacted[key]]
+    words = _judges_words(judgement, reason)
+    offered = (
+        _rules_offered(tool_name, subject, spend, reason_kind) if offer_rules else []
+    )
     return GateReviewPayload(
         tool=tool_name,
         arguments=shown,
-        clipped=[key for key in shown if shown[key] is not redacted[key]],
+        clipped=clipped,
         fields=_field_labels(tool_name, shown),
         references=references or [],
         reference_totals={
@@ -154,26 +201,75 @@ def review_payload(
         turn=turn,
         mode=mode,
         subject=_payload_subject(tool_name, args, subject),
-        reason=" ".join(reason.split())[:300],
+        reason=words.reason,
         reason_kind=reason_kind,
-        decided_by=decided_by,
-        chat_rules_allowed=(
-            ["allow", "judge"]
-            if _offers_rules(tool_name, subject, spend, reason_kind)
-            else []
-        ),
-        headline=(
-            Headline(ask="Run", object=subject.name)
-            if subject is not None
-            else headline_for(tool_name, args, references)
-        ),
+        decided_by=judgement.decided_by if judgement else None,
+        judge=_judge_of(judgement),
+        reason_code=judgement.code if judgement else "",
+        check_note=words.note,
+        details=[
+            *words.details,
+            *([CUT_SHORT] if clipped and judgement and judgement.tuned else []),
+        ],
+        chat_rules_allowed=offered,
+        headline=headline_of(tool_name, args, subject, references),
         spend=spend,
+        # By the rule "allow", so only where the card offers it.
+        approve_covers_chat=(
+            subject is not None and subject.approve_covers_chat and "allow" in offered
+        ),
+        workflow=workflow,
+        preview=subject.preview if subject is not None else None,
     ).model_dump()
+
+
+def _judge_of(judgement: Judgement | None) -> Literal["own", "tuned"] | None:
+    if judgement is None:
+        return None
+    return "tuned" if judgement.tuned else "own"
+
+
+def _judges_words(judgement: Judgement | None, reason: str) -> CardWords:
+    """The tuned judge words its reason for the person and for the assistant apart, and
+    keeps to a length of its own (``check_words``)."""
+    answer = judgement.tuned if judgement else None
+    if answer and answer.card:
+        return answer.card
+    return CardWords(reason=" ".join(reason.split())[:_MAX_REASON_CHARS])
+
+
+def headline_of(
+    tool_name: str,
+    args: dict[str, Any],
+    subject: "GateSubject | None",
+    references: list[Reference] | None = None,
+) -> Headline:
+    if subject is None:
+        return headline_for(tool_name, args, references)
+    if subject.preview is not None:
+        return Headline(ask=subject.preview.ask, object=subject.preview.object)
+    return Headline(ask="Run", object=subject.name)
 
 
 def is_spend_card(review: PendingHumanReviewModel) -> bool:
     """The card asked because the turn was over its spend ceiling."""
     return isinstance(review.payload, dict) and review.payload.get(_SPEND) is not None
+
+
+def subject_key(review: PendingHumanReviewModel) -> str | None:
+    """What the card said its call acts on, as it was when the card opened."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    subject = payload.get("subject")
+    key = subject.get("key") if isinstance(subject, dict) else None
+    return key if isinstance(key, str) else None
+
+
+def approve_covers_chat(review: PendingHumanReviewModel) -> bool:
+    """The card's main button is the user's yes for the rest of the chat."""
+    return (
+        isinstance(review.payload, dict)
+        and review.payload.get("approve_covers_chat") is True
+    )
 
 
 async def find_decision(
@@ -209,23 +305,46 @@ async def find_review(
         review.status == ReviewStatus.APPROVED
         and datetime.now(UTC) - approved_at > APPROVAL_TTL
     ):
-        await consume(review_id, user_id)
+        await discard(review, user_id)
         return None
     return review
 
 
-async def consume(review_id: str, user_id: str) -> bool:
-    """Burn a used approval. The delete IS the mutex.
+async def consume(review: PendingHumanReviewModel, user_id: str) -> bool:
+    """Spend the card as it was read. The delete IS the mutex.
 
     Parallel dispatch is deliberate (every MCP tool is ``readOnlyHint=True``),
     so two identical calls can both read APPROVED; only the one whose delete
-    removes a row may proceed.
+    removes the row may proceed. The delete matches the row's status and
+    creation time as read: once a card is spent, the same call proposed again
+    opens a fresh one under the same id, and a reader still holding the old
+    approval must not take the new card in its place. Raises when the delete
+    fails, so no caller runs on an approval it may not have taken.
     """
+    deleted = await review_db().delete_review_as_read(
+        review.node_exec_id, user_id, review.status, review.created_at
+    )
+    return deleted == 1
+
+
+async def discard(review: PendingHumanReviewModel, user_id: str) -> None:
+    """:func:`consume` a card nothing runs on, such as a rejection or a lapsed
+    approval. A failed delete leaves the card for the next look."""
     try:
-        return await review_db().delete_review_by_node_exec_id(review_id, user_id) == 1
+        await consume(review, user_id)
     except Exception:
-        logger.warning(f"Gate could not consume review {review_id}", exc_info=True)
-        return False
+        logger.warning(
+            f"Gate could not remove review {review.node_exec_id}", exc_info=True
+        )
+
+
+async def close(review_id: str, user_id: str) -> None:
+    """Remove a card whatever its state. Only for cards nothing runs on whose
+    id is never reused: a workflow step's card, once its step has an answer."""
+    try:
+        await review_db().delete_review_by_node_exec_id(review_id, user_id)
+    except Exception:
+        logger.warning(f"Gate could not close review {review_id}", exc_info=True)
 
 
 async def open_review(
@@ -239,10 +358,13 @@ async def open_review(
     spend: dict[str, int] | None = None,
     reason_kind: ReasonKind = "mode",
     tool_call_id: str = "",
-    decided_by: DecidedBy | None = None,
+    judgement: Judgement | None = None,
+    generation: str | None = None,
+    repeat: dict[str, Any] | None = None,
 ) -> Headline | None:
     """Park the call for approval; the card's headline, or None if nothing was
-    recorded."""
+    recorded. ``generation`` is stamped on a new card, as its held call has it, and so is
+    ``repeat`` (``REPEAT``)."""
     try:
         references = await resolve_references(tool_name, args, user_id, session)
         payload = review_payload(
@@ -252,11 +374,14 @@ async def open_review(
             spend,
             reason=reason,
             reason_kind=reason_kind,
-            decided_by=decided_by,
+            judgement=judgement,
             mode=session.metadata.autopilot_mode or DEFAULT_MODE,
             tool_call_id=tool_call_id,
             turn=turn_of(session),
             references=references,
+            # How much a team's expert may do is for whoever manages it to say. And a
+            # repeat asks under any rule, so none that its card could set answers it.
+            offer_rules=not session.metadata.team_expert and repeat is None,
         )
     except Exception:
         logger.warning(
@@ -266,6 +391,10 @@ async def open_review(
         )
         return None
     headline = Headline.model_validate(payload["headline"])
+    if generation is not None:
+        payload[HELD_GENERATION] = generation
+    if repeat is not None:
+        payload[REPEAT] = repeat
     if not await open_review_row(review_id, user_id, session, payload, headline.text):
         return None
     return headline
@@ -303,20 +432,32 @@ def turn_of(session: ChatSession) -> int:
     return sum(1 for m in session.messages if m.role == "user")
 
 
+def card_headline(review: PendingHumanReviewModel) -> Headline | None:
+    """What a card is headed with; None on a row from before cards had one."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    headline = payload.get("headline")
+    return Headline.model_validate(headline) if headline else None
+
+
 def payload_headline(payload: dict[str, Any]) -> str:
     return Headline.model_validate(payload["headline"]).text
 
 
-def _offers_rules(
+def _rules_offered(
     tool_name: str,
     subject: "GateSubject | None",
     spend: dict[str, int] | None,
     reason_kind: ReasonKind,
-) -> bool:
+) -> list[Literal["allow", "judge"]]:
     # A money card or a held read rules on nothing: neither consults a rule.
     if spend is not None or reason_kind == "content":
-        return False
-    return (subject.effect if subject else effect_for(tool_name)) in PARKABLE
+        return []
+    if (subject.effect if subject else effect_for(tool_name)) not in PARKABLE:
+        return []
+    # The gate ignores a judge rule on a schedule.
+    return (
+        ["allow"] if subject is not None and subject.schedules else ["allow", "judge"]
+    )
 
 
 def _payload_subject(
@@ -372,6 +513,14 @@ def _humanize(key: str) -> str:
     words = words.replace("agent", "workflow").replace("graph", "workflow")
     words += "s" if plural else ""
     return words[:1].upper() + words[1:]
+
+
+def card_shows_whole(args: dict[str, Any]) -> bool:
+    """Whether a card would show every one of these arguments without
+    cutting it short, as ``_payload`` builds it."""
+    redacted = _redact_secret_keys(args)
+    shown = _clip_all(redacted, _MAX_ARG_CHARS)
+    return all(shown[key] is redacted[key] for key in shown)
 
 
 def _clip_all(values: dict[str, Any], budget: int) -> dict[str, Any]:

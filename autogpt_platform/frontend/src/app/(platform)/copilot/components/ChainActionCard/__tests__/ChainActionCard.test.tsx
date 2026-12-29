@@ -120,6 +120,9 @@ function mcpRequest(
     id: "mcp-1",
     service: "Notion",
     serverUrl: "https://mcp.notion.com/mcp",
+    iconId: null,
+    tokenOnly: false,
+    setupInstructions: null,
     connected: false,
     loading: false,
     error: null,
@@ -202,7 +205,7 @@ describe("ChainActionCard", () => {
     it("renders a row with the provider name and metadata description", () => {
       renderCard({ connectors: [connectorRequest()] });
 
-      expect(screen.getByText("Plug in what this needs")).toBeDefined();
+      expect(screen.getByText("Connect your apps")).toBeDefined();
       expect(screen.getByText("GitHub")).toBeDefined();
       expect(screen.getByText("Connect your GitHub account")).toBeDefined();
     });

@@ -5,11 +5,14 @@ from typing import Any, Literal
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import SchemaField
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.clients import get_database_manager_async_client
 
 logger = logging.getLogger(__name__)
@@ -19,7 +22,14 @@ StorageScope = Literal["within_agent", "across_agents"]
 
 
 def get_storage_key(key: str, scope: StorageScope, graph_id: str) -> str:
-    """Generate the storage key based on scope"""
+    """Generate the storage key based on scope. An expert a team owns keeps its
+    own beside the person's, for each of the people it works for."""
+    if (actor := acting_team_expert()) is not None:
+        return f"expert#{actor.expert_id}#{_person_key(key, scope, graph_id)}"
+    return _person_key(key, scope, graph_id)
+
+
+def _person_key(key: str, scope: StorageScope, graph_id: str) -> str:
     if scope == "across_agents":
         return f"global#{key}"
     else:
@@ -34,6 +44,9 @@ class PersistInformationBlock(Block):
 
     Beware of read->write race conditions for parallel use of the same key.
     """
+
+    # An expert a team owns has a space of its own (`get_storage_key`).
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         key: str = SchemaField(description="Key to store the information under")
@@ -71,6 +84,7 @@ class PersistInformationBlock(Block):
                     "language": "en",
                 }
             },
+            effect=BlockEffect.WORKSPACE,
         )
 
     async def run(
@@ -107,6 +121,9 @@ class PersistInformationBlock(Block):
 class RetrieveInformationBlock(Block):
     """Reads back a key-value pair previously saved by PersistInformationBlock."""
 
+    # An expert a team owns has a space of its own (`get_storage_key`).
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         key: str = SchemaField(description="Key to retrieve the information for")
         scope: StorageScope = SchemaField(
@@ -141,6 +158,7 @@ class RetrieveInformationBlock(Block):
             ],
             test_mock={"_retrieve_data": lambda *args, **kwargs: None},
             static_output=True,
+            effect=BlockEffect.READ,
         )
 
     async def run(

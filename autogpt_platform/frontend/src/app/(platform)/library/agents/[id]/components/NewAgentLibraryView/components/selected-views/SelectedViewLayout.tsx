@@ -3,6 +3,7 @@ import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { AGENT_LIBRARY_SECTION_PADDING_X } from "../../helpers";
 import { AgentSettingsModal } from "../modals/AgentSettingsModal/AgentSettingsModal";
 import { SectionWrap } from "../other/SectionWrap";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
 
 interface Props {
   agent: LibraryAgent;
@@ -15,7 +16,7 @@ export function SelectedViewLayout(props: Props) {
   return (
     <SectionWrap className="relative mb-3 flex min-h-0 flex-1 flex-col">
       <div
-        className={`${AGENT_LIBRARY_SECTION_PADDING_X} flex-shrink-0 border-b border-zinc-100 pb-0 lg:pb-4`}
+        className={`${AGENT_LIBRARY_SECTION_PADDING_X} flex-shrink-0 border-b border-separator pb-0 lg:pb-4`}
       >
         {props.banner}
         <div className="relative flex w-full items-center justify-between">
@@ -24,7 +25,11 @@ export function SelectedViewLayout(props: Props) {
               { name: "My Library", link: "/library" },
               {
                 name: props.agent.name,
-                link: `/library/agents/${props.agent.id}`,
+                link: getLibraryAgentHref(
+                  props.agent.id,
+                  props.agent.organization_id ?? null,
+                  props.agent.team_id ?? null,
+                ),
               },
               ...(props.additionalBreadcrumb
                 ? [props.additionalBreadcrumb]
@@ -36,7 +41,7 @@ export function SelectedViewLayout(props: Props) {
           </div>
         </div>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-visible">
+      <div className="flex min-h-0 flex-1 flex-col overflow-x-visible overflow-y-auto">
         {props.children}
       </div>
     </SectionWrap>

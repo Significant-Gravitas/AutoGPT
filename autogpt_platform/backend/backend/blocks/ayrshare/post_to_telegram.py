@@ -56,8 +56,7 @@ class PostToTelegramBlock(Block):
             block_type=BlockType.AYRSHARE,
             input_schema=PostToTelegramBlock.Input,
             output_schema=PostToTelegramBlock.Output,
-            is_irreversible_action=True,
-            effect=BlockEffect.EXTERNAL,
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(

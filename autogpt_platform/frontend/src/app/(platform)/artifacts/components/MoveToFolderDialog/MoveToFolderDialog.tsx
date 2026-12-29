@@ -9,6 +9,7 @@ import { useMoveToFolderDialog } from "./useMoveToFolderDialog";
 
 interface Props {
   move: MoveSubject;
+  scope?: { organizationId: string | null; teamId: string | null };
   /** What is being moved, as shown in the prompt: `“report.pdf”`, `3 files`
       or `“Reports”`. */
   subject: string;
@@ -23,13 +24,14 @@ interface Props {
 
 export function MoveToFolderDialog({
   move,
+  scope,
   subject,
   canMoveToRoot,
   isOpen,
   setIsOpen,
   onMoved,
 }: Props) {
-  const { folders } = useArtifactsFolders();
+  const { folders } = useArtifactsFolders(scope);
   const offerRoot = canMoveToRoot ?? defaultCanMoveToRoot(move, folders);
   const {
     rows,
@@ -41,6 +43,7 @@ export function MoveToFolderDialog({
     isMoving,
   } = useMoveToFolderDialog({
     move,
+    scope,
     canMoveToRoot: offerRoot,
     onDone: () => {
       setIsOpen(false);
@@ -56,12 +59,12 @@ export function MoveToFolderDialog({
     >
       <Dialog.Content>
         <div className="flex flex-col gap-1">
-          <Text variant="small" className="mb-1 text-zinc-500">
+          <Text variant="small" tone="muted" className="mb-1">
             Move {subject} to:
           </Text>
           {rows.length === 0 ? (
             <div className="flex h-20 items-center justify-center">
-              <Text variant="small" className="text-zinc-400">
+              <Text variant="small" tone="subtle">
                 {folders.length === 0 ? "No folders yet" : "No other folders"}
               </Text>
             </div>

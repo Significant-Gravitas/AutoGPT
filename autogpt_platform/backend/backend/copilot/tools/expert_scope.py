@@ -14,14 +14,17 @@ from typing import Any, cast
 
 from pydantic import BaseModel, Field
 
+from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession
-from backend.data.db_accessors import experts_db
+from backend.data.db_accessors import experts_db, team_expert_chats_db
 from backend.data.model import Credentials, CredentialsFieldInfo, CredentialsType
+from backend.integrations.credential_scope import TeamExpertActor, acting_team_expert
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
+from backend.integrations.service_identity import credential_display_name
 
 from .models import AgentSavedResponse, ErrorResponse, ToolResponseBase
-from .utils import find_matching_credential
+from .utils import credentials_with_grants, find_matching_credential
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +49,7 @@ class ExpertWorkflowScope(BaseModel):
     expert_id: str
     library_agent_ids: list[str] = Field(default_factory=list)
     graph_ids: list[str] = Field(default_factory=list)
+    entry_of_graph: dict[str, str] = Field(default_factory=dict)
 
     def allows_graph(self, graph_id: str) -> bool:
         return graph_id in self.graph_ids
@@ -58,9 +62,44 @@ class ExpertWorkflowScope(BaseModel):
         )
 
 
-async def expert_workflow_scope(user_id: str, expert_id: str) -> ExpertWorkflowScope:
+class CredentialScopeSnapshot:
+    """One consistent view of an account's credentials and expert grants."""
+
+    def __init__(self, owned: list[Credentials], allowed_ids: set[str] | None) -> None:
+        self.owned = owned
+        self.allowed_ids = allowed_ids
+
+    @property
+    def available(self) -> list[Credentials]:
+        if self.allowed_ids is None:
+            return self.owned
+        return [
+            credential
+            for credential in self.owned
+            if is_system_credential(credential.id) or credential.id in self.allowed_ids
+        ]
+
+
+async def resolve_credential_scope(
+    user_id: str, expert_id: str | None
+) -> CredentialScopeSnapshot:
+    """Load credentials and grants once for one card-building operation."""
+    owned, allowed_ids = await credentials_with_grants(user_id, expert_id)
+    return CredentialScopeSnapshot(owned=owned, allowed_ids=allowed_ids)
+
+
+async def expert_workflow_scope(
+    user_id: str, expert_id: str, *, organization_id: str | None = None
+) -> ExpertWorkflowScope:
     """Installed workflows of *expert_id*. Fails closed to an empty scope."""
-    expert = await experts_db().get_expert(user_id, expert_id)
+    if acting_team_expert() is not None:
+        expert = await team_expert_chats_db().team_expert_with_workflows(
+            user_id, expert_id
+        )
+    else:
+        expert = await experts_db().get_expert(
+            user_id, expert_id, organization_id=organization_id
+        )
     if expert is None:
         return ExpertWorkflowScope(expert_id=expert_id)
     return ExpertWorkflowScope(
@@ -69,6 +108,11 @@ async def expert_workflow_scope(user_id: str, expert_id: str) -> ExpertWorkflowS
             w.library_agent_id for w in expert.workflows if w.library_agent_id
         ],
         graph_ids=[w.graph_id for w in expert.workflows if w.graph_id],
+        entry_of_graph={
+            w.graph_id: w.library_agent_id
+            for w in expert.workflows
+            if w.graph_id and w.library_agent_id
+        },
     )
 
 
@@ -78,7 +122,15 @@ async def session_workflow_scope(
     """``None`` for personal AutoPilot: every workflow in the account."""
     if session.expert_id is None:
         return None
-    return await expert_workflow_scope(user_id, session.expert_id)
+    return await expert_workflow_scope(
+        user_id, session.expert_id, organization_id=session.organization_id
+    )
+
+
+TEAM_WORKFLOW_NOT_GIVEN = (
+    "'{name}' is not one of the workflows this expert's team gave it, so it can't "
+    "run it. Say so plainly. Someone who manages the team's experts can add it."
+)
 
 
 async def require_installed_workflow(
@@ -99,8 +151,10 @@ async def require_installed_workflow(
         library_agent_id=library_agent_id, graph_id=graph_id
     ):
         return None
+    teams = acting_team_expert() is not None
+    message = TEAM_WORKFLOW_NOT_GIVEN if teams else WORKFLOW_NOT_INSTALLED
     return ErrorResponse(
-        message=WORKFLOW_NOT_INSTALLED.format(name=name),
+        message=message.format(name=name),
         error="workflow_not_installed",
         session_id=session.session_id,
     )
@@ -122,13 +176,16 @@ async def resolve_target_expert(
                 error="access_denied",
                 session_id=session_id,
             )
-        return session.expert_id
+        requested_expert_id = session.expert_id
     if not requested_expert_id:
         return ErrorResponse(
             message=EXPERT_REQUIRED, error="expert_required", session_id=session_id
         )
     expert = await experts_db().get_expert(
-        user_id, requested_expert_id, include_workflows=False
+        user_id,
+        requested_expert_id,
+        include_workflows=False,
+        organization_id=session.organization_id,
     )
     if expert is None:
         return ErrorResponse(
@@ -146,9 +203,12 @@ class RoutineOwner(BaseModel):
     the platform's default assistant rather than a row in ``Expert``, so its
     routines hang off the owner, and a personal AutoPilot session that names no
     expert is asking about its own.
+
+    ``team`` is set for a team's expert, whose routines are its team's.
     """
 
     expert_id: str | None = None
+    team: TeamExpertActor | None = None
 
 
 async def resolve_routine_owner(
@@ -168,11 +228,17 @@ async def resolve_routine_owner(
                 error="access_denied",
                 session_id=session.session_id,
             )
-        return RoutineOwner(expert_id=session.expert_id)
+        requested_expert_id = session.expert_id
+        team = acting_team_expert()
+        if team is not None:
+            return RoutineOwner(expert_id=team.expert_id, team=team)
     if not requested_expert_id:
         return RoutineOwner()
     expert = await experts_db().get_expert(
-        user_id, requested_expert_id, include_workflows=False
+        user_id,
+        requested_expert_id,
+        include_workflows=False,
+        organization_id=session.organization_id,
     )
     if expert is None:
         return ErrorResponse(
@@ -183,16 +249,22 @@ async def resolve_routine_owner(
     return RoutineOwner(expert_id=expert.id)
 
 
-async def settle_expert_grants(user_id: str, session: ChatSession) -> None:
-    """An expert installing a workflow on itself must not widen its own grants.
+async def settle_expert_grants(
+    user_id: str, session: ChatSession, expert_id: str
+) -> None:
+    """Only the owner, typing in their own Otto chat, widens an expert's grants.
 
     The allow-list is seeded from the expert's workflows on first read, so
-    settle it before the install lands; otherwise the new workflow's
-    credentials would be granted by the expert's own action.
+    settle it before any other install lands; otherwise the new workflow's
+    credentials would be granted by an action the owner did not take.
     """
-    if session.expert_id is None:
+    if (
+        session.expert_id is None
+        and session.metadata.origin == "interactive"
+        and not is_unattended_turn()
+    ):
         return
-    await experts_db().settle_credential_seed(user_id, session.expert_id)
+    await experts_db().settle_credential_seed(user_id, expert_id)
 
 
 async def install_saved_agent(
@@ -207,7 +279,7 @@ async def install_saved_agent(
     if session.expert_id is None or not isinstance(result, AgentSavedResponse):
         return result
     try:
-        await settle_expert_grants(user_id, session)
+        await settle_expert_grants(user_id, session, session.expert_id)
         await experts_db().install_workflow(
             user_id, session.expert_id, library_agent_id=result.library_agent_id
         )
@@ -237,30 +309,31 @@ def provider_slug(value: object) -> str:
 
 
 async def _ungranted_credentials(
-    user_id: str, expert_id: str, providers: set[str]
+    user_id: str,
+    expert_id: str,
+    providers: set[str],
+    credential_scope: CredentialScopeSnapshot | None = None,
 ) -> list[Credentials]:
     """Account credentials for *providers* that *expert_id* cannot use yet."""
-    from backend.integrations.creds_manager import IntegrationCredentialsManager
-
     try:
-        owned = await IntegrationCredentialsManager().store.get_all_creds(user_id)
-        allowed = set(
-            await experts_db().expert_allowed_credential_ids(user_id, expert_id)
-        )
+        scope = credential_scope or await resolve_credential_scope(user_id, expert_id)
     except Exception:
         logger.warning("Could not resolve ungranted credentials", exc_info=True)
         return []
     return [
         c
-        for c in owned
+        for c in scope.owned
         if provider_slug(c.provider) in providers
-        and c.id not in allowed
+        and c.id not in (scope.allowed_ids or set())
         and not is_system_credential(c.id)
     ]
 
 
 async def annotate_expert_grants(
-    user_id: str, expert_id: str | None, missing: dict[str, Any]
+    user_id: str,
+    expert_id: str | None,
+    missing: dict[str, Any],
+    credential_scope: CredentialScopeSnapshot | None = None,
 ) -> dict[str, Any]:
     """Tell the setup card which expert is asking and what it could be granted.
 
@@ -274,7 +347,9 @@ async def annotate_expert_grants(
     providers = {
         provider_slug(entry.get("provider", "")) for entry in missing.values()
     } - {""}
-    candidates = await _ungranted_credentials(user_id, expert_id, providers)
+    candidates = await _ungranted_credentials(
+        user_id, expert_id, providers, credential_scope
+    )
     return {
         key: {
             **entry,
@@ -283,7 +358,7 @@ async def annotate_expert_grants(
                 "credentials": [
                     {
                         "id": c.id,
-                        "title": c.title or str(c.provider),
+                        "title": credential_display_name(c),
                         "type": str(c.type),
                     }
                     for c in candidates
@@ -318,6 +393,7 @@ async def ungranted_credential_hint(
     expert_id: str | None,
     providers: set[str],
     requirements: Iterable[dict[str, Any]] | None = None,
+    credential_scope: CredentialScopeSnapshot | None = None,
 ) -> str:
     """Point at credentials the account already has but the expert lacks.
 
@@ -329,7 +405,9 @@ async def ungranted_credential_hint(
     """
     if expert_id is None or not providers:
         return ""
-    candidates = await _ungranted_credentials(user_id, expert_id, providers)
+    candidates = await _ungranted_credentials(
+        user_id, expert_id, providers, credential_scope
+    )
     if requirements is not None:
         entries = list(requirements)
         candidates = [

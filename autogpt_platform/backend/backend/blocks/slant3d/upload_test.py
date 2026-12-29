@@ -15,6 +15,7 @@ async def test_slicer_loads_workspace_attachment_with_user_context(
 
     async def put(url, **kwargs):
         uploaded.append(kwargs["data"].read())
+        return Mock(ok=True, status=200)
 
     context = ExecutionContext(
         user_id="user-1",
@@ -74,7 +75,16 @@ async def test_slicer_loads_workspace_attachment_with_user_context(
             requests.return_value.put.assert_not_awaited()
             return
         result = dict([item async for item in outputs])
-    manager.assert_called_once_with("user-1", "workspace-1", "session-1", scope=None)
+    manager.assert_called_once_with(
+        "user-1",
+        "workspace-1",
+        "session-1",
+        organization_id=None,
+        team_id=None,
+        execution_id=None,
+        access="execute",
+        scope=None,
+    )
     workspace.read_file_by_id.assert_awaited_once_with("attachment-1")
     scan.assert_awaited_once_with(b"STL bytes", filename="CalibrationCube.stl")
     requests.return_value.get.assert_not_awaited()
@@ -82,6 +92,7 @@ async def test_slicer_loads_workspace_attachment_with_user_context(
         "https://upload.example.com/model",
         data=ANY,
         headers={"Content-Type": "application/octet-stream"},
+        allow_redirects=False,
     )
     assert uploaded == [b"STL bytes"]
     assert api.await_args_list[0].kwargs["json"] == {

@@ -11,10 +11,24 @@ from httpx import ASGITransport, AsyncClient
 from backend.api.features import subscription_trial_routes as routes
 from backend.api.features import subscription_trial_routes_test as routes_test
 from backend.data import subscription_trial_cancel as trial_cancel
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
 from backend.data.subscription_trial import TrialState
+from backend.data.subscription_trial_payment import SubscriptionSnapshot
 
 ENDED = "This trial has ended. Manage the plan in billing."
+CREDIT_CARD_TRIAL = SubscriptionSnapshot.model_validate(
+    {
+        "id": "sub_1",
+        "customer": "cus_1",
+        "status": "trialing",
+        "default_payment_method": {
+            "id": "pm_1",
+            "type": "card",
+            "card": {"exp_month": 12, "exp_year": 2099, "funding": "credit"},
+        },
+    }
+)
 
 billing_return_origin = routes_test.billing_return_origin
 track_checkout_started = routes_test.track_checkout_started
@@ -87,8 +101,8 @@ def live_stripe():
         ),
         patch.object(
             trial_cancel,
-            "subscription_card_can_be_charged",
-            AsyncMock(return_value=True),
+            "read_subscription_card",
+            AsyncMock(return_value=CREDIT_CARD_TRIAL),
         ),
     ):
         for name, mock in (
@@ -117,7 +131,7 @@ async def test_cancel_keeps_access_until_trial_end(trial, live_stripe):
     live_stripe.lock.assert_called_once_with(started.user_id)
     live_stripe.modify.assert_awaited_once_with("sub_1", cancel_at_period_end=True)
     live_stripe.end_now.assert_not_awaited()
-    live_stripe.sync.assert_awaited_once_with(dict(pending))
+    live_stripe.sync.assert_awaited_once_with(stripe_dict(pending))
     assert status.active and status.status == "trialing"
     assert status.cancel_at_period_end
 
@@ -136,7 +150,7 @@ async def test_cancel_after_the_trial_ended_reconciles_then_conflicts(
         with pytest.raises(routes.HTTPException) as error:
             await routes.cancel_trial(started.user_id)
     assert (error.value.status_code, error.value.detail) == (409, ENDED)
-    live_stripe.sync.assert_awaited_once_with(dict(ended))
+    live_stripe.sync.assert_awaited_once_with(stripe_dict(ended))
     live_stripe.modify.assert_not_awaited()
     live_stripe.end_now.assert_not_awaited()
 
@@ -233,3 +247,21 @@ async def test_cancel_route_schedules_the_end(trial, live_stripe):
     assert response.status_code == 200
     live_stripe.modify.assert_awaited_once_with("sub_1", cancel_at_period_end=True)
     live_stripe.end_now.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancel_sends_the_picked_reason_to_stripe(trial, live_stripe):
+    started = _started(trial)
+    live_stripe.retrieve.return_value = _live(started)
+    live_stripe.modify.return_value = _live(started, cancel_at_period_end=True)
+    after = started.model_copy(update={"cancel_at_period_end": True})
+    body = routes.CancelTrialRequest(reason="missing_something", comment=" Slack ")
+    with patch.object(
+        routes, "get_subscription_trial", AsyncMock(side_effect=[started, after])
+    ):
+        await routes.cancel_trial(started.user_id, body)
+    live_stripe.modify.assert_awaited_once_with(
+        "sub_1",
+        cancel_at_period_end=True,
+        cancellation_details={"feedback": "missing_features", "comment": "Slack"},
+    )

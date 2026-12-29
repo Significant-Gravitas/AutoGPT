@@ -1,7 +1,5 @@
-import {
-  useGrantExpertCredentials,
-  useListExpertSetupItems,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+import { useGrantExpertCredentials } from "@/services/experts/scoped-mutations";
+import { useListExpertSetupItems } from "@/services/experts/scoped-queries";
 import { useGetV1ListProviders } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { ExpertSetupItem } from "@/app/api/__generated__/models/expertSetupItem";
@@ -13,21 +11,16 @@ import { invalidateExpertGrantQueries } from "@/services/experts/invalidate-expe
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-interface Args {
-  enabled: boolean;
-}
-
-export function useSetupNeeded({ enabled }: Args) {
+export function useSetupNeeded() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [connecting, setConnecting] = useState<ExpertSetupItem | null>(null);
 
   const itemsQuery = useListExpertSetupItems({
-    query: { enabled, select: (res) => okData(res) ?? [] },
+    query: { select: (res) => okData(res) ?? [] },
   });
   const providersQuery = useGetV1ListProviders({
     query: {
-      enabled,
       select: (res) => (res.status === 200 ? res.data : []),
     },
   });

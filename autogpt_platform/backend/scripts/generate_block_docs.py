@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Type
 
+import yaml
+
 if TYPE_CHECKING:
     from backend.blocks._base import AnyBlockSchema
 
@@ -126,6 +128,64 @@ CATEGORY_FILE_MAP = {
     "COMMUNICATION": "communication",
     "MULTIMEDIA": "multimedia",
     "PRODUCTIVITY": "productivity",
+}
+
+# Doc file or folder -> (service name, slug) of the service's agpt.co/integrations
+# page. A file key wins over its folder's key; None means the file gets no link.
+INTEGRATION_PAGES: dict[str, tuple[str, str] | None] = {
+    "agent_mail/": ("AgentMail", "agentmail"),
+    "airtable/": ("Airtable", "airtable"),
+    "allquiet/": ("All Quiet", "allquiet"),
+    "anysearch/": ("AnySearch", "anysearch"),
+    "apollo/": ("Apollo.io", "apollo"),
+    "ayrshare/post_to_instagram.md": ("Instagram", "instagram"),
+    "ayrshare/post_to_linkedin.md": ("LinkedIn", "linkedin"),
+    "ayrshare/post_to_tiktok.md": ("TikTok", "tiktok"),
+    "ayrshare/post_to_x.md": ("X (Twitter)", "x"),
+    "ayrshare/post_to_youtube.md": ("YouTube", "youtube"),
+    "baas/": ("Meeting BaaS", "meeting-baas"),
+    "bannerbear/": ("Bannerbear", "bannerbear"),
+    "compass/": ("Compass", "compass"),
+    "conductor/": ("Conductor", "conductor"),
+    "dataforb2b/": ("DataForB2B", "dataforb2b"),
+    "dataforseo/": ("DataForSEO", "dataforseo"),
+    "discord/": ("Discord", "discord"),
+    "enrichlayer/": ("Enrich Layer", "enrich-layer"),
+    "exa/": ("Exa", "exa"),
+    "fal/": ("fal", "fal"),
+    "firecrawl/": ("Firecrawl", "firecrawl"),
+    "generic_webhook/": ("Webhooks", "webhooks"),
+    "github/": ("GitHub", "github"),
+    "github/checks.md": None,
+    "google/calendar.md": ("Google Calendar", "google-calendar"),
+    "google/docs.md": ("Google Docs", "google-docs"),
+    "google/gmail.md": ("Gmail", "gmail"),
+    "google/sheets.md": ("Google Sheets", "google-sheets"),
+    "hacker_news/": ("Hacker News", "hacker-news"),
+    "hubspot/": ("HubSpot", "hubspot"),
+    "jina/": ("Jina AI", "jina"),
+    "linear/": ("Linear", "linear"),
+    "mcp/": ("MCP servers", "mcp"),
+    "notion/": ("Notion", "notion"),
+    "nvidia/": ("NVIDIA", "nvidia"),
+    "parallel/": ("Parallel", "parallel"),
+    "replicate/": ("Replicate", "replicate"),
+    "rmfg/": ("RMFG", "rmfg"),
+    "slack/": ("Slack", "slack"),
+    "slant3d/": ("Slant 3D", "slant3d"),
+    "smartlead/": ("Smartlead", "smartlead"),
+    "stagehand/": ("Stagehand", "stagehand"),
+    "stripe/": ("Stripe", "stripe"),
+    "stripe_link/": ("Link by Stripe", "stripe-link"),
+    "tavily/": ("Tavily", "tavily"),
+    "telegram/": ("Telegram", "telegram"),
+    "todoist/": ("Todoist", "todoist"),
+    "treg/": ("Treg", "treg"),
+    "twitter/": ("X (Twitter)", "x"),
+    "typesafe/": ("TypeSafe", "typesafe"),
+    "video/narration.md": ("ElevenLabs", "elevenlabs"),
+    "wolfram/": ("Wolfram|Alpha", "wolfram-alpha"),
+    "zerobounce/": ("ZeroBounce", "zerobounce"),
 }
 
 
@@ -246,6 +306,7 @@ def file_path_to_title(file_path: str) -> str:
         "Hubspot": "HubSpot",
         "Allquiet": "All Quiet",
         "Anysearch": "AnySearch",
+        "Heygen": "HeyGen",
         "Linkedin": "LinkedIn",
         "Tiktok": "TikTok",
         "Youtube": "YouTube",
@@ -386,6 +447,55 @@ def extract_manual_content(existing_content: str) -> dict[str, str]:
     return manual_sections
 
 
+def split_frontmatter(existing_content: str) -> tuple[str, str]:
+    """Split off the page's YAML frontmatter (its GitBook description), kept as written."""
+    match = re.match(r"---\n.*?\n---\n", existing_content, re.DOTALL)
+    if not match:
+        return "", existing_content
+    return match.group(0) + "\n", existing_content[match.end() :].lstrip("\n")
+
+
+def description_frontmatter(file_description: str) -> str:
+    """Frontmatter whose hidden description is the file description's first sentence."""
+    text = " ".join(file_description.split())
+    first_sentence = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text)[0]
+    fields = {
+        "description": first_sentence,
+        "layout": {"description": {"visible": False}},
+    }
+    dumped = yaml.safe_dump(fields, allow_unicode=True, width=sys.maxsize)
+    return f"---\n{dumped}---\n\n"
+
+
+def description_problem(frontmatter: str) -> tuple[str, str] | None:
+    """Why a page has no usable description, as (label, hint), or None if it has one."""
+    if not frontmatter:
+        return (
+            "NO DESCRIPTION",
+            "Write the page's file description (its MANUAL file_description section), "
+            "then run the generator to add a description from it",
+        )
+    try:
+        fields = next(yaml.safe_load_all(frontmatter), None)
+    except (yaml.YAMLError, ValueError) as e:
+        first_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+        return ("INVALID FRONTMATTER", f"Fix the page's YAML frontmatter: {first_line}")
+    description = fields.get("description") if isinstance(fields, dict) else None
+    if not isinstance(description, str) or not description.strip():
+        return ("NO DESCRIPTION", "Add a description: line to the page's frontmatter")
+    return None
+
+
+def integration_link(file_path: str) -> str | None:
+    """Link to the agpt.co integration page of the service a doc file covers."""
+    folder = file_path.rpartition("/")[0] + "/"
+    page = INTEGRATION_PAGES.get(file_path, INTEGRATION_PAGES.get(folder))
+    if page is None:
+        return None
+    name, slug = page
+    return f"[{name} on AutoGPT](https://agpt.co/integrations/{slug}/)"
+
+
 def generate_block_markdown(
     block: BlockDoc,
     manual_content: dict[str, str] | None = None,
@@ -506,12 +616,15 @@ def generate_overview_table(blocks: list[BlockDoc], block_dir_prefix: str = "") 
 
     # GitBook YAML frontmatter
     lines.append("---")
+    lines.append(
+        "description: A list of every AutoGPT block, grouped by what it does, with a one-line summary of each and a link to its inputs, outputs and use cases."
+    )
     lines.append("layout:")
     lines.append("  width: default")
     lines.append("  title:")
     lines.append("    visible: true")
     lines.append("  description:")
-    lines.append("    visible: true")
+    lines.append("    visible: false")
     lines.append("  tableOfContents:")
     lines.append("    visible: false")
     lines.append("  outline:")
@@ -682,10 +795,12 @@ def generate_summary_md(
 
 
 def load_all_blocks_for_docs() -> list[BlockDoc]:
-    """Load all blocks and extract documentation."""
-    from backend.blocks import load_all_blocks
+    """Load every block and extract documentation. The docs describe each
+    block whatever the machine generating them has configured: an OAuth-only
+    provider's blocks are documented without its client id and secret."""
+    from backend.blocks import load_every_block
 
-    block_classes = load_all_blocks()
+    block_classes = load_every_block()
     blocks = []
 
     for _block_id, block_cls in block_classes.items():
@@ -735,6 +850,7 @@ def write_block_docs(
         existing_content = ""
         if full_path.exists():
             existing_content = full_path.read_text(encoding="utf-8")
+        frontmatter, existing_content = split_frontmatter(existing_content)
 
         # Always generate title from file path (with fixes applied)
         file_title = file_path_to_title(file_path)
@@ -749,12 +865,17 @@ def write_block_docs(
             file_description = file_header_match.group(1)
         else:
             file_description = FILE_DESCRIPTION_PLACEHOLDER
+        if not frontmatter and file_description != FILE_DESCRIPTION_PLACEHOLDER:
+            frontmatter = description_frontmatter(file_description)
 
         # Generate file header
         file_header = f"# {file_title}\n"
         file_header += "<!-- MANUAL: file_description -->\n"
         file_header += f"{file_description}\n"
         file_header += "<!-- END MANUAL -->\n"
+        link = integration_link(file_path)
+        if link:
+            file_header += f"\n{link}\n"
 
         # Generate content for each block
         content_parts = []
@@ -779,7 +900,7 @@ def write_block_docs(
             content_parts.append("<!-- END MANUAL -->")
             content_parts.append("")
 
-        full_content = file_header + "\n" + "\n".join(content_parts)
+        full_content = frontmatter + file_header + "\n" + "\n".join(content_parts)
         generated_files[str(file_path)] = full_content
 
         if verbose:
@@ -842,6 +963,13 @@ def check_docs_in_sync(
             continue
 
         existing_content = full_path.read_text(encoding="utf-8")
+        frontmatter, existing_content = split_frontmatter(existing_content)
+        problem = description_problem(frontmatter)
+        if problem:
+            label, hint = problem
+            print(f"{label}: {file_path}")
+            print(f"  {hint}")
+            all_match = False
 
         # Always generate title from file path (with fixes applied)
         file_title = file_path_to_title(file_path)
@@ -862,6 +990,9 @@ def check_docs_in_sync(
         file_header += "<!-- MANUAL: file_description -->\n"
         file_header += f"{file_description}\n"
         file_header += "<!-- END MANUAL -->\n"
+        link = integration_link(file_path)
+        if link:
+            file_header += f"\n{link}\n"
 
         # Extract manual content from existing file
         manual_sections_by_block = {

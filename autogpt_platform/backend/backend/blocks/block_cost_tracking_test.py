@@ -54,17 +54,10 @@ class TestExaCodeContextBlockCostTracking:
             "outputTokens": 100,
         }
 
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = api_response
-
         accumulated: list[NodeExecutionStats] = []
 
         with (
-            patch(
-                "backend.blocks.exa.code_context.Requests.post",
-                new_callable=AsyncMock,
-                return_value=mock_resp,
-            ),
+            patch.object(block, "_fetch_context", AsyncMock(return_value=api_response)),
             patch.object(
                 block, "merge_stats", side_effect=lambda s: accumulated.append(s)
             ),
@@ -100,17 +93,10 @@ class TestExaCodeContextBlockCostTracking:
             "outputTokens": 0,
         }
 
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = api_response
-
         merge_calls: list[NodeExecutionStats] = []
 
         with (
-            patch(
-                "backend.blocks.exa.code_context.Requests.post",
-                new_callable=AsyncMock,
-                return_value=mock_resp,
-            ),
+            patch.object(block, "_fetch_context", AsyncMock(return_value=api_response)),
             patch.object(
                 block, "merge_stats", side_effect=lambda s: merge_calls.append(s)
             ),
@@ -144,17 +130,10 @@ class TestExaCodeContextBlockCostTracking:
             "outputTokens": 10,
         }
 
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = api_response
-
         accumulated: list[NodeExecutionStats] = []
 
         with (
-            patch(
-                "backend.blocks.exa.code_context.Requests.post",
-                new_callable=AsyncMock,
-                return_value=mock_resp,
-            ),
+            patch.object(block, "_fetch_context", AsyncMock(return_value=api_response)),
             patch.object(
                 block, "merge_stats", side_effect=lambda s: accumulated.append(s)
             ),
@@ -181,27 +160,19 @@ class TestExaCodeContextBlockCostTracking:
 class TestExaContentsBlockCostTracking:
     @pytest.mark.asyncio
     async def test_merge_stats_called_with_cost_dollars_total(self):
-        """provider_cost equals response.cost_dollars.total when present."""
+        """provider_cost equals the response's costDollars.total when present."""
         from backend.blocks.exa.contents import ExaContentsBlock
-        from backend.blocks.exa.helpers import CostDollars
 
         block = ExaContentsBlock()
-
-        cost_dollars = CostDollars(total=0.012)
-
-        mock_response = MagicMock()
-        mock_response.results = []
-        mock_response.context = None
-        mock_response.statuses = None
-        mock_response.cost_dollars = cost_dollars
 
         accumulated: list[NodeExecutionStats] = []
 
         with (
-            patch(
-                "backend.blocks.exa.contents.AsyncExa",
-                return_value=MagicMock(
-                    get_contents=AsyncMock(return_value=mock_response)
+            patch.object(
+                block,
+                "call_exa",
+                AsyncMock(
+                    return_value={"results": [], "costDollars": {"total": 0.012}}
                 ),
             ),
             patch.object(
@@ -223,26 +194,15 @@ class TestExaContentsBlockCostTracking:
 
     @pytest.mark.asyncio
     async def test_no_merge_stats_when_cost_dollars_absent(self):
-        """When response.cost_dollars is None, merge_stats is not called."""
+        """When the response carries no costDollars, merge_stats is not called."""
         from backend.blocks.exa.contents import ExaContentsBlock
 
         block = ExaContentsBlock()
 
-        mock_response = MagicMock()
-        mock_response.results = []
-        mock_response.context = None
-        mock_response.statuses = None
-        mock_response.cost_dollars = None
-
         accumulated: list[NodeExecutionStats] = []
 
         with (
-            patch(
-                "backend.blocks.exa.contents.AsyncExa",
-                return_value=MagicMock(
-                    get_contents=AsyncMock(return_value=mock_response)
-                ),
-            ),
+            patch.object(block, "call_exa", AsyncMock(return_value={"results": []})),
             patch.object(
                 block, "merge_stats", side_effect=lambda s: accumulated.append(s)
             ),
@@ -498,14 +458,13 @@ class TestUnrealTextToSpeechBlockCostTracking:
 
 
 # ---------------------------------------------------------------------------
-# GoogleMapsSearchBlock — item count from search_places results
+# GoogleMapsSearchBlock — one item per Text Search request Google answered
 # ---------------------------------------------------------------------------
 
 
 class TestGoogleMapsSearchBlockCostTracking:
-    @pytest.mark.asyncio
-    async def test_merge_stats_called_with_place_count(self):
-        """provider_cost equals number of returned places, type == 'items'."""
+    @staticmethod
+    async def _run(pages: list[dict], max_results: int) -> list[NodeExecutionStats]:
         from backend.blocks.google_maps import TEST_CREDENTIALS as MAPS_CREDS
         from backend.blocks.google_maps import (
             TEST_CREDENTIALS_INPUT as MAPS_CREDS_INPUT,
@@ -513,15 +472,13 @@ class TestGoogleMapsSearchBlockCostTracking:
         from backend.blocks.google_maps import GoogleMapsSearchBlock
 
         block = GoogleMapsSearchBlock()
-
-        fake_places = [{"name": f"Place{i}", "address": f"Addr{i}"} for i in range(4)]
         accumulated: list[NodeExecutionStats] = []
-
         with (
             patch.object(
                 GoogleMapsSearchBlock,
-                "search_places",
-                return_value=fake_places,
+                "_search_page",
+                new_callable=AsyncMock,
+                side_effect=pages,
             ),
             patch.object(
                 block, "merge_stats", side_effect=lambda s: accumulated.append(s)
@@ -529,46 +486,31 @@ class TestGoogleMapsSearchBlockCostTracking:
         ):
             input_data = GoogleMapsSearchBlock.Input(
                 query="coffee shops",
+                max_results=max_results,
                 credentials=MAPS_CREDS_INPUT,  # type: ignore[arg-type]
             )
             async for _ in block.run(input_data, credentials=MAPS_CREDS):
                 pass
-
-        assert len(accumulated) == 1
-        assert accumulated[0].provider_cost == 4.0
-        assert accumulated[0].provider_cost_type == "items"
+        return accumulated
 
     @pytest.mark.asyncio
-    async def test_empty_results_tracks_zero(self):
-        """Zero places returned results in provider_cost=0.0."""
-        from backend.blocks.google_maps import TEST_CREDENTIALS as MAPS_CREDS
-        from backend.blocks.google_maps import (
-            TEST_CREDENTIALS_INPUT as MAPS_CREDS_INPUT,
-        )
-        from backend.blocks.google_maps import GoogleMapsSearchBlock
+    async def test_merge_stats_called_once_per_request(self):
+        """Each Text Search request is one item, type == 'items'."""
+        pages = [
+            {"places": [{"id": f"p{i}"} for i in range(20)], "nextPageToken": "t"},
+            {"places": [{"id": "p20"}]},
+        ]
+        accumulated = await self._run(pages, max_results=25)
 
-        block = GoogleMapsSearchBlock()
-        accumulated: list[NodeExecutionStats] = []
+        assert [s.provider_cost for s in accumulated] == [1.0, 1.0]
+        assert {s.provider_cost_type for s in accumulated} == {"items"}
 
-        with (
-            patch.object(
-                GoogleMapsSearchBlock,
-                "search_places",
-                return_value=[],
-            ),
-            patch.object(
-                block, "merge_stats", side_effect=lambda s: accumulated.append(s)
-            ),
-        ):
-            input_data = GoogleMapsSearchBlock.Input(
-                query="nothing here",
-                credentials=MAPS_CREDS_INPUT,  # type: ignore[arg-type]
-            )
-            async for _ in block.run(input_data, credentials=MAPS_CREDS):
-                pass
+    @pytest.mark.asyncio
+    async def test_empty_results_still_track_the_request(self):
+        """A search that finds no places is still one billed request."""
+        accumulated = await self._run([{}], max_results=20)
 
-        assert len(accumulated) == 1
-        assert accumulated[0].provider_cost == 0.0
+        assert [s.provider_cost for s in accumulated] == [1.0]
         assert accumulated[0].provider_cost_type == "items"
 
 

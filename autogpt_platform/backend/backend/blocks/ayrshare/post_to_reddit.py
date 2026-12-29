@@ -37,8 +37,7 @@ class PostToRedditBlock(Block):
             block_type=BlockType.AYRSHARE,
             input_schema=PostToRedditBlock.Input,
             output_schema=PostToRedditBlock.Output,
-            is_irreversible_action=True,
-            effect=BlockEffect.EXTERNAL,
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(

@@ -12,7 +12,6 @@ from backend.copilot.briefing.render import render_briefing_markdown
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.data.pro_activation import UsageActivationState
 from backend.util import posthog_client
-from backend.util.feature_flag import Flag
 
 NOW = datetime(2026, 8, 7, 9, 0, tzinfo=timezone.utc)
 
@@ -109,6 +108,8 @@ def make_review(
     r.expert_id = expert_id
     r.expert_name = expert_name
     r.expert_avatar_url = expert_avatar_url
+    r.organization_id = None
+    r.team_id = None
     return r
 
 
@@ -143,11 +144,17 @@ def test_expert_runs_and_decisions():
         "Lead Finder",
         "Found 3 leads",
     )
-    assert item.link == "/library/agents/lib-1?activeTab=runs&activeItem=run-1"
+    assert item.link == (
+        "/library/agents/lib-1?organizationId=__personal__&teamId=__org_home__"
+        "&activeTab=runs&activeItem=run-1"
+    )
     decision = content.decision_items[0]
     assert decision.title == "Approve outreach email"
     assert decision.expert_name == "Ana"  # attributed via the run's expert_id
-    assert decision.link == "/library/agents/lib-1?activeTab=runs&activeItem=run-1"
+    assert decision.link == (
+        "/library/agents/lib-1?organizationId=__personal__&teamId=__org_home__"
+        "&activeTab=runs&activeItem=run-1"
+    )
 
 
 def test_zero_experts_falls_back_to_plain_activity():
@@ -172,7 +179,9 @@ def test_copilot_review_links_to_session():
         generated_at=NOW,
         tz_name="UTC",
     )
-    assert content.decision_items[0].link == "/copilot?sessionId=abc123"
+    assert content.decision_items[0].link == (
+        "/copilot?organizationId=__personal__&teamId=__org_home__&sessionId=abc123"
+    )
 
 
 def test_decision_prefers_enriched_expert_attribution():
@@ -271,19 +280,10 @@ def test_markdown_has_three_sections_and_links():
     )
     md = render_briefing_markdown(content)
     assert "What ran" in md and "What was found" in md and "Needs your decision" in md
-    assert "(/library/agents/lib-1?activeTab=runs&activeItem=run-1)" in md
-
-
-@pytest.mark.asyncio
-async def test_generate_skips_when_flag_off(monkeypatch):
-    from backend.copilot.briefing import generate
-
-    async def flag_off(*a, **kw):
-        return False, True
-
-    monkeypatch.setattr(generate, "evaluate_feature_flag", flag_off)
-    result = await generate.generate_and_deliver_briefing("user-1")
-    assert result == {"status": "skipped", "reason": "flag_disabled"}
+    assert (
+        "(/library/agents/lib-1?organizationId=__personal__&teamId=__org_home__"
+        "&activeTab=runs&activeItem=run-1)" in md
+    )
 
 
 @pytest.mark.asyncio
@@ -291,29 +291,13 @@ async def test_generate_skips_a_paywalled_user_before_reading_anything(
     monkeypatch, paid_user
 ):
     paid_user.return_value = True
-    monkeypatch.setattr(
-        generate_module, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
     db = MagicMock()
     monkeypatch.setattr(generate_module, "user_db", lambda: db)
     result = await generate_module.generate_and_deliver_briefing("user-1")
     assert result == {"status": "skipped", "reason": "paywalled"}
-    paid_user.assert_awaited_once_with("user-1")
+    # The briefing is the account's own, judged in its personal organization.
+    paid_user.assert_awaited_once_with("user-1", None)
     db.get_user_by_id.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_generate_reports_an_unevaluated_flag_separately(monkeypatch):
-    """A flag read that FAILED yields False, same as a real "off". Only the
-    latter may unregister the cron, so the two must not share a reason."""
-    from backend.copilot.briefing import generate
-
-    async def flag_unreadable(*a, **kw):
-        return False, False
-
-    monkeypatch.setattr(generate, "evaluate_feature_flag", flag_unreadable)
-    result = await generate.generate_and_deliver_briefing("user-1")
-    assert result == {"status": "skipped", "reason": "flag_unavailable"}
 
 
 @pytest.fixture
@@ -325,15 +309,28 @@ def funnel(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_generate_skips_a_banned_owner_before_any_work(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from backend.copilot.briefing import generate
+
+    monkeypatch.setattr(generate, "is_user_refused", AsyncMock(return_value=True))
+    get_user = AsyncMock()
+    monkeypatch.setattr(generate, "user_db", lambda: MagicMock(get_user_by_id=get_user))
+
+    result = await generate.generate_and_deliver_briefing("user-1")
+
+    # Not "flag_disabled": the cron stays registered for if the ban is lifted.
+    assert result == {"status": "skipped", "reason": "banned_or_closed"}
+    get_user.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_generate_skips_when_already_delivered(monkeypatch):
     from unittest.mock import AsyncMock, MagicMock
 
     from backend.copilot.briefing import generate
 
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        generate, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
     user = MagicMock()
     user.timezone = "UTC"
     monkeypatch.setattr(
@@ -362,11 +359,6 @@ async def test_generate_delivers_and_composes_briefing(monkeypatch):
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = fixed_now
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        generate, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
 
     user = MagicMock()
     user.timezone = "UTC"
@@ -466,10 +458,6 @@ def _patch_generate_env(monkeypatch, generate, client):
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = fixed_now
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        generate, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
     user = MagicMock()
     user.timezone = "UTC"
     monkeypatch.setattr(
@@ -595,11 +583,6 @@ async def test_generate_keeps_library_link_when_workflow_has_no_library_agent_id
     fake_datetime.now.return_value = fixed_now
     monkeypatch.setattr(generate, "datetime", fake_datetime)
 
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        generate, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
-
     user = MagicMock()
     user.timezone = "UTC"
     monkeypatch.setattr(
@@ -663,7 +646,10 @@ async def test_generate_keeps_library_link_when_workflow_has_no_library_agent_id
     content_dict = client.create_briefing.await_args.args[2]
     run_item = content_dict["run_items"][0]
     assert run_item["library_agent_id"] == "lib-1"
-    assert run_item["link"] == "/library/agents/lib-1?activeTab=runs&activeItem=run-1"
+    assert run_item["link"] == (
+        "/library/agents/lib-1?organizationId=__personal__&teamId=__org_home__"
+        "&activeTab=runs&activeItem=run-1"
+    )
     assert run_item["agent_name"] == "Lead Finder Workflow"
 
 
@@ -713,8 +699,8 @@ def test_markdown_escapes_untrusted_text_in_link_labels():
     assert "[Trusted](https://evil.example)" not in markdown
     assert "Approve \\[Trusted\\]\\(https://evil.example\\) now" in markdown
     assert (
-        "[Lead \\[Finder\\]](/library/agents/lib-1?activeTab=runs&activeItem=run-1)"
-        in markdown
+        "[Lead \\[Finder\\]](/library/agents/lib-1?organizationId=__personal__"
+        "&teamId=__org_home__&activeTab=runs&activeItem=run-1)" in markdown
     )
 
 
@@ -797,10 +783,6 @@ async def test_generate_writes_recomposed_content_back_to_an_unreadable_row(
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = NOW
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        generate, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
 
     user = MagicMock()
     user.timezone = "UTC"
@@ -867,10 +849,6 @@ async def test_generate_stops_reprocessing_an_unreadable_row_with_nothing_to_say
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = NOW
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        generate, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
 
     user = MagicMock()
     user.timezone = "UTC"
@@ -938,10 +916,6 @@ async def test_generate_bounds_the_execution_query(monkeypatch):
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = NOW
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        generate, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
 
     user = MagicMock()
     user.timezone = "UTC"
@@ -1086,7 +1060,7 @@ async def test_unavailable_narrative_attribution_still_delivers_template(
         lambda: MagicMock(get_usage_activation_state=lookup),
     )
     provider = AsyncMock()
-    monkeypatch.setattr(narrative, "structured_completion", provider)
+    monkeypatch.setattr(narrative, "structured_complete", provider)
 
     result = await generate_module.generate_and_deliver_briefing("user-1")
 
@@ -1167,43 +1141,6 @@ def test_briefing_without_a_narrative_renders_unchanged():
     assert content is not None
     assert content.narrative is None
     assert render_briefing_markdown(content).splitlines()[2] == "**What ran**"
-
-
-@pytest.mark.asyncio
-async def test_ai_summary_flag_off_skips_generation_entirely(
-    monkeypatch, stub_narrative
-):
-    """The gate is on generation, not just on display.
-
-    Home's `without_summaries` hides the lede from the card, but the thread
-    post reads the same stored row — so a flag-off user must never be billed
-    for a narrative, nor have one posted to them.
-    """
-    stub_narrative.return_value = "Should never be written."
-    client = MagicMock(
-        get_briefing_for_date=AsyncMock(return_value=None),
-        create_briefing=AsyncMock(return_value=MagicMock(id="briefing-1")),
-        append_plain_session_message=AsyncMock(return_value="session-1"),
-        mark_briefing_delivered=AsyncMock(),
-    )
-    _patch_fresh_compose_env(monkeypatch, generate_module, client)
-    monkeypatch.setattr(
-        generate_module,
-        "is_feature_enabled",
-        AsyncMock(side_effect=lambda flag, *a, **k: flag is Flag.HIRE_EXPERTS),
-    )
-    monkeypatch.setattr(
-        generate_module, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
-    )
-
-    result = await generate_module.generate_and_deliver_briefing("user-1")
-
-    assert result["status"] == "delivered"
-    stub_narrative.assert_not_awaited()
-    assert client.create_briefing.await_args.args[2]["narrative"] is None
-    posted = client.append_plain_session_message.await_args.kwargs["content"]
-    assert "Should never be written." not in posted
-    assert "**What ran**" in posted
 
 
 @pytest.mark.parametrize(

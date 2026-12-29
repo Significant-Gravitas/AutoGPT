@@ -5,7 +5,7 @@ import logging
 import stripe
 from pydantic import BaseModel, ValidationError
 
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_payment import SubscriptionSnapshot
 
@@ -33,10 +33,12 @@ async def get_trial_payment_due(trial: TrialState) -> TrialPaymentDue | None:
         return None
     try:
         snapshot = SubscriptionSnapshot.model_validate(
-            await stripe_call(
-                stripe.Subscription.retrieve_async,
-                trial.subscription_id,
-                expand=["latest_invoice"],
+            stripe_dict(
+                await stripe_call(
+                    stripe.Subscription.retrieve_async,
+                    trial.subscription_id,
+                    expand=["default_payment_method", "latest_invoice"],
+                )
             )
         )
     except (stripe.StripeError, ValidationError):

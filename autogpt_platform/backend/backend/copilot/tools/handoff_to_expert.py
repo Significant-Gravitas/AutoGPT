@@ -28,7 +28,8 @@ from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.context import get_current_permissions
-from backend.copilot.gate.policy import DEFAULT_MODE, child_autopilot_mode
+from backend.copilot.expert_reach import reaches_expert
+from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
     child_session_origin,
@@ -42,6 +43,7 @@ from backend.copilot.sdk.session_waiter import (
 )
 from backend.copilot.tree import SpawnRequest
 from backend.data.db_accessors import experts_db
+from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .expert_delegation import (
@@ -91,6 +93,13 @@ class HandoffToExpertTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
+        return ("execute",)
 
     @property
     def description(self) -> str:
@@ -148,7 +157,7 @@ class HandoffToExpertTool(BaseTool):
         if refusal is not None:
             return self._error(refusal, session)
         try:
-            target = await self._resolve_target(user_id, target_id, session.expert_id)
+            target = await self._resolve_target(user_id, target_id, session)
         except _HandoffRefused as refused:
             return self._error(refused.message, session)
         if target.id == session.expert_id:
@@ -176,6 +185,8 @@ class HandoffToExpertTool(BaseTool):
         inner = await create_chat_session(
             user_id,
             dry_run=session.dry_run,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
             llm_auth_provider=session.metadata.llm_auth_provider,
             llm_credential_id=session.metadata.llm_credential_id,
             expert_id=target.id,
@@ -183,12 +194,12 @@ class HandoffToExpertTool(BaseTool):
             delegated_by_session_id=session.session_id,
             handed_off_from_expert_id=session.expert_id,
             origin=child_session_origin(session.metadata),
+            for_workflow=session.metadata.for_workflow,
             # Same cap delegation applies: an Ask-first chat cannot hand its
             # work to a thread that runs it unsupervised.
             inherited_autopilot_mode=child_autopilot_mode(
-                session.metadata.autopilot_mode, target.autopilot_mode
-            )
-            or DEFAULT_MODE,
+                session, target.autopilot_mode
+            ),
         )
         outcome, result = await self._queue_task(
             user_id, session, inner.session_id, prompt, context
@@ -215,6 +226,8 @@ class HandoffToExpertTool(BaseTool):
             parent_session_id=session.session_id,
             target_name=target.name,
             waiting_for_slot=outcome == "queued_for_slot",
+            organization_id=target.organization_id,
+            team_id=target.team_id,
         )
         transferred.message += await build_spawn_state_note()
         return apply_delegated_expert(
@@ -238,7 +251,7 @@ class HandoffToExpertTool(BaseTool):
         context: str,
     ) -> tuple[SessionOutcome, SessionResult]:
         """Push the framed task onto the target's session. Never waits."""
-        caller = await self._caller_name(user_id, session.expert_id)
+        caller = await self._caller_name(user_id, session.expert_id, session)
         return await run_copilot_turn_via_queue(
             session_id=inner_session_id,
             user_id=user_id,
@@ -258,11 +271,11 @@ class HandoffToExpertTool(BaseTool):
         return ErrorResponse(message=message, session_id=session.session_id)
 
     async def _resolve_target(
-        self, user_id: str, target_id: str, caller_expert_id: str | None
+        self, user_id: str, target_id: str, session: ChatSession
     ) -> Expert:
         """Resolve the teammate, refusing anyone who can't safely own work."""
         try:
-            target = await resolve_target_expert(user_id, target_id)
+            target = await resolve_target_expert(user_id, target_id, session)
         except Exception as e:
             logger.warning(f"Handoff target lookup failed for {target_id}: {e}")
             raise _HandoffRefused(
@@ -270,7 +283,14 @@ class HandoffToExpertTool(BaseTool):
             ) from e
         if target is None or target.is_archived:
             raise _HandoffRefused(
-                await unknown_target_message(user_id, target_id, caller_expert_id)
+                await unknown_target_message(
+                    user_id, target_id, session.expert_id, session
+                )
+            )
+        if not await reaches_expert(user_id, target, session):
+            raise _HandoffRefused(
+                f"No active expert with id {target_id} you can work with here. "
+                "Pick an active teammate from your team context."
             )
         if target.schedules_paused_at is not None:
             raise _HandoffRefused(
@@ -279,7 +299,12 @@ class HandoffToExpertTool(BaseTool):
             )
         return target
 
-    async def _caller_name(self, user_id: str, caller_expert_id: str | None) -> str:
+    async def _caller_name(
+        self,
+        user_id: str,
+        caller_expert_id: str | None,
+        session: ChatSession,
+    ) -> str:
         if caller_expert_id is None:
             return "Otto"
         try:
@@ -289,7 +314,9 @@ class HandoffToExpertTool(BaseTool):
         except Exception as e:
             logger.warning(f"Handing-off expert lookup failed: {e}")
             return "a teammate"
-        return caller.name if caller else "a teammate"
+        if caller is None or not await reaches_expert(user_id, caller, session):
+            return "a teammate"
+        return caller.name
 
 
 def _request_refusal(
@@ -326,6 +353,8 @@ def _transferred_response(
     inner_session_id: str,
     parent_session_id: str | None,
     target_name: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
     waiting_for_slot: bool = False,
 ) -> SubSessionStatusResponse:
     """The terminal handoff contract: ownership moved, nothing to poll.
@@ -336,7 +365,7 @@ def _transferred_response(
     and the user never learns the receiving thread exists. ``elapsed_seconds``
     stays unset for the same reason: this tool waits for nothing.
     """
-    link = _sub_session_link(inner_session_id)
+    link = _sub_session_link(inner_session_id, organization_id, team_id)
     return SubSessionStatusResponse(
         message=(
             f"{target_name} owns this now and will report to the user directly"

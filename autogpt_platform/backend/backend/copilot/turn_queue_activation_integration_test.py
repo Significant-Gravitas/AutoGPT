@@ -24,17 +24,18 @@ from backend.data.redis_client import get_redis_async
 from backend.data.subscription_trial import get_subscription_trial
 
 enrollment = fixtures.enrollment
+usage_now = fixtures.usage_now
 pytestmark = fixtures.pytestmark
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("paid_tier", [SubscriptionTier.PRO, SubscriptionTier.MAX])
 async def test_persisted_trial_turn_keeps_trial_costs_after_activation_and_retry(
-    enrollment, paid_tier, monkeypatch
+    enrollment, usage_now, paid_tier, monkeypatch
 ):
     user_id, session_id, generation = enrollment.user_id, str(uuid4()), str(uuid4())
     await _start_trial(enrollment.id, user_id)
-    await chat_db.create_chat_session(session_id, user_id)
+    chat = await chat_db.create_chat_session(session_id, user_id)
     monkeypatch.setattr(turn_queue, "track_user_message", MagicMock())
     monkeypatch.setattr(
         rate_limit, "get_feature_flag_value", AsyncMock(return_value=None)
@@ -50,15 +51,20 @@ async def test_persisted_trial_turn_keeps_trial_costs_after_activation_and_retry
     monkeypatch.setattr(executor_utils, "dispatch_turn", dispatch)
     redis = await get_redis_async()
     keys = [
-        *usage_keys(user_id, None, datetime.now(UTC)),
-        *usage_keys(user_id, generation, datetime.now(UTC)),
+        *usage_keys(user_id, None, usage_now),
+        *usage_keys(user_id, generation, usage_now),
     ]
     try:
         await rate_limit.record_cost_usage(user_id, 40)
+        # Queued in the chat's workspace, as every caller queues a turn.
         await turn_queue.enqueue_turn(
-            user_id=user_id, session_id=session_id, message="Queued during trial"
+            user_id=user_id,
+            session_id=session_id,
+            organization_id=chat.organization_id,
+            team_id=chat.team_id,
+            message="Queued during trial",
         )
-        pending = await chat_db.get_latest_user_message_in_session(session_id)
+        pending = await chat_db.get_queued_chat_message(session_id)
         assert pending is not None and pending.metadata is not None
         expected = TrialCostContext(user_id=user_id, trial_id=enrollment.id)
         assert pending.metadata["cost_context"] == expected.model_dump(mode="json")

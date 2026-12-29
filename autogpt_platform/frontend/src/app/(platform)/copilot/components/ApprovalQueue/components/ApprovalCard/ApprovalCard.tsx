@@ -3,10 +3,13 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { ApprovalFields } from "@/components/organisms/ApprovalFields/ApprovalFields";
+import { cn } from "@/lib/utils";
 import {
   type ApprovalItem,
   type ChatRule,
   type RuleScope,
+  approveLabel,
+  hiddenFieldKeys,
   isBare,
   isHeldRead,
   reasonLine,
@@ -14,6 +17,8 @@ import {
 } from "../../helpers";
 import { ApprovalHeadline } from "../ApprovalHeadline";
 import { ApproveSplitButton } from "./ApproveSplitButton";
+import { CardReason } from "./CardReason";
+import { ChangePreview } from "./ChangePreview";
 import { HeldPassage } from "./HeldPassage";
 import { MoneyBlock } from "./MoneyBlock";
 import { useApprovalFields } from "./useApprovalFields";
@@ -76,14 +81,18 @@ export function ApprovalCard({
   return (
     <article aria-busy={busy} className="flex flex-col gap-2 px-4 py-3">
       <ApprovalHeadline item={item} />
-      <div className="flex flex-col gap-3 sm:pl-[38px]">
+      <div
+        // oxlint-disable-next-line design-system/no-arbitrary-values -- aligns the body with the headline text after its 38px icon column
+        className="flex flex-col gap-3 sm:pl-[38px]"
+      >
         {failed && (
-          <p role="alert" className="text-sm text-red-600">
+          <p role="alert" className="text-body text-error-foreground">
             Couldn&apos;t send your answer. Nothing ran. Try again.
           </p>
         )}
-        {reason && <p className="-mt-1 text-sm text-zinc-500">{reason}</p>}
+        {reason && <CardReason reason={reason} details={item.details} />}
         {item.spend && <MoneyBlock spend={item.spend} />}
+        {item.preview && <ChangePreview tables={item.preview.tables} />}
         {read ? (
           item.passage && <HeldPassage passage={item.passage} />
         ) : (
@@ -91,7 +100,7 @@ export function ApprovalCard({
             fields={fields.labels}
             values={fields.values}
             clipped={item.clipped}
-            hiddenKeys={item.headlineKeys}
+            hiddenKeys={hiddenFieldKeys(item)}
             idsWhenAlone={!item.headline.object}
             references={item.blockId ? [] : item.references}
             referenceTotals={item.referenceTotals}
@@ -123,9 +132,15 @@ export function ApprovalActions({
   const read = isHeldRead(item);
   const busy = status !== "idle";
   return (
-    <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:flex-wrap">
+    <div
+      className={cn(
+        "gap-2 sm:flex sm:shrink-0 sm:flex-wrap",
+        // Half a phone's width would cut the longer label short.
+        item.approveCoversChat ? "flex flex-wrap" : "grid grid-cols-2",
+      )}
+    >
       <ApproveSplitButton
-        label={read ? `Release to ${item.reader}` : "Approve"}
+        label={read ? `Release to ${item.reader}` : approveLabel(item)}
         subjectName={ruleSubjectName(item.subject)}
         expertName={expertName}
         rules={read || item.spend ? [] : item.chatRulesAllowed}

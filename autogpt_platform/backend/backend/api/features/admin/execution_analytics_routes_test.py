@@ -1,14 +1,20 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import fastapi
+import fastapi.testclient
 import pytest
+from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
 from backend.api.features.admin.execution_analytics_routes import (
     ExecutionAnalyticsRequest,
     ExecutionAnalyticsResult,
     _process_batch,
     generate_execution_analytics,
+    router,
 )
+from backend.data.analytics import AccuracyLatestData, AccuracyTrendsResponse
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.executor.activity_status_generator import INSUFFICIENT_BALANCE_SUMMARY
 from backend.util.exceptions import ExecutionFailureReason
@@ -16,7 +22,7 @@ from backend.util.exceptions import ExecutionFailureReason
 
 @pytest.mark.asyncio
 async def test_process_batch_allows_credit_failure_without_openai_key():
-    execution = SimpleNamespace(
+    execution = GraphExecutionMeta.model_construct(
         id="exec-1",
         graph_id="graph-1",
         graph_version=1,
@@ -26,10 +32,11 @@ async def test_process_batch_allows_credit_failure_without_openai_key():
             error="Organization has 0 credits but needs 25",
             failure_reason=ExecutionFailureReason.INSUFFICIENT_BALANCE,
         ),
+        is_dry_run=True,
         started_at=None,
         ended_at=None,
     )
-    request = ExecutionAnalyticsRequest(graph_id="graph-1")
+    request = ExecutionAnalyticsRequest.model_validate({"graph_id": "graph-1"})
     with (
         patch(
             "backend.api.features.admin.execution_analytics_routes.update_graph_execution_stats",
@@ -44,12 +51,14 @@ async def test_process_batch_allows_credit_failure_without_openai_key():
     assert results[0].status == "success"
     assert results[0].score == 0.0
     mock_update.assert_awaited_once()
+    assert mock_update.await_args is not None
     update_call = mock_update.await_args.kwargs
     assert update_call["graph_exec_id"] == "exec-1"
     updated_stats = update_call["stats"]
     assert updated_stats.failure_reason == ExecutionFailureReason.INSUFFICIENT_BALANCE
     assert updated_stats.correctness_score == 0.0
     assert updated_stats.activity_status == INSUFFICIENT_BALANCE_SUMMARY
+    assert updated_stats.is_dry_run is True
     mock_get_openai_client.assert_not_called()
 
 
@@ -66,7 +75,7 @@ async def test_process_batch_skips_non_credit_failure_without_llm_client():
         ended_at=None,
     )
     db_client = AsyncMock()
-    request = ExecutionAnalyticsRequest(graph_id="graph-1")
+    request = ExecutionAnalyticsRequest.model_validate({"graph_id": "graph-1"})
 
     with (
         patch(
@@ -120,7 +129,7 @@ async def test_generate_analytics_only_skips_complete_existing_analysis():
         started_at=None,
         ended_at=None,
     )
-    request = ExecutionAnalyticsRequest(graph_id="graph-1")
+    request = ExecutionAnalyticsRequest.model_validate({"graph_id": "graph-1"})
     processed_result = ExecutionAnalyticsResult(
         agent_id="graph-1",
         version_id=1,
@@ -202,7 +211,7 @@ async def test_generate_analytics_counts_processed_rows_skipped():
         ),
     ):
         response = await generate_execution_analytics(
-            ExecutionAnalyticsRequest(graph_id="graph-1"),
+            ExecutionAnalyticsRequest.model_validate({"graph_id": "graph-1"}),
             admin_user_id="admin-1",
         )
 
@@ -211,3 +220,58 @@ async def test_generate_analytics_counts_processed_rows_skipped():
     assert response.failed_analytics == 0
     assert response.skipped_executions == 1
     assert response.results == [skipped_result]
+
+
+# --- GET /admin/execution_accuracy_trends: days_back bounds -----------------
+
+
+@pytest.fixture
+def accuracy_client(mock_jwt_admin):
+    app = fastapi.FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_jwt_payload] = mock_jwt_admin["get_jwt_payload"]
+    yield fastapi.testclient.TestClient(app)
+    app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("days_back", [-1, 0, 6, 91, 100000000])
+def test_accuracy_trends_rejects_out_of_range_days_back(accuracy_client, days_back):
+    with patch(
+        "backend.api.features.admin.execution_analytics_routes.get_accuracy_trends_and_alerts",
+        new=AsyncMock(),
+    ) as mock_trends:
+        response = accuracy_client.get(
+            "/admin/execution_accuracy_trends",
+            params={"graph_id": "graph-1", "days_back": days_back},
+        )
+
+    assert response.status_code == 422
+    mock_trends.assert_not_awaited()
+
+
+@pytest.mark.parametrize("days_back", [None, 7, 90])
+def test_accuracy_trends_accepts_in_range_days_back(accuracy_client, days_back):
+    params: dict[str, object] = {"graph_id": "graph-1"}
+    if days_back is not None:
+        params["days_back"] = days_back
+    empty = AccuracyTrendsResponse(
+        latest_data=AccuracyLatestData(
+            date=datetime(2026, 10, 17, tzinfo=timezone.utc),
+            daily_score=None,
+            three_day_avg=None,
+            seven_day_avg=None,
+            fourteen_day_avg=None,
+        ),
+        alert=None,
+    )
+    with patch(
+        "backend.api.features.admin.execution_analytics_routes.get_accuracy_trends_and_alerts",
+        new=AsyncMock(return_value=empty),
+    ) as mock_trends:
+        response = accuracy_client.get(
+            "/admin/execution_accuracy_trends", params=params
+        )
+
+    assert response.status_code == 200
+    assert mock_trends.await_args is not None
+    assert mock_trends.await_args.kwargs["days_back"] == (days_back or 30)

@@ -19,32 +19,20 @@ def test_identical_text_has_no_errors():
     assert errors.reference_words == 4
 
 
-def test_substitution_is_counted_once():
-    errors = compute_word_errors("the quick brown fox", "the quick green fox")
+@pytest.mark.parametrize(
+    "reference, hypothesis, counts, wer",
+    [
+        ("the quick brown fox", "the quick green fox", (1, 0, 0), 0.25),
+        ("the quick brown fox", "the very quick brown fox", (0, 1, 0), 0.25),
+        ("the quick brown fox", "the quick fox", (0, 0, 1), 0.25),
+        ("a b c d", "a x c d e", (1, 1, 0), 0.5),
+    ],
+)
+def test_each_operation_is_counted_once(reference, hypothesis, counts, wer):
+    errors = compute_word_errors(reference, hypothesis)
 
-    assert (errors.substitutions, errors.insertions, errors.deletions) == (1, 0, 0)
-    assert errors.wer == pytest.approx(0.25)
-
-
-def test_insertion_is_counted_once():
-    errors = compute_word_errors("the quick brown fox", "the very quick brown fox")
-
-    assert (errors.substitutions, errors.insertions, errors.deletions) == (0, 1, 0)
-    assert errors.wer == pytest.approx(0.25)
-
-
-def test_deletion_is_counted_once():
-    errors = compute_word_errors("the quick brown fox", "the quick fox")
-
-    assert (errors.substitutions, errors.insertions, errors.deletions) == (0, 0, 1)
-    assert errors.wer == pytest.approx(0.25)
-
-
-def test_mixed_operations_are_reported_separately():
-    errors = compute_word_errors("a b c d", "a x c d e")
-
-    assert (errors.substitutions, errors.insertions, errors.deletions) == (1, 1, 0)
-    assert errors.wer == pytest.approx(0.5)
+    assert (errors.substitutions, errors.insertions, errors.deletions) == counts
+    assert errors.wer == pytest.approx(wer)
 
 
 def test_empty_hypothesis_deletes_every_reference_word():
@@ -171,22 +159,21 @@ async def test_run_eval_reports_which_model_produced_the_transcript(
     tmp_path: Path, monkeypatch
 ):
     """A silent fallback must not be able to pass as the gated model."""
+    fallback = "some-other-stt-model"
     (tmp_path / "dump01.webm").write_bytes(b"audio")
     (tmp_path / "dump01.txt").write_text("the quick brown fox", encoding="utf-8")
     monkeypatch.setattr(
         transcription,
         "transcribe",
         AsyncMock(
-            return_value=TranscriptionResult(
-                text="the quick brown fox", model=transcription.FALLBACK_MODEL
-            )
+            return_value=TranscriptionResult(text="the quick brown fox", model=fallback)
         ),
     )
 
     report = await brain_dump_eval.run_eval(tmp_path)
 
-    assert report.files[0].model == transcription.FALLBACK_MODEL
-    assert transcription.FALLBACK_MODEL in brain_dump_eval.render_report(report)
+    assert report.files[0].model == fallback
+    assert fallback in brain_dump_eval.render_report(report)
 
 
 async def test_run_eval_records_pipeline_failures(tmp_path: Path, monkeypatch):

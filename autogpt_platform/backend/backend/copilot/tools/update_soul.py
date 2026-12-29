@@ -18,6 +18,7 @@ from backend.api.features.experts.models import Expert, ExpertSoulFieldsPatch
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import experts_db
 from backend.data.redis_client import get_redis_async
+from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .models import (
@@ -81,8 +82,8 @@ class UpdateExpertSoulTool(BaseTool):
         return (
             "Propose an edit to this expert's Soul — identity/personality, "
             "voice preferences, or boundaries. Never writes: it returns the "
-            "before/after diff plus a one-time confirmation_id. Show the user "
-            "the diff and, only after they explicitly approve, call "
+            "before/after diff plus a one-time confirmation_id. The user sees "
+            "the diff on a card; only after they approve, call "
             "tool:confirm_expert_soul_update with that confirmation_id."
         )
 
@@ -110,6 +111,10 @@ class UpdateExpertSoulTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
 
     async def _execute(
         self,
@@ -151,7 +156,10 @@ class UpdateExpertSoulTool(BaseTool):
         }
 
         expert = await experts_db().get_expert(
-            user_id, session.expert_id, include_workflows=False
+            user_id,
+            session.expert_id,
+            include_workflows=False,
+            organization_id=session.organization_id,
         )
         if expert is None:
             return ErrorResponse(
@@ -186,9 +194,11 @@ class UpdateExpertSoulTool(BaseTool):
         )
         return ExpertSoulUpdatedResponse(
             message=(
-                "Nothing saved yet. Show the user this before/after diff and ask "
-                "them to approve. Only after they explicitly approve, call "
-                "tool:confirm_expert_soul_update with this confirmation_id."
+                "Nothing saved yet. The user is looking at this diff on a card "
+                "with Approve and Decline buttons — do not repeat it in text. "
+                "Reply with one short line at most and wait. Only after they "
+                "explicitly approve, call tool:confirm_expert_soul_update with "
+                "this confirmation_id."
             ),
             session_id=session_id,
             applied=False,
@@ -230,6 +240,10 @@ class ConfirmExpertSoulUpdateTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     async def _execute(
         self,

@@ -1,38 +1,79 @@
 "use client";
 
+import {
+  getGetExperimentsGetExperimentAssignmentQueryKey,
+  useGetExperimentsGetExperimentAssignment,
+} from "@/app/api/__generated__/endpoints/experiments/experiments";
+import type { Experiment } from "@/app/api/__generated__/models/experiment";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
 import { environment } from "@/services/environment";
-import { useFeatureFlagVariantKey } from "@posthog/react";
-import { useReportAssignment } from "./useReportAssignment";
-
-export { resetReportedAssignmentsForTests } from "./useReportAssignment";
+import { useEffect } from "react";
 
 /**
- * Read an A/B/C experiment arm bucketed by PostHog and make it durable.
+ * The A/B/C arm the backend assigned this user, fixed on first read.
  *
- * PostHog buckets the user (multivariate feature flag) and records the
- * exposure for its own significance testing. The arm is also reported to
- * the backend once per user and experiment, so the `analytics.*` views can
- * split activation, retention and cost by variant.
+ * The backend buckets the user by id and stores the arm, so it is the same on
+ * every page load whether or not analytics consent lets the browser identify
+ * them. `variant` is the arm key, or `null` when the user is not enrolled, not
+ * signed in, or the read failed. `isResolved` is false while the arm loads, or
+ * while `enabled` holds the read: render the control experience and hold
+ * one-shot side effects until it flips. `isError` tells a read that failed
+ * from one that found the user not enrolled.
  *
- * `variant` is the arm key (`"control"`, `"yearly-pro"`, ...) or `null` when
- * the user is not enrolled. `isResolved` is false while PostHog is still
- * loading flags: render the control experience and hold any one-shot
- * side effects until it flips, so a late variant is never mis-recorded as
- * control. When PostHog is disabled the experiment resolves immediately.
+ * Reading the arm enrols the user, so pass `enabled: false` until the arm is
+ * wanted.
  */
-export function useExperiment(experimentKey: string) {
-  const rawVariant = useFeatureFlagVariantKey(experimentKey);
+export function useExperiment(
+  experiment: Experiment,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
+  const userID = useAuthStore((state) => state.user?.id ?? null);
+  const isUserLoading = useAuthStore((state) => state.isUserLoading);
+  const { data, isPending, isError } = useGetExperimentsGetExperimentAssignment(
+    experiment,
+    {
+      query: {
+        // Keyed by user, so a sign-in never reads the previous user's arm.
+        queryKey: [
+          ...getGetExperimentsGetExperimentAssignmentQueryKey(experiment),
+          userID,
+        ],
+        enabled: enabled && userID !== null,
+        staleTime: Infinity,
+        select: (response) => ({
+          isRead: response.status === 200,
+          assignment: response.status === 200 ? response.data : null,
+        }),
+      },
+    },
+  );
+  const variant = data?.assignment?.variant ?? null;
 
-  const isResolved =
-    rawVariant !== undefined || !environment.isPostHogEnabled();
-  const variant = typeof rawVariant === "string" ? rawVariant : null;
+  useReportExposure({ experiment, variant, userID });
 
-  useReportAssignment({
-    experimentKey,
+  return {
     variant,
-    isResolved,
-    source: "posthog",
-  });
+    isResolved: !isUserLoading && (userID === null || (enabled && !isPending)),
+    isError: userID !== null && (isError || data?.isRead === false),
+  };
+}
 
-  return { variant, isResolved };
+interface ExposureArgs {
+  experiment: Experiment;
+  variant: string | null;
+  userID: string | null;
+}
+
+// Counted by PostHog's experiment results. Held until PostHog captures, and sent
+// once per user per tab, so a remount bills no second event.
+function useReportExposure({ experiment, variant, userID }: ExposureArgs) {
+  useEffect(() => {
+    if (!variant || !environment.isPostHogEnabled()) return;
+    capturePostHogEvent(
+      "$feature_flag_called",
+      { $feature_flag: experiment, $feature_flag_response: variant },
+      { oncePerTabKey: `posthog_exposure_${experiment}_${variant}_${userID}` },
+    );
+  }, [experiment, variant, userID]);
 }

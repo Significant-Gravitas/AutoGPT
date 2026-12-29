@@ -1,6 +1,13 @@
 import { getWebSocketToken } from "@/lib/auth/actions";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import {
+  ApiError,
+  AuthTokenUnavailableError,
+} from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
 
 interface WorkspaceUploadResponse {
   file_id: string;
@@ -67,14 +74,25 @@ interface DirectUploadArgs {
   path: string;
   file: File;
   searchParams?: Record<string, string>;
+  scope: UploadTenantScope;
+}
+
+// Required on every upload. These requests skip the API client, which would
+// add the open organization, and one that names none is answered from the
+// person's own: their plan is checked, and the file is kept there.
+export interface UploadTenantScope {
+  organizationId: string | null;
+  teamId: string | null;
 }
 
 async function postFileToBackend({
   path,
   file,
   searchParams,
+  scope,
 }: DirectUploadArgs): Promise<Response> {
-  const { token, error: tokenError } = await getWebSocketToken();
+  const { token, error: tokenError, retryable } = await getWebSocketToken();
+  if (tokenError && retryable) throw new AuthTokenUnavailableError();
   if (tokenError || !token) {
     throw new Error("Authentication error — please sign in again.");
   }
@@ -88,10 +106,16 @@ async function postFileToBackend({
 
   const formData = new FormData();
   formData.append("file", file);
+  const tenantHeaders = {
+    ...(scope.organizationId
+      ? { [ORG_HEADER_NAME]: scope.organizationId }
+      : {}),
+    [TEAM_HEADER_NAME]: scope.teamId ?? "",
+  };
 
   return fetch(url.toString(), {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Authorization: `Bearer ${token}`, ...tenantHeaders },
     body: formData,
     // Guard against a stalled connection leaving the UI stuck "Uploading…".
     // Generous so large (up to 50MB) uploads on slow links aren't cut off.
@@ -104,34 +128,52 @@ async function uploadError(res: Response): Promise<ApiError> {
   return new ApiError(await readUploadError(res), res.status, null);
 }
 
+interface UploadErrorBody {
+  detail?: string | { message?: string };
+  message?: string;
+}
+
 async function readUploadError(res: Response): Promise<string> {
+  let text = "";
+  try {
+    text = await res.text();
+  } catch {
+    // A body cut off mid-read still gets the status-based message below.
+  }
+  let body: UploadErrorBody | null = null;
+  let isJson = true;
+  try {
+    body = JSON.parse(text) as UploadErrorBody | null;
+  } catch {
+    isJson = false;
+  }
+  // Backend returns { detail: "..." } or { detail: { message: "..." } }. Its
+  // 413s say which limit was hit: the per-file size or the storage quota.
+  const detail = body?.detail;
+  if (typeof detail === "string") return detail;
+  if (typeof detail?.message === "string") return detail.message;
+  if (typeof body?.message === "string") return body.message;
   // A proxy/ingress in front of the backend may still reject an oversized body
   // with a 413 whose payload isn't backend JSON — surface a clear size message
-  // instead of a bare "HTTP 413".
+  // instead of a bare "HTTP 413" or the proxy's error page.
   if (res.status === 413) {
     return "File is too large. Please choose a smaller file.";
   }
-  const text = await res.text();
-  try {
-    const body = JSON.parse(text) as {
-      detail?: string | { message?: string };
-      message?: string;
-    };
-    // Backend returns { detail: "..." } or { detail: { message: "..." } }.
-    const detail = body?.detail;
-    if (typeof detail === "string") return detail;
-    if (typeof detail?.message === "string") return detail.message;
-    if (typeof body?.message === "string") return body.message;
-  } catch {
-    // Response body wasn't JSON — surface the raw text so it reaches the toast.
-    if (text) return text;
-  }
+  // Response body wasn't JSON — surface plain text so it reaches the toast. A
+  // proxy's HTML error page would only show markup there, so it gets the
+  // status instead.
+  if (text && !isJson && !isMarkup(text)) return text;
   return res.statusText || `Upload failed (HTTP ${res.status})`;
+}
+
+function isMarkup(text: string): boolean {
+  return text.trimStart().startsWith("<");
 }
 
 export async function uploadFileDirect(
   file: File,
-  sessionID?: string,
+  sessionID: string | undefined,
+  scope: UploadTenantScope,
 ): Promise<WorkspaceUploadResponse> {
   const res = await postFileToBackend({
     path: "/api/workspace/files/upload",
@@ -140,6 +182,7 @@ export async function uploadFileDirect(
       overwrite: "true",
       ...(sessionID ? { session_id: sessionID } : {}),
     },
+    scope,
   });
   if (!res.ok) throw await uploadError(res);
   return res.json();
@@ -151,11 +194,13 @@ export async function uploadFileDirect(
  */
 export async function uploadSubmissionMediaDirect(
   file: File,
+  scope: UploadTenantScope,
   purpose: "submission" | "expert-avatar" = "submission",
 ): Promise<string> {
   const res = await postFileToBackend({
     path: "/api/store/submissions/media",
     file,
+    scope,
     searchParams: purpose === "expert-avatar" ? { purpose } : undefined,
   });
   if (!res.ok) throw await uploadError(res);
@@ -168,10 +213,12 @@ export async function uploadSubmissionMediaDirect(
 export async function uploadOAuthAppLogoDirect(
   appId: string,
   file: File,
+  scope: UploadTenantScope,
 ): Promise<void> {
   const res = await postFileToBackend({
     path: `/api/oauth/apps/${encodeURIComponent(appId)}/logo/upload`,
     file,
+    scope,
   });
   if (!res.ok) throw await uploadError(res);
 }

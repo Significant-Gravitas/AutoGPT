@@ -70,6 +70,8 @@ export function useConnectCredentialDialog({
       (selectedMethod === AuthType.api_key && !apiKey.form.formState.isValid),
     isConnecting: oauth.isPending || apiKey.isPending,
     handleContinue,
+    connectOAuth: oauth.connect,
+    oauthServer: oauth.server,
     reset,
   };
 }

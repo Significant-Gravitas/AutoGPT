@@ -274,6 +274,46 @@ test("uses the block's input schema and never shows the credential id", async ()
 // A list payload is edited as raw JSON. Every half-typed edit is invalid JSON,
 // and the field used to drop it and put the old text back, which also broke
 // IME input and threw the caret to the end.
+// A number field sends its text up as typed; the card reads it as the number
+// the payload holds, as before.
+test("a number field's edit reaches the payload as a number, and emptying it leaves the field out", async () => {
+  const onReviewDataChange = vi.fn();
+  serveBlockSchema({
+    to: { title: "To", type: "string" },
+    count: { title: "Count", type: "integer", default: 10 },
+  });
+
+  render(
+    <PendingReviewCard
+      review={makeReview({
+        block_id: "block-1",
+        payload: { to: "x@y.com", count: 3 },
+      })}
+      onReviewDataChange={onReviewDataChange}
+    />,
+  );
+  const count = await screen.findByRole<HTMLInputElement>("spinbutton", {
+    name: "Count",
+  });
+  expect(count.value).toBe("3");
+
+  fireEvent.change(count, { target: { value: "" } });
+  await expectTypingKept(count, "25");
+  expect(JSON.parse(onReviewDataChange.mock.lastCall?.[1])).toEqual({
+    to: "x@y.com",
+    count: 25,
+  });
+
+  fireEvent.change(count, { target: { value: "" } });
+  expect(count.value).toBe("");
+  // Emptied, the field leaves the payload, so the block's default isn't what
+  // is sent, and the field doesn't offer it.
+  expect(count.placeholder).toBe("Enter number");
+  expect(JSON.parse(onReviewDataChange.mock.lastCall?.[1])).toEqual({
+    to: "x@y.com",
+  });
+});
+
 test("keeps half-typed JSON in a list payload and reports it once it parses", async () => {
   const onReviewDataChange = vi.fn();
   render(
@@ -331,4 +371,37 @@ test("a JSON draft that doesn't parse is shown again when the card remounts", ()
     (screen.getByPlaceholderText("Edit JSON data") as HTMLTextAreaElement)
       .value,
   ).toBe(draft);
+});
+
+// JSON parsing rounds a whole number past 16 digits, so an ID typed bare is
+// saved as a different one. The editor says so and changes nothing itself.
+test("the JSON editor says to quote a whole number too long to keep", () => {
+  const hint = /put them in quotes to keep every digit/i;
+  const onReviewDataChange = vi.fn();
+  render(
+    <PendingReviewCard
+      review={makeReview({ payload: [1, 2] as unknown as ReviewPayload })}
+      onReviewDataChange={onReviewDataChange}
+    />,
+  );
+  const field = screen.getByPlaceholderText(
+    "Edit JSON data",
+  ) as HTMLTextAreaElement;
+  expect(screen.queryByText(hint)).toBeNull();
+
+  fireEvent.change(field, { target: { value: "[1234567890123456789]" } });
+
+  const shown = screen.getByText(hint);
+  expect(field.getAttribute("aria-describedby")).toBe(shown.id);
+
+  fireEvent.change(field, { target: { value: '["1234567890123456789"]' } });
+  expect(screen.queryByText(hint)).toBeNull();
+  expect(field.value).toBe('["1234567890123456789"]');
+  expect(onReviewDataChange).toHaveBeenLastCalledWith(
+    "ne-1",
+    JSON.stringify(["1234567890123456789"], null, 2),
+  );
+
+  fireEvent.change(field, { target: { value: "[9007199254740991]" } });
+  expect(screen.queryByText(hint)).toBeNull();
 });

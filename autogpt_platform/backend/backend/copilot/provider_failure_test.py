@@ -12,15 +12,24 @@ from openai import (
     RateLimitError,
 )
 
-from backend.copilot.provider_failure import ProviderFailureKind, classify
+from backend.copilot.provider_failure import (
+    ProviderFailure,
+    ProviderFailureKind,
+    classify,
+)
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.util.exceptions import ExecutionFailureReason
 
 
-def _api_error(cls, status: int, headers: dict[str, str] | None = None):
+def _api_error(
+    cls,
+    status: int,
+    headers: dict[str, str] | None = None,
+    body: object = None,
+):
     request = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
     response = httpx.Response(status, headers=headers or {}, request=request)
-    return cls("boom", response=response, body=None)
+    return cls("boom", response=response, body=body)
 
 
 class TestWhatTheFailureIs:
@@ -117,6 +126,136 @@ class TestWhenTheLimitLifts:
     def test_no_reset_is_invented_when_the_provider_reported_none(self) -> None:
         assert classify(_api_error(RateLimitError, 429)).resets_at is None
 
+    def test_a_duration_too_long_for_a_float_is_dropped(self) -> None:
+        # 400 digits of seconds is infinite as a float, and int() of that
+        # raises; the failure must still be named, with no reset time.
+        exc = _api_error(
+            RateLimitError, 429, {"x-ratelimit-reset-requests": "9" * 400 + "s"}
+        )
+        failure = classify(exc)
+        assert failure is not None
+        assert failure.resets_at is None
+
+    def test_a_reset_no_date_can_hold_is_dropped(self) -> None:
+        # Epoch milliseconds where seconds belong: a date tens of thousands of
+        # years away, which the browser would count down to.
+        exc = _api_error(
+            RateLimitError, 429, {"x-ratelimit-reset-requests": "1900000000000"}
+        )
+        assert classify(exc).resets_at is None
+
+
+class TestWhenAChatGPTLimitLifts:
+    """ChatGPT reports its reset in the 429 itself, not ``x-ratelimit-reset-*``."""
+
+    _FULL_WINDOW = {
+        "x-codex-primary-used-percent": "100",
+        "x-codex-primary-window-minutes": "300",
+        "x-codex-primary-reset-at": "1788400000",
+    }
+
+    def test_the_error_body_names_the_reset(self) -> None:
+        exc = _api_error(
+            RateLimitError,
+            429,
+            self._FULL_WINDOW,
+            body={"type": "usage_limit_reached", "resets_at": 1788452827},
+        )
+        failure = classify(exc, auth_provider="codex")
+        assert failure is not None
+        assert failure.as_part()["resetsAt"] == 1788452827
+
+    def test_the_quota_headers_name_it_when_the_body_does_not(self) -> None:
+        exc = _api_error(RateLimitError, 429, self._FULL_WINDOW)
+        assert classify(exc, auth_provider="codex").resets_at == 1788400000
+
+    def test_another_route_is_not_read_as_chatgpt(self) -> None:
+        exc = _api_error(
+            RateLimitError, 429, self._FULL_WINDOW, body={"resets_at": 1788452827}
+        )
+        assert classify(exc, auth_provider="platform").resets_at is None
+
+
+class TestWhichChatGPT429:
+    """ChatGPT says which 429 it sent. A spent quota stops the turn; requests
+    arriving too fast clear in seconds, so that one is still retried."""
+
+    _SPENT = {"type": "usage_limit_reached", "resets_at": 1796587534}
+
+    @pytest.mark.parametrize(
+        "headers, body, kind",
+        [
+            ({}, _SPENT, ProviderFailureKind.USAGE_LIMIT),
+            (
+                {
+                    "x-codex-secondary-used-percent": "100",
+                    "x-codex-secondary-window-minutes": "10080",
+                },
+                None,
+                ProviderFailureKind.USAGE_LIMIT,
+            ),
+            ({}, {"type": "rate_limit_exceeded"}, ProviderFailureKind.TRANSIENT),
+            ({}, None, ProviderFailureKind.TRANSIENT),
+        ],
+        ids=["body-says-spent", "window-full", "too-fast", "unsaid"],
+    )
+    def test_only_a_spent_quota_is_named_a_limit(
+        self, headers: dict[str, str], body: object, kind: ProviderFailureKind
+    ) -> None:
+        exc = _api_error(RateLimitError, 429, headers, body=body)
+        failure = classify(exc, auth_provider="codex")
+        assert failure is not None
+        assert failure.kind is kind
+        assert failure.retryable is (kind is ProviderFailureKind.TRANSIENT)
+
+    def test_another_routes_429_is_still_a_limit(self) -> None:
+        exc = _api_error(RateLimitError, 429, body={"type": "rate_limit_exceeded"})
+        failure = classify(exc, auth_provider="platform")
+        assert failure is not None
+        assert failure.kind is ProviderFailureKind.USAGE_LIMIT
+
+    def test_a_spent_quota_is_told_with_when_it_lifts(self) -> None:
+        failure = classify(
+            _api_error(RateLimitError, 429, body=self._SPENT), auth_provider="codex"
+        )
+        assert failure is not None
+        assert failure.message == (
+            "This ChatGPT account has used up its plan's usage limit. It resets "
+            "on Sunday 6 December at 20:05 UTC; until then, continue on another "
+            "connection."
+        )
+
+    def test_with_no_reset_reported_none_is_invented(self) -> None:
+        exc = _api_error(RateLimitError, 429, body={"type": "usage_limit_reached"})
+        failure = classify(exc, auth_provider="codex")
+        assert failure is not None
+        assert failure.resets_at is None
+        assert "resets on" not in failure.message
+        assert "usage_limit_reached" not in failure.message
+
+    def test_a_reset_no_date_can_hold_reads_as_none(self) -> None:
+        # The wording runs inside the gateway's failure handler, so a reset it
+        # cannot turn into a date must not raise there.
+        exc = _api_error(
+            RateLimitError,
+            429,
+            body={"type": "usage_limit_reached", "resets_at": 1796587534000},
+        )
+        failure = classify(exc, auth_provider="codex")
+        assert failure is not None
+        assert failure.kind is ProviderFailureKind.USAGE_LIMIT
+        assert failure.resets_at is None
+        assert "resets on" not in failure.message
+
+    @pytest.mark.parametrize("kind", list(ProviderFailureKind))
+    def test_only_a_spent_quota_is_the_persons_own_state(
+        self, kind: ProviderFailureKind
+    ) -> None:
+        # Logged below error. An expired login can also be our token refresh
+        # failing, which someone should see.
+        failure = ProviderFailure(kind=kind, message="x")
+        assert failure.expected is (kind is ProviderFailureKind.USAGE_LIMIT)
+
 
 class TestWhichConnectionFailed:
     def test_the_envelope_names_the_connection_that_refused(self) -> None:
@@ -183,3 +322,28 @@ class TestCodexFailuresSpeakToThePerson:
             CodexCredentialBusyError("x"), auth_provider="codex", message="caller says"
         )
         assert failure.message == "caller says"
+
+    @pytest.mark.parametrize(
+        "exc, says",
+        [
+            (_api_error(AuthenticationError, 401), "sign-in has expired"),
+            (_api_error(PermissionDeniedError, 403), "declined this request"),
+            (_api_error(NotFoundError, 404), "isn't available on this ChatGPT"),
+        ],
+        ids=["auth_expired", "policy_denied", "model_unavailable"],
+    )
+    def test_a_chatgpt_refusal_is_told_in_the_persons_terms(
+        self, exc: Exception, says: str
+    ) -> None:
+        # It lands on an error card, where a status line and a JSON body
+        # would be all the person read.
+        failure = classify(exc, auth_provider="codex")
+        assert failure is not None
+        assert says in failure.message
+
+    def test_another_routes_refusal_keeps_its_own_words(self) -> None:
+        failure = classify(
+            _api_error(AuthenticationError, 401), auth_provider="platform"
+        )
+        assert failure is not None
+        assert failure.message == "boom"

@@ -7,6 +7,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, PlainSerializer
 
+from backend.copilot.config import CopilotLLMModel
+
 # File content that survives the JSON service RPC. Raw bytes stay bytes
 # in-process, but the wire format is base64 — plain ``bytes`` fields are
 # strict-UTF-8-decoded by JSON serialization, which fails on binary content.
@@ -97,15 +99,6 @@ class ResolveServerRequest(BaseModel):
     )
 
 
-class ResolveUserRequest(BaseModel):
-    platform: Platform
-    platform_user_id: str = Field(
-        description="Platform user ID to look up",
-        min_length=1,
-        max_length=255,
-    )
-
-
 class BotChatRequest(BaseModel):
     """Bot message request. If ``platform_server_id`` is set, the turn is
     billed to that server's owner; otherwise billed to ``platform_user_id``
@@ -136,6 +129,19 @@ class BotChatRequest(BaseModel):
         default_factory=list,
         max_length=20,
         description="Workspace file IDs (already uploaded) to attach to the turn.",
+    )
+    expert_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="Hired expert to run the turn as. DM context only; it must "
+        "be a live hire of the conversation owner. A cached session bound to "
+        "another expert is replaced by a new one.",
+    )
+    model: CopilotLLMModel | None = Field(
+        default=None,
+        description="Model tier: 'standard' or 'advanced'. Advanced falls back "
+        "to standard when the owner doesn't hold it. None = server default.",
     )
 
 
@@ -280,7 +286,15 @@ class TurnDenial(BaseModel):
     directly into the executor.
     """
 
-    reason: Literal["paywalled", "rate_limited", "unavailable"]
+    reason: Literal[
+        "banned",
+        "paywalled",
+        "rate_limited",
+        "unavailable",
+        "empty_message",
+        "invalid_message",
+        "organizations_off",
+    ]
     message: str
     button_label: str | None = None
     button_url: str | None = None
@@ -298,6 +312,14 @@ class EnsureSessionResult(BaseModel):
     denial: TurnDenial | None = None
 
 
+class BotExpert(BaseModel):
+    """A hired expert the bot can route a turn to."""
+
+    id: str
+    name: str
+    role: str
+
+
 class ChatTurnHandle(BaseModel):
     """Subscribe keys for a pending copilot turn.
 
@@ -311,6 +333,9 @@ class ChatTurnHandle(BaseModel):
     user_id: str
     subscribe_from: str = "0-0"
     denial: TurnDenial | None = None
+    # One line for the user about how the turn was adjusted (e.g. Advanced
+    # unavailable, so it ran on Standard). Shown ahead of the reply.
+    notice: str | None = None
 
 
 class ChannelCard(BaseModel):

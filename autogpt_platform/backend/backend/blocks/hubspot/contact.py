@@ -1,22 +1,25 @@
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
 from backend.blocks.hubspot._auth import (
+    CONTACT_SCOPES,
     HubSpotCredentials,
     HubSpotCredentialsField,
     HubSpotCredentialsInput,
 )
+from backend.blocks.hubspot._search import find_record
 from backend.data.model import SchemaField
 from backend.util.request import Requests
 
 
 class HubSpotContactBlock(Block):
     class Input(BlockSchemaInput):
-        credentials: HubSpotCredentialsInput = HubSpotCredentialsField()
+        credentials: HubSpotCredentialsInput = HubSpotCredentialsField(CONTACT_SCOPES)
         operation: str = SchemaField(
             description="Operation to perform (create, update, get)", default="get"
         )
@@ -30,7 +33,9 @@ class HubSpotContactBlock(Block):
 
     class Output(BlockSchemaOutput):
         contact: dict = SchemaField(description="Contact information")
-        status: str = SchemaField(description="Operation status")
+        status: str = SchemaField(
+            description="created, retrieved, updated, or contact_not_found"
+        )
 
     def __init__(self):
         super().__init__(
@@ -39,6 +44,7 @@ class HubSpotContactBlock(Block):
             categories={BlockCategory.CRM},
             input_schema=HubSpotContactBlock.Input,
             output_schema=HubSpotContactBlock.Output,
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -46,7 +52,7 @@ class HubSpotContactBlock(Block):
     ) -> BlockOutput:
         base_url = "https://api.hubapi.com/crm/v3/objects/contacts"
         headers = {
-            "Authorization": f"Bearer {credentials.api_key.get_secret_value()}",
+            "Authorization": credentials.auth_header(),
             "Content-Type": "application/json",
         }
 
@@ -59,51 +65,19 @@ class HubSpotContactBlock(Block):
             yield "status", "created"
 
         elif input_data.operation == "get":
-            search_url = f"{base_url}/search"
-            search_data = {
-                "filterGroups": [
-                    {
-                        "filters": [
-                            {
-                                "propertyName": "email",
-                                "operator": "EQ",
-                                "value": input_data.email,
-                            }
-                        ]
-                    }
-                ]
-            }
-            response = await Requests().post(
-                search_url, headers=headers, json=search_data
+            contact = await find_record(
+                credentials, "contacts", "email", input_data.email
             )
-            result = response.json()
-            yield "contact", result.get("results", [{}])[0]
-            yield "status", "retrieved"
+            yield "contact", contact
+            yield "status", "retrieved" if contact else "contact_not_found"
 
         elif input_data.operation == "update":
-            search_response = await Requests().post(
-                f"{base_url}/search",
-                headers=headers,
-                json={
-                    "filterGroups": [
-                        {
-                            "filters": [
-                                {
-                                    "propertyName": "email",
-                                    "operator": "EQ",
-                                    "value": input_data.email,
-                                }
-                            ]
-                        }
-                    ]
-                },
+            contact = await find_record(
+                credentials, "contacts", "email", input_data.email
             )
-            search_result = search_response.json()
-            contact_id = search_result.get("results", [{}])[0].get("id")
-
-            if contact_id:
+            if contact:
                 response = await Requests().patch(
-                    f"{base_url}/{contact_id}",
+                    f"{base_url}/{contact['id']}",
                     headers=headers,
                     json={"properties": input_data.contact_data},
                 )

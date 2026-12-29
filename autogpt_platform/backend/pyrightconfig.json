@@ -2,7 +2,8 @@
   "pythonVersion": "3.12",
   "venvPath": ".",
   "venv": ".venv",
-  "include": ["backend"],
+  "include": ["backend", "fuzz"],
+  "exclude": ["**/node_modules", "**/__pycache__", "**/.*", "test/fixtures"],
   "ignore": [
     "backend/**/*_test.py",
     "backend/**/*conftest.py",

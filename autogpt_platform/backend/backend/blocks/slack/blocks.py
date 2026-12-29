@@ -101,8 +101,7 @@ class SendSlackMessageBlock(Block):
                     channel="C1234567890",  # pragma: allowlist secret
                 )
             },
-            is_irreversible_action=True,
-            effect=BlockEffect.EXTERNAL,
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(

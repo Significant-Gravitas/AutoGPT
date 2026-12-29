@@ -49,6 +49,7 @@ from .service import (
     _TokenUsage,
     _will_compact,
 )
+from .service import config as service_config
 
 # ---------------------------------------------------------------------------
 # _is_prompt_too_long
@@ -1029,6 +1030,43 @@ class TestRestoreCliSessionModeCheck:
         assert "BASELINE_SENTINEL" in (result.context_messages[0].content or "")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_multiplayer", [False, True])
+    async def test_only_a_private_chat_keeps_its_recalled_blocks(
+        self, tmp_path, is_multiplayer
+    ):
+        """A chat with other people in it reads no private memory, so its
+        restore keeps none either."""
+        session = ChatSession(
+            session_id="test-session",
+            user_id="user-1",
+            is_multiplayer=is_multiplayer,
+            messages=[
+                ChatMessage(role="user", content="hi", sequence=0),
+                ChatMessage(role="assistant", content="hello", sequence=1),
+                ChatMessage(role="user", content="follow up", sequence=2),
+            ],
+            usage=[],
+            started_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+        )
+        download = AsyncMock(return_value=None)
+        with (
+            patch("backend.copilot.sdk.service.download_transcript", new=download),
+            patch.object(service_config, "claude_agent_use_resume", True),
+        ):
+            await _restore_cli_session_for_turn(
+                user_id="user-1",
+                session_id="test-session",
+                session=session,
+                sdk_cwd=str(tmp_path),
+                transcript_builder=TranscriptBuilder(),
+                log_prefix="[Test]",
+            )
+
+        assert download.await_args is not None
+        assert download.await_args.kwargs["keep_cached_hints"] is not is_multiplayer
+
+    @pytest.mark.asyncio
     async def test_sdk_mode_transcript_allows_resume(self, tmp_path):
         """A valid SDK-written transcript is accepted for --resume."""
         import json as stdlib_json
@@ -1690,84 +1728,6 @@ class TestStampTurnMessages:
         ), "pre_turn_message_count must be captured AFTER error-marker cleanup"
 
 
-class TestStampTurnTraceId:
-    """A thumbs up/down on a reply is scored against the trace recorded on
-    it, so the stamp must name this turn's trace on this turn's replies."""
-
-    TRACE_ID = "1edf31f11b1693cc6103f358c1481694"
-
-    def _messages(self):
-        from backend.copilot.model import ChatMessage
-
-        return [
-            ChatMessage(role="assistant", content="old", sequence=0),
-            ChatMessage(role="user", content="q", sequence=1),
-            ChatMessage(role="assistant", content="working", sequence=2),
-            ChatMessage(role="tool", content="{}", tool_call_id="t1"),
-            ChatMessage(role="assistant", content="done"),
-            # The UI can name the reply bubble after a trailing reasoning row.
-            ChatMessage(role="reasoning", content="checking the totals"),
-        ]
-
-    def test_stamps_this_turns_replies_only(self):
-        from backend.copilot.sdk.service import _stamp_turn_trace_id
-
-        msgs = self._messages()
-        _stamp_turn_trace_id(msgs, start_index=1, trace_id=self.TRACE_ID)
-
-        assert msgs[0].langfuse_trace_id is None  # an earlier turn's reply
-        assert msgs[1].langfuse_trace_id is None  # user row
-        assert msgs[2].langfuse_trace_id == self.TRACE_ID
-        assert msgs[3].langfuse_trace_id is None  # tool row
-        assert msgs[4].langfuse_trace_id == self.TRACE_ID
-        assert msgs[5].langfuse_trace_id == self.TRACE_ID  # reasoning row
-
-    def test_flushed_rows_flagged_for_backfill(self):
-        from backend.copilot.sdk.service import _stamp_turn_trace_id
-
-        msgs = self._messages()
-        _stamp_turn_trace_id(msgs, start_index=1, trace_id=self.TRACE_ID)
-
-        assert msgs[2].stamps_pending_save is True  # flushed mid-turn
-        assert msgs[4].stamps_pending_save is False  # inserted by this save
-
-    def test_never_overwrites_an_existing_trace(self):
-        from backend.copilot.sdk.service import _stamp_turn_trace_id
-
-        msgs = self._messages()
-        msgs[2].langfuse_trace_id = "a" * 32
-        _stamp_turn_trace_id(msgs, start_index=0, trace_id=self.TRACE_ID)
-
-        assert msgs[2].langfuse_trace_id == "a" * 32
-        assert msgs[2].stamps_pending_save is False
-
-    def test_no_trace_stamps_nothing(self):
-        """Langfuse off, or its span failed to open: nothing to record."""
-        from backend.copilot.sdk.service import _stamp_turn_trace_id
-
-        msgs = self._messages()
-        _stamp_turn_trace_id(msgs, start_index=0, trace_id=None)
-
-        assert all(m.langfuse_trace_id is None for m in msgs)
-        assert not any(m.stamps_pending_save for m in msgs)
-
-    def test_stamped_in_the_finally_after_the_trace_is_captured(self):
-        """The turn handler is too large to drive in a unit test, so pin at
-        the source that the stamp runs after the trace id is captured and
-        before the end-of-turn save that persists it."""
-        import inspect
-
-        from backend.copilot.sdk.service import stream_chat_completion_sdk
-
-        src = inspect.getsource(stream_chat_completion_sdk)
-        captured_at = src.index(
-            "langfuse_trace_id = get_client().get_current_trace_id()"
-        )
-        stamped_at = src.index("_stamp_turn_trace_id(")
-        saved_at = src.index("await asyncio.shield(upsert_chat_session(session))")
-        assert captured_at < stamped_at < saved_at
-
-
 class TestSdkServingSegment:
     def test_platform_turn_is_not_read_from_mutable_session_metadata(self):
         from backend.copilot.sdk.service import _sdk_serving_segment
@@ -1995,6 +1955,17 @@ def _seq_msg(role: str, content: str, sequence: int) -> ChatMessage:
     return ChatMessage(role=role, content=content, sequence=sequence)
 
 
+def _hidden_note(sequence: int) -> ChatMessage:
+    """A scheduled chat's note: in the history, never sent to the model, so
+    never compacted either. Big enough to trip compaction on its own."""
+    return ChatMessage(
+        role="assistant",
+        content="word " * 300_000,
+        sequence=sequence,
+        metadata={"hidden_from_model": True},
+    )
+
+
 def _big_history(n: int = 10) -> list[ChatMessage]:
     """Alternating user/assistant rows whose total comfortably exceeds the
     gpt-4o compression target (see TestWillCompact)."""
@@ -2206,6 +2177,31 @@ def _make_session(messages: list[ChatMessage]) -> ChatSession:
 
 _DIFFERENTIAL_CASES: list[dict] = [
     # name, use_resume, transcript_msg_count, messages, prior_messages
+    {
+        "name": "no-resume, only a hidden note is big",
+        "use_resume": False,
+        "transcript_msg_count": 0,
+        "messages": [
+            _seq_msg("user", "hi", 0),
+            _hidden_note(1),
+            _seq_msg("assistant", "hello", 2),
+        ],
+        "prior_messages": None,
+    },
+    {
+        "name": "resume, only a hidden note is big in the gap",
+        "use_resume": True,
+        "transcript_msg_count": 2,
+        "messages": [
+            _seq_msg("user", "hi", 0),
+            _seq_msg("assistant", "hello", 1),
+            _hidden_note(2),
+            _seq_msg("user", "again", 3),
+            _seq_msg("assistant", "done", 4),
+            _seq_msg("user", "and now", 5),
+        ],
+        "prior_messages": None,
+    },
     {
         "name": "no-resume, full db history",
         "use_resume": False,
@@ -2610,3 +2606,21 @@ class TestCompressionFailureIsReportedAsADrop:
         assert stats.dropped is True
         assert stats.messages_before == 3
         assert stats.tokens_after is None
+
+
+class TestStampPostHogTrace:
+    def test_the_turns_posthog_trace_is_stamped_before_the_end_of_turn_save(self):
+        """A rating of the reply names its PostHog trace from this stamp
+        (``ai_spans.stamp_turn_trace_id``). The turn handler is too large to
+        drive in a unit test, so pin at the source that the stamp runs before
+        the save that persists it."""
+        import inspect
+
+        from backend.copilot.sdk.service import stream_chat_completion_sdk
+
+        src = inspect.getsource(stream_chat_completion_sdk)
+        stamped_at = src.index(
+            "stamp_turn_trace_id(session.messages, pre_turn_message_count)"
+        )
+        saved_at = src.index("await asyncio.shield(upsert_chat_session(session))")
+        assert stamped_at < saved_at

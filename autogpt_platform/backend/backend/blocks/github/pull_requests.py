@@ -221,8 +221,7 @@ class GithubMakePullRequestBlock(Block):
                     "https://github.com/owner/repo/pull/1",
                 )
             },
-            is_irreversible_action=True,
-            effect=BlockEffect.EXTERNAL,
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
@@ -456,6 +455,7 @@ class GithubAssignPRReviewerBlock(Block):
             test_mock={
                 "assign_reviewer": lambda *args, **kwargs: "Reviewer assigned successfully"
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
@@ -523,6 +523,7 @@ class GithubUnassignPRReviewerBlock(Block):
             test_mock={
                 "unassign_reviewer": lambda *args, **kwargs: "Reviewer unassigned successfully"
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
@@ -761,7 +762,6 @@ class GithubMergePullRequestBlock(Block):
                     "Pull Request successfully merged",
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

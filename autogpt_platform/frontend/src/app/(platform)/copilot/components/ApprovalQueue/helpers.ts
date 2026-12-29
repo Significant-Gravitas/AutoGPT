@@ -1,5 +1,5 @@
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
-import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
+import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import {
   type Fact,
@@ -27,13 +27,34 @@ export interface ApprovalSpend {
   unit: number;
 }
 
+export interface PreviewTable {
+  name: string;
+  description: string;
+  // `detail`: the field's note and any setting its kind doesn't say.
+  fields: { name: string; kind: string; detail: string }[];
+}
+
+// What a step will add to or change in a connected account, in the user's words.
+export interface ChangePreview {
+  tables: PreviewTable[];
+  // The arguments it already shows, which the card does not list again.
+  covers: string[];
+}
+
 export type ChatRule = "allow" | "judge";
 export type RuleScope = "chat" | "expert" | "team";
 
 export interface ApprovalItem {
   reviewId: string;
   // Which list the answer refreshes: a chat's queue, or a run's.
-  scope: Pick<PendingHumanReviewModel, "graph_exec_id" | "session_id">;
+  scope: Pick<
+    PendingHumanReviewModel,
+    | "node_exec_id"
+    | "graph_exec_id"
+    | "session_id"
+    | "organization_id"
+    | "team_id"
+  >;
   toolName: string;
   toolCallId: string;
   args: Record<string, unknown>;
@@ -46,6 +67,8 @@ export interface ApprovalItem {
   blockId: string | null;
   reason: string;
   reasonKind: ReasonKind;
+  // Lines under the reason: the check's note, and the files the call runs.
+  details: string[];
   mode: string | null;
   // A held read's flagged passage, which the card quotes.
   passage: string | null;
@@ -56,9 +79,13 @@ export interface ApprovalItem {
   // Who a held read's bytes reach: the chat's Expert, or Otto.
   reader: string;
   chatRulesAllowed: ChatRule[];
+  // The main button is a yes for the rest of the chat, not for this one call.
+  approveCoversChat: boolean;
   headline: { ask: string; object: string | null };
   // The argument the headline already names.
   headlineKeys: string[];
+  // Rows written before previews existed have none, and keep their fields.
+  preview: ChangePreview | null;
 }
 
 export function isGateReview(review: PendingHumanReviewModel) {
@@ -73,9 +100,13 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
   const subject = asObject(payload.subject) ?? {};
   const headline = asObject(payload.headline) ?? {};
   const objectKey = str(headline, "object_key");
+  const preview = toPreview(payload.preview);
   return {
     reviewId: review.node_exec_id,
     scope: {
+      node_exec_id: review.node_exec_id,
+      organization_id: review.organization_id,
+      team_id: review.team_id,
       graph_exec_id: review.graph_exec_id,
       session_id: review.session_id,
     },
@@ -93,6 +124,9 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     blockId: str(subject, "block_id"),
     reason: str(payload, "reason") ?? "",
     reasonKind: (str(payload, "reason_kind") as ReasonKind | null) ?? "mode",
+    details: asArray(payload.details).filter(
+      (line): line is string => typeof line === "string",
+    ),
     mode: str(payload, "mode"),
     passage: str(payload, "passage"),
     spend: toSpend(payload.spend),
@@ -101,14 +135,41 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     chatRulesAllowed: asArray(payload.chat_rules_allowed).filter(
       (r): r is ChatRule => r === "allow" || r === "judge",
     ),
+    approveCoversChat: payload.approve_covers_chat === true,
     headline:
-      subject.kind === "block"
+      subject.kind === "block" && !preview
         ? { ask: "Run", object: str(subject, "name") }
         : {
             ask: str(headline, "ask") ?? fallbackAsk(toolName),
             object: str(headline, "object"),
           },
     headlineKeys: objectKey ? [objectKey] : [],
+    preview,
+  };
+}
+
+export function toPreview(raw: unknown): ChangePreview | null {
+  const preview = asObject(raw);
+  if (!preview) return null;
+  return {
+    tables: asArray(preview.tables).map((t) => {
+      const table = asObject(t) ?? {};
+      return {
+        name: str(table, "name") ?? "",
+        description: str(table, "description") ?? "",
+        fields: asArray(table.fields).map((f) => {
+          const field = asObject(f) ?? {};
+          return {
+            name: str(field, "name") ?? "",
+            kind: str(field, "kind") ?? "",
+            detail: str(field, "detail") ?? "",
+          };
+        }),
+      };
+    }),
+    covers: asArray(preview.covers).filter(
+      (key): key is string => typeof key === "string",
+    ),
   };
 }
 
@@ -194,16 +255,22 @@ export function shownFieldKeys(item: ApprovalItem) {
   return visibleKeys({
     keys: [...item.fields.map((f) => f.key), ...Object.keys(item.args)],
     values: item.args,
-    hiddenKeys: item.headlineKeys,
+    hiddenKeys: hiddenFieldKeys(item),
     idsWhenAlone: !item.headline.object,
     references: item.references,
   });
+}
+
+// The headline's object and whatever the preview already shows.
+export function hiddenFieldKeys(item: ApprovalItem) {
+  return [...item.headlineKeys, ...(item.preview?.covers ?? [])];
 }
 
 // Nothing to read beyond the headline, so a compact line may answer it in place.
 export function isBare(item: ApprovalItem) {
   return (
     shownFieldKeys(item).length === 0 &&
+    !item.preview?.tables.length &&
     !reasonLine(item) &&
     !item.subject.irreversible &&
     !item.spend
@@ -214,10 +281,12 @@ export const MAX_APPROVE_ALL = 5;
 
 export function canApproveAll(items: ApprovalItem[], compact: boolean) {
   if (items.length < 2 || items.length > MAX_APPROVE_ALL) return false;
-  const key = items[0].subject.key;
+  const { subject, approveCoversChat } = items[0];
   return items.every(
     (item) =>
-      item.subject.key === key &&
+      item.subject.key === subject.key &&
+      // One button says one thing, so its yes is the same for every card.
+      item.approveCoversChat === approveCoversChat &&
       !item.subject.irreversible &&
       !isHeldRead(item) &&
       !item.spend &&
@@ -226,8 +295,33 @@ export function canApproveAll(items: ApprovalItem[], compact: boolean) {
   );
 }
 
-export function approveAllLabel(count: number) {
-  return count === 2 ? "Approve both" : `Approve all ${count}`;
+export function approveLabel(item: ApprovalItem) {
+  return item.approveCoversChat ? "Approve for this chat" : "Approve";
+}
+
+export function approveAllLabel(items: ApprovalItem[]) {
+  const label =
+    items.length === 2 ? "Approve both" : `Approve all ${items.length}`;
+  return items[0]?.approveCoversChat ? `${label} for this chat` : label;
+}
+
+// An answer sends what was pressed: the rule picked from the menu, or what the
+// main button says, so a yes never covers more than the person was told.
+export function reviewAnswer(
+  item: ApprovalItem,
+  approved: boolean,
+  picked?: ChatRule,
+  pickedScope?: RuleScope,
+) {
+  const forTheChat = item.approveCoversChat && !picked;
+  const rule = forTheChat ? "allow" : picked;
+  const scope = forTheChat ? "chat" : pickedScope;
+  return {
+    node_exec_id: item.reviewId,
+    approved,
+    chat_rule: approved ? (rule ?? null) : null,
+    ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
+  };
 }
 
 // Told apart only by ids, so a set of them cannot be approved as one.

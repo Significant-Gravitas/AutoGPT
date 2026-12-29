@@ -1,5 +1,9 @@
 "use client";
 
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useReadEveryRender } from "@/hooks/useReadEveryRender";
 import { useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -29,9 +33,18 @@ export function useProviderLimitDialog({
   eligible,
 }: Args) {
   const queryClient = useQueryClient();
+  const scope = useCopilotTenantScope();
 
+  const connectionsScope = useOrgConnectionScope(
+    "connections",
+    scope.organizationId,
+  );
   const connectionsQuery = useGetV2ListChatConnections({
-    query: { enabled: Boolean(failure) },
+    request: connectionsScope.request,
+    query: {
+      queryKey: connectionsScope.queryKey,
+      enabled: connectionsScope.ready && Boolean(failure),
+    },
   });
   const offers =
     connectionsQuery.data?.status === 200
@@ -54,6 +67,7 @@ export function useProviderLimitDialog({
 
   const { mutateAsync: changeConnection, isPending: isSwitching } =
     usePutV2ChangeTheConnectionAnExistingChatRunsOn({
+      request: getTenantRequestInit(scope.organizationId, scope.teamId),
       mutation: {
         onSuccess: async () => {
           // What follows the switch is the caller's: the limit dialog leaves
@@ -66,7 +80,7 @@ export function useProviderLimitDialog({
               queryKey: getGetV2ListChatConnectionsQueryKey(),
             }),
             queryClient.invalidateQueries({
-              queryKey: getGetV2GetSessionQueryKey(sessionId ?? undefined),
+              queryKey: getGetV2GetSessionQueryKey(sessionId ?? ""),
             }),
           ]);
           onDismiss();
@@ -99,6 +113,11 @@ export function useProviderLimitDialog({
     }
   }
 
+  // Relative to the clock, so read on every render rather than cached.
+  const resetHint = useReadEveryRender(() =>
+    formatResetHint(failure?.resetsAt ?? null),
+  );
+
   return {
     alternative,
     isLoadingOffers,
@@ -106,6 +125,6 @@ export function useProviderLimitDialog({
     retryOffers: () => void connectionsQuery.refetch(),
     continueHere,
     isSwitching,
-    resetHint: formatResetHint(failure?.resetsAt ?? null),
+    resetHint,
   };
 }

@@ -7,7 +7,6 @@ if TYPE_CHECKING:
     from ._base import BaseWebhooksManager
 
 
-# --8<-- [start:load_webhook_managers]
 @cached(ttl_seconds=3600)
 def load_webhook_managers() -> dict["ProviderName", type["BaseWebhooksManager"]]:
     webhook_managers = {}
@@ -31,9 +30,6 @@ def load_webhook_managers() -> dict["ProviderName", type["BaseWebhooksManager"]]
         }
     )
     return webhook_managers
-
-
-# --8<-- [end:load_webhook_managers]
 
 
 def get_webhook_manager(provider_name: "ProviderName") -> "BaseWebhooksManager":

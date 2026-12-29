@@ -1,15 +1,20 @@
 """Tests for per-expert credential grants and the enforcement they drive."""
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
+import prisma.models
 import pytest
 import pytest_mock
 from pydantic import SecretStr
 
 from backend.api.features.experts.credentials import (
     _derive_from_workflows,
+    _seed_if_needed,
     _to_refs,
+    expert_allowed_credential_ids,
     filter_credentials_for_expert,
     settle_credential_seed,
 )
@@ -61,6 +66,47 @@ def test_refs_read_title_from_the_live_credential():
     assert refs[0].title == "Work Notion"
 
 
+def test_refs_name_untitled_oauth_accounts_by_their_email():
+    """Google and most OAuth sign-ins store no title, so two Google accounts
+    listed by provider alone could not be told apart."""
+    accounts = [
+        OAuth2Credentials(
+            id=f"cred-{name}",
+            provider="google",
+            title=None,
+            username=f"{name}@example.com",
+            access_token=SecretStr("token"),
+            scopes=[],
+        )
+        for name in ("work", "personal")
+    ]
+
+    refs = _to_refs(
+        [_Grant("cred-work", "google"), _Grant("cred-personal", "google")],  # type: ignore[arg-type]
+        accounts,
+    )
+
+    assert [ref.title for ref in refs] == [
+        "work@example.com",
+        "personal@example.com",
+    ]
+
+
+def test_refs_skip_a_leftover_grant_of_a_platform_key():
+    """Seeding once stored the platform's Firecrawl key like a user's account.
+
+    Every expert may use it without a grant, so listing it would only show the
+    platform's key as one of the user's accounts (SECRT-3207).
+    """
+    platform_key = _api_key_credential("firecrawl-default", "firecrawl")
+    own = _api_key_credential("cred-own", "firecrawl")
+    grants = [_Grant("firecrawl-default", "firecrawl"), _Grant("cred-own", "firecrawl")]
+
+    refs = _to_refs(grants, [platform_key, own])  # type: ignore[arg-type]
+
+    assert [ref.credential_id for ref in refs] == ["cred-own"]
+
+
 def test_filter_drops_ungranted_credentials():
     granted = _api_key_credential("cred-granted", "linkedin")
     ungranted = _api_key_credential("cred-ungranted", "notion")
@@ -85,6 +131,23 @@ def test_filter_always_keeps_system_credentials(mocker: pytest_mock.MockFixture)
     assert [c.id for c in kept] == ["cred-system"]
 
 
+def test_filter_keeps_the_platform_key_of_a_runnable_sdk_provider():
+    """The platform's own Firecrawl key belongs to no user, so there is nothing
+    to grant: an expert must reach it without asking (SECRT-3207)."""
+    platform_key = _api_key_credential("firecrawl-default", "firecrawl")
+
+    kept = filter_credentials_for_expert([platform_key], set())
+
+    assert [c.id for c in kept] == ["firecrawl-default"]
+
+
+def test_filter_drops_the_platform_key_of_a_refused_sdk_provider():
+    """A provider whose shared key may not run gains nothing from the exemption."""
+    refused = _api_key_credential("notion-default", "notion")
+
+    assert filter_credentials_for_expert([refused], set()) == []
+
+
 def test_filter_with_no_grants_keeps_nothing_user_owned():
     """Deny-by-default: an expert with an empty allow-list reaches nothing."""
     credential = _api_key_credential("cred-1", "linkedin")
@@ -105,6 +168,7 @@ async def test_derivation_reports_incomplete_when_a_workflow_fails(
     mocker.patch("backend.data.graph.get_graph", side_effect=RuntimeError("db is down"))
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -128,6 +192,7 @@ async def test_a_workflow_whose_graph_is_gone_still_counts_as_complete(
     mocker.patch("backend.data.graph.get_graph", return_value=None)
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -139,6 +204,47 @@ async def test_a_workflow_whose_graph_is_gone_still_counts_as_complete(
     derived, is_complete = await _derive_from_workflows("user-1", expert)  # type: ignore[arg-type]
 
     assert derived == {}
+    assert is_complete is True
+
+
+@pytest.mark.asyncio
+async def test_derivation_reads_each_graph_in_the_experts_organization(
+    mocker: pytest_mock.MockFixture,
+):
+    """The hire installs a marketplace workflow in the expert's organization,
+    and a read outside it finds no graph: that seeded nothing and stamped the
+    seed complete, so the expert never got the keys its workflows match."""
+    graph = SimpleNamespace(nodes=[], sub_graphs=[])
+
+    async def get_graph(*_args, organization_id: str | None = None, **_kwargs):
+        return graph if organization_id == "expert-org" else None
+
+    mocker.patch("backend.data.graph.get_graph", new=get_graph)
+    mocker.patch(
+        "backend.copilot.tools.utils.match_user_credentials_to_graph",
+        AsyncMock(
+            return_value=(
+                {"notion": SimpleNamespace(id="cred-notion", provider="notion")},
+                {},
+            )
+        ),
+    )
+    expert = SimpleNamespace(
+        id="expert-1",
+        organizationId="expert-org",
+        Workflows=[
+            SimpleNamespace(
+                id="wf-1",
+                LibraryAgent=SimpleNamespace(agentGraphId="g1", agentGraphVersion=1),
+            )
+        ],
+    )
+
+    derived, is_complete = await _derive_from_workflows(
+        "user-1", cast(prisma.models.Expert, expert)
+    )
+
+    assert derived == {"cred-notion": "notion"}
     assert is_complete is True
 
 
@@ -198,6 +304,28 @@ async def test_execution_is_allowed_when_every_credential_was_granted(
 
 
 @pytest.mark.asyncio
+async def test_execution_is_allowed_on_a_platform_key_without_a_grant(
+    mocker: pytest_mock.MockFixture,
+):
+    mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=AsyncMock(
+            expert_allowed_credential_ids=AsyncMock(return_value=[])
+        ),
+    )
+
+    await _enforce_expert_credential_scope(
+        "user-1",
+        "expert-1",
+        {
+            "field": CredentialsMetaInput(
+                id="firecrawl-default", provider="firecrawl", type="api_key"
+            )
+        },
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_run_with_no_credentials_skips_the_lookup_entirely(
     mocker: pytest_mock.MockFixture,
 ):
@@ -246,6 +374,7 @@ async def test_derivation_includes_picker_credentials_the_user_owns(
     )
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -291,6 +420,7 @@ async def test_a_failed_credential_read_leaves_the_seed_pending(
     )
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -325,6 +455,103 @@ async def test_settling_the_seed_stamps_even_when_derivation_was_incomplete(
 
     seed.assert_awaited_once_with("user-1", expert)
     stamp.assert_awaited_once_with("expert-1")
+
+
+@pytest.mark.asyncio
+async def test_a_seeded_expert_is_looked_up_without_its_workflows(
+    mocker: pytest_mock.MockFixture,
+):
+    """Enforcement runs on every expert run, block and MCP call. Once the seed
+    is stamped nothing reads the workflows, so loading them there is waste that
+    grows with every workflow the expert installs."""
+    expert = prisma.models.Expert.model_construct(
+        id="expert-1", credentialsSeededAt=datetime.now(timezone.utc)
+    )
+    find_expert = AsyncMock(return_value=expert)
+    mocker.patch.object(
+        prisma.models.Expert,
+        "prisma",
+        return_value=SimpleNamespace(find_first=find_expert),
+    )
+    mocker.patch.object(
+        prisma.models.ExpertCredential,
+        "prisma",
+        return_value=SimpleNamespace(
+            find_many=AsyncMock(return_value=[_Grant("cred-1", "notion")])
+        ),
+    )
+
+    allowed = await expert_allowed_credential_ids("user-1", "expert-1")
+
+    assert allowed == ["cred-1"]
+    find_expert.assert_awaited_once()
+    assert "include" not in find_expert.await_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflows_loaded", [True, False])
+async def test_a_pending_seed_derives_from_the_expert_workflows(
+    mocker: pytest_mock.MockFixture, workflows_loaded: bool
+):
+    """A pending seed reads the workflows whether or not the caller loaded them:
+    the roster loads them itself, an ownership lookup does not."""
+    workflow = prisma.models.ExpertWorkflow.model_construct(id="wf-1")
+    expert = prisma.models.Expert.model_construct(
+        id="expert-1",
+        credentialsSeededAt=None,
+        Workflows=[workflow] if workflows_loaded else None,
+    )
+    reread = AsyncMock(return_value=expert.model_copy(update={"Workflows": [workflow]}))
+    mocker.patch.object(
+        prisma.models.Expert,
+        "prisma",
+        return_value=SimpleNamespace(find_first=reread),
+    )
+    derive = mocker.patch(
+        "backend.api.features.experts.credentials._derive_from_workflows",
+        AsyncMock(return_value=({}, True)),
+    )
+    mocker.patch("backend.api.features.experts.credentials._stamp_seeded", AsyncMock())
+
+    await _seed_if_needed("user-1", expert)
+
+    assert derive.await_args.args[1].Workflows == [workflow]
+    assert reread.await_count == (0 if workflows_loaded else 1)
+    if not workflows_loaded:
+        # Without the nested LibraryAgent every workflow derives nothing.
+        assert reread.await_args.kwargs["include"] == {
+            "Workflows": {"include": {"LibraryAgent": True}}
+        }
+
+
+@pytest.mark.asyncio
+async def test_a_seed_stamped_since_the_lookup_derives_nothing(
+    mocker: pytest_mock.MockFixture,
+):
+    """``settle_credential_seed`` stamps before the expert installs a workflow.
+    A seed that read the expert as pending just before that must not then load
+    the newly installed workflow and grant what it needs."""
+    expert = prisma.models.Expert.model_construct(
+        id="expert-1", credentialsSeededAt=None
+    )
+    reread = AsyncMock(return_value=None)
+    mocker.patch.object(
+        prisma.models.Expert,
+        "prisma",
+        return_value=SimpleNamespace(find_first=reread),
+    )
+    derive = mocker.patch(
+        "backend.api.features.experts.credentials._derive_from_workflows",
+        AsyncMock(return_value=({}, True)),
+    )
+
+    await _seed_if_needed("user-1", expert)
+
+    assert reread.await_args.kwargs["where"] == {
+        "id": "expert-1",
+        "credentialsSeededAt": None,
+    }
+    derive.assert_not_awaited()
 
 
 def test_refs_carry_the_service_behind_an_mcp_credential():

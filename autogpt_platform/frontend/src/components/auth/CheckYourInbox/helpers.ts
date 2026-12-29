@@ -1,7 +1,3 @@
-// Better Auth allows 3 verification emails per IP a minute, and one went out
-// the moment this screen appeared.
-export const RESEND_COOLDOWN_SECONDS = 60;
-
 // Focused when the screen replaces the form, so screen readers announce it.
 export const CHECK_YOUR_INBOX_HEADING_ID = "check-your-inbox-heading";
 

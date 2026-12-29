@@ -1,3 +1,10 @@
+---
+description: Templates in the AutoGPT Agent Library save a finished task's inputs and credential choices, so you can start that task again without re-entering them.
+layout:
+  description:
+    visible: false
+---
+
 # Templates
 
 ## Overview

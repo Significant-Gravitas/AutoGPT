@@ -13,7 +13,7 @@ def validate_shard_reports(
     directory: Path, version: str, allowed_skips: set[str]
 ) -> set[str]:
     observed = set()
-    for shard in (*SHARDS, "remainder"):
+    for shard in SHARDS:
         report = (
             directory
             / f"backend-test-reports-py{version}-{shard}"
@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         expected = {
             f"backend-test-reports-py{version}-{shard}"
             for version in policy.python_versions
-            for shard in (*SHARDS, "remainder")
+            for shard in SHARDS
         }
         actual = {
             path.name for path in args.reports_dir.glob("backend-test-reports-py*")
@@ -73,7 +73,8 @@ def main(argv: list[str] | None = None) -> int:
                 problems.append(str(exc))
                 continue
             print(
-                f"Python {version}: all four shard reports match {len(allowed)} skip IDs"
+                f"Python {version}: all {len(SHARDS)} shard reports match"
+                f" {len(allowed)} skip IDs"
             )
         if problems:
             raise ValueError("\n".join(problems))

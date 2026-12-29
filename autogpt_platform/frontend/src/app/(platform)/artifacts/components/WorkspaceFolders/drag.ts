@@ -1,5 +1,35 @@
 /** DataTransfer MIME type used when dragging file cards/rows onto a folder. */
 export const FILE_DRAG_MIME = "application/workspace-file-id";
+export const FILE_TENANT_MIME = "application/workspace-file-tenant+json";
+
+export interface DraggedFileTenant {
+  organizationId: string | null;
+  teamId: string | null;
+}
+
+export function serializeDraggedFileTenant(scope: DraggedFileTenant): string {
+  return JSON.stringify(scope);
+}
+
+export function parseDraggedFileTenant(
+  value: string,
+): DraggedFileTenant | null {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object") return null;
+    const organizationId = Reflect.get(parsed, "organizationId");
+    const teamId = Reflect.get(parsed, "teamId");
+    if (
+      (organizationId !== null && typeof organizationId !== "string") ||
+      (teamId !== null && typeof teamId !== "string")
+    ) {
+      return null;
+    }
+    return { organizationId, teamId };
+  } catch {
+    return null;
+  }
+}
 
 // File ids are UUIDs, so a comma can't appear inside one.
 const ID_SEPARATOR = ",";
@@ -43,14 +73,14 @@ export function createFileDragImage(label: string): HTMLElement {
     "align-items:center",
     "gap:8px",
     "padding:8px 12px",
-    "border-radius:12px",
-    "border:1px solid #e4e4e7",
-    "background:#ffffff",
-    "color:#71717a",
+    "border-radius:var(--radius-xl)",
+    "border:1px solid rgb(var(--color-border-base))",
+    "background:rgb(var(--color-surface))",
+    "color:rgb(var(--color-foreground-tertiary))",
     "font:500 13px ui-sans-serif,system-ui,sans-serif",
-    "box-shadow:0 4px 12px rgba(0,0,0,0.08)",
   ].join(";");
-  el.innerHTML = `${FILE_GLYPH}<span style="color:#18181b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:160px;">${escapeHtml(
+  el.className = "shadow-md";
+  el.innerHTML = `${FILE_GLYPH}<span style="color:rgb(var(--color-foreground-strong));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:160px;">${escapeHtml(
     label,
   )}</span>`;
   return el;

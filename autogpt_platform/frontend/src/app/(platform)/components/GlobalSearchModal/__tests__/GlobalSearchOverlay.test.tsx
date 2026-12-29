@@ -29,17 +29,6 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({}),
 }));
 
-vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/services/feature-flags/use-get-flag")
-    >();
-  return {
-    ...actual,
-    useGetFlag: (flag: string) => flag === "chat-search",
-  };
-});
-
 function makeSearchResponse(
   overrides: Partial<GlobalSearchResponse> = {},
 ): GlobalSearchResponse {
@@ -98,9 +87,10 @@ describe("GlobalSearchOverlay", () => {
 
   afterEach(() => {
     server.resetHandlers();
+    vi.restoreAllMocks();
   });
 
-  it("opens with Cmd+K, focuses the input, and shows recent chats", async () => {
+  it("opens with Cmd+Shift+K, focuses the input, and shows recent chats", async () => {
     render(<GlobalSearchOverlay />);
 
     fireEvent.keyDown(document, { key: "k", metaKey: true, shiftKey: true });
@@ -111,12 +101,12 @@ describe("GlobalSearchOverlay", () => {
     expect(await within(dialog).findByText("Revenue forecast")).toBeDefined();
   });
 
-  it("opens with plain Cmd+K on the classic chat-search path (no Shift required)", async () => {
+  it("leaves plain Cmd+K alone", () => {
     render(<GlobalSearchOverlay />);
 
     fireEvent.keyDown(document, { key: "k", metaKey: true });
 
-    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("filters results, shows empty copy, and clears the query", async () => {
@@ -174,6 +164,54 @@ describe("GlobalSearchOverlay", () => {
     await vi.waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
+  });
+
+  it("opens a found file's download route in a new tab, in the file's workspace", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const createObjectURL = vi.spyOn(URL, "createObjectURL");
+    const requests = vi.spyOn(globalThis, "fetch");
+    server.use(
+      getGetSearchGlobalSearchMockHandler200(
+        makeSearchResponse({
+          chats: [],
+          files: [
+            {
+              id: "f1",
+              type: "workspace_file",
+              title: "notes.md",
+              subtitle: "/docs",
+              score: 0.7,
+              updated_at: new Date("2025-01-01T00:00:00Z"),
+              organization_id: "acme",
+              team_id: "squad",
+            },
+          ],
+        }),
+      ),
+    );
+    render(<GlobalSearchOverlay />);
+
+    fireEvent.keyDown(document, { key: "k", metaKey: true, shiftKey: true });
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("option", { name: /^notes\.md/i }),
+    );
+
+    expect(openSpy).toHaveBeenCalledWith(
+      "/api/workspace/files/f1/download?organizationId=acme&teamId=squad",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    // The tab loads the route itself: the app reads no copy of the file.
+    expect(
+      requests.mock.calls
+        .map(([input]) =>
+          input instanceof Request ? input.url : String(input),
+        )
+        .filter((url) => url.includes("/download")),
+    ).toEqual([]);
+    expect(createObjectURL).not.toHaveBeenCalled();
   });
 
   it("supports keyboard navigation, Enter selection, and shortcut dismissal", async () => {

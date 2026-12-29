@@ -1,4 +1,6 @@
 import type { User } from "@/lib/auth/types";
+import { SEND_AT_RESET_PLACEHOLDER } from "../SendAtReset/helpers";
+import type { ChatPlace } from "./chatPlace";
 import { getExpertRoleLabel as getExpertDisplayRoleLabel } from "@/services/experts/expert-role-label";
 
 export const AUTOPILOT_INTRO =
@@ -55,6 +57,61 @@ export function getExpertInputPlaceholder(expertName: string) {
   return `What should ${expertName} work on?`;
 }
 
+// Whole sentences with named slots, filled by `SlottedText`.
+export function getGreetingTemplate(hasPlace: boolean) {
+  return hasPlace
+    ? "Tell {recipient} about your work in {place}{ending}"
+    : "Tell {recipient} about your work{ending}";
+}
+
+/** Who gets the workflows that Otto or an expert makes in a chat in `place`. */
+export function getTeamLineTemplate(place: ChatPlace) {
+  switch (place.kind) {
+    case "organization":
+      return "Workflows {maker} makes belong to all of {organization}: anyone here can run and change them.";
+    case "general":
+      return "Workflows {maker} makes belong to {place}, the team everyone at {organization} is in.";
+    case "private":
+      return "Workflows {maker} makes belong to {place}, a private team.";
+    case "open":
+      return "Workflows {maker} makes belong to {place}.";
+  }
+}
+
+const LONGEST_NAME_IN_PLACEHOLDER = 20;
+
+function getTeamPlaceholder(placeName: string | null) {
+  return placeName && [...placeName].length <= LONGEST_NAME_IN_PLACEHOLDER
+    ? `What should ${placeName} work on?`
+    : "What should we work on?";
+}
+
+interface ComposerPlaceholderArgs {
+  readOnlyReason: string | null;
+  isAtReset: boolean;
+  expertName: string | null;
+  isInOrganization: boolean;
+  /** The place the greeting names, when it names one. */
+  placeName: string | null;
+  defaultPlaceholder: string;
+}
+
+/** What the message field asks for: why it takes nothing comes first. */
+export function getComposerPlaceholder({
+  readOnlyReason,
+  isAtReset,
+  expertName,
+  isInOrganization,
+  placeName,
+  defaultPlaceholder,
+}: ComposerPlaceholderArgs) {
+  if (readOnlyReason !== null) return readOnlyReason;
+  if (isAtReset) return SEND_AT_RESET_PLACEHOLDER;
+  if (expertName !== null) return getExpertInputPlaceholder(expertName);
+  if (isInOrganization) return getTeamPlaceholder(placeName);
+  return defaultPlaceholder;
+}
+
 export function getInputPlaceholder(width?: number) {
   if (!width) return "What's your role and what eats up most of your day?";
 
@@ -67,25 +124,19 @@ export function getInputPlaceholder(width?: number) {
   return "What's your role and what eats up most of your day? e.g. 'I'm a recruiter and I hate...'";
 }
 
-export function getGreetingName(user?: User | null) {
-  if (!user) return "there";
+export function getGreetingName(user?: User | null): string | null {
+  if (!user) return null;
   const metadata = user.user_metadata as Record<string, unknown> | undefined;
-  // preferred_name is what the user answered to onboarding's "What should I
-  // call you?" — it wins over provider-supplied names, and is used verbatim.
+  // preferred_name is the name the user set with the hero's edit-name button —
+  // it wins over provider-supplied names, and is used verbatim.
   const preferredName = metadata?.preferred_name;
-  const fullName = metadata?.full_name;
-  const name = metadata?.name;
   if (typeof preferredName === "string" && preferredName.trim()) {
     return preferredName.trim();
   }
-  if (typeof fullName === "string" && fullName.trim()) {
-    return fullName.split(" ")[0];
-  }
-  if (typeof name === "string" && name.trim()) {
-    return name.split(" ")[0];
-  }
-  if (user.email) {
-    return user.email.split("@")[0];
-  }
-  return "there";
+  // Email sign-up stores the address's local part as the name; that one was never given.
+  const emailName = user.email?.split("@")[0].toLowerCase();
+  const givenName = [metadata?.full_name, metadata?.name]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .find((value) => value && value.toLowerCase() !== emailName);
+  return givenName ? givenName.split(/\s+/)[0] : null;
 }

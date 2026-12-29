@@ -1,4 +1,5 @@
 import type { UIMessage } from "ai";
+import { v5 as uuidv5 } from "uuid";
 
 import { CANCELLED_MARKER } from "../useCopilotStop";
 import {
@@ -24,8 +25,16 @@ export interface UserSegment {
   sequence: number | null;
   /** `sent` is the turn's own prompt; `chip` a promoted follow-up. */
   origin: "sent" | "chip";
+  /** Number of drained user rows visible before this follow-up was queued. */
+  drainedBefore?: number;
   rawId: string | null;
   createdAt: string | null;
+  /** The id of the row the backend writes for a send: null for a chip, a
+   *  kickoff, or a send before any view named the session's user. */
+  persistedId: string | null;
+  /** The `message_id` its request named, which a send again reuses: null
+   *  for a chip. */
+  clientMessageId: string | null;
 }
 
 export interface TurnSegment {
@@ -37,11 +46,15 @@ export interface TurnSegment {
   /** Two drift events on one turn: the persisted view is shown instead. */
   frozen: boolean;
   reconciled: boolean;
+  recoveredError: LogRow | null;
   /** Fields that never stream, adopted at the reconcile. */
   durationMs: number | null;
   createdAt: string | null;
   /** When each persisted row was written, by row key. */
   rowCreatedAt: Readonly<Record<string, string>>;
+  /** The last saved reply row of a turn that started before the session
+   *  window and so never reconciles: its reply can still be rated. */
+  lastReplySequence: number | null;
   /** Where an attached turn's rows begin before it names a checkpoint. */
   startHint: number | null;
 }
@@ -78,16 +91,31 @@ export function newTurnSegment(
     stopped: false,
     frozen: false,
     reconciled: false,
+    recoveredError: null,
     durationMs: null,
     createdAt: null,
     rowCreatedAt: {},
+    lastReplySequence: null,
     startHint,
   };
+}
+
+const CHIP_KEY_PREFIX = "pending-chip-";
+
+/** The row a promoted follow-up shows as until its drained row stands in. */
+export function chipKey(queuedId: string): string {
+  return `${CHIP_KEY_PREFIX}${queuedId}`;
+}
+
+export function isChipKey(key: string): boolean {
+  return key.startsWith(CHIP_KEY_PREFIX);
 }
 
 export function userSegment(
   message: UIMessage,
   origin: UserSegment["origin"],
+  persistedId: string | null = null,
+  clientMessageId: string | null = null,
 ): UserSegment {
   return {
     kind: "user",
@@ -97,7 +125,24 @@ export function userSegment(
     origin,
     rawId: null,
     createdAt: null,
+    persistedId,
+    clientMessageId,
   };
+}
+
+// `_CLIENT_MESSAGE_NAMESPACE` in backend/copilot/expert_kickoff.py.
+const CLIENT_MESSAGE_NAMESPACE = "d70473da-722b-55cb-963f-4729e64d7b06";
+
+/** The row id `scoped_client_message_id` gives a send: the prompt's identity in the session. */
+export function persistedPromptId(
+  userId: string,
+  sessionId: string,
+  clientMessageId: string,
+) {
+  return uuidv5(
+    `${userId}:${sessionId}:${clientMessageId}`,
+    CLIENT_MESSAGE_NAMESPACE,
+  );
 }
 
 /** Where a turn's rows start: its first checkpoint, its seed, or the row after its prompt. */
@@ -144,10 +189,18 @@ export function turnRows(
         return locatePrompt(later, rows, start + 1)?.sequence ?? null;
       })
       .find((n): n is number => typeof n === "number") ?? Infinity;
-  const raw = rows.filter(
+  const inRange = rows.filter(
     (r) =>
       typeof r.sequence === "number" && r.sequence >= start && r.sequence < end,
   );
+  // A stopped turn's rows end with the marker its stop saves; a read that
+  // comes after it was saved can show the next turn's rows too.
+  const marker = seg.stopped
+    ? inRange.findIndex(
+        (r) => r.role === "assistant" && r.content === CANCELLED_MARKER,
+      )
+    : -1;
+  const raw = marker === -1 ? inRange : inRange.slice(0, marker + 1);
   return { start, raw, rows: raw.map(logRowFromPersisted) };
 }
 
@@ -162,12 +215,17 @@ export function reconcileTurn(
 ): TurnSegment {
   const rows = seg.frozen
     ? [...persisted.rows]
-    : mergeRows(seg.log.rows, persisted.rows);
+    : mergeRows(
+        seg.log.rows.filter((row) => row.key !== seg.recoveredError?.key),
+        persisted.rows,
+      );
   const rowCreatedAt: Record<string, string> = {};
   rows.forEach((row, i) => {
     const at = createdAtOf(persisted.raw[i]);
     if (at) rowCreatedAt[row.key] = at;
   });
+  if (seg.recoveredError && (!rows.length || !isMarker(rows[rows.length - 1])))
+    rows.push(seg.recoveredError);
   const durations = persisted.raw
     .map((r) => (r as { duration_ms?: unknown }).duration_ms)
     .filter((d): d is number => typeof d === "number");
@@ -183,43 +241,188 @@ export function reconcileTurn(
   };
 }
 
+const REPLY_ROLES = new Set(["assistant", "reasoning"]);
+
+/**
+ * The last row of a turn's persisted rows a reply rating can name, only if it
+ * answers the turn's latest user row: one before it belongs to an earlier
+ * bubble, not the last one this id is put on. A user row the turn didn't
+ * send (another tab's turn in the same window) leaves the owner unclear, so
+ * nothing is named.
+ */
+export function lastReplySequence(
+  raw: readonly PersistedRow[],
+  ownUserTexts: ReadonlySet<string>,
+): number | null {
+  const isForeign = (r: PersistedRow) =>
+    r.role === "user" && !ownUserTexts.has(String(r.content ?? ""));
+  if (raw.some(isForeign)) return null;
+  const lastUser = raw.findLastIndex((r) => r.role === "user");
+  const row = raw
+    .slice(lastUser + 1)
+    .findLast((r) => typeof r.sequence === "number" && REPLY_ROLES.has(r.role));
+  return row?.sequence ?? null;
+}
+
 /** A local prompt takes its persisted row's place: sequence, id and timestamp. */
 export function withPromptRow(
   seg: UserSegment,
   row: PersistedRow,
 ): UserSegment {
-  const rawId = (row as { id?: unknown }).id;
   return {
     ...seg,
     sequence: row.sequence ?? null,
-    rawId: typeof rawId === "string" ? rawId : null,
+    rawId: typeof row.id === "string" ? row.id : null,
     createdAt: createdAtOf(row),
   };
 }
 
-/** Rows persisted after the tail's end and before `start` that no segment holds. */
+/**
+ * Rows persisted after the tail's end and before `start` that no segment
+ * holds. None when the window starts past the tail's end: the rows it shows
+ * would follow the tail with a hole before them.
+ */
 export function gapSegment(
   segments: readonly Segment[],
   start: number,
   rows: readonly PersistedRow[],
+  windowStart = -Infinity,
 ): RowsSegment | null {
   const tailEnd = tailEndSequence(segments);
-  if (tailEnd === null) return null;
-  const gap = rows.filter(
-    (r) => (r.sequence ?? -1) > tailEnd && (r.sequence ?? -1) < start,
-  );
-  return gap.length
-    ? { kind: "rows", key: `rows:${gap[0].sequence}`, rows: gap }
-    : null;
+  if (tailEnd === null || windowStart > tailEnd + 1) return null;
+  return rowsBetween(tailEnd, start, rows);
 }
 
-export function tailEndSequence(segments: readonly Segment[]) {
-  const last = segments[segments.length - 1];
+/**
+ * Rows persisted between the tail before a prompt and the prompt's own row:
+ * another tab's or device's turn, which a tab that had not read it sent
+ * after. A tail that starts with the prompt owns every row from `ownedFrom`.
+ * None when the segment before ends at no known row, or the window starts
+ * past the gap.
+ */
+export function gapBeforePrompt(
+  segments: readonly Segment[],
+  index: number,
+  ownedFrom: number | null,
+  rows: readonly PersistedRow[],
+  windowStart: number,
+): RowsSegment | null {
+  const prompt = segments[index];
+  if (prompt?.kind !== "user" || prompt.sequence === null) return null;
+  const end =
+    index > 0
+      ? tailEndSequence(segments, index)
+      : ownedFrom === null
+        ? null
+        : ownedFrom - 1;
+  if (end === null || windowStart > end + 1) return null;
+  return rowsBetween(end, prompt.sequence, rows);
+}
+
+/**
+ * Rows persisted between the tail's end and a running turn the tab attaches
+ * to, which starts at `start`. From a window that starts past the tail's end,
+ * only the user rows that turn answers: the rows before them may begin
+ * inside another turn.
+ */
+export function gapBeforeTurn(
+  segments: readonly Segment[],
+  start: number,
+  rows: readonly PersistedRow[],
+  windowStart: number,
+): RowsSegment | null {
+  const tailEnd = tailEndSequence(segments);
+  if (tailEnd === null || windowStart <= tailEnd + 1)
+    return gapSegment(segments, start, rows, windowStart);
+  let first = start;
+  while (rows.some((r) => r.sequence === first - 1 && r.role === "user"))
+    first -= 1;
+  return rowsBetween(first - 1, start, rows);
+}
+
+/** The chips a turn already renders, one per matching user row. */
+export function drainedChips(segments: readonly Segment[]) {
+  const drained = new Set<UserSegment>();
+  const chips = new Map<string, UserSegment[]>();
+  // Pop the earliest chip first when several have the same text.
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (seg.kind !== "user" || seg.origin !== "chip") continue;
+    const text = textOf(seg.message);
+    const group = chips.get(text) ?? [];
+    group.push(seg);
+    chips.set(text, group);
+  }
+  if (!chips.size) return drained;
+
+  function take(text: string, rowIndex: number) {
+    const group = chips.get(text);
+    if (!group?.length) return false;
+    const chip = group[group.length - 1];
+    if ((chip.drainedBefore ?? 0) > rowIndex) return false;
+    group.pop();
+    drained.add(chip);
+    return true;
+  }
+
+  // Count the same user rows as drainedRowCount. A row already on screen
+  // when a chip was queued cannot stand in for that chip.
+  let count = 0;
+  for (const seg of segments) {
+    if (seg.kind !== "turn") continue;
+    for (const row of seg.log.rows) {
+      if (row.role !== "user") continue;
+      const index = count++;
+      if (take(row.content, index)) continue;
+      // A message can itself contain page or file markers. Prefer the
+      // longest queued text followed by a suffix from pending_message_text.
+      const text = row.content;
+      for (
+        let end = text.lastIndexOf("\n\n[");
+        end > 0;
+        end = text.lastIndexOf("\n\n[", end - 1)
+      ) {
+        if (
+          /^(?:Page URL: [^\n]+\](?=$|\n\n\[)|Page content\]\n|Attached files\]\n- file_id=)/.test(
+            text.slice(end + 3),
+          ) &&
+          take(text.slice(0, end), index)
+        )
+          break;
+      }
+    }
+  }
+  return drained;
+}
+
+function textOf(message: UIMessage) {
+  return message.parts
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("");
+}
+
+export function tailEndSequence(
+  segments: readonly Segment[],
+  before = segments.length,
+) {
+  let index = before - 1;
+  let last = segments[index];
+  // Even a turn after the prompt can take an earlier chip. Match against
+  // the whole snapshot, but look for the boundary only before the prompt.
+  if (last?.kind === "user" && last.origin === "chip") {
+    const drained = drainedChips(segments);
+    while (last?.kind === "user" && drained.has(last)) {
+      last = segments[--index];
+    }
+  }
   if (!last) return null;
   if (last.kind === "rows")
     return last.rows[last.rows.length - 1]?.sequence ?? null;
   if (last.kind === "user") return last.sequence;
-  return last.log.rows[last.log.rows.length - 1]?.sequence ?? null;
+  const rows = last.log.rows.filter(
+    (row) => row.key !== last.recoveredError?.key,
+  );
+  return rows[rows.length - 1]?.sequence ?? null;
 }
 
 /** Rows equal to the ones on screen keep their object and key; others take the persisted content under the on-screen key. */
@@ -308,17 +511,19 @@ export function persistedRows(
 }
 
 /**
- * The prompt's row: the first user row in the tail whose text it carries
- * (the backend appends an attached-files block after it).
+ * The prompt's row: a send's is the row with its persisted id, wherever it
+ * is, since another tab's prompt can carry the same words. Without that id,
+ * the first user row in the tail whose text it carries (the backend appends
+ * an attached-files block after it).
  */
 export function locatePrompt(
   seg: UserSegment,
   rows: readonly PersistedRow[],
   from: number | null,
 ) {
-  const text = seg.message.parts
-    .map((p) => (p.type === "text" ? p.text : ""))
-    .join("");
+  if (seg.persistedId)
+    return rows.find((r) => r.id === seg.persistedId) ?? null;
+  const text = textOf(seg.message);
   const row = rows.find(
     (r) =>
       r.role === "user" &&
@@ -335,18 +540,19 @@ export function promptFloor(
   index: number,
   ownedFrom: number | null,
 ) {
-  const placed = segments.slice(0, index).flatMap((seg) => {
-    if (seg.kind === "user") return [seg.sequence];
-    return (seg.kind === "rows" ? seg.rows : seg.log.rows).map(
-      (r) => r.sequence,
-    );
-  });
-  return Math.max(
-    ownedFrom ?? 0,
-    ...placed
-      .filter((s): s is number => typeof s === "number")
-      .map((s) => s + 1),
-  );
+  let floor = ownedFrom ?? 0;
+  for (const seg of segments.slice(0, index)) {
+    const sequences =
+      seg.kind === "user"
+        ? [seg.sequence]
+        : (seg.kind === "rows" ? seg.rows : seg.log.rows).map(
+            (r) => r.sequence,
+          );
+    for (const sequence of sequences)
+      if (typeof sequence === "number" && sequence + 1 > floor)
+        floor = sequence + 1;
+  }
+  return floor;
 }
 
 export function lastCheckpoint(log: TurnLog): TurnCheckpoint | null {
@@ -390,6 +596,19 @@ function markerRow(key: string, content: string): LogRow {
     sequence: null,
     metadata: null,
   };
+}
+
+function rowsBetween(
+  after: number,
+  before: number,
+  rows: readonly PersistedRow[],
+): RowsSegment | null {
+  const gap = rows.filter(
+    (r) => (r.sequence ?? -1) > after && (r.sequence ?? -1) < before,
+  );
+  return gap.length
+    ? { kind: "rows", key: `rows:${gap[0].sequence}`, rows: gap }
+    : null;
 }
 
 function segmentStart(seg: Segment): number | null {

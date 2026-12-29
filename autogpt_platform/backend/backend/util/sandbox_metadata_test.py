@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from backend.data.execution import ExecutionContext
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 from backend.util.sandbox_metadata import SandboxMetadata, deployment_env, owned_by_user
 
 _USER = "user-1111"
@@ -159,6 +160,28 @@ class TestOwnedByUser:
         stamped = SandboxMetadata.for_block(_context(), "code", _BLOCK).as_e2b()
         assert not owned_by_user(stamped, "user-9999")
 
+    def test_a_teams_expert_goes_back_to_its_own_boxes_only(self):
+        """Never to one of the user's own, made without it."""
+        theirs = SandboxMetadata.for_block(_context(), "code", _BLOCK).as_e2b()
+        with acting_as(
+            TeamExpertActor(
+                expert_id="ada", organization_id="org", team_id="team", user_id=_USER
+            )
+        ):
+            made_for_it = SandboxMetadata.for_block(
+                _context().model_copy(update={"expert_id": "ada"}), "code", _BLOCK
+            ).as_e2b()
+        assert owned_by_user(made_for_it, _USER, teams_expert="ada")
+        assert not owned_by_user(made_for_it, _USER, teams_expert="another")
+        assert not owned_by_user(theirs, _USER, teams_expert="ada")
+        # Nor does the user go back to one of its.
+        assert not owned_by_user(made_for_it, _USER)
+        by_their_own = SandboxMetadata.for_block(
+            _context().model_copy(update={"expert_id": "private"}), "code", _BLOCK
+        ).as_e2b()
+        assert owned_by_user(by_their_own, _USER)
+        assert not owned_by_user(made_for_it, "user-9999", teams_expert="ada")
+
     def test_a_box_stamped_without_a_user_belongs_to_nobody(self):
         stamped = SandboxMetadata.for_block(None, "code", _BLOCK).as_e2b()
         assert not owned_by_user(stamped, _USER)
@@ -169,3 +192,11 @@ class TestOwnedByUser:
         assert not owned_by_user(
             {"service": "pr-reviewer", "autogpt_user": _USER}, _USER
         )
+
+    def test_asked_for_a_kind_only_a_box_of_that_kind_is_owned(self):
+        code = SandboxMetadata.for_block(_context(), "code", _BLOCK).as_e2b()
+        claude = SandboxMetadata.for_block(_context(), "claude_code", _BLOCK).as_e2b()
+        assert owned_by_user(code, _USER, kind="code")
+        assert not owned_by_user(claude, _USER, kind="code")
+        # Without a kind, the user alone decides, as before.
+        assert owned_by_user(claude, _USER)

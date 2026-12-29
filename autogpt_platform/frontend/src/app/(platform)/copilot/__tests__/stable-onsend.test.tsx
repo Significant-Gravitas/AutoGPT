@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const streamState = vi.hoisted(() => ({
   status: "ready" as "ready" | "submitted" | "streaming" | "error",
 }));
-const flags = vi.hoisted(() => ({ brainDump: false }));
 
 const sendNewMessage = vi.hoisted(() => vi.fn());
 const completeGreeting = vi.hoisted(() => vi.fn());
@@ -19,11 +18,8 @@ const setPendingFileParts = vi.hoisted(() => vi.fn());
 vi.mock("@/services/feature-flags/use-get-flag", () => ({
   Flag: {
     CHAT_MODE_OPTION: "chat-mode-option",
-    HIRE_EXPERTS: "hire-experts",
-    ONBOARDING_BRAIN_DUMP: "onboarding-brain-dump",
   },
-  useGetFlag: (flag: string) =>
-    flag === "onboarding-brain-dump" ? flags.brainDump : false,
+  useGetFlag: () => false,
 }));
 
 vi.mock("nuqs", () => ({
@@ -56,9 +52,22 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   };
 });
 
+// The open chat's saved scope, which its follow-ups are queued in.
+const SESSION_SCOPE = vi.hoisted(() => ({
+  organizationId: "org-1",
+  teamId: null,
+}));
+
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: "session-1",
+    sessionTenantScope: SESSION_SCOPE,
     setSessionId: vi.fn(),
     sessionLlmAuthProvider: "platform",
     sessionExpertId: null,
@@ -136,12 +145,14 @@ vi.mock("../useExpertKickoff", () => ({
 }));
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useCopilotUIStore } from "../store";
 import { useCopilotPage } from "../useCopilotPage";
 
 beforeEach(() => {
   streamState.status = "ready";
-  flags.brainDump = false;
+  // The import prompt waits for a loaded organization to send in.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   sendNewMessage.mockResolvedValue(undefined);
   queueFollowUpMessage.mockResolvedValue(undefined);
   useCopilotUIStore.getState().setInitialPrompt(null);
@@ -168,11 +179,9 @@ describe("useCopilotPage — stable onSend", () => {
     expect(result.current.onEnqueue).toBe(onSend);
   });
 
-  it("sends with the latest render's state from a handler kept since mount", async () => {
+  it("completes the greeting through a handler kept since mount", async () => {
     const { result, rerender } = renderHook(() => useCopilotPage());
     const keptOnSend = result.current.onSend;
-
-    flags.brainDump = true;
     rerender();
     await keptOnSend("hello");
 
@@ -182,6 +191,7 @@ describe("useCopilotPage — stable onSend", () => {
       undefined,
       undefined,
       undefined,
+      expect.objectContaining({ isNewChat: false, isExpert: false }),
     );
   });
 
@@ -196,6 +206,7 @@ describe("useCopilotPage — stable onSend", () => {
     expect(queueFollowUpMessage).toHaveBeenCalledWith(
       "session-1",
       "and also this",
+      SESSION_SCOPE,
     );
     expect(queueMessage).toHaveBeenCalledWith("and also this");
     expect(sendNewMessage).not.toHaveBeenCalled();
@@ -215,6 +226,7 @@ describe("useCopilotPage — stable onSend", () => {
         undefined,
         undefined,
         undefined,
+        expect.objectContaining({ isNewChat: false, isExpert: false }),
       ),
     );
   });

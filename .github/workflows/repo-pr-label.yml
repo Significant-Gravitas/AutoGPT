@@ -1,5 +1,8 @@
 name: Repo - Pull Request auto-label
 
+# Labels pull requests that conflict with their base branch, and takes the
+# label off once they don't. Size and scope labels are in
+# repo-pr-label-size-and-scope.yml.
 on:
   # So that PRs touching the same files as the push are updated
   push:
@@ -7,60 +10,41 @@ on:
     paths-ignore:
       - 'classic/forge/tests/vcr_cassettes'
       - 'classic/benchmark/reports/**'
-  # So that the `dirtyLabel` is removed if conflicts are resolve
-  # We recommend `pull_request_target` so that github secrets are available.
-  # In `pull_request` we wouldn't be able to change labels of fork PRs
-  pull_request_target:
-    types: [ opened, synchronize ]
+  # So that the `dirtyLabel` is removed once an author resolves the conflicts,
+  # and PRs into other branches are checked too. A timer, not
+  # pull_request_target, which GitHub blocks in public repositories by
+  # default: a timed run needs no pull request event and runs the default
+  # branch's code.
+  schedule:
+    - cron: '11,26,41,56 * * * *'
 
+permissions: {}
+
+# A push checks the PRs into the branch it pushed to. A timed run checks every
+# open PR, page by page, and can wait minutes for GitHub to work out whether
+# PRs can merge, so timed runs queue behind each other: cancelling one would
+# start the next from the first page again and leave the later PRs unchecked.
 concurrency:
-  group: ${{ format('pr-label-{0}', github.event.pull_request.number || github.sha) }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'push' && format('pr-label-{0}', github.sha) || 'pr-label-schedule' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   conflicts:
+    # Timed runs only here, not in forks.
+    if: github.event_name == 'push' || github.repository == 'Significant-Gravitas/AutoGPT'
     runs-on: ubuntu-latest
+    # The action waits at most 10 minutes in all for mergeability, so a run
+    # still going after 30 is stuck and shouldn't hold up the queue.
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: write
     steps:
       - name: Update PRs with conflict labels
-        uses: eps1lon/actions-label-merge-conflict@releases/2.x
+        uses: eps1lon/actions-label-merge-conflict@0273be72a0bbd58fcd71d0d6c02c209b50d1e5e1 # v3.1.0
         with:
           dirtyLabel: "conflicts"
           #removeOnDirtyLabel: "PR: ready to ship"
           repoToken: "${{ secrets.GITHUB_TOKEN }}"
           commentOnDirty: "This pull request has conflicts with the base branch, please resolve those so we can evaluate the pull request."
           commentOnClean: "Conflicts have been resolved! 🎉 A maintainer will review the pull request shortly."
-
-  size:
-    if: ${{ github.event_name == 'pull_request_target' }}
-    permissions:
-      issues: write
-      pull-requests: write
-    runs-on: ubuntu-latest
-    steps:
-      - uses: codelytv/pr-size-labeler@v1
-        with:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          xs_label: 'size/xs'
-          xs_max_size: 2
-          s_label: 'size/s'
-          s_max_size: 10
-          m_label: 'size/m'
-          m_max_size: 100
-          l_label: 'size/l'
-          l_max_size: 500
-          xl_label: 'size/xl'
-          message_if_xl:
-
-  scope:
-    if: ${{ github.event_name == 'pull_request_target' }}
-    permissions:
-      contents: read
-      pull-requests: write
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/labeler@v6
-        with:
-          sync-labels: true

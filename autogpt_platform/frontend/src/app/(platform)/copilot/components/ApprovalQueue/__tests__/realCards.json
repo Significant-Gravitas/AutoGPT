@@ -50,19 +50,26 @@
           "key": "block:6c27abc2-e51d-499e-a85f-5a0041ba94f0",
           "name": "Gmail Send",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": "6c27abc2-e51d-499e-a85f-5a0041ba94f0"
         },
         "reason": "Runs Gmail Send, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Gmail Send",
           "object_key": null
         },
-        "spend": null
+        "spend": null,
+        "workflow": null,
+        "preview": null
       },
       "instructions": "Gmail Send",
       "editable": false,
@@ -120,6 +127,7 @@
         "subject": {
           "advanced": false,
           "description": "Email subject",
+          "maxLength": 998,
           "secret": false,
           "title": "Subject",
           "type": "string"
@@ -239,20 +247,27 @@
           "kind": "block",
           "key": "block:b8a934d5-fca0-4be3-9fc2-a99bf63bd385",
           "name": "Google Sheets Update Row",
-          "effect": "external",
+          "effect": "external_judged",
           "irreversible": false,
           "block_id": "b8a934d5-fca0-4be3-9fc2-a99bf63bd385"
         },
-        "reason": "Otto does not know what Google Sheets Update Row does, so he asks.",
+        "reason": "Runs Google Sheets Update Row, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Google Sheets Update Row",
           "object_key": null
         },
-        "spend": null
+        "spend": null,
+        "workflow": null,
+        "preview": null
       },
       "instructions": "Google Sheets Update Row",
       "editable": false,
@@ -469,13 +484,20 @@
         "reason": "it reads a local file of invoices and prints what it finds.",
         "reason_kind": "supervisor",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Execute Code Step",
           "object_key": null
         },
-        "spend": null
+        "spend": null,
+        "workflow": null,
+        "preview": null
       },
       "instructions": "Execute Code Step",
       "editable": false,
@@ -622,13 +644,20 @@
         "reason": "Runs Send Web Request, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Send Web Request",
           "object_key": null
         },
-        "spend": null
+        "spend": null,
+        "workflow": null,
+        "preview": null
       },
       "instructions": "Send Web Request",
       "editable": false,
@@ -763,19 +792,26 @@
           "key": "block:9e8f844e-b4a5-4b25-80f2-9e1dd7d67625",
           "name": "Post To X",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": "9e8f844e-b4a5-4b25-80f2-9e1dd7d67625"
         },
         "reason": "Runs Post To X, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Post To X",
           "object_key": null
         },
-        "spend": null
+        "spend": null,
+        "workflow": null,
+        "preview": null
       },
       "instructions": "Post To X",
       "editable": false,
@@ -1068,6 +1104,227 @@
     }
   },
   {
+    "story": "Airtable Create Table",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_capability:550289d2011cf535",
+      "node_id": "copilot-node-gate-run_capability",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_capability",
+        "arguments": {
+          "base_id": "appK7rB2xQ9mN4pLs",
+          "table_name": "Printify orders",
+          "table_fields": [
+            {
+              "name": "Order number",
+              "type": "singleLineText"
+            },
+            {
+              "name": "Customer",
+              "type": "singleLineText"
+            },
+            {
+              "name": "Total",
+              "type": "currency",
+              "options": {
+                "precision": 2
+              }
+            },
+            {
+              "name": "Status",
+              "type": "singleSelect",
+              "options": {
+                "choices": [
+                  {
+                    "name": "New"
+                  },
+                  {
+                    "name": "Shipped"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Ordered on",
+              "type": "dateTime"
+            }
+          ]
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "base_id",
+            "label": "Base",
+            "format": null
+          },
+          {
+            "key": "table_name",
+            "label": "Table name",
+            "format": null
+          },
+          {
+            "key": "table_fields",
+            "label": "Table fields",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_capability",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "block",
+          "key": "block:fcc20ced-d817-42ea-9b40-c35e7bf34b4f",
+          "name": "Airtable Create Table",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": "fcc20ced-d817-42ea-9b40-c35e7bf34b4f"
+        },
+        "reason": "Nothing changes in your account until you approve.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Add a table to your Airtable:",
+          "object": "Printify orders",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Add a table to your Airtable:",
+          "object": "Printify orders",
+          "tables": [
+            {
+              "name": "Printify orders",
+              "description": "",
+              "fields": [
+                {
+                  "name": "Order number",
+                  "kind": "Text",
+                  "detail": ""
+                },
+                {
+                  "name": "Customer",
+                  "kind": "Text",
+                  "detail": ""
+                },
+                {
+                  "name": "Total",
+                  "kind": "Money",
+                  "detail": "precision 2"
+                },
+                {
+                  "name": "Status",
+                  "kind": "Choice of New, Shipped",
+                  "detail": ""
+                },
+                {
+                  "name": "Ordered on",
+                  "kind": "Date and time",
+                  "detail": ""
+                }
+              ]
+            }
+          ],
+          "covers": ["table_name", "table_fields"]
+        }
+      },
+      "instructions": "Airtable Create Table",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": {
+      "properties": {
+        "credentials": {
+          "credentials_provider": ["airtable"],
+          "credentials_types": ["api_key"],
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            },
+            "provider": {
+              "description": "Provider name for integrations. Can be any string value, including custom provider names.",
+              "title": "Provider",
+              "type": "string"
+            },
+            "type": {
+              "enum": ["api_key", "oauth2", "user_password"],
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "required": ["id", "provider", "type"],
+          "title": "CredentialsMetaInput[ProviderName, Literal['api_key', 'oauth2', 'user_password']]",
+          "type": "object",
+          "description": "Airtable API credentials"
+        },
+        "base_id": {
+          "advanced": false,
+          "description": "The Airtable base to use: a set of tables, like a spreadsheet file with several sheets.",
+          "format": "airtable-base-picker",
+          "resource_picker": {
+            "access": "create",
+            "provider": "airtable"
+          },
+          "secret": false,
+          "title": "Airtable base",
+          "type": "string"
+        },
+        "table_name": {
+          "advanced": false,
+          "description": "The name of the table to create",
+          "secret": false,
+          "title": "Table Name",
+          "type": "string"
+        },
+        "table_fields": {
+          "advanced": true,
+          "default": [
+            {
+              "name": "Name",
+              "type": "singleLineText"
+            }
+          ],
+          "description": "Table fields with name, type, and options",
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "secret": false,
+          "title": "Table Fields",
+          "type": "array"
+        }
+      },
+      "required": ["credentials", "base_id", "table_name"],
+      "title": "Input",
+      "type": "object"
+    }
+  },
+  {
     "story": "Gmail Newsletter",
     "review": {
       "node_exec_id": "copilot-node-gate-run_capability:373b3f39ce8fdfb5",
@@ -1112,19 +1369,26 @@
           "key": "block:6c27abc2-e51d-499e-a85f-5a0041ba94f0",
           "name": "Gmail Send",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": "6c27abc2-e51d-499e-a85f-5a0041ba94f0"
         },
         "reason": "Runs Gmail Send, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Gmail Send",
           "object_key": null
         },
-        "spend": null
+        "spend": null,
+        "workflow": null,
+        "preview": null
       },
       "instructions": "Gmail Send",
       "editable": false,
@@ -1182,6 +1446,7 @@
         "subject": {
           "advanced": false,
           "description": "Email subject",
+          "maxLength": 998,
           "secret": false,
           "title": "Subject",
           "type": "string"
@@ -1287,19 +1552,26 @@
           "key": "workflow:g-digest",
           "name": "Morning digest",
           "effect": "external",
-          "irreversible": true,
+          "irreversible": false,
           "block_id": null
         },
         "reason": "Runs Morning digest; its step Gmail Send reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Morning digest",
           "object_key": null
         },
-        "spend": null
+        "spend": null,
+        "workflow": null,
+        "preview": null
       },
       "instructions": "Morning digest",
       "editable": false,
@@ -1352,15 +1624,583 @@
         "reason": "it overwrites a file in the blog folder if one exists.",
         "reason_kind": "supervisor",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run a command in the sandbox",
           "object": null,
           "object_key": null
         },
-        "spend": null
+        "spend": null,
+        "workflow": null,
+        "preview": null
       },
       "instructions": "Run a command in the sandbox",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Checked Command",
+    "review": {
+      "node_exec_id": "copilot-node-gate-bash_exec:bd181d67a6a3609b",
+      "node_id": "copilot-node-gate-bash_exec",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "bash_exec",
+        "arguments": {
+          "command": "cd app && bash deploy.sh",
+          "timeout": 60
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "command",
+            "label": "Command",
+            "format": null
+          },
+          {
+            "key": "timeout",
+            "label": "Time limit",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-bash_exec",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "tool",
+          "key": "bash_exec",
+          "name": "Run a command in the sandbox",
+          "effect": "shell",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "You didn't ask for this, so Otto is asking first.",
+        "reason_kind": "subject",
+        "decided_by": "llm",
+        "judge": "tuned",
+        "reason_code": "table",
+        "check_note": "Publishes the site, though only a preview was asked for.",
+        "details": [
+          "The check's note: “Publishes the site, though only a preview was asked for.”",
+          "It runs code from /home/user/app/deploy.sh, which the check read."
+        ],
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run a command in the sandbox",
+          "object": null,
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "Run a command in the sandbox",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Workflow Step",
+    "review": {
+      "node_exec_id": "copilot-node-gate-workflow_step:8381086bb449da65",
+      "node_id": "copilot-node-gate-workflow_step",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "workflow_step",
+        "arguments": {
+          "to": ["dana@acme.com"],
+          "cc": ["finance@acme.com"],
+          "subject": "Q3 invoices missing PO numbers",
+          "body": "Hi Dana,\n\nThe Q3 invoice pack is in the shared Invoices folder. Three of them are still missing a PO number:\n\n- INV-2041\n- INV-2044\n- INV-2051\n\nCould you look before Friday?\n\nThanks,\nOtto"
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "to",
+            "label": "To",
+            "format": null
+          },
+          {
+            "key": "cc",
+            "label": "Cc",
+            "format": null
+          },
+          {
+            "key": "subject",
+            "label": "Subject",
+            "format": null
+          },
+          {
+            "key": "body",
+            "label": "Body",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "block",
+          "key": "block:6c27abc2-e51d-499e-a85f-5a0041ba94f0",
+          "name": "Gmail Send",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": "6c27abc2-e51d-499e-a85f-5a0041ba94f0"
+        },
+        "reason": "A step of Morning digest, which reaches outside the platform.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run",
+          "object": "Gmail Send",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": {
+          "graph_exec_id": "run-digest",
+          "node_exec_id": "node-exec-send",
+          "graph_id": "g-digest",
+          "graph_version": 1,
+          "name": "Morning digest"
+        },
+        "preview": null
+      },
+      "instructions": "Run “Gmail Send”",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": {
+      "properties": {
+        "credentials": {
+          "credentials_provider": ["google"],
+          "credentials_types": ["oauth2"],
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            },
+            "provider": {
+              "const": "google",
+              "title": "Provider",
+              "type": "string"
+            },
+            "type": {
+              "const": "oauth2",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "required": ["id", "provider", "type"],
+          "title": "CredentialsMetaInput[Literal[<ProviderName.GOOGLE: 'google'>], Literal['oauth2']]",
+          "type": "object",
+          "credentials_scopes": ["https://www.googleapis.com/auth/gmail.send"],
+          "description": "The Google integration requires OAuth2 authentication."
+        },
+        "to": {
+          "advanced": false,
+          "description": "Recipient email addresses",
+          "items": {
+            "type": "string"
+          },
+          "secret": false,
+          "title": "To",
+          "type": "array"
+        },
+        "subject": {
+          "advanced": false,
+          "description": "Email subject",
+          "maxLength": 998,
+          "secret": false,
+          "title": "Subject",
+          "type": "string"
+        },
+        "body": {
+          "advanced": false,
+          "description": "Email body (plain text or HTML)",
+          "secret": false,
+          "title": "Body",
+          "type": "string"
+        },
+        "cc": {
+          "advanced": true,
+          "description": "CC recipients",
+          "items": {
+            "type": "string"
+          },
+          "secret": false,
+          "title": "Cc",
+          "type": "array"
+        },
+        "bcc": {
+          "advanced": true,
+          "description": "BCC recipients",
+          "items": {
+            "type": "string"
+          },
+          "secret": false,
+          "title": "Bcc",
+          "type": "array"
+        },
+        "content_type": {
+          "advanced": true,
+          "anyOf": [
+            {
+              "enum": ["auto", "plain", "html"],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Content type: 'auto' (default - detects HTML), 'plain', or 'html'",
+          "secret": false,
+          "title": "Content Type"
+        },
+        "attachments": {
+          "advanced": true,
+          "description": "Files to attach",
+          "items": {
+            "format": "file",
+            "type": "string"
+          },
+          "secret": false,
+          "title": "Attachments",
+          "type": "array"
+        }
+      },
+      "required": ["credentials", "to", "subject", "body"],
+      "title": "Input",
+      "type": "object"
+    }
+  },
+  {
+    "story": "Computer Use",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:fd72338d5186d095",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "get_window_state",
+          "arguments": {
+            "pid": 4821,
+            "window_id": 12
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:use@machine-1@org-1",
+          "name": "computer use on “OFFICE-PC”",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Otto can see what is on this computer's screen, and click and type in its apps. That reaches past the folder you shared, so he asks first.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": true,
+        "headline": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "tables": [],
+          "covers": ["tool", "arguments", "timeout_seconds"]
+        }
+      },
+      "instructions": "computer use on “OFFICE-PC”",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Computer Use In A Team",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:56a4196ff1906761",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "click",
+          "arguments": {
+            "element_token": "[redacted]"
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:use@machine-1@org-1",
+          "name": "computer use on “OFFICE-PC” in Acme",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Otto can see what is on this computer's screen, and click and type in its apps. That reaches past the folder you shared, so he asks first.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": true,
+        "headline": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "tables": [],
+          "covers": ["tool", "arguments", "timeout_seconds"]
+        }
+      },
+      "instructions": "computer use on “OFFICE-PC” in Acme",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Computer Use Clipboard",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:84909f0a61fd1cb1",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "clipboard_write",
+          "arguments": {
+            "text": "INV-2044"
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:clipboard@machine-1@org-1",
+          "name": "clipboard use on “OFFICE-PC”",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Otto can read this computer's clipboard and put text on it. Something you copied may be there, so he asks about the clipboard apart from computer use.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Use your computer's clipboard",
+          "object": "OFFICE-PC",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Use your computer's clipboard",
+          "object": "OFFICE-PC",
+          "tables": [],
+          "covers": []
+        }
+      },
+      "instructions": "clipboard use on “OFFICE-PC”",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Computer Use Script",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:0163e7dcaf919a35",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "run_script",
+          "arguments": {
+            "script": "const app = await cua.getApp(\"Calculator\");\nreturn app.query({});"
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:run_script:script@machine-1@org-1",
+          "name": "Run a script on “OFFICE-PC”",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "`run_script` runs this script, which drives apps, can start any program and can save a screenshot to any file. That reaches past the folder you shared, so Otto asks first.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run a script on your computer",
+          "object": "const app = await cua.getApp(\"Calculator\"); return app.query({});",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Run a script on your computer",
+          "object": "const app = await cua.getApp(\"Calculator\"); return app.query({});",
+          "tables": [],
+          "covers": []
+        }
+      },
+      "instructions": "Run a script on “OFFICE-PC”",
       "editable": false,
       "status": "WAITING"
     },

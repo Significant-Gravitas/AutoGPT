@@ -5,6 +5,7 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { PROFILE_NAME_MAX_LENGTH } from "@/lib/auth/profile-field-lengths";
 import { useState } from "react";
 import { PencilIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -31,7 +32,7 @@ export function EditNameDialog({ currentName }: Props) {
     if (!trimmed) return;
 
     setIsSaving(true);
-    try {
+    async function save() {
       // preferred_name is also written by onboarding's "What should I call you?"
       const res = await fetch("/api/auth/user", {
         method: "PUT",
@@ -61,9 +62,10 @@ export function EditNameDialog({ currentName }: Props) {
       }
       setIsOpen(false);
       toast({ title: "Name updated" });
-    } finally {
-      setIsSaving(false);
     }
+    await save().finally(() => {
+      setIsSaving(false);
+    });
   }
 
   return (
@@ -75,7 +77,7 @@ export function EditNameDialog({ currentName }: Props) {
       <Dialog.Trigger>
         <button
           type="button"
-          className="ml-1 inline-flex items-center text-violet-500 transition-colors hover:text-violet-700"
+          className="ml-1 inline-flex items-center text-brand transition-colors hover:text-accent-strong"
         >
           <Icon icon={PencilIcon} size={16} />
         </button>
@@ -87,6 +89,7 @@ export function EditNameDialog({ currentName }: Props) {
             label="Display name"
             placeholder="Your name"
             value={name}
+            maxLength={PROFILE_NAME_MAX_LENGTH}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
               if (isKey(e, "Enter")) {

@@ -7,10 +7,40 @@ import {
   hasInProgressAssistantParts,
   resolveInterruptedMessage,
 } from "./helpers";
-import { extractDbSequence } from "./helpers/convertChatSessionToUiMessages";
+import {
+  extractDbSequence,
+  storedRowOf,
+} from "./helpers/convertChatSessionToUiMessages";
 import { CANCELLED_MARKER } from "./useCopilotStop";
 
 const PROMOTED_BUBBLE_ID_PREFIX = "promoted-";
+
+interface ReplaceOptions {
+  /** Re-attach a stopped answer the stored rows end before. */
+  keepStopped: boolean;
+  /** Keep the sends on screen no stored row accounts for yet. */
+  keepSends: boolean;
+}
+
+/**
+ * Put the stored rows on screen in place of what this tab drew, keeping the
+ * older history the window no longer holds and what only this tab has.
+ */
+function replaceWithStored(
+  prev: UIMessage[],
+  stored: UIMessage[],
+  { keepStopped, keepSends }: ReplaceOptions,
+): UIMessage[] {
+  const sends = keepSends ? localSends(prev, stored) : NO_LOCAL_SENDS;
+  const retained = retainOlderHistory(prev, stored, sends.aboveWindow);
+  const replaced = preservePromotedUserBubbles(
+    prev,
+    keepStopped ? preserveStoppedAssistantMessage(prev, retained) : retained,
+  );
+  return sends.belowWindow.length > 0
+    ? [...replaced, ...sends.belowWindow]
+    : replaced;
+}
 
 /**
  * The hydrated payload is only the backend's most-recent tail window (the
@@ -21,34 +51,87 @@ const PROMOTED_BUBBLE_ID_PREFIX = "promoted-";
  * already scrolled back to (`pagedMessages`), which scroll-back can't refill
  * (it only fetches messages older than what's loaded). See SECRT-2424.
  *
- * Keep the `prev` messages whose DB sequence predates the window so the
+ * Keep the `prev` messages whose rows all predate the window so the
  * force-hydrated result stays contiguous with the older history. Both arrays
- * are in ascending DB-sequence order, so the window's oldest sequence is the
- * first `-seq-N` row in `hydrated`, and the older `prev` messages are the
- * leading run before that boundary — a single slice. Streaming / idx-fallback
- * rows (no `-seq-N` id) carry no sequence and mark the end of that run; they
- * are excluded because they already live inside the refetched window.
+ * are in ascending DB-sequence order, so those messages are the leading run
+ * before the first one whose last stored row reaches the window's first row —
+ * a single slice. A send sent before the window (`keptSends`) stays in that
+ * run; one the run ends before goes just before the window, so none is lost.
+ * Other streaming / idx-fallback rows (no `-seq-N` id) carry no sequence
+ * and mark the end of that run; they are excluded because they already live
+ * inside the refetched window. The message that ends the run can still hold
+ * rows from before the window; `withRowsBeforeWindow` keeps them.
  */
 function retainOlderHistory(
   prev: UIMessage[],
   hydrated: UIMessage[],
+  keptSends: ReadonlySet<UIMessage>,
 ): UIMessage[] {
-  let oldestHydratedSeq: number | null = null;
-  for (const message of hydrated) {
-    oldestHydratedSeq = extractDbSequence(message);
-    if (oldestHydratedSeq !== null) break;
-  }
-  if (oldestHydratedSeq === null) return hydrated;
-  const windowStart = oldestHydratedSeq;
+  const windowStart = firstStoredRow(hydrated);
+  if (windowStart === null) return hydrated;
 
   const windowStartIndex = prev.findIndex((message) => {
-    const seq = extractDbSequence(message);
-    return seq === null || seq >= windowStart;
+    if (keptSends.has(message)) return false;
+    const lastRow = lastStoredRow(message);
+    return lastRow === null || lastRow >= windowStart;
   });
   const olderCount = windowStartIndex === -1 ? prev.length : windowStartIndex;
-  if (olderCount === 0) return hydrated;
+  const refreshed = withRowsBeforeWindow(
+    prev[olderCount],
+    hydrated,
+    windowStart,
+  );
+  // A stopped answer this tab streamed ends the run; a follow-up sent behind
+  // it still goes above the window.
+  const older = [
+    ...prev.slice(0, olderCount),
+    ...prev.slice(olderCount).filter((message) => keptSends.has(message)),
+  ];
+  if (older.length === 0) return refreshed;
 
-  return [...prev.slice(0, olderCount), ...hydrated];
+  return [...older, ...refreshed];
+}
+
+/**
+ * A turn's assistant, reasoning and tool rows draw one bubble, named after its
+ * last row. A window that starts partway through such a turn opens with a
+ * bubble holding only the turn's later rows, so put the parts of its earlier
+ * rows, which only the screen's copy has, back in front. The window's copy
+ * names the turn after its latest row, as a reload does, which is a later one
+ * than the screen's once the turn has grown.
+ */
+function withRowsBeforeWindow(
+  shown: UIMessage | undefined,
+  hydrated: UIMessage[],
+  windowStart: number,
+): UIMessage[] {
+  const [first, ...rest] = hydrated;
+  if (
+    !shown ||
+    shown.role !== "assistant" ||
+    first.role !== "assistant" ||
+    extractDbSequence(shown) === null ||
+    extractDbSequence(first) === null
+  )
+    return hydrated;
+  const earlier = partsBeforeRow(shown.parts, windowStart);
+  if (earlier.length === 0) return hydrated;
+  return [
+    { ...shown, id: first.id, parts: [...earlier, ...first.parts] },
+    ...rest,
+  ];
+}
+
+/**
+ * The parts drawn from rows before `row`. A bubble's parts follow its rows, so
+ * they are the run up to the last part known to come from such a row.
+ */
+function partsBeforeRow(
+  parts: UIMessage["parts"],
+  row: number,
+): UIMessage["parts"] {
+  const end = parts.findLastIndex((part) => (storedRowOf(part) ?? row) < row);
+  return parts.slice(0, end + 1);
 }
 
 function getMessageText(message: UIMessage): string {
@@ -72,10 +155,7 @@ function preservePromotedUserBubbles(
   prev: UIMessage[],
   hydrated: UIMessage[],
 ): UIMessage[] {
-  const promoted = prev.filter(
-    (m) =>
-      typeof m.id === "string" && m.id.startsWith(PROMOTED_BUBBLE_ID_PREFIX),
-  );
+  const promoted = prev.filter(isPromotedBubble);
   if (promoted.length === 0) return hydrated;
 
   const hydratedUserText = hydrated
@@ -91,6 +171,137 @@ function preservePromotedUserBubbles(
   if (orphans.length === 0) return hydrated;
 
   return [...hydrated, ...orphans];
+}
+
+interface LocalSends {
+  /** Sent before the window's first row: each stays above it. */
+  aboveWindow: ReadonlySet<UIMessage>;
+  /** Not written yet, where the window would hold their rows: below it. */
+  belowWindow: UIMessage[];
+}
+
+const NO_LOCAL_SENDS: LocalSends = { aboveWindow: new Set(), belowWindow: [] };
+
+/**
+ * The sends on screen no stored row accounts for yet: a send the backend took
+ * but has not written (a follow-up queued behind a stopped turn's teardown,
+ * SECRT-2843) stays until a user row with its text lands after the row it was
+ * sent behind; each row answers for one bubble. One sent before the window's
+ * first row may have been written before it, where the window cannot say, so
+ * it stays above the window rather than vanish.
+ */
+function localSends(prev: UIMessage[], stored: UIMessage[]): LocalSends {
+  // With no stored row drawn yet, nothing says which sends the backend took;
+  // a first send refused before it was saved is one of them.
+  if (!prev.some((message) => extractDbSequence(message) !== null))
+    return NO_LOCAL_SENDS;
+  const windowStart = firstStoredRow(stored);
+  const bubbles = localUserBubbles(prev);
+  const claimed = new Set<number>();
+  // A promoted bubble's row is its own, so a later bubble with the same text
+  // cannot take it.
+  for (const bubble of bubbles.filter((b) => isPromotedBubble(b.message))) {
+    const rowIndex = findUnclaimedUserRow(stored, claimed, bubble);
+    if (rowIndex !== -1) claimed.add(rowIndex);
+  }
+  const aboveWindow = new Set<UIMessage>();
+  const belowWindow: UIMessage[] = [];
+  for (const bubble of bubbles.filter((b) => !isPromotedBubble(b.message))) {
+    const rowIndex = findUnclaimedUserRow(stored, claimed, bubble);
+    if (rowIndex !== -1) claimed.add(rowIndex);
+    else if (windowStart === null || bubble.sentAfter >= windowStart - 1)
+      belowWindow.push(bubble.message);
+    else aboveWindow.add(bubble.message);
+  }
+  return { aboveWindow, belowWindow };
+}
+
+interface LocalBubble {
+  message: UIMessage;
+  text: string;
+  /** Sequence of the last stored row before it; -1 when there is none. */
+  sentAfter: number;
+}
+
+function localUserBubbles(prev: UIMessage[]): LocalBubble[] {
+  const bubbles: LocalBubble[] = [];
+  let sentAfter = -1;
+  for (const message of prev) {
+    const seq = lastStoredRow(message);
+    if (seq !== null) {
+      sentAfter = seq;
+      continue;
+    }
+    const text = message.role === "user" ? getMessageText(message) : "";
+    if (text) bubbles.push({ message, text, sentAfter });
+  }
+  return bubbles;
+}
+
+function findUnclaimedUserRow(
+  hydrated: UIMessage[],
+  claimed: Set<number>,
+  { text, sentAfter }: LocalBubble,
+): number {
+  return hydrated.findIndex(
+    (row, index) =>
+      !claimed.has(index) &&
+      row.role === "user" &&
+      (extractDbSequence(row) ?? -1) > sentAfter &&
+      getMessageText(row).includes(text),
+  );
+}
+
+/** The first stored row the messages draw, which their ids do not name. */
+function firstStoredRow(messages: UIMessage[]): number | null {
+  const first = messages.find((message) => extractDbSequence(message) !== null);
+  if (!first) return null;
+  for (const part of first.parts) {
+    const row = storedRowOf(part);
+    if (row !== null) return row;
+  }
+  return extractDbSequence(first);
+}
+
+/**
+ * The last stored row a message draws. Its id names one row; a task-list
+ * result folded in after that row (an orphan TodoWrite result) is a later one
+ * that only its part records.
+ */
+function lastStoredRow(message: UIMessage): number | null {
+  const named = extractDbSequence(message);
+  if (named === null) return null;
+  let last = named;
+  for (const part of message.parts) {
+    last = Math.max(last, storedRowOf(part) ?? last);
+  }
+  return last;
+}
+
+function newestStoredRow(messages: UIMessage[]): number | null {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const row = lastStoredRow(messages[index]);
+    if (row !== null) return row;
+  }
+  return null;
+}
+
+/**
+ * Rows saved after everything on screen, which this tab never streamed:
+ * another tab's turn, or a background follow-up. The latest-rows window
+ * slides rather than grows, so a later row, not a longer list, shows them.
+ */
+function hasLaterStoredRow(prev: UIMessage[], hydrated: UIMessage[]) {
+  const shown = newestStoredRow(prev);
+  const latest = newestStoredRow(hydrated);
+  return shown !== null && latest !== null && latest > shown;
+}
+
+function isPromotedBubble(message: UIMessage): boolean {
+  return (
+    typeof message.id === "string" &&
+    message.id.startsWith(PROMOTED_BUBBLE_ID_PREFIX)
+  );
 }
 
 /**
@@ -197,6 +408,9 @@ export function useHydrateOnStreamEnd({
   const prevStatusRef = useRef(status);
   const needsForceHydrateRef = useRef(false);
   const staleRefAtStreamEnd = useRef<typeof hydratedMessages | null>(null);
+  // A stream that failed since the last replace may have been refused before
+  // its send was saved, even when a retry ended cleanly after it.
+  const streamFailedSinceReplaceRef = useRef(false);
 
   // Arm the force-hydrate flag the moment the stream transitions to idle.
   useEffect(() => {
@@ -208,6 +422,7 @@ export function useHydrateOnStreamEnd({
     if (wasActive && isNowIdle) {
       needsForceHydrateRef.current = true;
       staleRefAtStreamEnd.current = hydratedMessages ?? null;
+      if (status === "error") streamFailedSinceReplaceRef.current = true;
     }
   }, [status, hydratedMessages]);
 
@@ -270,22 +485,30 @@ export function useHydrateOnStreamEnd({
       // session refetch — either way this effect re-fires and the replace
       // lands once the backend goes idle, so no timeout fallback is needed.
       if (hasActiveStream) return;
+      const keepSends = !streamFailedSinceReplaceRef.current;
       setMessages((prev) =>
-        preservePromotedUserBubbles(
-          prev,
-          preserveStoppedAssistantMessage(
-            prev,
-            retainOlderHistory(prev, finalized),
-          ),
-        ),
+        replaceWithStored(prev, finalized, { keepStopped: true, keepSends }),
       );
       needsForceHydrateRef.current = false;
       staleRefAtStreamEnd.current = null;
+      streamFailedSinceReplaceRef.current = false;
       return;
     }
 
-    // Regular length-gated top-up (e.g. pagination brought in older messages).
-    setMessages((prev) => (prev.length >= finalized.length ? prev : finalized));
+    setMessages((prev) => {
+      // Regular length-gated top-up (e.g. pagination brought in older
+      // messages).
+      if (!hasLaterStoredRow(prev, finalized)) {
+        return prev.length >= finalized.length ? prev : finalized;
+      }
+      // Rows saved elsewhere replace the screen as a finished turn's do,
+      // keeping older history and local sends. A stopped answer is not
+      // re-attached: those rows came after the prompt it answered.
+      return replaceWithStored(prev, finalized, {
+        keepStopped: false,
+        keepSends: true,
+      });
+    });
   }, [
     hydratedMessages,
     setMessages,

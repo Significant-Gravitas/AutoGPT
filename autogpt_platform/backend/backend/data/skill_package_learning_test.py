@@ -10,7 +10,8 @@ from uuid import uuid4
 import pytest
 
 from backend.copilot import db as chats
-from backend.copilot.dream.llm import CompletionUsage, StructuredCompletion
+from backend.copilot.inference.complete import StructuredCompletion
+from backend.copilot.inference.context import InferenceUsage
 from backend.copilot.learning import nightly
 from backend.copilot.learning.chat_source import record_chat_turn
 from backend.copilot.learning.owner_actions import restore_version
@@ -21,6 +22,7 @@ from backend.copilot.tools import skills
 from backend.copilot.tools.skills import ReadSkillResponse, ReadSkillTool
 from backend.data import db, skill_publication, skill_versions
 from backend.data.skill_learning_flow_test import _persist_turn
+from backend.data.skill_learning_test import _personal_tenancy
 
 SCRIPT = """import csv, sys
 with open(sys.argv[1], newline='', encoding='utf-8') as source:
@@ -61,8 +63,13 @@ def proposal(revision: int):
             supported_by=[ref],
             verification="The saved script exited 0 and printed 3 rows validated",
         ),
-        usage=CompletionUsage(
-            model="fixture-model", input_tokens=10, output_tokens=10, cost_usd=0
+        usage=InferenceUsage(
+            model="fixture-model",
+            input_tokens=10,
+            output_tokens=10,
+            cost_usd=0,
+            cost_source="provider",
+            payer="platform_allowance",
         ),
     )
 
@@ -85,10 +92,13 @@ async def test_nightly_package_can_run_update_and_restore(
 ):
     user, expert = str(uuid4()), str(uuid4())
     await db.prisma.user.create(data={"id": user, "email": f"{user}@example.invalid"})
+    organization_id, team_id = await _personal_tenancy(user)
     await db.prisma.expert.create(
         data={
             "id": expert,
             "ownerUserId": user,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "name": "CSV",
             "role": "Data",
             "identity": "Validate CSV inputs",
@@ -126,9 +136,6 @@ async def test_nightly_package_can_run_update_and_restore(
         AsyncMock(return_value=True),
     )
     monkeypatch.setattr("backend.util.workspace.scan_content_safe", AsyncMock())
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     reviewer = AsyncMock(side_effect=[proposal(1), proposal(2)])
     monkeypatch.setattr(nightly, "review_evidence", reviewer)
     try:

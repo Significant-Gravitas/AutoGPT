@@ -15,12 +15,16 @@ from typing_extensions import TypedDict  # Needed for Python <3.12 compatibility
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockInput,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.copilot.active_turns import (
     MAX_TURN_LIFETIME_SECONDS,
+    ConcurrentTurnLimitError,
+    SessionNotIdle,
     running_turn_limit_message,
 )
 from backend.copilot.constants import (
@@ -31,11 +35,14 @@ from backend.copilot.constants import (
 from backend.copilot.credit_billing import credits_can_pay_block_turns
 from backend.copilot.permissions import (
     DISABLED_LEGACY_TOOL_NAMES,
+    MAX_BLOCK_IDENTIFIERS,
     CopilotPermissions,
     ToolName,
     all_known_tool_names,
     validate_block_identifiers,
 )
+from backend.copilot.providers import SUPPORTED_PROVIDERS
+from backend.data.db_accessors import credit_db
 from backend.data.model import CredentialsField, CredentialsMetaInput, SchemaField
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import BlockExecutionError
@@ -95,6 +102,11 @@ class AutoPilotOutOfBudgetError(BlockExecutionError):
         )
 
 
+class AutoPilotTurnRefusedError(RuntimeError):
+    """The platform declined to start the block's turn. Nothing ran, so it
+    skips the recovery re-run."""
+
+
 class ToolCallEntry(TypedDict):
     """A single tool invocation record from an autopilot execution."""
 
@@ -145,12 +157,16 @@ class AutoPilotBlock(Block):
     autopilot) and scheduled autopilot execution via the agent executor.
     """
 
+    person_use = PersonUse.THEIR_ACCOUNT
+
     # Coordination block: an autopilot run is a multi-step agentic loop that
     # can dispatch sub-agents (recursively) and orchestrate platform tools.
     # Applying the leaf-block wall-clock cap would false-positive on
     # legitimately long autopilot runs; rely on per-LLM-call timeouts and
     # downstream sub-graph caps for bounding.
     execution_timeout_seconds: int | None = None
+    # Outlasts the turn's own wait, so its timeout branch still enqueues recovery.
+    direct_run_timeout_seconds = _AUTOPILOT_BLOCK_MAX_WAIT_SECONDS + 300
 
     class Input(BlockSchemaInput):
         """Input schema for the AutoPilot block."""
@@ -256,6 +272,7 @@ class AutoPilotBlock(Block):
             ),
             default=[],
             advanced=True,
+            max_length=MAX_BLOCK_IDENTIFIERS,
         )
 
         blocks_exclude: bool = SchemaField(
@@ -264,6 +281,30 @@ class AutoPilotBlock(Block):
                 "True (default): 'blocks' is a deny-list — listed blocks are blocked, "
                 "all others are allowed. An empty 'blocks' list means allow everything. "
                 "False: 'blocks' is an allow-list — only listed blocks are permitted."
+            ),
+            default=True,
+            advanced=True,
+        )
+
+        providers: list[str] = SchemaField(
+            description=(
+                "Connected-account providers (e.g. 'github') whose accounts "
+                "the run may use: from code in the sandbox, and through blocks "
+                "that act with that provider's credentials. Works with "
+                "providers_exclude. Leave empty to apply no provider filter."
+            ),
+            default=[],
+            advanced=True,
+        )
+
+        providers_exclude: bool = SchemaField(
+            description=(
+                "Controls how the 'providers' list is interpreted. "
+                "True (default): 'providers' is a deny-list — listed providers "
+                "are blocked, all others are allowed. An empty 'providers' list "
+                "means allow everything. False: 'providers' is an allow-list — "
+                "of the supported connected-account providers, only listed "
+                "ones are permitted. Other providers are not covered."
             ),
             default=True,
             advanced=True,
@@ -294,6 +335,19 @@ class AutoPilotBlock(Block):
             if not isinstance(tools, list):
                 return tools
             return [tool for tool in tools if tool not in DISABLED_LEGACY_TOOL_NAMES]
+
+        @classmethod
+        def get_input_defaults(cls, data: BlockInput) -> BlockInput:
+            """Keep a legacy node on the ChatGPT subscription it chose.
+
+            Deleting the connection of a node saved without a `transport`
+            used to store `codex_credentials: {}`, which now reads as "not
+            configured" and would move the node onto platform credits. Pin
+            the transport so the run reports the missing connection instead.
+            """
+            if data.get("transport") is None and data.get("codex_credentials") == {}:
+                return {**data, "transport": AutoPilotTransport.CODEX_APP_SERVER.value}
+            return data
 
     class Output(BlockSchemaOutput):
         """Output schema for the AutoPilot block."""
@@ -384,24 +438,50 @@ class AutoPilotBlock(Block):
         dry_run: bool,
         organization_id: str | None = None,
         team_id: str | None = None,
+        expert_id: str | None = None,
         llm_auth_provider: Literal["platform", "codex"] = "platform",
         llm_credential_id: str | None = None,
     ) -> str:
         """Create a new chat session and return its ID (mockable for tests)."""
         from backend.copilot.model import create_chat_session  # avoid circular import
 
+        # Checked here; the session is made in a call that checks the user's
+        # access there again (`backend.copilot.db.create_chat_session`).
+        if not await credit_db().has_live_resource_access(
+            user_id, organization_id, team_id, "create"
+        ):
+            raise BlockExecutionError(
+                "The selected workspace is no longer available.",
+                "AutoPilotBlock",
+                AUTOPILOT_BLOCK_ID,
+            )
         session = await create_chat_session(
             user_id,
             dry_run=dry_run,
             organization_id=organization_id,
             team_id=team_id,
+            # The run's expert scope: its grants and tools follow the
+            # session.
+            expert_id=expert_id,
             # The prompt of a graph run is machine-authored and may quote
             # untrusted upstream data, so this session must not reach the
             # tools that restaff the user's team.
             origin="automation",
+            text_only_result=True,
+            for_workflow=True,
             llm_auth_provider=llm_auth_provider,
             llm_credential_id=llm_credential_id,
         )
+        if (session.organization_id, session.team_id, session.expert_id) != (
+            organization_id,
+            team_id,
+            expert_id,
+        ):
+            raise BlockExecutionError(
+                "The AutoPilot session was created outside the requested scope.",
+                "AutoPilotBlock",
+                AUTOPILOT_BLOCK_ID,
+            )
         return session.session_id
 
     async def execute_copilot(
@@ -437,6 +517,9 @@ class AutoPilotBlock(Block):
         from backend.copilot.sdk.session_waiter import (
             run_copilot_turn_via_queue,  # avoid circular import
         )
+        from backend.copilot.tools.render_ui import (
+            without_render_ui,  # avoid circular import
+        )
 
         tokens = _check_recursion(max_recursion_depth)
         perm_token = None
@@ -457,7 +540,10 @@ class AutoPilotBlock(Block):
                 # SDK enforces its own idle-based timeout inside the
                 # stream_registry pipeline.
                 timeout=_AUTOPILOT_BLOCK_MAX_WAIT_SECONDS,
-                permissions=effective_permissions,
+                # The block outputs only the final text, so no turn it runs
+                # may put the answer in cards, a resumed session included.
+                # The ceiling nested runs inherit stays as the graph set it.
+                permissions=without_render_ui(effective_permissions),
                 tool_call_id=_AUTOPILOT_TOOL_CALL_ID,
                 tool_name=_AUTOPILOT_TOOL_NAME,
                 # Never ride an in-flight turn: the prompt would execute under
@@ -470,7 +556,7 @@ class AutoPilotBlock(Block):
                 # cap rejected before ``create_session`` ran. Surface a
                 # message that points at the actionable cause rather
                 # than the empty transcript.
-                raise RuntimeError(running_turn_limit_message())
+                raise AutoPilotTurnRefusedError(running_turn_limit_message())
             if outcome == "failed":
                 raise RuntimeError(
                     "AutoPilot turn failed — see the session's transcript"
@@ -488,7 +574,9 @@ class AutoPilotBlock(Block):
                 # Terminal, like the branches above: nothing ran, so the
                 # SessionResult carries only the refusal and its empty
                 # response_text would otherwise render as a successful turn.
-                raise RuntimeError(result.refusal or "AutoPilot turn was refused")
+                raise AutoPilotTurnRefusedError(
+                    result.refusal or "AutoPilot turn was refused"
+                )
 
             # Build a lightweight conversation summary from the aggregated data.
             # When ``result.queued`` is True the prompt rode on an already-
@@ -591,9 +679,12 @@ class AutoPilotBlock(Block):
             if codex_connection is None:
                 # Falling back to platform here would bill a different account
                 # than the one the user asked for, without saying so.
-                yield "error", (
-                    "The ChatGPT transport needs a connected ChatGPT account. "
-                    "Connect one, or switch this step to platform credits."
+                yield (
+                    "error",
+                    (
+                        "The ChatGPT transport needs a connected ChatGPT account. "
+                        "Connect one, or switch this step to platform credits."
+                    ),
                 )
                 return
             use_codex = True
@@ -612,6 +703,7 @@ class AutoPilotBlock(Block):
                 dry_run=input_data.dry_run or execution_context.dry_run,
                 organization_id=execution_context.organization_id,
                 team_id=execution_context.team_id,
+                expert_id=execution_context.expert_id,
                 llm_auth_provider=("codex" if use_codex else "platform"),
                 llm_credential_id=(codex_connection.id if use_codex else None),
             )
@@ -628,9 +720,28 @@ class AutoPilotBlock(Block):
             )
             if existing_session is None:
                 yield "session_id", sid
-                yield "error", (
-                    "The AutoPilot session was not found. Start a new session "
-                    "or check that the session ID belongs to this account."
+                yield (
+                    "error",
+                    (
+                        "The AutoPilot session was not found. Start a new session "
+                        "or check that the session ID belongs to this account."
+                    ),
+                )
+                return
+
+            # The workspace first; the expert is checked below, after the
+            # origin, with its own message.
+            if (existing_session.organization_id, existing_session.team_id) != (
+                execution_context.organization_id,
+                execution_context.team_id,
+            ):
+                yield "session_id", sid
+                yield (
+                    "error",
+                    (
+                        "The AutoPilot session belongs to a different workspace. "
+                        "Start a new session for this graph run."
+                    ),
                 )
                 return
 
@@ -648,9 +759,20 @@ class AutoPilotBlock(Block):
             # an unknown origin fails closed instead.
             if existing_session.metadata.origin == "interactive":
                 yield "session_id", sid
+                yield (
+                    "error",
+                    (
+                        "That AutoPilot session was started by a person, not by an "
+                        "automation. Start a new session for this graph run."
+                    ),
+                )
+                return
+
+            if existing_session.expert_id != execution_context.expert_id:
+                yield "session_id", sid
                 yield "error", (
-                    "That AutoPilot session was started by a person, not by an "
-                    "automation. Start a new session for this graph run."
+                    "That AutoPilot session belongs to a different assistant "
+                    "than this graph run. Start a new session for this graph run."
                 )
                 return
 
@@ -661,11 +783,29 @@ class AutoPilotBlock(Block):
                 or existing_session.metadata.llm_credential_id != expected_credential
             ):
                 yield "session_id", sid
-                yield "error", (
-                    "The AutoPilot session uses a different transport or connection. "
-                    "Start a new session for this selection."
+                yield (
+                    "error",
+                    (
+                        "The AutoPilot session uses a different transport or connection. "
+                        "Start a new session for this selection."
+                    ),
                 )
                 return
+
+        # A run outside any organization has nothing to check (the check allows
+        # it), so it makes no call to the database manager.
+        if (
+            execution_context.organization_id is not None
+            and not await credit_db().has_live_resource_access(
+                execution_context.user_id,
+                execution_context.organization_id,
+                execution_context.team_id,
+                "execute",
+            )
+        ):
+            yield "session_id", sid
+            yield "error", "The selected workspace is no longer available."
+            return
 
         # NOTE: No asyncio.timeout() here — the SDK manages its own
         # heartbeat-based timeouts internally.  Wrapping with asyncio.timeout
@@ -690,7 +830,11 @@ class AutoPilotBlock(Block):
             yield "session_id", sid
             yield "error", "AutoPilot execution was cancelled."
             raise
-        except (SubAgentRecursionError, AutoPilotOutOfBudgetError) as exc:
+        except (
+            SubAgentRecursionError,
+            AutoPilotOutOfBudgetError,
+            AutoPilotTurnRefusedError,
+        ) as exc:
             # Deliberate block — re-enqueueing would immediately hit the limit
             # again, so skip recovery and just surface the error.
             yield "session_id", sid
@@ -713,6 +857,10 @@ class AutoPilotBlock(Block):
                     execution_context.user_id,
                     effective_prompt,
                     input_data.dry_run or execution_context.dry_run,
+                    execution_context.organization_id,
+                    execution_context.team_id,
+                    execution_context.expert_id,
+                    permissions=_with_inherited_permissions(permissions),
                 )
             except asyncio.CancelledError:
                 # Task cancelled during recovery — still yield the error
@@ -746,12 +894,12 @@ def _out_of_budget_message(pause: "TurnPause") -> str:
     allowance = "the trial's" if pause.reason == "trial" else "your plan's"
     credits_url = f"{Settings().config.frontend_base_url.rstrip('/')}/profile/credits"
     message = (
-        f"Out of AutoPilot budget: {allowance} AutoPilot allowance is used up, "
+        f"Out of budget: {allowance} allowance is used up, "
         "and your credit balance doesn't cover a run (it needs at least "
         f"${PER_TURN_SPEND_FLOOR_USD:.2f}). Add credits at {credits_url} to "
         "run it on credits."
         if credits_can_pay_block_turns()
-        else f"Out of AutoPilot budget: {allowance} AutoPilot allowance is used up."
+        else f"Out of budget: {allowance} allowance is used up."
     )
     if pause.resets_at is None:
         return message
@@ -825,6 +973,11 @@ async def _build_and_validate_permissions(
     # Tool names are validated by Pydantic via the ToolName Literal type
     # at model construction time — no runtime check needed here.
     # Validate block identifiers against live block registry.
+    if len(input_data.blocks) > MAX_BLOCK_IDENTIFIERS:
+        return (
+            f"'blocks' can list at most {MAX_BLOCK_IDENTIFIERS} block "
+            f"identifiers, got {len(input_data.blocks)}."
+        )
     if input_data.blocks:
         invalid_blocks = await validate_block_identifiers(input_data.blocks)
         if invalid_blocks:
@@ -834,11 +987,22 @@ async def _build_and_validate_permissions(
                 "You may also use the first 8 characters of a block UUID."
             )
 
+    unknown_providers = [
+        p for p in input_data.providers if p not in SUPPORTED_PROVIDERS
+    ]
+    if unknown_providers:
+        return (
+            f"Unknown provider(s) in 'providers': {unknown_providers}. "
+            f"Known providers: {sorted(SUPPORTED_PROVIDERS)}."
+        )
+
     return CopilotPermissions(
         tools=list(input_data.tools),
         tools_exclude=input_data.tools_exclude,
         blocks=input_data.blocks,
         blocks_exclude=input_data.blocks_exclude,
+        providers=list(input_data.providers),
+        providers_exclude=input_data.providers_exclude,
     )
 
 
@@ -856,26 +1020,25 @@ def _merge_inherited_permissions(
     permission leakage between sequential independent executions in the same
     asyncio task.
     """
-    parent = _inherited_permissions.get()
-
-    if permissions is None and parent is None:
+    merged = _with_inherited_permissions(permissions)
+    if merged is None:
         return None, None
-
-    all_tools = all_known_tool_names()
-
-    if permissions is None:
-        permissions = CopilotPermissions()  # allow-all; will be narrowed by parent
-
-    merged = (
-        permissions.merged_with_parent(parent, all_tools)
-        if parent is not None
-        else permissions
-    )
-
     # Store merged permissions as the new inherited ceiling for nested calls.
     # Return the token so the caller can restore the previous value in finally.
     token = _inherited_permissions.set(merged)
     return merged, token
+
+
+def _with_inherited_permissions(
+    permissions: "CopilotPermissions | None",
+) -> "CopilotPermissions | None":
+    """*permissions* narrowed by any parent AutoPilotBlock's ceiling."""
+    parent = _inherited_permissions.get()
+    if parent is None:
+        return permissions
+    # allow-all; narrowed by the parent
+    own = permissions or CopilotPermissions()
+    return own.merged_with_parent(parent, all_known_tool_names())
 
 
 # ---------------------------------------------------------------------------
@@ -888,14 +1051,23 @@ async def _enqueue_for_recovery(
     user_id: str,
     message: str,
     dry_run: bool,
+    organization_id: str | None,
+    team_id: str | None,
+    expert_id: str | None,
+    *,
+    permissions: "CopilotPermissions | None",
 ) -> None:
-    """Re-enqueue an orphaned sub-agent session so a fresh executor picks it up.
+    """Re-run an orphaned sub-agent session so a fresh executor picks it up.
 
     When ``execute_copilot`` raises an unexpected exception the sub-agent
     session is left with ``last_role=user`` and no active consumer — identical
-    to the state that caused Toran's reports of silent sub-agents.  Publishing
-    the original prompt back to the copilot queue lets the executor service
-    resume the session without manual intervention.
+    to the state that caused Toran's reports of silent sub-agents.  Sending
+    the original prompt again lets the executor service resume the session
+    without manual intervention.
+
+    It starts through ``schedule_turn`` like any other turn, under the block's
+    *permissions*, so the turn cap and the block's tool filter hold for it; a
+    re-run that is declined there is dropped.
 
     Skipped for dry-run sessions (no real consumers listen to the queue for
     simulated sessions).  Any failure to publish is logged and swallowed so
@@ -905,42 +1077,56 @@ async def _enqueue_for_recovery(
         return
     try:
         from backend.copilot.executor.utils import (  # avoid circular import
-            enqueue_copilot_turn,
+            schedule_turn,
         )
         from backend.copilot.model import get_chat_session
-        from backend.copilot.tree import root_envelope
+        from backend.copilot.tools.render_ui import without_render_ui
+        from backend.copilot.tree import TreeRefusal
 
         session = await get_chat_session(session_id, user_id)
-        if session is None:
+        if session is None or (
+            session.organization_id,
+            session.team_id,
+            session.expert_id,
+        ) != (organization_id, team_id, expert_id):
             logger.warning(
                 "AutoPilot session %s: copilot_session_not_found",
                 session_id[:12],
             )
             return
 
-        recovery_turn_id = str(uuid.uuid4())
-        await asyncio.wait_for(
-            enqueue_copilot_turn(
-                session_id=session_id,
-                user_id=user_id,
-                message=message,
-                turn_id=recovery_turn_id,
-                llm_auth_provider=session.metadata.llm_auth_provider,
-                llm_credential_id=session.metadata.llm_credential_id,
-                # The orphaned turn's envelope died with its worker and is not
-                # recoverable, so this re-dispatch roots a fresh tree — which
-                # is what an AutoPilotBlock turn already gets, the graph
-                # executor being a separate process.
-                # TODO(#14244-f5): revisit together with run_agent's tree reset.
-                envelope=root_envelope(recovery_turn_id, session_id=session_id),
-                # Still the block's turn: it may run on credits as the first did,
-                # paid from the same tenancy.
-                tool_name=_AUTOPILOT_TOOL_NAME,
-                organization_id=session.organization_id,
-                team_id=session.team_id,
-            ),
-            timeout=10,
-        )
+        # Checked here; the turn checks again when it starts.
+        if not await credit_db().has_live_resource_access(
+            user_id, organization_id, team_id, "execute"
+        ):
+            logger.warning(
+                "AutoPilot session %s: workspace access revoked", session_id[:12]
+            )
+            return
+        try:
+            await asyncio.wait_for(
+                schedule_turn(
+                    session_id=session_id,
+                    user_id=user_id,
+                    turn_id=str(uuid.uuid4()),
+                    message=message,
+                    tool_call_id=_AUTOPILOT_TOOL_CALL_ID,
+                    tool_name=_AUTOPILOT_TOOL_NAME,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    llm_auth_provider=session.metadata.llm_auth_provider,
+                    llm_credential_id=session.metadata.llm_credential_id,
+                    permissions=without_render_ui(permissions),
+                ),
+                timeout=10,
+            )
+        except (ConcurrentTurnLimitError, SessionNotIdle, TreeRefusal) as declined:
+            logger.warning(
+                "AutoPilot session %s: recovery not started (%s)",
+                session_id[:12],
+                type(declined).__name__,
+            )
+            return
         logger.info("AutoPilot session %s enqueued for recovery", session_id[:12])
     except Exception:
         logger.warning(

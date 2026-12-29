@@ -1,11 +1,21 @@
 import type { ExistingCredentialsOffer } from "@/components/contextual/CredentialsInput/components/ConnectCredentialDialog/helpers";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectorRow } from "../ConnectorRow";
-import type { ConnectorRow as Row } from "../helpers";
+import {
+  toConnectorRows,
+  type ConnectorRequest,
+  type ConnectorRow as Row,
+} from "../helpers";
 
 vi.mock("@/app/api/__generated__/endpoints/experts/experts", () => ({
   useListExpertCredentials: () => ({
@@ -149,6 +159,135 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
     expect(screen.getByText("Connected")).toBeDefined();
   });
 
+  it("fills a matching card that arrives after the first auto-selection", async () => {
+    const first: ConnectorRequest = {
+      id: "first",
+      fields: [["account", row().schema]],
+      selected: {},
+      onChange: vi.fn(),
+      onConnected: vi.fn(),
+    };
+    const second = { ...first, id: "second", onChange: vi.fn() };
+    const [initial] = toConnectorRows([first], []);
+    const view = renderRow(initial, [work]);
+    await waitFor(() =>
+      expect(first.onChange).toHaveBeenCalledWith(
+        "account",
+        expect.objectContaining({ id: work.id }),
+      ),
+    );
+
+    const selected = { ...work, type: "api_key" as const };
+    const [merged] = toConnectorRows(
+      [{ ...first, selected: { account: selected } }, second],
+      [],
+    );
+    view.rerender(<StatefulRow current={merged} />);
+
+    await waitFor(() => {
+      expect(second.onChange).toHaveBeenCalledWith("account", selected);
+      expect(first.onChange).toHaveBeenCalledTimes(1);
+      expect(first.onConnected).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps a late card empty when it reports another saved account was refused", async () => {
+    const first: ConnectorRequest = {
+      id: "first",
+      fields: [["account", row().schema]],
+      selected: { account: { ...work, type: "api_key" } },
+      onChange: vi.fn(),
+      onConnected: vi.fn(),
+    };
+    const late: ConnectorRequest = {
+      ...first,
+      id: "late",
+      selected: {},
+      rejectedCredentialId: personal.id,
+      onChange: vi.fn(),
+    };
+    const [initial] = toConnectorRows([first], []);
+    const view = renderRow(initial, [work, personal]);
+    const [merged] = toConnectorRows([first, late], []);
+    view.rerender(<StatefulRow current={merged} />);
+
+    expect(
+      await screen.findByRole("button", { name: "Reconnect" }),
+    ).toBeDefined();
+    expect(late.onChange).not.toHaveBeenCalled();
+    expect(first.onChange).not.toHaveBeenCalled();
+    expect(first.onConnected).not.toHaveBeenCalled();
+  });
+
+  it("does not fill an empty third card when the first two accounts differ", async () => {
+    const cards = [work, personal].map(
+      (account): ConnectorRequest => ({
+        id: account.id,
+        fields: [["account", row().schema]],
+        selected: { account: { ...account, type: "api_key" } },
+        onChange: vi.fn(),
+        onConnected: vi.fn(),
+      }),
+    );
+    cards.push({ ...cards[0], id: "empty", selected: {}, onChange: vi.fn() });
+    const [merged] = toConnectorRows(cards, []);
+    expect(merged.fillMissing).toBeUndefined();
+    renderRow(merged, [work, personal]);
+
+    expect(
+      await screen.findByRole("button", { name: "Connect" }),
+    ).toBeDefined();
+    expect(merged.hasUnansweredTarget).toBe(true);
+    for (const card of cards) expect(card.onChange).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "clears only the account missing a new scope (narrow account first: %s)",
+    async (narrowFirst) => {
+      const narrow = { ...work, type: "oauth2" as const, scopes: ["repo"] };
+      const wide = {
+        ...personal,
+        type: "oauth2" as const,
+        scopes: ["repo", "workflow"],
+      };
+      function card(
+        id: string,
+        scopes: string[],
+        selected?: typeof narrow,
+      ): ConnectorRequest {
+        return {
+          id,
+          fields: [
+            [
+              "account",
+              {
+                credentials_provider: ["github"],
+                credentials_types: ["oauth2"],
+                credentials_scopes: scopes,
+              },
+            ],
+          ],
+          selected: selected ? { account: selected } : {},
+          onChange: vi.fn(),
+          onConnected: vi.fn(),
+        };
+      }
+      const a = card("a", ["repo"], narrow);
+      const b = card("b", ["repo"], wide);
+      const late = card("late", ["workflow"]);
+      const cards = narrowFirst ? [a, b] : [b, a];
+      const [initial] = toConnectorRows(cards, []);
+      const view = renderRow(initial, [narrow, wide]);
+      const [merged] = toConnectorRows([...cards, late], []);
+      view.rerender(<StatefulRow current={merged} />);
+      await waitFor(() =>
+        expect(a.onChange).toHaveBeenCalledWith("account", undefined),
+      );
+      expect(b.onChange).not.toHaveBeenCalled();
+      expect(late.onChange).not.toHaveBeenCalled();
+    },
+  );
+
   it("still connects a single saved account on its own", () => {
     const current = row();
     renderRow(current, [work]);
@@ -157,6 +296,63 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
       expect.objectContaining({ id: "cred-work" }),
     );
     expect(screen.queryByText("Choose account")).toBeNull();
+  });
+});
+
+describe("ConnectorRow with several untitled sign-ins for one provider", () => {
+  it("names each account by its email so they can be told apart", () => {
+    // Google and most OAuth sign-ins store no title, only the account's email.
+    const signIn = (id: string, username: string) => ({
+      id,
+      provider: "github",
+      type: "oauth2",
+      title: undefined,
+      username,
+      scopes: [],
+    });
+    renderRow(
+      row({
+        schema: {
+          credentials_provider: ["github"],
+          credentials_types: ["oauth2"],
+        },
+      }),
+      [
+        signIn("cred-work", "work@example.com"),
+        signIn("cred-personal", "me@example.com"),
+      ] as never,
+    );
+
+    fireEvent.click(screen.getByText("Choose account"));
+
+    expect(screen.getByText("use-work@example.com")).toBeDefined();
+    expect(screen.getByText("use-me@example.com")).toBeDefined();
+    expect(screen.queryByText("use-GitHub")).toBeNull();
+  });
+
+  it("auto-selects a single untitled account by its email", () => {
+    const signIn = {
+      id: "cred-google",
+      provider: "github",
+      type: "oauth2",
+      title: undefined,
+      username: "otto@example.com",
+      scopes: [],
+    };
+    const current = row({
+      schema: {
+        credentials_provider: ["github"],
+        credentials_types: ["oauth2"],
+      },
+    });
+    renderRow(current, [signIn] as never);
+
+    expect(current.select).toHaveBeenCalledWith({
+      id: "cred-google",
+      provider: "github",
+      type: "oauth2",
+      title: "otto@example.com",
+    });
   });
 });
 

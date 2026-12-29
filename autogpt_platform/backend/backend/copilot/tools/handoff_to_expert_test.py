@@ -35,11 +35,16 @@ def _session(
     session_id: str = "s1",
     expert_id: str | None = "expert-a",
     origin: str | None = "interactive",
+    organization_id: str | None = "org-1",
+    team_id: str | None = "team-1",
+    source_platform: str | None = None,
 ) -> MagicMock:
     sess = MagicMock()
     sess.session_id = session_id
     sess.user_id = user_id
     sess.dry_run = False
+    sess.organization_id = organization_id
+    sess.team_id = team_id
     sess.metadata.llm_auth_provider = "platform"
     sess.metadata.llm_credential_id = None
     # Set explicitly: a bare MagicMock attribute is truthy, so an origin
@@ -47,8 +52,13 @@ def _session(
     # delegator id would send the chain walk off reading ancestors.
     sess.metadata.origin = origin
     sess.metadata.delegated_by_session_id = None
+    sess.metadata.team_expert = False
     sess.metadata.autopilot_mode = None
+    sess.metadata.source_platform = source_platform
     sess.expert_id = expert_id
+    sess.is_multiplayer = False
+    sess.external_team_id_restriction = None
+    sess.messages = []
     return sess
 
 
@@ -67,6 +77,8 @@ def _expert(
     expert.color = "violet"
     expert.is_archived = is_archived
     expert.schedules_paused_at = schedules_paused_at
+    expert.organization_id = "org-1"
+    expert.team_id = "team-1"
     expert.autopilot_mode = None
     return expert
 
@@ -84,12 +96,23 @@ def roster(monkeypatch):
     db = MagicMock()
     db.get_expert = fake_get_expert
     db.list_experts = fake_list_experts
-    for module in ("handoff_to_expert", "expert_delegation"):
-        monkeypatch.setattr(
-            f"backend.copilot.tools.{module}.experts_db",
-            lambda: db,
-            raising=True,
+    db.resolve_private_expert_tenancy = AsyncMock(
+        side_effect=lambda _user_id, expert_id: (
+            experts[expert_id].organization_id,
+            experts[expert_id].team_id,
         )
+    )
+    monkeypatch.setattr(
+        "backend.copilot.tools.handoff_to_expert.experts_db",
+        lambda: db,
+        raising=True,
+    )
+    monkeypatch.setattr(
+        "backend.copilot.tools.expert_delegation.experts_db",
+        lambda: db,
+        raising=True,
+    )
+    monkeypatch.setattr("backend.copilot.expert_context.experts_db", lambda: db)
     return experts
 
 
@@ -122,13 +145,20 @@ def mock_sessions(monkeypatch, deleted_sessions):
     created: list[MagicMock] = []
 
     async def fake_create(user_id, **kwargs):
-        sess = _session(user_id, f"inner-{len(created) + 1}", kwargs.get("expert_id"))
+        sess = _session(
+            user_id,
+            f"inner-{len(created) + 1}",
+            kwargs.get("expert_id"),
+            organization_id=kwargs.get("organization_id"),
+            team_id=kwargs.get("team_id"),
+        )
         sess.dry_run = kwargs.get("dry_run", False)
         sess.metadata.delegated_by_expert_id = kwargs.get("delegated_by_expert_id")
         sess.metadata.delegated_by_session_id = kwargs.get("delegated_by_session_id")
         # Without this the MagicMock answers any origin assertion truthily, so
         # a test for origin propagation would pass with the kwarg dropped.
         sess.metadata.origin = kwargs.get("origin")
+        sess.metadata.for_workflow = kwargs.get("for_workflow")
         sess.metadata.handed_off_from_expert_id = kwargs.get(
             "handed_off_from_expert_id"
         )
@@ -292,6 +322,29 @@ class TestGuards:
         )
         assert isinstance(r, ErrorResponse)
         assert "paused" in r.message
+
+    @pytest.mark.parametrize(
+        ("elsewhere", "others_read"),
+        [("organization_id", False), ("team_id", True)],
+    )
+    @pytest.mark.asyncio
+    async def test_target_from_another_workspace_is_rejected(
+        self, roster, mock_turn, mock_sessions, elsewhere, others_read
+    ):
+        """Another organization's; another team's, where others are in the chat."""
+        setattr(roster["expert-b"], elsewhere, "another")
+        session = _session()
+        session.is_multiplayer = others_read
+        response = await HandoffToExpertTool()._execute(
+            user_id="alice",
+            session=session,
+            expert_id="expert-b",
+            prompt="hi",
+        )
+
+        assert isinstance(response, ErrorResponse)
+        assert "you can work with here" in response.message
+        assert mock_sessions == []
         mock_turn.assert_not_awaited()
 
 
@@ -438,6 +491,21 @@ class TestTransfer:
         assert mock_sessions[0].metadata.origin == expected
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("for_workflow", [True, False])
+    async def test_a_workflows_chat_opens_a_thread_of_that_kind(
+        self, for_workflow, roster, mock_turn, mock_sessions
+    ):
+        parent = _session(expert_id="expert-a")
+        parent.metadata.for_workflow = for_workflow
+        await HandoffToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="own the weekly summary",
+        )
+        assert mock_sessions[0].metadata.for_workflow is for_workflow
+
+    @pytest.mark.asyncio
     async def test_the_result_carries_the_tree_state(
         self, monkeypatch, roster, mock_turn, mock_sessions
     ):
@@ -579,6 +647,23 @@ class TestHandedOffSessionMode:
         )
         assert mock_sessions[0].metadata.autopilot_mode == "auto"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "expert_default, expected",
+        [(None, "auto"), ("unsupervised", "auto"), ("ask_first", "ask_first")],
+    )
+    async def test_a_linked_chat_hands_out_the_mode_its_gate_enforces(
+        self, roster, mock_turn, mock_sessions, expert_default, expected
+    ):
+        """A Slack chat runs on Auto whatever it has stored, so its thread does too."""
+        roster["expert-b"].autopilot_mode = expert_default
+        parent = _session(expert_id="expert-a", source_platform="slack")
+        parent.metadata.autopilot_mode = "unsupervised"
+        await HandoffToExpertTool()._execute(
+            user_id="alice", session=parent, expert_id="expert-b", prompt="own it"
+        )
+        assert mock_sessions[0].metadata.autopilot_mode == expected
+
 
 class TestTerminalResponse:
     """A handoff is terminal for the caller: it names the new owner, links the
@@ -633,8 +718,12 @@ class TestTerminalResponse:
         r = await self._handoff()
         assert r.sub_session_id == "inner-1"
         assert r.sub_autopilot_session_id == "inner-1"
-        assert r.sub_autopilot_session_link == "/copilot?sessionId=inner-1"
-        assert "/copilot?sessionId=inner-1" in r.message
+        assert r.sub_autopilot_session_link == (
+            "/copilot?organizationId=org-1&teamId=team-1&sessionId=inner-1"
+        )
+        assert (
+            "/copilot?organizationId=org-1&teamId=team-1&sessionId=inner-1" in r.message
+        )
 
     @pytest.mark.asyncio
     async def test_no_elapsed_time_is_reported_for_a_zero_wait_tool(
@@ -756,20 +845,23 @@ class TestHandoffPolling:
         sub.metadata.handed_off_from_expert_id = "expert-a"
         return sub
 
-    def test_source_session_cannot_poll_a_handed_off_sub(self) -> None:
+    @pytest.mark.asyncio
+    async def test_source_session_cannot_poll_a_handed_off_sub(self) -> None:
         source = _session(session_id="s1", expert_id="expert-a")
-        assert _in_caller_scope(self._sub(), source) is False
+        assert await _in_caller_scope("alice", self._sub(), source) is False
 
-    def test_receiving_expert_scope_still_reads_its_own_task(self) -> None:
+    @pytest.mark.asyncio
+    async def test_receiving_expert_scope_still_reads_its_own_task(self) -> None:
         target = _session(session_id="s2", expert_id="expert-b")
-        assert _in_caller_scope(self._sub(), target) is True
+        assert await _in_caller_scope("alice", self._sub(), target) is True
 
-    def test_delegation_without_handoff_keeps_the_capability(self) -> None:
+    @pytest.mark.asyncio
+    async def test_delegation_without_handoff_keeps_the_capability(self) -> None:
         sub = _session(session_id="inner-1", expert_id="expert-b")
         sub.metadata.delegated_by_session_id = "s1"
         sub.metadata.handed_off_from_expert_id = None
         source = _session(session_id="s1", expert_id="expert-a")
-        assert _in_caller_scope(sub, source) is True
+        assert await _in_caller_scope("alice", sub, source) is True
 
 
 class TestExpertToolGate:
@@ -778,7 +870,14 @@ class TestExpertToolGate:
     experts_enabled=False for user_id=None)."""
 
     def test_flag_off_disables_every_team_group(self) -> None:
-        expected = ["experts", "expert_admin", "delegation", "expert_resources"]
+        expected = [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+            "routines",
+            "routine_run",
+        ]
         assert (
             expert_tool_disabled_groups(experts_enabled=False, expert_id=None)
             == expected
@@ -790,13 +889,14 @@ class TestExpertToolGate:
 
     def test_plain_session_loses_expert_session_tools(self) -> None:
         assert expert_tool_disabled_groups(experts_enabled=True, expert_id=None) == [
-            "experts"
+            "experts",
+            "routine_run",
         ]
 
     def test_expert_session_loses_staffing_tools(self) -> None:
         assert expert_tool_disabled_groups(
             experts_enabled=True, expert_id="expert-a"
-        ) == ["expert_admin"]
+        ) == ["expert_admin", "routine_run"]
 
 
 class TestExecuteToolEnforcesDisabledGroups:
@@ -858,3 +958,22 @@ class TestExecuteToolEnforcesDisabledGroups:
 
         execute_mock.assert_awaited_once()
         assert result == "it ran"
+
+
+class TestHandoffTenantScope:
+    @pytest.mark.asyncio
+    async def test_new_handoff_inherits_parent_org_team(
+        self, roster, mock_turn, mock_sessions
+    ):
+        response = await HandoffToExpertTool()._execute(
+            user_id="alice",
+            session=_session(organization_id="org-1", team_id="team-1"),
+            expert_id="expert-b",
+            prompt="take it",
+        )
+
+        assert isinstance(response, SubSessionStatusResponse)
+        assert (mock_sessions[0].organization_id, mock_sessions[0].team_id) == (
+            "org-1",
+            "team-1",
+        )

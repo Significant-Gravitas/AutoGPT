@@ -5,6 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   copilotStreamErrorHandler,
@@ -68,10 +69,17 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useGetFlag: (flag: string) => flag === actual.Flag.ENABLE_PLATFORM_PAYMENT,
+    useGetFlag: () => false,
     useFlagStatus: () => ({ enabled: false, ready: true }),
   };
 });
+
+vi.mock("@/hooks/usePlatformPayment", () => ({
+  usePlatformPayment: () => ({
+    isPaymentEnabled: true,
+    isResolved: true,
+  }),
+}));
 
 const toast = vi.hoisted(() => vi.fn());
 
@@ -309,7 +317,7 @@ describe("Send at reset", () => {
       timeout: 5000,
     });
     await within(dialog).findByText(
-      "You’re out of AutoPilot budget for this week",
+      "You’re out of budget for this week",
       undefined,
       { timeout: 5000 },
     );
@@ -329,6 +337,8 @@ describe("Send at reset", () => {
   });
 
   it("creates the chat first from the new-chat screen, then schedules it", async () => {
+    // A new chat is created in the active organization, so one must be loaded.
+    useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
     const atReset = fakeAtReset();
     server.use(
       ...budgetHandlers({ usage: weeklyExhausted() }),
@@ -358,7 +368,7 @@ describe("Send at reset", () => {
   });
 });
 
-describe("Out of AutoPilot budget", () => {
+describe("Out of budget", () => {
   it("gives a top-tier plan the reset time, the meters, and ChatGPT to continue on", async () => {
     server.use(
       ...budgetHandlers({
@@ -373,9 +383,7 @@ describe("Out of AutoPilot budget", () => {
     renderChat();
 
     const notice = await screen.findByRole("status", { name: "Usage notice" });
-    await within(notice).findByText(
-      "You’re out of AutoPilot budget for this week",
-    );
+    await within(notice).findByText("You’re out of budget for this week");
     expect(
       within(notice).getByText(
         "It resets Monday at 1:00 AM, in 2 days. You can still browse, edit workflows and read results.",
@@ -410,7 +418,7 @@ describe("Out of AutoPilot budget", () => {
     );
     renderChat();
 
-    await screen.findByText("You’re out of AutoPilot budget for this week");
+    await screen.findByText("You’re out of budget for this week");
     await waitFor(() => expect(offersRead).toBeGreaterThan(0));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByRole("button", { name: /Continue on/ })).toBeNull();
@@ -426,15 +434,17 @@ describe("Out of AutoPilot budget", () => {
         resets_at: null,
       },
       trialResponse({ usage_policy: "lifetime", allowance_used_percent: 100 }),
+      /^Start Pro/,
     ],
     [
       "an account without a plan",
       { tier: "NO_TIER" as const, resets_at: null },
       undefined,
+      "See plans",
     ],
   ])(
     "offers only an upgrade for %s, which never refills",
-    async (_, over, trial) => {
+    async (_, over, trial, action) => {
       server.use(...budgetHandlers({ usage: weeklyExhausted(over), trial }));
       renderChat();
 
@@ -442,7 +452,7 @@ describe("Out of AutoPilot budget", () => {
         name: "Usage notice",
       });
       expect(
-        await within(notice).findByRole("button", { name: /^Start Pro/ }),
+        await within(notice).findByRole("button", { name: action }),
       ).toBeDefined();
       expect(within(notice).queryByText(/resets|refreshes/)).toBeNull();
       expect(
@@ -470,7 +480,7 @@ describe("Out of AutoPilot budget", () => {
     );
     renderChat();
 
-    await screen.findByText("You’re out of AutoPilot budget for this week");
+    await screen.findByText("You’re out of budget for this week");
     expect(
       await screen.findByRole("button", { name: "Send at reset" }),
     ).toBeDefined();
@@ -484,7 +494,10 @@ describe("Out of AutoPilot budget", () => {
 
     await waitFor(() =>
       expect(
-        queryClient.getQueryState(getGetV2GetCopilotUsageQueryKey())?.status,
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: getGetV2GetCopilotUsageQueryKey(), exact: false })
+          ?.state.status,
       ).toBe("success"),
     );
     const user = userEvent.setup();

@@ -1,4 +1,7 @@
-import { getV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
+import {
+  getV2GetSession,
+  type getV2GetSessionResponse,
+} from "@/app/api/__generated__/endpoints/chat/chat";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -6,6 +9,8 @@ import {
   extractToolOutputsFromRaw,
   type TurnStatsMap,
 } from "./helpers/convertChatSessionToUiMessages";
+import type { CopilotTenantScope } from "./helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
 interface UseLoadMoreMessagesArgs {
   sessionId: string | null;
@@ -13,6 +18,7 @@ interface UseLoadMoreMessagesArgs {
   initialHasMore: boolean;
   /** Raw messages from the initial page, used for cross-page tool output matching. */
   initialPageRawMessages: unknown[];
+  sessionTenantScope?: CopilotTenantScope;
 }
 
 const MAX_CONSECUTIVE_ERRORS = 3;
@@ -23,6 +29,7 @@ export function useLoadMoreMessages({
   initialOldestSequence,
   initialHasMore,
   initialPageRawMessages,
+  sessionTenantScope,
 }: UseLoadMoreMessagesArgs) {
   // Accumulated raw messages from all extra pages (ascending order).
   // Re-converting them all together ensures tool outputs are matched across
@@ -83,6 +90,8 @@ export function useLoadMoreMessages({
   // are matched across inter-page boundaries.
   // Include initial page tool outputs so older paged pages can match
   // tool calls whose outputs landed in the initial page.
+  // Kept as a memo with the compiler on: these messages head the list whose
+  // identity the chat's effects depend on (see useCopilotPage).
   const { messages: pagedMessages, stats: pagedTurnStats } = useMemo((): {
     messages: UIMessage<unknown, UIDataTypes, UITools>[];
     stats: TurnStatsMap;
@@ -106,47 +115,37 @@ export function useLoadMoreMessages({
     const requestEpoch = epochRef.current;
     isLoadingMoreRef.current = true;
     setIsLoadingMore(true);
+    await fetchOlderPage(sessionId, oldestSequence, requestEpoch).finally(
+      () => {
+        if (epochRef.current === requestEpoch) {
+          isLoadingMoreRef.current = false;
+          setIsLoadingMore(false);
+        }
+      },
+    );
+  }
+
+  async function fetchOlderPage(
+    loadSessionId: string,
+    beforeSequence: number,
+    requestEpoch: number,
+  ) {
+    // Outside the try: the compiler cannot compile optional chaining inside one.
+    const request = getTenantRequestInit(
+      sessionTenantScope?.organizationId,
+      sessionTenantScope?.teamId,
+      sessionTenantScope !== undefined,
+    );
     try {
-      const response = await getV2GetSession(sessionId, {
-        limit: 50,
-        before_sequence: oldestSequence,
-      });
-
-      // Discard response if session/pagination was reset while awaiting
-      if (epochRef.current !== requestEpoch) return;
-
-      if (response.status !== 200) {
-        consecutiveErrorsRef.current += 1;
-        console.warn(
-          `[loadMore] Failed to load messages (status=${response.status}, attempt=${consecutiveErrorsRef.current})`,
-        );
-        if (consecutiveErrorsRef.current >= MAX_CONSECUTIVE_ERRORS) {
-          setHasMore(false);
-        }
-        return;
-      }
-
-      consecutiveErrorsRef.current = 0;
-
-      const newRaw = (response.data.messages ?? []) as unknown[];
-      const estimatedTotal = pagedRawMessages.length + newRaw.length;
-      setPagedRawMessages((prev) => {
-        const merged = [...newRaw, ...prev];
-        if (merged.length > MAX_OLDER_MESSAGES) {
-          return merged.slice(merged.length - MAX_OLDER_MESSAGES);
-        }
-        return merged;
-      });
-
-      // Note: after truncation, oldest_sequence may reference a dropped
-      // message. This is safe because we also set hasMore=false below,
-      // preventing further loads with the stale cursor.
-      setOldestSequence(response.data.oldest_sequence ?? null);
-      if (estimatedTotal >= MAX_OLDER_MESSAGES) {
-        setHasMore(false);
-      } else {
-        setHasMore(!!response.data.has_more_messages);
-      }
+      const response = await getV2GetSession(
+        loadSessionId,
+        {
+          limit: 50,
+          before_sequence: beforeSequence,
+        },
+        request,
+      );
+      applyOlderPage(response, requestEpoch);
     } catch (error) {
       if (epochRef.current !== requestEpoch) return;
       consecutiveErrorsRef.current += 1;
@@ -154,11 +153,47 @@ export function useLoadMoreMessages({
       if (consecutiveErrorsRef.current >= MAX_CONSECUTIVE_ERRORS) {
         setHasMore(false);
       }
-    } finally {
-      if (epochRef.current === requestEpoch) {
-        isLoadingMoreRef.current = false;
-        setIsLoadingMore(false);
+    }
+  }
+
+  function applyOlderPage(
+    response: getV2GetSessionResponse,
+    requestEpoch: number,
+  ) {
+    // Discard response if session/pagination was reset while awaiting
+    if (epochRef.current !== requestEpoch) return;
+
+    if (response.status !== 200) {
+      consecutiveErrorsRef.current += 1;
+      console.warn(
+        `[loadMore] Failed to load messages (status=${response.status}, attempt=${consecutiveErrorsRef.current})`,
+      );
+      if (consecutiveErrorsRef.current >= MAX_CONSECUTIVE_ERRORS) {
+        setHasMore(false);
       }
+      return;
+    }
+
+    consecutiveErrorsRef.current = 0;
+
+    const newRaw = (response.data.messages ?? []) as unknown[];
+    const estimatedTotal = pagedRawMessages.length + newRaw.length;
+    setPagedRawMessages((prev) => {
+      const merged = [...newRaw, ...prev];
+      if (merged.length > MAX_OLDER_MESSAGES) {
+        return merged.slice(merged.length - MAX_OLDER_MESSAGES);
+      }
+      return merged;
+    });
+
+    // Note: after truncation, oldest_sequence may reference a dropped
+    // message. This is safe because we also set hasMore=false below,
+    // preventing further loads with the stale cursor.
+    setOldestSequence(response.data.oldest_sequence ?? null);
+    if (estimatedTotal >= MAX_OLDER_MESSAGES) {
+      setHasMore(false);
+    } else {
+      setHasMore(!!response.data.has_more_messages);
     }
   }
 

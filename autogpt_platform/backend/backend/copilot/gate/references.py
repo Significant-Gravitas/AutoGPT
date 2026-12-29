@@ -9,14 +9,27 @@ from urllib.parse import quote, urlencode
 
 from pydantic import BaseModel, field_serializer
 
-from backend.api.features.experts.models import Expert, ExpertTemplate
+from backend.api.features.experts.models import Expert, ExpertRoutine, ExpertTemplate
+from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.library.model import LibraryAgent, LibraryFolder
 from backend.copilot.context import get_workspace_manager
 from backend.copilot.model import ChatSession, get_chat_session_metadata
-from backend.data.db_accessors import experts_db, library_db, store_db
+from backend.data.db_accessors import (
+    experts_db,
+    library_db,
+    store_db,
+    team_expert_connections_db,
+    team_expert_routines_db,
+)
 from backend.data.redis_client import get_redis_async
-from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.executor.scheduler_models import GraphExecutionJobInfo
+from backend.integrations.credential_scope import TeamExpertActor, acting_team_expert
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import (
+    TeamExpertConnections,
+    team_expert_actor,
+)
+from backend.integrations.service_identity import credential_display_name
 from backend.util.clients import get_scheduler_client
 
 logger = logging.getLogger(__name__)
@@ -31,7 +44,6 @@ Entity = Literal[
     "chat_session",
     "expert",
     "expert_or_name",
-    "expert_template",
     "expert_workflow",
     "credential",
     "routine",
@@ -182,7 +194,9 @@ async def _resolve(ref: Reference, call: _Call) -> Reference:
 
 
 async def _library_folder(folder_id: str, call: _Call) -> _Found | None:
-    folder = await library_db().get_folder(folder_id, call.user_id)
+    folder = await _users_folder(folder_id, call)
+    if folder is None:
+        return None
     parent = await _parent_folder(folder.parent_id, call) if folder.parent_id else None
     return _Found(
         kind="Library folder",
@@ -281,7 +295,10 @@ async def _chat_session(session_id: str, call: _Call) -> _Found | None:
 
 async def _expert(expert_id: str, call: _Call) -> _Found | None:
     expert = await experts_db().get_expert(
-        call.user_id, expert_id, include_workflows=False
+        call.user_id,
+        expert_id,
+        include_workflows=False,
+        organization_id=call.session.organization_id,
     )
     return _teammate(expert) if expert else None
 
@@ -290,24 +307,8 @@ async def _expert_or_name(reference: str, call: _Call) -> _Found | None:
     # Lazy: the tools package imports the gate.
     from backend.copilot.tools.expert_delegation import resolve_target_expert
 
-    expert = await resolve_target_expert(call.user_id, reference)
+    expert = await resolve_target_expert(call.user_id, reference, call.session)
     return _teammate(expert) if expert else None
-
-
-async def _expert_template(template_id: str, call: _Call) -> _Found | None:
-    template = await _template(template_id, call.user_id)
-    if template is None:
-        return None
-    return _Found(
-        kind="Expert template",
-        name=template.name,
-        href=f"/marketplace/experts/{quote(template.id, safe='')}",
-        description=template.tagline or template.bio,
-        meta=[template.job_title or template.role, _area(template)],
-        avatar_url=template.avatar_url,
-        avatar_color=template.color,
-        skills=[skill.title for skill in template.bundled_skills],
-    )
 
 
 async def _expert_workflow(workflow_id: str, call: _Call) -> _Found | None:
@@ -320,6 +321,13 @@ async def _expert_workflow(workflow_id: str, call: _Call) -> _Found | None:
 
 
 async def _credential(credential_id: str, call: _Call) -> _Found | None:
+    actor = await team_expert_actor(
+        call.user_id,
+        call.session.expert_id,
+        only=call.session.metadata.run_connection_ids,
+    )
+    if actor is not None:
+        return await _team_connection(TeamExpertConnections(actor), credential_id)
     creds = await IntegrationCredentialsManager().store.get_creds_by_id(
         call.user_id, credential_id
     )
@@ -333,22 +341,74 @@ async def _credential(credential_id: str, call: _Call) -> _Found | None:
     )
 
 
+async def _team_connection(
+    connections: TeamExpertConnections, credential_id: str
+) -> _Found | None:
+    """The team's or the organization's, said as theirs: whoever approves the
+    call isn't lending an account of their own."""
+    shared = await connections.granted(credential_id)
+    if shared is None:
+        return None
+    creds = shared.credentials
+    owner = "Team" if shared.team_id else "Organization"
+    return _Found(
+        kind=f"{owner} connection",
+        name=creds.title or str(creds.provider),
+        meta=[str(creds.provider), creds.type.replace("_", " ")],
+    )
+
+
 async def _routine(routine_id: str, call: _Call) -> _Found | None:
     # get_routine is unscoped, so the owner's own listing is the lookup.
+    if (team := acting_team_expert()) is not None:
+        listed = await team_expert_routines_db().list_team_routines(
+            team.user_id, team.organization_id, team.team_id, team.expert_id
+        )
+        theirs = next((r for r in listed.routines if r.id == routine_id), None)
+        if theirs is None:
+            return None
+        found = _routine_found(theirs)
+        found.meta.append(await _may_use(team, theirs.connection_ids or []))
+        return found
     expert_id = call.args.get("expert_id") or call.session.expert_id
-    routines = await experts_db().list_routines(call.user_id, expert_id)
+    routines = await experts_db().list_routines(
+        call.user_id, expert_id, organization_id=call.session.organization_id
+    )
     routine = next((r for r in routines if r.id == routine_id), None)
     if routine is None:
         return None
+    href = _team_href(routine.expert_id) if routine.expert_id else None
+    return _routine_found(routine, href=href)
+
+
+async def _may_use(team: TeamExpertActor, connection_ids: list[str]) -> str:
+    """Which connected accounts its runs may use, unless the call says others."""
+    shared = await team_expert_connections_db().list_team_expert_connections(
+        team.user_id, team.expert_id
+    )
+    names = [
+        credential_display_name(s.credentials)
+        for s in shared
+        if s.credentials.id in connection_ids
+    ]
+    return f"May use {', '.join(names)}" if names else "May use no connected account"
+
+
+def _routine_found(
+    routine: ExpertRoutine | TeamExpertRoutine, *, href: str | None = None
+) -> _Found:
+    # A person's own is in their time zone. A team's is in that of whoever set it.
+    zone = routine.timezone if isinstance(routine, TeamExpertRoutine) else None
     return _Found(
         kind="Routine",
         name=routine.title,
-        href=_team_href(routine.expert_id) if routine.expert_id else None,
+        href=href,
         description=routine.prompt,
         meta=[
             *(_cron(cron) for cron in routine.crons),
             _when("Runs", routine.run_at) if routine.run_at else None,
             None if routine.enabled else "Paused",
+            f"Time zone: {zone}" if zone else None,
         ],
     )
 
@@ -406,9 +466,16 @@ async def _team_change(confirmation_id: str, call: _Call) -> _Found | None:
         if preview.template_id
         else None
     )
+    # Confirming a hire's hand-off id also starts a task, so a held confirm
+    # names it: otherwise its card reads like the plain hire.
+    task = proposal.handoff if proposal.hand_off else None
     return _Found(
-        kind=_TEAM_CHANGE_KINDS[preview.kind],
-        name=preview.name,
+        kind=(
+            f"{_TEAM_CHANGE_KINDS[preview.kind]} with a first task"
+            if task
+            else _TEAM_CHANGE_KINDS[preview.kind]
+        ),
+        name=f"{preview.name} to take on {task.title}" if task else preview.name,
         href=_team_href(proposal.expert_id) if proposal.expert_id else None,
         description=preview.tagline or preview.about,
         meta=[preview.job_title or preview.role, _area(template) if template else None],
@@ -447,7 +514,6 @@ _RESOLVERS: dict[Entity, Callable[[str, _Call], Awaitable[_Found | None]]] = {
     "chat_session": _chat_session,
     "expert": _expert,
     "expert_or_name": _expert_or_name,
-    "expert_template": _expert_template,
     "expert_workflow": _expert_workflow,
     "credential": _credential,
     "routine": _routine,
@@ -473,10 +539,25 @@ def _team_href(expert_id: str) -> str:
 
 async def _parent_folder(parent_id: str, call: _Call) -> LibraryFolder | None:
     try:
-        return await library_db().get_folder(parent_id, call.user_id)
+        return await _users_folder(parent_id, call)
     except Exception:
         # The folder itself resolved; a missing parent only drops the line.
         return None
+
+
+async def _users_folder(folder_id: str, call: _Call) -> LibraryFolder | None:
+    """The caller's own folder, read in the org and team it lives in: the
+    folder a held call names can be in any of their workspaces."""
+    scope = await library_db().get_folder_scope(folder_id, call.user_id)
+    if scope is None:
+        return None
+    organization_id, team_id = scope
+    return await library_db().get_folder(
+        folder_id,
+        call.user_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+    )
 
 
 def _agent(agent: LibraryAgent) -> _Found:
@@ -509,8 +590,7 @@ def _teammate(expert: Expert) -> _Found:
 
 
 async def _template(template_id: str, user_id: str) -> ExpertTemplate | None:
-    templates = await experts_db().list_templates()
-    template = next((t for t in templates if t.id == template_id), None)
+    template = await experts_db().get_template(template_id, user_id)
     if template is None:
         return None
     [card] = await experts_db().with_bundled_skills([template], user_id)

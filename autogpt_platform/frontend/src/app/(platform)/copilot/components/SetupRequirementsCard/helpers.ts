@@ -1,4 +1,10 @@
+import {
+  getOrgContextHeaders,
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/headers";
 import type { CredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
+import { credentialHosts } from "@/components/contextual/CredentialsInput/service-identity";
 import { putV2RecordCredentialPicksForThisChat } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { CredentialRejection } from "@/app/api/__generated__/models/credentialRejection";
 import type { RJSFSchema } from "@rjsf/utils";
@@ -353,21 +359,38 @@ export function isRejectedCredentialSelected(
   );
 }
 
-/** `{provider: credentialId}` for every credential chosen on the card. */
+/** The chosen credentials, with host-scoped picks kept per host. */
 export function buildCredentialSelections(
   inputCredentials: Record<
     string,
     { id?: string; provider?: string } | undefined
   >,
+  fields: CredentialField[] = [],
 ): Record<string, string> {
   const selections: Record<string, string> = {};
-  for (const credential of Object.values(inputCredentials)) {
+  const schemas = new Map(fields);
+  for (const [field, credential] of Object.entries(inputCredentials)) {
     if (credential?.id && credential.provider) {
-      selections[credential.provider] = credential.id;
+      const schema = schemas.get(field);
+      const hosts = schema ? credentialHosts(schema) : [];
+      const key =
+        hosts.length === 1
+          ? `${credential.provider}:${hosts[0]}`
+          : credential.provider;
+      selections[key] = credential.id;
     }
   }
   return selections;
 }
+
+// The last save queued for each provider of each chat. The backend keeps the pick
+// it writes last for a provider, so those go out one at a time, whichever card
+// made them. Providers are stored apart, and don't wait for each other.
+// No save is given up on here: the backend could still write it after a later
+// one. The proxy gives up on a stalled backend, so none holds the next for long,
+// but the backend can finish that save anyway: from there the order is only
+// best-effort.
+const lastPickSaves = new Map<string, Promise<void>>();
 
 /**
  * Tell the backend which accounts were chosen, before the reply that re-runs
@@ -375,7 +398,9 @@ export function buildCredentialSelections(
  * they would match on their own and could run on a different account.
  *
  * Failure is swallowed on purpose: with nothing recorded the backend asks
- * again rather than guessing, so the worst case is a second card.
+ * again rather than guessing, so the worst case is a second card. It isn't
+ * retried either: the row then names an account the chat isn't using until the
+ * next pick or send.
  */
 export async function reportCredentialPicks(
   sessionID: string | null,
@@ -383,14 +408,37 @@ export async function reportCredentialPicks(
     string,
     { id?: string; provider?: string } | undefined
   >,
+  fields: CredentialField[] = [],
 ): Promise<void> {
-  const selections = buildCredentialSelections(inputCredentials);
+  const selections = buildCredentialSelections(inputCredentials, fields);
   if (!sessionID || Object.keys(selections).length === 0) return;
-  try {
-    await putV2RecordCredentialPicksForThisChat(sessionID, { selections });
-  } catch {
-    // See above.
-  }
+
+  // Read now, not when its turn comes: the chat belongs to the organization the
+  // pick was made in, and the backend refuses a save sent from another one.
+  const headers = {
+    [ORG_HEADER_NAME]: "",
+    [TEAM_HEADER_NAME]: "",
+    ...getOrgContextHeaders(),
+  };
+  const queues = Object.keys(selections).map((key) => `${sessionID} ${key}`);
+  const save = Promise.all(
+    queues.map((queue) => lastPickSaves.get(queue)),
+  ).then(async () => {
+    try {
+      await putV2RecordCredentialPicksForThisChat(
+        sessionID,
+        { selections },
+        { headers },
+      );
+    } catch {
+      // See above.
+    }
+    for (const queue of queues) {
+      if (lastPickSaves.get(queue) === save) lastPickSaves.delete(queue);
+    }
+  });
+  for (const queue of queues) lastPickSaves.set(queue, save);
+  await save;
 }
 
 export function checkCanRun(

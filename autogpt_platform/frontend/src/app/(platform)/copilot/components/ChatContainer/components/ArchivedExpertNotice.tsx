@@ -1,7 +1,6 @@
 import type { ExpertReadOnlyReason } from "@/app/(platform)/copilot/useExpertMap";
-import { Icon } from "@/components/atoms/Icon/Icon";
-import { Text } from "@/components/atoms/Text/Text";
 import { ArchiveIcon, CloudOffIcon } from "@hugeicons/core-free-icons";
+import { ReadOnlyNotice } from "./ReadOnlyNotice";
 
 type Props = {
   expertName: string;
@@ -21,21 +20,11 @@ const NOTICE_COPY: Record<ExpertReadOnlyReason, (name: string) => string> = {
 
 export function ArchivedExpertNotice({ expertName, reason }: Props) {
   return (
-    <div className="px-3 pb-6 pt-2">
-      <div
-        data-testid="archived-expert-notice"
-        role="status"
-        className="mx-auto flex w-full max-w-2xl items-center justify-center gap-2 rounded-2xl border border-border bg-muted/40 px-4 py-3 text-center"
-      >
-        <Icon
-          icon={reason === "unavailable" ? CloudOffIcon : ArchiveIcon}
-          size={16}
-          className="text-muted-foreground"
-        />
-        <Text variant="small" className="text-muted-foreground">
-          {NOTICE_COPY[reason](expertName)}
-        </Text>
-      </div>
-    </div>
+    <ReadOnlyNotice
+      icon={reason === "unavailable" ? CloudOffIcon : ArchiveIcon}
+      testID="archived-expert-notice"
+    >
+      {NOTICE_COPY[reason](expertName)}
+    </ReadOnlyNotice>
   );
 }

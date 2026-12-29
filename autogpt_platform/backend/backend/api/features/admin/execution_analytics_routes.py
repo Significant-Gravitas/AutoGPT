@@ -4,10 +4,9 @@ from datetime import datetime
 from typing import Optional
 
 from autogpt_libs.auth import get_user_id, requires_admin_user
-from fastapi import APIRouter, HTTPException, Security
+from fastapi import APIRouter, HTTPException, Query, Security
 from pydantic import BaseModel, Field
 
-from backend.blocks.llm import DEFAULT_LLM_MODEL, LLMModel
 from backend.data.analytics import (
     AccuracyTrendsResponse,
     get_accuracy_trends_and_alerts,
@@ -18,6 +17,7 @@ from backend.data.execution import (
     get_graph_executions,
     update_graph_execution_stats,
 )
+from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL, LLMModel
 from backend.data.model import GraphExecutionStats
 from backend.executor.activity_status_generator import (
     DEFAULT_SYSTEM_PROMPT,
@@ -25,13 +25,16 @@ from backend.executor.activity_status_generator import (
     generate_activity_status_for_execution,
 )
 from backend.executor.manager import get_db_async_client
+from backend.util.models import GraphVersion
 
 logger = logging.getLogger(__name__)
 
 
 class ExecutionAnalyticsRequest(BaseModel):
     graph_id: str = Field(..., description="Graph ID to analyze")
-    graph_version: Optional[int] = Field(None, description="Optional graph version")
+    graph_version: Optional[GraphVersion] = Field(
+        None, description="Optional graph version"
+    )
     user_id: Optional[str] = Field(None, description="Optional user ID filter")
     created_after: Optional[datetime] = Field(
         None, description="Optional created date lower bound"
@@ -86,18 +89,6 @@ class ExecutionAnalyticsConfig(BaseModel):
     default_system_prompt: str
     default_user_prompt: str
     recommended_model: str
-
-
-class AccuracyTrendsRequest(BaseModel):
-    graph_id: str = Field(..., description="Graph ID to analyze", min_length=1)
-    user_id: Optional[str] = Field(None, description="Optional user ID filter")
-    days_back: int = Field(30, description="Number of days to look back", ge=7, le=90)
-    drop_threshold: float = Field(
-        10.0, description="Alert threshold percentage", ge=1.0, le=50.0
-    )
-    include_historical: bool = Field(
-        False, description="Include historical data for charts"
-    )
 
 
 router = APIRouter(
@@ -373,7 +364,6 @@ async def _process_batch(
                 user_id=execution.user_id,
                 execution_status=execution.status,
                 model_name=request.model_name,
-                skip_feature_flag=True,  # Admin endpoint bypasses feature flags
                 system_prompt=request.system_prompt or DEFAULT_SYSTEM_PROMPT,
                 user_prompt=request.user_prompt or DEFAULT_USER_PROMPT,
                 skip_existing=request.skip_existing,
@@ -394,16 +384,7 @@ async def _process_batch(
                 )
 
             # Update the execution stats
-            # Convert GraphExecutionMeta.Stats to GraphExecutionStats for DB compatibility
-            if execution.stats:
-                if isinstance(execution.stats, GraphExecutionMeta.Stats):
-                    updated_stats = execution.stats.to_db()
-                else:
-                    # Already GraphExecutionStats
-                    updated_stats = execution.stats
-            else:
-                updated_stats = GraphExecutionStats()
-
+            updated_stats = execution.stats_to_write()
             updated_stats.activity_status = activity_response["activity_status"]
             updated_stats.correctness_score = activity_response["correctness_score"]
 
@@ -453,7 +434,7 @@ async def _process_batch(
 async def get_execution_accuracy_trends(
     graph_id: str,
     user_id: Optional[str] = None,
-    days_back: int = 30,
+    days_back: int = Query(30, description="Number of days to look back", ge=7, le=90),
     drop_threshold: float = 10.0,
     include_historical: bool = False,
     admin_user_id: str = Security(get_user_id),

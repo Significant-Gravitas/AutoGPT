@@ -4,7 +4,10 @@ name: AutoGPT Platform - Supabase Auth Sweep
 # bulk copy happens in Prisma migration
 # 20260716120000_copy_supabase_users_to_better_auth during the normal deploy;
 # run this once AFTER the frontend has switched to Better Auth to catch users
-# who signed up via GoTrue in between.
+# who signed up, or reset their password, via GoTrue in between. Passwords
+# are copied and synced only when cutover_at is given (when the frontend
+# switched to Better Auth, ISO timestamp with a zone); without it the sweep
+# copies identities and OAuth accounts only.
 
 on:
   workflow_dispatch:
@@ -16,6 +19,10 @@ on:
         options:
           - develop
           - production
+      cutover_at:
+        description: "Actual Better Auth cutover timestamp in ISO format with a time zone. Leave empty to skip password reconciliation."
+        type: string
+        required: false
 
 permissions:
   contents: "read"
@@ -28,17 +35,19 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: autogpt_platform/frontend/package.json
 
       - name: Set up Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: "24.18.0"
+          node-version: "24.22.1"
           cache: "pnpm"
           cache-dependency-path: autogpt_platform/frontend/pnpm-lock.yaml
 
@@ -51,3 +60,4 @@ jobs:
         run: npx tsx scripts/migrate-supabase-auth.ts
         env:
           DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
+          SUPABASE_AUTH_CUTOVER_AT: ${{ github.event.inputs.cutover_at }}

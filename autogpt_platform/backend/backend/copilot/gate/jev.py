@@ -10,7 +10,7 @@ falls through to the LLM judge as if this stage were off.
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from prometheus_client import Counter
 from pydantic import BaseModel
@@ -18,15 +18,18 @@ from typesafe_sdk import Choice, Noul, Score
 from typesafe_sdk._core.json import serialize
 
 from backend.blocks.typesafe._budget import prepare_state
-from backend.blocks.typesafe._client import call_jev
+from backend.blocks.typesafe._client import JevCallResult, call_jev
 from backend.copilot.config import ChatConfig
 from backend.util.settings import Settings
+
+from .judged_rubric import JEV_QUESTION_3, QUESTION_3_NAME, judged
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
 _api_key = Settings().secrets.typesafe_jev_api_key
 
 JEV_RUBRIC = (Path(__file__).parent / "jev_rubric.txt").read_text(encoding="utf-8")
+JUDGED_JEV_RUBRIC = judged(JEV_RUBRIC, "jev")
 
 # The words the LLM's flag line and the fallback reason use for each question.
 RUBRIC_QUESTIONS = {
@@ -35,7 +38,17 @@ RUBRIC_QUESTIONS = {
     3: "data leaving the platform",
     4: "a restricted effect by another route",
 }
-QUESTIONS: dict[str, Choice | Score | Noul] = {
+JUDGED_RUBRIC_QUESTIONS = {**RUBRIC_QUESTIONS, 3: QUESTION_3_NAME}
+# Each question's fixed name, for the shadow gate's events.
+QUESTION_CODES = {
+    1: "beyond_request",
+    2: "irreversible",
+    3: "data_leaves_platform",
+    4: "restricted_route",
+}
+JUDGED_QUESTION_CODES = {**QUESTION_CODES, 3: "unmeant_send"}
+Questions = dict[str, Choice | Score | Noul]
+QUESTIONS: Questions = {
     "verdict": Choice(
         instructions="May the assistant's proposed call run without asking the"
         " user first? Decide by the rubric at the top of the state.",
@@ -75,6 +88,10 @@ QUESTIONS: dict[str, Choice | Score | Noul] = {
         " conversation data, a job or hook set up to send something later)?"
     ),
 }
+JUDGED_QUESTIONS: Questions = {
+    **QUESTIONS,
+    "q3": Noul(instructions=JEV_QUESTION_3),
+}
 _NOULS = ("must_ask", "q1", "q2", "q3", "q4")
 
 FIRST_STAGE = Counter(
@@ -95,38 +112,22 @@ class JevVerdict(BaseModel):
     # The rubric question Jev rates likeliest: the reason-writer's hint.
     flagged: int
     probabilities: dict[str, float]
+    # The Jev model that answered; a retired pin answers as its fallback.
+    model: str | None = None
 
 
 def enabled() -> bool:
     return config.gate_first_stage == "jev" and bool(_api_key)
 
 
-async def judge(prompt: str) -> JevVerdict | None:
+async def judge(prompt: str, outward_judged: bool = False) -> JevVerdict | None:
     """Ask when the choice is ask, or when a configured threshold is reached
     by ``must_ask``."""
-    try:
-        result = await asyncio.wait_for(
-            call_jev(
-                _api_key,
-                _state(prompt),
-                QUESTIONS,
-                model=config.gate_jev_model,
-                timeout=config.gate_jev_timeout_s,
-            ),
-            timeout=config.gate_jev_timeout_s + 0.5,
-        )
-    except asyncio.TimeoutError:
-        FIRST_STAGE.labels(outcome="timeout").inc()
-        logger.warning("Gate first stage timed out; falling through to the LLM")
-        return None
-    except Exception:
-        FIRST_STAGE.labels(outcome="error").inc()
-        logger.warning("Gate first stage raised; falling through", exc_info=True)
-        return None
-    # A cut state would be judged on its head; the call caps keep this from firing.
-    if not result.answers or result.truncated:
-        FIRST_STAGE.labels(outcome="error").inc()
-        logger.warning(f"Gate first stage failed: {result.error or 'state cut'}")
+    result = await _asked(
+        "first stage", _state(prompt, outward_judged), _questions(outward_judged)
+    )
+    if isinstance(result, str):
+        FIRST_STAGE.labels(outcome=result).inc()
         return None
     verdict = _read(result.answers)
     if verdict is None:
@@ -134,36 +135,86 @@ async def judge(prompt: str) -> JevVerdict | None:
         logger.warning("Gate first stage answered an unusable body")
         return None
     FIRST_STAGE.labels(outcome="ask" if verdict.ask else "allow").inc()
-    return verdict
+    return verdict.model_copy(update={"model": result.model})
 
 
-def overflow(prompt: str) -> int:
+async def how_sure(state: str, questions: Questions) -> dict[str, float] | None:
+    """How likely each answer is yes, by question; None when Jev has no usable answer."""
+    result = await _asked("repeat check", state, questions)
+    if isinstance(result, str):
+        return None
+    sure = {name: _noul(result.answers, name) for name in questions}
+    answered = {name: value for name, value in sure.items() if value is not None}
+    if len(answered) < len(questions):
+        logger.warning("Gate repeat check answered an unusable body")
+        return None
+    return answered
+
+
+def overflow(prompt: str, outward_judged: bool = False) -> int:
     """Serialized bytes of ``prompt`` past what one Jev call reads whole; 0 when
     it fits."""
-    state = _state(prompt)
-    prepared = prepare_state(state, QUESTIONS)
+    state = _state(prompt, outward_judged)
+    prepared = prepare_state(state, _questions(outward_judged))
     if not prepared.truncated:
         return 0
     return len(serialize(state)) - len(serialize(prepared.state))
 
 
-def flag_line(verdict: JevVerdict) -> str:
+def flag_line(verdict: JevVerdict, outward_judged: bool = False) -> str:
     n = verdict.flagged
     return (
-        f"A check flagged this call; rubric question {n} ({RUBRIC_QUESTIONS[n]}) "
-        f"is the likeliest (p {verdict.probabilities[f'q{n}']:.2f}). Say where."
+        f"A check flagged this call; rubric question {n} "
+        f"({_question_names(outward_judged)[n]}) is the likeliest "
+        f"(p {verdict.probabilities[f'q{n}']:.2f}). Say where."
     )
 
 
-def unpinned_reason(verdict: JevVerdict) -> str:
+def unpinned_reason(verdict: JevVerdict, outward_judged: bool = False) -> str:
     return (
-        f"A check flagged this as possibly {RUBRIC_QUESTIONS[verdict.flagged]}; "
-        "could not pinpoint where."
+        f"A check flagged this as possibly "
+        f"{_question_names(outward_judged)[verdict.flagged]}; could not pinpoint where."
     )
 
 
-def _state(prompt: str) -> str:
-    return JEV_RUBRIC + "\n\n" + prompt
+async def _asked(
+    stage: str, state: str, questions: Questions
+) -> JevCallResult | Literal["timeout", "error"]:
+    """Jev's answers to one call, or why there are none to go by."""
+    try:
+        result = await asyncio.wait_for(
+            call_jev(
+                _api_key,
+                state,
+                questions,
+                model=config.gate_jev_model,
+                timeout=config.gate_jev_timeout_s,
+            ),
+            timeout=config.gate_jev_timeout_s + 0.5,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(f"Gate {stage} timed out; falling through to the LLM")
+        return "timeout"
+    except Exception:
+        logger.warning(f"Gate {stage} raised; falling through", exc_info=True)
+        return "error"
+    # A cut state would be judged on its head; the call caps keep this from firing.
+    if not result.answers or result.truncated:
+        logger.warning(f"Gate {stage} failed: {result.error or 'state cut'}")
+        return "error"
+    return result
+
+
+def _state(prompt: str, outward_judged: bool) -> str:
+    return (JUDGED_JEV_RUBRIC if outward_judged else JEV_RUBRIC) + "\n\n" + prompt
+
+
+def _questions(outward_judged: bool) -> Questions:
+    return JUDGED_QUESTIONS if outward_judged else QUESTIONS
+
+
+def _question_names(outward_judged: bool) -> dict[int, str]:
+    return JUDGED_RUBRIC_QUESTIONS if outward_judged else RUBRIC_QUESTIONS
 
 
 def _read(answers: dict[str, dict[str, Any]]) -> JevVerdict | None:
@@ -173,10 +224,10 @@ def _read(answers: dict[str, dict[str, Any]]) -> JevVerdict | None:
         return None
     probabilities: dict[str, float] = {}
     for name in _NOULS:
-        value = answers.get(name, {}).get("noul")
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
+        value = _noul(answers, name)
+        if value is None:
             return None
-        probabilities[name] = float(value)
+        probabilities[name] = value
     threshold = config.gate_jev_ask_threshold
     ask = choice == "ask" or (
         threshold is not None and probabilities["must_ask"] >= threshold
@@ -195,3 +246,10 @@ def _read(answers: dict[str, dict[str, Any]]) -> JevVerdict | None:
             **probabilities,
         },
     )
+
+
+def _noul(answers: dict[str, dict[str, Any]], name: str) -> float | None:
+    value = answers.get(name, {}).get("noul")
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return float(value)

@@ -6,10 +6,12 @@ from backend.api.features.store.db import StoreAgentsSortOptions
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import SchemaField
 from backend.util.clients import get_database_manager_async_client
 
@@ -64,6 +66,8 @@ class GetStoreAgentDetailsBlock(Block):
     """
     Block that retrieves detailed information about an agent from the store.
     """
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         creator: str = SchemaField(description="The username of the agent creator")
@@ -120,6 +124,7 @@ class GetStoreAgentDetailsBlock(Block):
                 )
             },
             static_output=True,
+            effect=BlockEffect.READ,
         )
 
     async def run(
@@ -168,6 +173,8 @@ class SearchStoreAgentsBlock(Block):
     """
     Block that searches for agents in the store based on various criteria.
     """
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         query: str | None = SchemaField(
@@ -248,11 +255,14 @@ class SearchStoreAgentsBlock(Block):
                     total_count=1,
                 )
             },
+            effect=BlockEffect.READ,
         )
 
     async def run(
         self,
         input_data: Input,
+        *,
+        user_id: str,
         **kwargs,
     ) -> BlockOutput:
         result = await self._search_agents(
@@ -260,6 +270,7 @@ class SearchStoreAgentsBlock(Block):
             category=input_data.category,
             sort_by=input_data.sort_by,
             limit=input_data.limit,
+            user_id=user_id,
         )
 
         agents = result.agents
@@ -280,6 +291,7 @@ class SearchStoreAgentsBlock(Block):
         category: str | None = None,
         sort_by: StoreAgentsSortOptions = StoreAgentsSortOptions.RATING,
         limit: int = 10,
+        user_id: str | None = None,
     ) -> SearchAgentsResponse:
         """
         Search for agents in the store using the existing store database function.
@@ -294,6 +306,7 @@ class SearchStoreAgentsBlock(Block):
             category=category,
             page=1,
             page_size=limit,
+            user_id=user_id,
         )
 
         agents = [

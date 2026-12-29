@@ -1,10 +1,11 @@
 """Resume a ``run_capability`` call that paused for human review.
 
 Block reviews replay through the existing ``ContinueRunBlockTool`` path; MCP
-reviews (synthetic ``copilot-mcp-`` node ids) replay the stored call.  With
-``input_overrides`` the call is re-issued as a fresh run with the merged
-input, so every gate (credentials, review, spend) is evaluated again rather
-than trusting the stored approval for different data.
+reviews (synthetic ``copilot-mcp-`` node ids) replay the stored call. An
+approval covers the input the user saw and nothing else: an MCP call whose
+``input_overrides`` change its arguments is put to the user again, and a block
+call whose overrides change its input is refused, so the changed call goes
+through ``run_capability`` and its gates like any new call.
 """
 
 import logging
@@ -12,6 +13,7 @@ from typing import Any
 
 from prisma.enums import ReviewStatus
 
+from backend.blocks import get_block
 from backend.blocks.mcp.helpers import server_host
 from backend.copilot.capabilities.mcp_review import (
     MCPReviewPayload,
@@ -25,12 +27,16 @@ from backend.copilot.constants import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
+from backend.copilot.tool_display import emit_tool_display_name
 from backend.data.db_accessors import review_db
+from backend.util.json import same_json
 
 from .base import BaseTool
 from .capability_gates import gate_denied, gate_denied_error
-from .continue_run_block import ContinueRunBlockTool
+from .continue_run_block import ContinueRunBlockTool, refuse_disabled_block, run_claimed
+from .helpers import block_run_refusal
 from .models import ErrorResponse, ReviewRequiredResponse, ToolResponseBase
+from .review_card import review_card_location
 from .run_block import RunBlockTool
 from .run_mcp_tool import RunMCPToolTool
 
@@ -48,8 +54,9 @@ class ResumeCapabilityTool(BaseTool):
     def description(self) -> str:
         return (
             "Resume a run_capability call that returned review_required, after the "
-            "user approved it. Pass the review_id. input_overrides re-runs the call "
-            "with changed input instead (it may ask for approval again)."
+            "user approved it. Pass the review_id. input_overrides: changed MCP "
+            "arguments ask again; changed block input is refused (use "
+            "run_capability)."
         )
 
     @property
@@ -63,7 +70,7 @@ class ResumeCapabilityTool(BaseTool):
                 },
                 "input_overrides": {
                     "type": "object",
-                    "description": "Fields to change before re-running.",
+                    "description": "MCP arguments to change; asks again.",
                 },
             },
             "required": ["review_id"],
@@ -172,7 +179,7 @@ async def _resume_mcp(
             session_id=session.session_id,
         ).from_outside()
     arguments = {**payload.arguments, **(input_overrides or {})}
-    if arguments != payload.arguments:
+    if not same_json(arguments, payload.arguments):
         # The user approved one call, not a family of them. This review only
         # exists because the original call needed approving, so the changed
         # call needs approving too. Re-deriving that from the live catalog
@@ -196,7 +203,8 @@ async def _resume_mcp(
                 f"The arguments changed since the user approved "
                 f"'{payload.tool}' on {host}, so it needs approving again. "
                 f"Tell the user what changed; after they approve, call "
-                f"resume_capability(review_id='{new_id}')."
+                f"resume_capability(review_id='{new_id}'). "
+                f"{review_card_location(session.metadata)}"
             ),
             session_id=session.session_id,
             block_id=payload.server_url,
@@ -204,18 +212,20 @@ async def _resume_mcp(
             review_id=new_id,
             input_data=fresh.model_dump(),
         ).from_outside()
-    result = await RunMCPToolTool()._execute(
+    # Named as run_capability names an MCP call: "<host>: <tool>".
+    emit_tool_display_name(f"{server_host(payload.server_url)}: {payload.tool}")
+    return await run_claimed(
+        review_id,
         user_id,
         session,
-        server_url=payload.server_url,
-        tool_name=payload.tool,
-        tool_arguments=arguments,
+        lambda: RunMCPToolTool()._execute(
+            user_id,
+            session,
+            server_url=payload.server_url,
+            tool_name=payload.tool,
+            tool_arguments=arguments,
+        ),
     )
-    # A sign-in card or a fresh review means the call has not run, so the
-    # approval must survive for the retry that follows.
-    if result.type not in ("error", "setup_requirements", "review_required"):
-        await review_db().delete_review_by_node_exec_id(review_id, user_id)
-    return result
 
 
 async def _rerun_block(
@@ -228,12 +238,36 @@ async def _rerun_block(
     if isinstance(review, ErrorResponse):
         return review
     block_id = parse_node_id_from_exec_id(review_id).removeprefix(COPILOT_NODE_PREFIX)
+    block = get_block(block_id)
+    if block is not None and block.disabled:
+        return await refuse_disabled_block(
+            block, review_id, user_id, session.session_id
+        )
+    # Before the claim, as on the plain resume: a refusal keeps the approval,
+    # and a parallel resume never finds it held by a run that won't happen.
+    if block is not None and (
+        refusal := block_run_refusal(block, block_id, session.session_id)
+    ):
+        return refusal
     stored = review.payload if isinstance(review.payload, dict) else {}
-    result = await RunBlockTool()._execute(
-        user_id, session, block_id=block_id, input_data={**stored, **input_overrides}
+    if not same_json({**stored, **input_overrides}, stored):
+        # A block call no longer opens a review of its own, so nothing would
+        # ask about the changed input: the approval stays with the input the
+        # user saw, and the changed call goes through run_capability.
+        return ErrorResponse(
+            message=(
+                "The input changed since the user approved this call, so the "
+                "approval doesn't cover it. Run the changed call with "
+                "run_capability, which checks it like any new call. To run "
+                "what the user approved, resume without input_overrides."
+            ),
+            session_id=session.session_id,
+        ).from_outside()
+    return await run_claimed(
+        review_id,
+        user_id,
+        session,
+        lambda: RunBlockTool()._execute(
+            user_id, session, block_id=block_id, input_data=stored
+        ),
     )
-    # Delete only once the run has actually happened: dropping the review
-    # first left a failed run with nothing to retry from.
-    if result.type not in ("error", "setup_requirements", "review_required"):
-        await review_db().delete_review_by_node_exec_id(review_id, user_id)
-    return result

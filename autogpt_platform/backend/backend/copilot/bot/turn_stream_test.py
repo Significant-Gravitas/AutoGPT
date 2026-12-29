@@ -1,14 +1,23 @@
 """Tests for the per-turn streaming helpers, focused on live draft previews."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.copilot.prompting import NO_REPLY
 from backend.platform_linking.models import ChannelCard
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 from .adapters.base import ChannelType, MessageContext, StreamDraftOutcome
-from .turn_stream import DraftStreamer, TurnStreamer, _send_clarification
+from .options import TurnOptions
+from .prompt import PendingMessage
+from .turn_stream import (
+    DraftStreamer,
+    TurnStreamer,
+    _keep_typing,
+    _send_clarification,
+)
 
 _MODULE = "backend.copilot.bot.turn_stream"
 
@@ -50,6 +59,7 @@ def _api(chunks: list[str]) -> MagicMock:
     async def _stream(*args, **kwargs):
         for chunk in chunks:
             yield chunk
+        await kwargs["on_finish"]()
 
     api.stream_chat = _stream
     return api
@@ -76,7 +86,7 @@ class TestDraftStreamer:
     async def test_sends_preview_with_stable_nonzero_draft_id(self):
         adapter = _adapter(drafts=True)
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 200.0]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 200.0]):
             await draft.update("hello")
             await draft.update("hello world")
         assert adapter.send_stream_draft.await_count == 2
@@ -92,7 +102,7 @@ class TestDraftStreamer:
     async def test_updates_are_throttled(self):
         adapter = _adapter(drafts=True)
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 100.5]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 100.5]):
             await draft.update("hello")
             await draft.update("hello world")
         assert adapter.send_stream_draft.await_count == 1
@@ -101,7 +111,7 @@ class TestDraftStreamer:
     async def test_unchanged_or_empty_text_is_skipped(self):
         adapter = _adapter(drafts=True)
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 200.0, 300.0]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 200.0, 300.0]):
             await draft.update("   ")
             await draft.update("hello")
             await draft.update("hello ")  # same after strip
@@ -112,7 +122,7 @@ class TestDraftStreamer:
         adapter = _adapter(drafts=True)
         adapter.send_stream_draft = AsyncMock(return_value=StreamDraftOutcome.STOPPED)
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 200.0]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 200.0]):
             await draft.update("hello")
             await draft.update("hello world")
         assert adapter.send_stream_draft.await_count == 1
@@ -128,7 +138,7 @@ class TestDraftStreamer:
         draft = DraftStreamer(adapter, "42")
         # Second call is only 0.1s later — it would be throttled if the SKIP
         # had advanced _last_sent_at, but it must go through.
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 100.1]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 100.1]):
             await draft.update("too-long-preview")
             await draft.update("shorter now")
         assert adapter.send_stream_draft.await_count == 2
@@ -138,7 +148,7 @@ class TestDraftStreamer:
         adapter = _adapter(drafts=True)
         adapter.send_stream_draft = AsyncMock(side_effect=RuntimeError("boom"))
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 200.0]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 200.0]):
             await draft.update("hello")
             await draft.update("hello world")
         assert adapter.send_stream_draft.await_count == 1
@@ -151,7 +161,10 @@ class TestStreamBatchDrafts:
         api = _api(["Hello", " world"])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "hi")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                _ctx(),
+                adapter,
+                "42",
             )
         assert adapter.send_stream_draft.await_count >= 1
         first = adapter.send_stream_draft.await_args_list[0]
@@ -167,11 +180,83 @@ class TestStreamBatchDrafts:
         api = _api(["Hello", " world"])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "hi")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                _ctx(),
+                adapter,
+                "42",
             )
         adapter.send_stream_draft.assert_not_awaited()
         adapter.send_message.assert_awaited_once()
         assert adapter.send_message.await_args.args[1] == "Hello world"
+
+
+class TestTypingIndicator:
+    @pytest.mark.asyncio
+    async def test_a_turn_ends_when_its_typing_call_drops_the_cancel(self):
+        """Once the reply is out, the turn stops the typing loop and waits
+        for it. A typing call that drops that cancel, as an httpx request
+        opening a connection does (Telegram's and Teams' clients), mustn't
+        keep the loop, and so the turn, going."""
+        adapter = _adapter()
+        adapter.typing_refresh_interval = 0.01
+        typing = DroppedCancel(armed=False)
+        adapter.start_typing = typing.call
+        api = MagicMock()
+
+        async def _stream(*args, **kwargs):
+            typing.armed = True
+            await typing.in_flight.wait()
+            yield "Hello"
+            await kwargs["on_finish"]()
+
+        api.stream_chat = _stream
+        with _patch_redis():
+            turn = asyncio.create_task(
+                TurnStreamer(api).stream_batch(
+                    [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                    _ctx(),
+                    adapter,
+                    "42",
+                )
+            )
+            try:
+                done, _ = await asyncio.wait([turn], timeout=10)
+            finally:
+                await cancel_left_running(turn)
+
+        assert turn in done
+        turn.result()
+        assert typing.dropped
+        adapter.send_message.assert_awaited_once()
+        adapter.stop_typing.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_typing_call_that_drops_the_cancel_ends_the_loop_unslept(self):
+        """A cancel the typing call drops ends the loop as soon as that call
+        returns. Going on to sleep a typing interval first (up to 8 s) would
+        hold up the end of the turn, which waits for the loop."""
+        adapter = _adapter()
+        typing = DroppedCancel()
+        adapter.start_typing = typing.call
+        slept: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            slept.append(seconds)
+            await asyncio.sleep(0)
+
+        with patch(f"{_MODULE}.sleep", new=_sleep):
+            loop = asyncio.create_task(_keep_typing(adapter, "42"))
+            try:
+                await asyncio.wait_for(typing.in_flight.wait(), 10)
+                loop.cancel()
+                done, _ = await asyncio.wait([loop], timeout=10)
+            finally:
+                await cancel_left_running(loop)
+
+        assert loop in done
+        assert loop.cancelled()
+        assert typing.dropped
+        assert slept == []
 
 
 class TestNoReply:
@@ -188,7 +273,10 @@ class TestNoReply:
         api = _api([NO_REPLY])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "thanks!")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="thanks!")],
+                _ctx(),
+                adapter,
+                "42",
             )
         adapter.send_message.assert_not_awaited()
         adapter.send_link.assert_not_awaited()
@@ -206,7 +294,10 @@ class TestNoReply:
         api = _api(["\n  ", NO_REPLY, "\n"])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "ok")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="ok")],
+                _ctx(),
+                adapter,
+                "42",
             )
         adapter.send_message.assert_not_awaited()
 
@@ -216,10 +307,32 @@ class TestNoReply:
         api = _api(["NO", "_RE", "PLY"])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "ok")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="ok")],
+                _ctx(),
+                adapter,
+                "42",
             )
         adapter.send_message.assert_not_awaited()
         adapter.send_stream_draft.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_fallback_notice_is_sent_alone_and_no_reply_still_suppressed(self):
+        adapter = _adapter()
+        api = MagicMock()
+
+        async def _stream(*args, on_notice, **kwargs):
+            await on_notice("Fell back.")
+            yield NO_REPLY
+
+        api.stream_chat = _stream
+        with _patch_redis():
+            await TurnStreamer(api).stream_batch(
+                [PendingMessage(username="Bently", user_id="user-1", text="ok")],
+                _ctx(),
+                adapter,
+                "42",
+            )
+        adapter.send_message.assert_awaited_once_with("42", "Fell back.")
 
     @pytest.mark.asyncio
     async def test_a_reply_that_merely_contains_the_word_is_delivered(self):
@@ -229,7 +342,10 @@ class TestNoReply:
         api = _api([text])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "hi")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                _ctx(),
+                adapter,
+                "42",
             )
         adapter.send_message.assert_awaited_once()
         assert adapter.send_message.await_args.args[1] == text
@@ -240,7 +356,10 @@ class TestNoReply:
         api = _api(["no_reply"])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "hi")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                _ctx(),
+                adapter,
+                "42",
             )
         adapter.send_message.assert_awaited_once()
         assert adapter.send_message.await_args.args[1] == "no_reply"
@@ -254,7 +373,10 @@ class TestNoReply:
         api = _api(["a paragraph long enough to flush.\n\n", NO_REPLY])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "hi")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                _ctx(),
+                adapter,
+                "42",
             )
         sent = [c.args[1] for c in adapter.send_message.await_args_list]
         assert any(NO_REPLY in s for s in sent)
@@ -266,7 +388,10 @@ class TestNoReply:
         api = _api([])
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "hi")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                _ctx(),
+                adapter,
+                "42",
             )
         adapter.send_message.assert_awaited_once()
         assert "didn't produce a response" in adapter.send_message.await_args.args[1]
@@ -561,7 +686,10 @@ class TestApprovalCards:
 
         with _patch_redis():
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "post")], ctx, adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="post")],
+                ctx,
+                adapter,
+                "42",
             )
 
         api.open_card.assert_awaited_once_with(
@@ -582,7 +710,10 @@ class TestApprovalCards:
             patch(f"{_MODULE}.copilot_session_url", return_value="https://x/c"),
         ):
             await TurnStreamer(_card_api([])).stream_batch(
-                [("Bently", "user-1", "post")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="post")],
+                _ctx(),
+                adapter,
+                "42",
             )
 
         adapter.send_link.assert_awaited_once()
@@ -606,7 +737,10 @@ class TestApprovalCards:
             patch(f"{_MODULE}.copilot_session_url", return_value="https://x/c"),
         ):
             await TurnStreamer(api).stream_batch(
-                [("Bently", "user-1", "post")], _ctx(), adapter, "42"
+                [PendingMessage(username="Bently", user_id="user-1", text="post")],
+                _ctx(),
+                adapter,
+                "42",
             )
 
         adapter.send_choice_buttons.assert_not_awaited()
@@ -614,3 +748,33 @@ class TestApprovalCards:
         link = adapter.send_link.await_args
         assert link.args[1] == "⏸️ An action is waiting for approval."
         assert link.kwargs["link_url"] == "https://x/c"
+
+
+class TestTurnOptionsReachStreamChat:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "options,expert_id,model",
+        [
+            (None, None, None),
+            (TurnOptions(expert_id="e1", model="advanced"), "e1", "advanced"),
+        ],
+    )
+    async def test_options_forwarded(self, options, expert_id, model):
+        seen: dict = {}
+        api = MagicMock()
+
+        async def _stream(**kwargs):
+            seen.update(kwargs)
+            yield "ok"
+
+        api.stream_chat = _stream
+        with _patch_redis():
+            await TurnStreamer(api).stream_batch(
+                [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                _ctx(),
+                _adapter(),
+                "42",
+                options=options,
+            )
+        assert seen["expert_id"] == expert_id
+        assert seen["model"] == model

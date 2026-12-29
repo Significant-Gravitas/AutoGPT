@@ -1,6 +1,10 @@
 import { HelpItem } from "@/components/auth/help-item";
-import { Card, CardContent } from "@/components/__legacy__/ui/card";
-import { AlertCircle, CheckCircle } from "lucide-react";
+import { Card, CardContent } from "@/components/atoms/Card/Card";
+import {
+  AlertCircleIcon,
+  CheckmarkCircle02Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 import { BehaveAs } from "@/services/environment";
 
 interface Props {
@@ -36,15 +40,19 @@ export default function AuthFeedback({
     <div className="mt-4 w-full space-y-4">
       {/* Message feedback */}
       {displayMessage && (
-        <div className="text-center text-sm font-medium leading-normal">
+        <div className="text-center text-body leading-normal font-medium">
           {isError ? (
-            <div className="flex items-center justify-center space-x-2 text-red-500">
-              <AlertCircle className="h-4 w-4" />
+            <div className="flex items-center justify-center space-x-2 text-error">
+              <Icon aria-hidden icon={AlertCircleIcon} className="h-4 w-4" />
               <span>{displayMessage}</span>
             </div>
           ) : (
-            <div className="flex items-center justify-center space-x-2 text-green-600">
-              <CheckCircle className="h-4 w-4" />
+            <div className="flex items-center justify-center space-x-2 text-success">
+              <Icon
+                aria-hidden
+                icon={CheckmarkCircle02Icon}
+                className="h-4 w-4"
+              />
               <span>{displayMessage}</span>
             </div>
           )}
@@ -54,19 +62,15 @@ export default function AuthFeedback({
       {/* Cloud-specific help */}
       {showCloudHelp &&
         (isSignupFlow ? (
-          <Card className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-            <CardContent className="p-0">
-              <div className="divide-y divide-slate-100">
-                <span className="my-3 block text-center text-sm font-medium text-red-500">
-                  The provided email may not be allowed to sign up.
-                </span>
+          <Card variant="panel" className="overflow-hidden">
+            <CardContent padding="none">
+              <div className="divide-y divide-separator">
                 <HelpItem
-                  title="AutoGPT Platform is currently in closed beta. "
-                  description="You can join "
-                  linkText="the waitlist here"
-                  href="https://agpt.co/waitlist"
+                  title="Need a hand?"
+                  description="Email us at"
+                  linkText="contact@agpt.co"
+                  href="mailto:contact@agpt.co"
                 />
-                <HelpItem title="Make sure you use the same email address you used to sign up for the waitlist." />
                 <HelpItem
                   title="You can self host the platform!"
                   description="Visit our"
@@ -77,9 +81,9 @@ export default function AuthFeedback({
             </CardContent>
           </Card>
         ) : (
-          <Card className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-            <CardContent className="p-0">
-              <div className="divide-y divide-slate-100">
+          <Card variant="panel" className="overflow-hidden">
+            <CardContent padding="none">
+              <div className="divide-y divide-separator">
                 <HelpItem
                   title="Having trouble logging in?"
                   description="Make sure you've already "
@@ -93,8 +97,8 @@ export default function AuthFeedback({
 
       {/* Local-specific help */}
       {showLocalHelp && (
-        <Card className="w-full overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-          <div className="w-full divide-y divide-slate-100">
+        <Card variant="panel" className="w-full overflow-hidden">
+          <div className="w-full divide-y divide-separator">
             <HelpItem
               title="Having trouble getting AutoGPT running locally?"
               description="Ask for help on our"
@@ -111,9 +115,9 @@ export default function AuthFeedback({
 
             <HelpItem
               title="Interested in the cloud-hosted version?"
-              description="Join our"
-              linkText="waitlist here"
-              href="https://agpt.co/waitlist"
+              description="Try it at"
+              linkText="agpt.co"
+              href="https://agpt.co"
             />
           </div>
         </Card>

@@ -50,11 +50,10 @@ _UNTRACED_PATHS = frozenset(
         "/metrics",
         # REST API and WebSocket server: Kubernetes probe, load balancer check.
         "/health",
+        "/health/ready",
         # Every RPC service (AppService): Kubernetes probe.
         "/health_check",
         "/health_check_async",
-        # Chat service health check.
-        "/api/chat/health",
         # Codex compatibility gateway.
         "/healthz",
     }

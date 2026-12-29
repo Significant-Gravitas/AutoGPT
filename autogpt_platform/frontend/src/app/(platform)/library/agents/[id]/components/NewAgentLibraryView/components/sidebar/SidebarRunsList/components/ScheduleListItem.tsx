@@ -2,12 +2,15 @@
 
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { formatDistanceToNow } from "date-fns";
+import { Badge } from "@/components/atoms/Badge/Badge";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { IconWrapper } from "./IconWrapper";
 import { ScheduleActionsDropdown } from "./ScheduleActionsDropdown";
 import { SidebarItemCard } from "./SidebarItemCard";
 import { TimeScheduleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 
 interface Props {
   schedule: GraphExecutionJobInfo;
@@ -26,28 +29,48 @@ export function ScheduleListItem({
   onDeleted,
   onRunCreated,
 }: Props) {
+  const { user } = useAuth();
+  const { readOnlyReason } = useOrgPlanStatus(
+    schedule.organization_id ?? agent.organization_id ?? null,
+  );
+
   return (
     <SidebarItemCard
       title={schedule.name}
-      description={formatDistanceToNow(schedule.next_run_time, {
-        addSuffix: true,
-      })}
-      descriptionTitle={new Date(schedule.next_run_time).toString()}
+      description={
+        readOnlyReason ? (
+          "Paused"
+        ) : (
+          <span className="flex flex-wrap items-center gap-1">
+            {schedule.skipped_runs && (
+              <Badge variant="warning" size="small">
+                Skipping runs
+              </Badge>
+            )}
+            <RelativeTime date={schedule.next_run_time} />
+          </span>
+        )
+      }
+      descriptionTitle={
+        readOnlyReason ?? new Date(schedule.next_run_time).toString()
+      }
       onClick={onClick}
       selected={selected}
       icon={
-        <IconWrapper className="border-slate-50 bg-yellow-50">
-          <Icon icon={TimeScheduleIcon} size={16} className="text-yellow-700" />
+        <IconWrapper className="border-surface-muted bg-warning-surface text-yellow-foreground">
+          <Icon icon={TimeScheduleIcon} size={16} />
         </IconWrapper>
       }
       actions={
         <ScheduleActionsDropdown
           agent={agent}
           schedule={schedule}
+          canDelete={schedule.user_id === user?.id}
           onDeleted={onDeleted}
           onRunCreated={onRunCreated}
         />
       }
+      testID={`library-schedule-item-${schedule.id}`}
     />
   );
 }

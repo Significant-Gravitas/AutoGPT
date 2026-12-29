@@ -1,3 +1,4 @@
+import { isLegacyScheduleReply } from "@/app/(platform)/copilot/components/ToolChain/resultHelpers";
 import type { ChatTransportResponse } from "@/app/api/__generated__/models/chatTransportResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
@@ -41,4 +42,24 @@ export function isNoModelError(error: unknown) {
     error.status === 503 &&
     error.response?.detail === "chat_transport_not_configured"
   );
+}
+
+/** The backend refused a follow-up because its turn had already ended. */
+export function isQueueRefusal(error: unknown) {
+  return error instanceof Error && error.name === "QueueFollowUpNotActiveError";
+}
+
+/**
+ * The run a run_agent reply started, for the builder to follow, or null: a
+ * started run has execution_id at the top level and a waited one nests it
+ * under execution. A schedule has no run to follow, and a chat saved before
+ * schedules got their own reply holds its id in execution_id.
+ */
+export function runToFollow(output: Record<string, unknown>): string | null {
+  if (isLegacyScheduleReply(output)) return null;
+  const direct = output.execution_id;
+  const nested = (output.execution as Record<string, unknown> | null)
+    ?.execution_id;
+  const execID = typeof direct === "string" ? direct : nested;
+  return typeof execID === "string" && /^[\w-]+$/i.test(execID) ? execID : null;
 }

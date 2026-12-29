@@ -1,6 +1,7 @@
 import debounce from "lodash/debounce";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
+import { useShallow } from "zustand/react/shallow";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { getGetV2GetBuilderSuggestionsQueryKey } from "@/app/api/__generated__/endpoints/default/default";
 
@@ -9,9 +10,18 @@ const SEARCH_DEBOUNCE_MS = 300;
 export const useBlockMenuSearchBar = () => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [localQuery, setLocalQuery] = useState("");
-  const { setSearchQuery, setSearchId, searchQuery } = useBlockMenuStore();
+  const { setSearchQuery, setSearchId, searchQuery } = useBlockMenuStore(
+    useShallow((state) => ({
+      setSearchQuery: state.setSearchQuery,
+      setSearchId: state.setSearchId,
+      searchQuery: state.searchQuery,
+    })),
+  );
   const queryClient = getQueryClient();
 
+  // Every workspace's suggestions, so this stays the same when the workspace
+  // loads: a new one rebuilds the debounced search below, which cancels the
+  // search the person just typed.
   const clearSearchSession = useCallback(() => {
     setSearchId(undefined);
     queryClient.invalidateQueries({

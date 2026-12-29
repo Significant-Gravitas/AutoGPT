@@ -1,7 +1,16 @@
+---
+description: Pay an RMFG cart with the saved card, which charges it and places a real production order.
+layout:
+  description:
+    visible: false
+---
+
 # Rmfg Pay Cart
 <!-- MANUAL: file_description -->
-Block that pays an RMFG cart through the API. This charges a real card and starts production, so the platform marks it as a sensitive action that a person approves before it runs.
+Block that pays an RMFG cart through the API. This charges a real card and starts production.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Pay Cart
 
@@ -12,7 +21,7 @@ Pays an RMFG cart with the saved card and places a real production order
 <!-- MANUAL: how_it_works -->
 Posts to `/v1/carts/{id}/pay` with `card_on_file`, which uses the card saved on the RMFG account page, or with `payment_method` and a Stripe PaymentMethod id you manage; the block refuses `payment_method` without a `payment_method_id` before any request is made. A connected RMFG account must have been approved with "Also allow paid orders" (the `payments` permission); an API key pays whenever the account has a saved card. RMFG only accepts an open cart whose quote is `ready` with a `ship_to` and `shipping_option_id`; anything else, a missing card, or a declined charge is reported as `RMFG <code>: <message>` on `error` and nothing is charged.
 
-The charge is the cart's `totals.amount_total_cents`. A stable `Idempotency-Key` (defaulting to the node execution ID) makes retries safe: repeating a paid cart returns the existing payment rather than charging twice. A 202 means the outcome is not yet known, so `payment_status` is `processing` and `checked_out` is false; re-read the cart instead of paying again. On success the cart becomes `checked_out` and `order_id` points at the new order. The platform marks this block as a sensitive action, so a person approves each run.
+The charge is the cart's `totals.amount_total_cents`. A stable `Idempotency-Key` (defaulting to the node execution ID) makes retries safe: repeating a paid cart returns the existing payment rather than charging twice. A 202 means the outcome is not yet known, so `payment_status` is `processing` and `checked_out` is false; re-read the cart instead of paying again. On success the cart becomes `checked_out` and `order_id` points at the new order. In a workflow, nothing asks a person before the charge (in a chat, Otto's approval gate may ask first when it is on). To have someone confirm each payment, pass the cart ID through a Human In The Loop block: connect it to that block's `data` input, and connect the block's `approved_data` output to this block's `cart_id` in place of any direct link, so the approval is the only way the ID arrives. Keep the workflow's Human In The Loop safe mode on; with it off, that block approves without asking. Leave the review's "Auto-approve future executions of this block" option off too: with it on, later cart IDs in the same run pass without a new review. The reviewer sees the cart ID, not the total, and the charge is the cart's total when this block runs.
 <!-- END MANUAL -->
 
 ### Inputs

@@ -10,13 +10,16 @@ import {
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/helpers";
 import { getConnectableCredentialTypes } from "@/hooks/useCredentials";
 import { getDiscriminatorValue } from "@/components/renderers/InputRenderer/custom/CredentialField/helpers";
+import { MICROSOFT_PROVIDER } from "@/lib/microsoft-setup";
 import { getHostFromUrl } from "@/lib/utils/url";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import type { BlockIOCredentialsSubSchema } from "@/lib/autogpt-server-api/types";
 import { useState } from "react";
 import { ExistingCredentialsView } from "./components/ExistingCredentialsView/ExistingCredentialsView";
+import { MicrosoftConnectView } from "./components/MicrosoftConnectView/MicrosoftConnectView";
 import type { ExistingCredentialsOffer } from "./helpers";
 import { useConnectCredentialDialog } from "./useConnectCredentialDialog";
+import { credentialService } from "../../service-identity";
 
 const KNOWN_AUTH_METHODS: ReadonlySet<AuthMethod> = new Set(
   Object.values(AuthType),
@@ -71,6 +74,8 @@ export function ConnectCredentialDialog({
     isContinueDisabled,
     isConnecting,
     handleContinue,
+    connectOAuth,
+    oauthServer,
     reset,
   } = useConnectCredentialDialog({
     provider,
@@ -137,18 +142,33 @@ export function ConnectCredentialDialog({
     ? (getHostFromUrl(discriminatorUrl) ?? undefined)
     : undefined;
 
+  const service = credentialService({
+    ...schema,
+    discriminator_values: discriminatorUrl
+      ? [discriminatorUrl]
+      : schema.discriminator_values,
+  });
   const connectable: ConnectableProvider = {
     id: provider,
     serviceId: provider,
-    name: displayName,
+    name: service?.name ?? displayName,
+    iconId: service?.icon,
     description: null,
     supportedAuthTypes: getConnectableCredentialTypes(
       schema.credentials_types ?? [],
     ).filter((t): t is AuthMethod => KNOWN_AUTH_METHODS.has(t as AuthMethod)),
   };
+  const guided =
+    (connectable.supportedAuthTypes.includes(AuthType.oauth2) &&
+      connectable.supportedAuthTypes.every(
+        (method) => method === AuthType.oauth2 || method === AuthType.api_key,
+      )) ||
+    Boolean(service?.name);
+  const isMicrosoft = provider === MICROSOFT_PROVIDER;
 
   return (
     <Dialog
+      title={isMicrosoft && !showExisting ? "Connect Microsoft" : undefined}
       styling={{ maxWidth: "30rem" }}
       controlled={{
         isOpen: open,
@@ -168,26 +188,51 @@ export function ConnectCredentialDialog({
               onSelect={setChosenId}
               purpose={existing?.purpose}
             />
+          ) : isMicrosoft ? (
+            <MicrosoftConnectView
+              requiredScopes={schema.credentials_scopes}
+              credentialID={
+                addingNew ? undefined : (updatingId ?? credentialID)
+              }
+              addingNew={addingNew}
+              onDone={handleInlineConnectSuccess}
+            />
           ) : (
             <ConnectMethodView
+              workflowConnect={
+                guided
+                  ? {
+                      onSignIn: connectOAuth,
+                      isConnecting,
+                      service,
+                      server: oauthServer,
+                    }
+                  : undefined
+              }
               provider={connectable}
               selectedMethod={selectedMethod}
               onSelectMethod={setSelectedMethod}
               apiKeyForm={apiKeyForm}
               onApiKeySubmit={handleApiKeySubmit}
               hostScopedHost={hostScopedHost}
+              oauthServer={oauthServer}
               onInlineConnectSuccess={handleInlineConnectSuccess}
             />
           )}
           {showExisting && existing?.error && (
-            <span role="alert" className="text-center text-xs text-red-600">
+            <span
+              role="alert"
+              className="text-center text-caption text-error-foreground"
+            >
               {existing.error}
             </span>
           )}
           <div className="flex items-center justify-end gap-3">
-            <Button variant="secondary" size="small" onClick={handleClose}>
-              Cancel
-            </Button>
+            {(showExisting || !isMicrosoft) && (
+              <Button variant="secondary" size="small" onClick={handleClose}>
+                Cancel
+              </Button>
+            )}
             {showExisting ? (
               <>
                 <Button
@@ -215,6 +260,8 @@ export function ConnectCredentialDialog({
                 </Button>
               </>
             ) : (
+              !guided &&
+              !isMicrosoft &&
               showContinue && (
                 <Button
                   variant="primary"

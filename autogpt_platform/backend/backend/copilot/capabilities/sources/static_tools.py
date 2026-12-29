@@ -32,8 +32,16 @@ EAGER_CORE: frozenset[str] = frozenset(
         "run_agent",
         "find_library_agent",
         "ask_question",
+        # A presentation tool: Otto would never go searching for one.
+        "render_ui",
         "web_search",
         "web_fetch",
+        # The three go together: read and write take a file id or path that
+        # only a listing hands over, and a model asked where the user's files
+        # are calls ``list_workspace_files`` by name. Deferred, that call was
+        # refused, and the model fell back to ``ls`` on the sandbox, a
+        # different store, and told the user their files were gone.
+        "list_workspace_files",
         "read_workspace_file",
         "write_workspace_file",
         "run_sub_session",
@@ -44,6 +52,9 @@ EAGER_CORE: frozenset[str] = frozenset(
         # and a deferred tool named directly is refused. Eager, the screen
         # goes on in one call instead of a find/run round trip every turn.
         "start_desktop",
+        # The computer note names it next to ``start_desktop``, for the same
+        # reason.
+        "desktop_browser",
         # The refusal the building gate prints tells the model to call
         # ``enter_agent_building_mode``, which a deferred tool named directly
         # refuses — the same bind ``start_desktop`` was in.
@@ -57,6 +68,17 @@ EAGER_CORE: frozenset[str] = frozenset(
         # the card it exists to open is unreachable, and so is the
         # ``run_capability`` that would reach it.
         "expert_onboarding",
+        # The onboarding interview's end signal. An interview is offered no
+        # ``run_capability``, so a deferred end signal could never be called;
+        # every other chat has it hidden (``interview_disabled_tools``).
+        "end_interview",
+        # Only a run of a team expert's routine has it (``TOOL_GROUPS``), which is told
+        # of it by name.
+        "read_last_result",
+        # Both open a chat card, and a deferred tool renders as a generic
+        # tool row instead of its card.
+        "request_work_check",
+        "flag_mistake",
     }
 )
 
@@ -66,15 +88,20 @@ RETIRED_TOOLS: frozenset[str] = frozenset(
     {"find_block", "run_block", "run_mcp_tool", "get_mcp_guide"}
 )
 
+# No entry either: only one kind of chat has it and is told of it by name, so in every
+# other chat it would only push out what a search is for.
+UNSEARCHED_TOOLS: frozenset[str] = frozenset({"read_last_result"})
+
 
 def tool_entries(
     tools: "Mapping[str, BaseTool]", groups: Mapping[str, str]
 ) -> list[CapabilityEntry]:
-    """One entry per available tool, skipping the retired discovery tools."""
+    """One entry per available tool, skipping the retired discovery tools and those
+    no search should find."""
     return [
         _tool_entry(name, tool, groups.get(name))
         for name, tool in tools.items()
-        if name not in RETIRED_TOOLS and tool.is_available
+        if name not in RETIRED_TOOLS | UNSEARCHED_TOOLS and tool.is_available
     ]
 
 
@@ -83,6 +110,7 @@ def _tool_entry(name: str, tool: "BaseTool", group: str | None) -> CapabilityEnt
     tags = sorted(set(tokenize(name)))
     if group:
         tags.append(group)
+    tags += tool.search_keywords
     return CapabilityEntry(
         id=f"tool:{name}",
         kind="tool",
@@ -98,4 +126,5 @@ def _tool_entry(name: str, tool: "BaseTool", group: str | None) -> CapabilityEnt
         argument_names=list(properties),
         schema_ref=f"tool:{name}",
         eager=name in EAGER_CORE,
+        answers_to=tool.answers_to(None),
     )

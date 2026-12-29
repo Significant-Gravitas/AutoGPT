@@ -1,3 +1,4 @@
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { Button } from "@/components/atoms/Button/Button";
 
 interface Props {
@@ -20,15 +21,10 @@ export function ShelfMoreButton({
   onToggle,
 }: Props) {
   return (
-    <Button
-      size="small"
-      aria-expanded={isExpanded}
-      onClick={onToggle}
-      unmask={false}
-    >
+    <Button size="small" aria-expanded={isExpanded} onClick={onToggle}>
       {isExpanded
         ? "Show fewer"
-        : `Load ${isAll ? "all " : ""}${count.toLocaleString()} ${noun}`}
+        : `Load ${isAll ? "all " : ""}${formatMarketplaceCount(count)} ${noun}`}
     </Button>
   );
 }

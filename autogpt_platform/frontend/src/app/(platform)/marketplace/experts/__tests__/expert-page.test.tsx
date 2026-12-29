@@ -9,7 +9,9 @@ import { ExpertDayOneItem } from "@/app/api/__generated__/models/expertDayOneIte
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { getGetV1ListSystemProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -38,9 +40,6 @@ beforeEach(() => {
 const mockUseAuth = vi.hoisted(() => vi.fn());
 const mockRouterPush = vi.hoisted(() => vi.fn());
 const mockParams = vi.hoisted(() => ({ expertId: "template-maria" }));
-const flagStatusMock = vi.hoisted(() =>
-  vi.fn(() => ({ enabled: true, ready: true })),
-);
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -62,20 +61,6 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: mockUseAuth,
 }));
-
-vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/services/feature-flags/use-get-flag")
-    >();
-  return {
-    ...actual,
-    useFlagStatus: (flag: string) =>
-      flag === "hire-experts"
-        ? flagStatusMock()
-        : actual.useFlagStatus(flag as never),
-  };
-});
 
 const mariaTemplate: Expert = {
   id: "template-maria",
@@ -123,6 +108,9 @@ const hiredMaria: Expert = {
   id: "expert-maria",
   is_template: false,
   source_template_id: "template-maria",
+  // Hired into the person's organization, at its home, not a team.
+  organization_id: "org-1",
+  team_id: null,
 };
 
 const mariaWithSamples: Expert = {
@@ -170,7 +158,7 @@ describe("Marketplace expert page", () => {
   beforeEach(() => {
     mockRouterPush.mockReset();
     mockParams.expertId = "template-maria";
-    flagStatusMock.mockReturnValue({ enabled: true, ready: true });
+
     mockUseAuth.mockReturnValue({ user: { id: "user-1" }, isLoggedIn: true });
     server.use(
       getGetV1ListSystemProvidersMockHandler([
@@ -211,7 +199,8 @@ describe("Marketplace expert page", () => {
 
     expect(await screen.findByText("Maria joined your team")).toBeDefined();
     expect(mockRouterPush).toHaveBeenCalledWith(
-      `/copilot?expertId=${hiredMaria.id}&kickoff=1`,
+      // The first chat opens in the organization the expert was hired into.
+      `/copilot?expertId=${hiredMaria.id}&organizationId=org-1&teamId=__org_home__&kickoff=1`,
     );
   });
 
@@ -483,6 +472,28 @@ describe("Marketplace expert page", () => {
     expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
   });
 
+  // The page renders before the workspace has loaded, and the roster waits
+  // for it: until it answers, a hire could make a second Maria.
+  test("waits for the workspace before offering to hire an expert already hired", async () => {
+    server.use(
+      getListExpertTemplatesMockHandler([mariaTemplate]),
+      getListExpertsMockHandler([hiredMaria]),
+    );
+    useOrgTeamStore.setState({ isLoaded: false });
+
+    renderPage();
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Maria" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    expect(await screen.findByText("On your team")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
+  });
+
   test("shows the on-your-team state with a way into the chat", async () => {
     server.use(
       getListExpertTemplatesMockHandler([mariaTemplate]),
@@ -642,43 +653,5 @@ describe("Marketplace expert page", () => {
     expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
     expect(screen.queryByText("Coming soon")).toBeNull();
     expect(rosterRequested).toBe(false);
-  });
-
-  test("shows the coming-soon label instead of hire actions when the flag is off", async () => {
-    flagStatusMock.mockReturnValue({ enabled: false, ready: true });
-    let rosterRequested = false;
-    server.use(
-      getListExpertTemplatesMockHandler([mariaTemplate]),
-      getListExpertsMockHandler(() => {
-        rosterRequested = true;
-        return [];
-      }),
-    );
-
-    renderPage();
-
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Maria" }),
-    ).toBeDefined();
-    expect(screen.getByText("Coming soon")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Get started" })).toBeNull();
-    expect(rosterRequested).toBe(false);
-  });
-
-  test("waits for the flag before showing a header action", async () => {
-    flagStatusMock.mockReturnValue({ enabled: false, ready: false });
-    server.use(
-      getListExpertTemplatesMockHandler([mariaTemplate]),
-      getListExpertsMockHandler([]),
-    );
-
-    renderPage();
-
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Maria" }),
-    ).toBeDefined();
-    expect(screen.queryByText("Coming soon")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
   });
 });

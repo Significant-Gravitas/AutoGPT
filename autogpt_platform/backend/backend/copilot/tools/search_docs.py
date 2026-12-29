@@ -5,12 +5,17 @@ from typing import Any
 
 from prisma.enums import ContentType
 
-from backend.api.features.search.hybrid_search import HybridSearchRow
+from backend.api.features.search.hybrid_search import (
+    SEARCH_QUERY_CUT_NOTICE,
+    HybridSearchRow,
+    bound_search_query,
+)
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import search
 from backend.util.docs import make_doc_url
 
 from .base import BaseTool
+from .external_scope import error_detail
 from .models import (
     DocSearchResult,
     DocSearchResultsResponse,
@@ -34,6 +39,10 @@ class SearchDocsTool(BaseTool):
     @property
     def name(self) -> str:
         return "search_docs"
+
+    @property
+    def allow_external_use(self):
+        return True, []
 
     @property
     def description(self) -> str:
@@ -93,8 +102,11 @@ class SearchDocsTool(BaseTool):
             NoResultsResponse: No results found
             ErrorResponse: Error message
         """
-        query = query.strip()
+        query, query_was_cut = bound_search_query(query, user_id=user_id)
         session_id = session.session_id if session else None
+        # Said in the answer, so the model does not report a result as covering
+        # words that never reached the index.
+        cut_notice = f" {SEARCH_QUERY_CUT_NOTICE}" if query_was_cut else ""
 
         if not query:
             return ErrorResponse(
@@ -115,7 +127,7 @@ class SearchDocsTool(BaseTool):
 
             if not results:
                 return NoResultsResponse(
-                    message=f"No documentation found for '{query}'.",
+                    message=f"No documentation found for '{query}'." + cut_notice,
                     suggestions=[
                         "Try different keywords",
                         "Use more general terms",
@@ -150,7 +162,7 @@ class SearchDocsTool(BaseTool):
 
             if not deduplicated:
                 return NoResultsResponse(
-                    message=f"No documentation found for '{query}'.",
+                    message=f"No documentation found for '{query}'." + cut_notice,
                     suggestions=[
                         "Try different keywords",
                         "Use more general terms",
@@ -180,7 +192,8 @@ class SearchDocsTool(BaseTool):
                 )
 
             return DocSearchResultsResponse(
-                message=f"Found {len(doc_results)} relevant documentation sections.",
+                message=f"Found {len(doc_results)} relevant documentation"
+                f" sections.{cut_notice}",
                 results=doc_results,
                 count=len(doc_results),
                 query=query,
@@ -190,7 +203,7 @@ class SearchDocsTool(BaseTool):
         except Exception as e:
             logger.error(f"Documentation search failed: {e}")
             return ErrorResponse(
-                message=f"Failed to search documentation: {str(e)}",
+                message=f"Failed to search documentation: {error_detail(e, session)}",
                 error="search_failed",
                 session_id=session_id,
             )

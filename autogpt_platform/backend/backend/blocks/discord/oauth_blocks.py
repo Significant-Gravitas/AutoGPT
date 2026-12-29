@@ -5,10 +5,12 @@ Discord OAuth-based blocks.
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import OAuth2Credentials, SchemaField
 
 from ._api import DiscordOAuthUser, get_current_user
@@ -26,6 +28,8 @@ class DiscordGetCurrentUserBlock(Block):
     Gets information about the currently authenticated Discord user using OAuth2.
     This block requires Discord OAuth2 credentials (not bot tokens).
     """
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         credentials: DiscordOAuthCredentialsInput = DiscordOAuthCredentialsField(
@@ -74,6 +78,7 @@ class DiscordGetCurrentUserBlock(Block):
                     accent_color=0,
                 )
             },
+            effect=BlockEffect.READ,
         )
 
     @staticmethod

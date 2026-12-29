@@ -11,6 +11,8 @@ import { AccountMenuOrgList } from "./AccountMenuOrgList";
 import { InitialAvatar } from "./InitialAvatar";
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 interface Props {
   userName?: string;
@@ -28,46 +30,65 @@ export function AccountMenuHeader({
   isLoading = false,
 }: Props) {
   const popupId = React.useId();
+  const [isOpen, setIsOpen] = React.useState(false);
+  // A phone has no room beside the menu, and a popover keeps to its side even
+  // when that is off the screen, so there it opens over the menu instead.
+  const isPhone = useBreakpoint() === "base";
+  const collaborationEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
+  const profile = (
+    <>
+      <InitialAvatar
+        src={avatarSrc}
+        name={userName}
+        username={userHandle}
+        className="h-8 w-8"
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        {isLoading || !userName || !userEmail ? (
+          <>
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="h-3 w-32" />
+          </>
+        ) : (
+          <>
+            <span className="truncate text-body leading-tight font-semibold text-foreground-strong">
+              {userName}
+            </span>
+            <span
+              data-testid="account-menu-user-email"
+              className="truncate text-body leading-tight text-foreground-body"
+            >
+              {userEmail}
+            </span>
+          </>
+        )}
+      </div>
+    </>
+  );
+
+  if (!collaborationEnabled) {
+    return (
+      <div className="flex w-full items-center gap-3 px-3 py-3 text-left">
+        {profile}
+      </div>
+    );
+  }
 
   return (
-    <Popover>
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="group flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left outline-none transition-colors data-[state=open]:bg-neutral-100 hover:bg-neutral-100 focus-visible:bg-neutral-100"
+          className="group flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition-colors outline-none hover:bg-surface-hover focus-visible:bg-surface-hover data-[state=open]:bg-surface-hover"
           aria-controls={popupId}
           aria-haspopup="true"
           data-testid="account-menu-org-trigger"
         >
-          <InitialAvatar
-            src={avatarSrc}
-            name={userName}
-            username={userHandle}
-            className="h-8 w-8"
-          />
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            {isLoading || !userName || !userEmail ? (
-              <>
-                <Skeleton className="h-3.5 w-24" />
-                <Skeleton className="h-3 w-32" />
-              </>
-            ) : (
-              <>
-                <span className="truncate text-sm font-semibold leading-tight text-neutral-900">
-                  {userName}
-                </span>
-                <span
-                  data-testid="account-menu-user-email"
-                  className="truncate text-sm leading-tight text-neutral-700"
-                >
-                  {userEmail}
-                </span>
-              </>
-            )}
-          </div>
+          {profile}
           <Icon
             icon={ArrowRight01Icon}
-            className="shrink-0 text-neutral-700"
+            tone="body"
+            className="shrink-0"
             size={16}
             aria-hidden="true"
           />
@@ -76,13 +97,14 @@ export function AccountMenuHeader({
 
       <PopoverContent
         id={popupId}
-        side="right"
+        side={isPhone ? "bottom" : "right"}
         align="start"
-        sideOffset={12}
-        className="w-64 rounded-2xl border border-neutral-200 p-0 shadow-lg"
+        sideOffset={isPhone ? 4 : 12}
+        variant="menu"
+        className="max-h-[var(--radix-popover-content-available-height)] w-64 overflow-y-auto"
         data-testid="account-menu-org-popover"
       >
-        <AccountMenuOrgList />
+        <AccountMenuOrgList onSelect={() => setIsOpen(false)} />
       </PopoverContent>
     </Popover>
   );

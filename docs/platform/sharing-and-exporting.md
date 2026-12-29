@@ -1,3 +1,10 @@
+---
+description: Share an AutoGPT agent's task output with a public link, publish the agent to the Marketplace, or export it as a JSON file that someone else can import.
+layout:
+  description:
+    visible: false
+---
+
 # Sharing & Exporting Agents
 
 ## Overview

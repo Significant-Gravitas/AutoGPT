@@ -6,12 +6,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from backend.blocks.mcp.client import MCPCallResult
 from backend.blocks.mcp.helpers import normalize_mcp_url, server_host
 from backend.copilot.sdk.file_ref import FileRefExpansionError
 from backend.data.model import OAuth2Credentials
+from backend.util.request_test_helpers import resolve_names
 
 from ._test_data import make_session
 from .models import (
+    CredentialRejection,
     ErrorResponse,
     MCPToolOutputResponse,
     MCPToolsDiscoveredResponse,
@@ -39,11 +42,8 @@ def _make_tool_list(*names: str):
     return tools
 
 
-def _make_call_result(content: list[dict], is_error: bool = False) -> MagicMock:
-    result = MagicMock()
-    result.is_error = is_error
-    result.content = content
-    return result
+def _make_call_result(content: list[dict], is_error: bool = False) -> MCPCallResult:
+    return MCPCallResult(content=content, is_error=is_error)
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +57,12 @@ def test_server_host_plain_url():
 
 def test_server_host_strips_credentials():
     """netloc would expose user:pass — hostname must not."""
-    assert server_host("https://user:secret@mcp.example.com/mcp") == "mcp.example.com"
+    assert (
+        server_host(
+            "https://user:secret@mcp.example.com/mcp"  # pragma: allowlist secret
+        )
+        == "mcp.example.com"
+    )
 
 
 def test_server_host_with_port():
@@ -118,6 +123,27 @@ async def test_ssrf_blocked_url_returns_error():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("host", ["intranet.example", "typo.example"])
+async def test_a_refused_server_reads_as_one_that_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, host: str
+):
+    """The tool adds nothing that would tell the two apart, or an address."""
+    resolve_names(monkeypatch, {"intranet.example": "10.0.0.7"})
+
+    response = await RunMCPToolTool()._execute(
+        user_id=_USER_ID,
+        session=make_session(_USER_ID),
+        server_url=f"https://{host}/mcp",
+    )
+
+    assert isinstance(response, ErrorResponse)
+    assert response.message == (
+        f"Invalid server URL: {host} could not be found, or is on a private "
+        "network, which is not allowed."
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_credential_bearing_url_returns_error():
     """URLs with embedded user:pass@ must be rejected before any network call."""
     tool = RunMCPToolTool()
@@ -125,7 +151,7 @@ async def test_credential_bearing_url_returns_error():
     response = await tool._execute(
         user_id=_USER_ID,
         session=session,
-        server_url="https://user:secret@mcp.example.com/mcp",
+        server_url="https://user:secret@mcp.example.com/mcp",  # pragma: allowlist secret  # fmt: skip
     )
     assert isinstance(response, ErrorResponse)
     assert (
@@ -870,6 +896,67 @@ async def test_surface_connect_card_probe_5xx_reports_optimistically_connected()
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_surface_connect_card_probe_403_keeps_connected_and_names_refusal():
+    """surface_connect_card + kept creds + probe 403 → connected, refusal named.
+
+    A 403 is not a refused credential (only 401 is), so the user is still
+    signed in. A "sign in to X" card here told the model and the user the
+    account was not connected, and re-pasting the same token stores fine
+    (``/token`` does not block on a 403) and 403s again. The status alone
+    does not give a cause (a WAF answers 403 too), so the message passes on
+    the server's words and names none itself.
+    """
+    from backend.util.request import HTTPClientError
+
+    tool = RunMCPToolTool()
+    session = make_session(_USER_ID)
+
+    mock_creds = MagicMock()
+    mock_creds.access_token = SecretStr("valid-token")
+    mock_creds.id = "valid-cred-id"
+
+    with patch(
+        "backend.copilot.tools.run_mcp_tool.validate_url_host", new_callable=AsyncMock
+    ):
+        with patch(
+            "backend.copilot.tools.run_mcp_tool.auto_lookup_mcp_credential",
+            new_callable=AsyncMock,
+            return_value=mock_creds,
+        ):
+            mock_client = AsyncMock()
+            mock_client.initialize = AsyncMock(
+                side_effect=HTTPClientError("Forbidden", status_code=403)
+            )
+            with patch(
+                "backend.copilot.tools.run_mcp_tool.MCPClient",
+                return_value=mock_client,
+            ):
+                with patch(
+                    "backend.copilot.tools.run_mcp_tool.invalidate_mcp_credential",
+                    new_callable=AsyncMock,
+                ) as mock_invalidate:
+                    response = await tool._execute(
+                        user_id=_USER_ID,
+                        session=session,
+                        server_url=_SERVER_URL,
+                        surface_connect_card=True,
+                    )
+                    mock_invalidate.assert_not_awaited()
+
+    assert isinstance(response, SetupRequirementsResponse)
+    assert response.setup_info.user_readiness.has_all_credentials is True
+    assert response.setup_info.user_readiness.missing_credentials == {}
+    assert response.rejection is None
+    assert "HTTP 403" in response.message
+    assert "Forbidden" in response.message
+    assert "doesn't say why" in response.message
+    assert "permission limit" not in response.message
+    # The server's words reach the model, so the read screen must judge them.
+    assert response.outside is not None and "Forbidden" in response.outside
+    assert "sign in to" not in response.message.lower()
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_surface_connect_card_probe_timeout_reports_optimistically_connected():
     """surface_connect_card + valid creds + probe TimeoutError → connected, cred kept.
 
@@ -1198,8 +1285,8 @@ async def test_credential_lookup_normalizes_trailing_slash():
                 )
             # Credential lookup should use the normalized URL (no trailing slash),
             # and a personal session narrows by nothing.
-            mock_lookup.assert_called_once_with(
-                _USER_ID, "https://mcp.example.com/mcp", allowed_ids=None
+            mock_lookup.assert_awaited_once_with(
+                _USER_ID, "https://mcp.example.com/mcp", [], allowed_ids=None
             )
 
 
@@ -1224,6 +1311,71 @@ async def test_build_setup_requirements_returns_setup_response():
         entry["discriminator_values"] == [normalize_mcp_url(_SERVER_URL)]
         for entry in missing.values()
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_names_a_token_only_catalog_server():
+    """A catalogued token-only server is named by the catalog and asks for a
+    token, so the card offers no sign-in the server would refuse."""
+    server_url = "https://api.githubcopilot.com/mcp/"
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url=server_url, session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == "GitHub"
+    assert result.message == "To continue, add your GitHub access token."
+    assert result.mcp_catalog is not None
+    assert result.mcp_catalog.auth_methods == ["bearer"]
+    assert result.mcp_catalog.icon_id == "github"
+    assert "personal access token" in (result.mcp_catalog.setup_instructions or "")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_keeps_sign_in_for_oauth_catalog_server():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://mcp.notion.com/mcp", session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == "Notion"
+    assert "sign in to Notion" in result.message
+    assert result.mcp_catalog is not None
+    assert "oauth" in result.mcp_catalog.auth_methods
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_asks_token_only_server_for_a_new_token():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://api.githubcopilot.com/mcp/",
+        session_id="test-session",
+        rejection=CredentialRejection(
+            provider="mcp", detail="Bad credentials", status_code=401
+        ),
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert "Add a new token" in result.message
+    assert "Sign in" not in result.message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_does_not_ask_for_a_token_without_auth():
+    """A catalogued server that needs no credential is not token-only."""
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://knowledge-mcp.global.api.aws", session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.mcp_catalog is not None
+    assert result.mcp_catalog.auth_methods == ["none"]
+    assert "access token" not in result.message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_without_catalog_entry_uses_host():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url=_SERVER_URL, session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == server_host(_SERVER_URL)
+    assert result.mcp_catalog is None
 
 
 # ---------------------------------------------------------------------------
@@ -1511,8 +1663,9 @@ async def _run_with_grants(allowed: list[str]):
     client.list_tools = AsyncMock(return_value=_make_tool_list("fetch"))
 
     # The real lookup narrows by allowed_ids before ranking, so the stub has to
-    # as well — otherwise the tool never sees the filter it now relies on.
-    async def _lookup(_user_id, _url, allowed_ids=None):
+    # as well — otherwise the tool never sees the filter it now relies on. It
+    # takes the list the credential's lease is kept in, as the real one does.
+    async def _lookup(_user_id, _url, _lease_sink=None, allowed_ids=None):
         if allowed_ids is not None and creds.id not in allowed_ids:
             return None
         return creds
@@ -1528,6 +1681,10 @@ async def _run_with_grants(allowed: list[str]):
         ),
         patch("backend.copilot.tools.run_mcp_tool.experts_db", return_value=experts),
         patch("backend.copilot.tools.run_mcp_tool.MCPClient", return_value=client),
+        patch(
+            "backend.copilot.tools.run_mcp_tool.annotate_expert_grants",
+            new=AsyncMock(side_effect=lambda user_id, expert_id, missing: missing),
+        ),
     ):
         return await RunMCPToolTool()._execute(
             user_id=_USER_ID,
@@ -1556,7 +1713,7 @@ async def test_ungranted_stored_credential_returns_a_grantable_connect_card():
 
     # The lookup narrows by allowed_ids before ranking, so the granted-set call
     # finds nothing and the unfiltered one still sees the account's credential.
-    async def lookup(_user_id, _url, allowed_ids=None):
+    async def lookup(_user_id, _url, _lease_sink=None, allowed_ids=None):
         return None if allowed_ids is not None else stored
 
     async def annotate(user_id, expert_id, missing):

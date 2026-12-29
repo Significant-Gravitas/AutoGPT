@@ -91,11 +91,13 @@ export const COPILOT_ERROR_PREFIX = "[__COPILOT_ERROR_f7a1__]";
 export const COPILOT_RETRYABLE_ERROR_PREFIX =
   "[__COPILOT_RETRYABLE_ERROR_a9c2__]";
 const COPILOT_SYSTEM_PREFIX = "[__COPILOT_SYSTEM_e3b0__]";
-// SDK `_RETRYABLE_STREAM_ERROR_CODES`, plus the baseline's default-retryable code.
+// SDK `_RETRYABLE_STREAM_ERROR_CODES`, plus the baseline's default-retryable
+// code and the Local PC refusal the SDK saves retryable at setup.
 const RETRYABLE_ERROR_CODES = new Set([
   "transient_api_error",
   "empty_completion",
   "baseline_error",
+  "local_pc_executor_unavailable",
 ]);
 const CODE_PREFIX_RE = /^\s*\[code:([^\]]*)\] ?/;
 
@@ -236,6 +238,14 @@ export function setToolDisplayName(
   return { ...patchRow(log, index, { toolCalls }), displayNames };
 }
 
+const DRAINED_USER_KEY_PREFIX = "user:";
+
+/** Whether a row key, which is also its rendered bubble's id, is a drained
+ *  follow-up's: part of the turn it was taken into, not a turn of its own. */
+export function isDrainedUserKey(key: string): boolean {
+  return key.startsWith(DRAINED_USER_KEY_PREFIX);
+}
+
 /**
  * Row rule 8: drained follow-ups are user rows, keyed by pending message id,
  * at the hint's place in the stream, with the metadata their stored row has.
@@ -251,7 +261,7 @@ export function appendDrainedUserRows(
   const known = new Set(log.rows.map((r) => r.key));
   const rows = messages
     .map((m) => ({
-      ...assistantRow(`user:${m.id}`, m.content),
+      ...assistantRow(`${DRAINED_USER_KEY_PREFIX}${m.id}`, m.content),
       role: "user" as const,
       metadata: m.metadata ?? null,
     }))
@@ -352,6 +362,7 @@ export function isMarker(row: LogRow): boolean {
 
 /** A row as `GET /sessions/{id}` returns it. */
 export interface PersistedRow {
+  id?: string | null;
   role: string;
   content?: string | null;
   tool_call_id?: string | null;

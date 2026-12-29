@@ -10,6 +10,7 @@ accepts ``user_id="me"`` and resolves to the caller's user id via
 ``X-Act-As-User-Id`` header for cross-user inspection).
 """
 
+import asyncio
 import logging
 import uuid as _uuid
 from datetime import datetime
@@ -19,10 +20,11 @@ from autogpt_libs.auth import get_user_id, requires_admin_user
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Security
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import ResponseError
 
 from backend.api.features.experts import experts_db
+from backend.copilot.dream.cancel import cancel_dream_pass
 from backend.copilot.dream.job_status import (
     JobKind,
     JobState,
@@ -32,10 +34,20 @@ from backend.copilot.dream.job_status import (
     write_initial_status,
 )
 from backend.copilot.dream.nightly_batch import NightlyBatchResult
+from backend.copilot.dream.pass_record import dream_pass_result_from_row
 from backend.copilot.dream.ratification import RatificationResult
 from backend.copilot.dream.schemas import DreamPassResult
+from backend.copilot.dream.store import read_dream_pass, read_user_passes
 from backend.copilot.graphiti.falkordb_driver import open_driver
+from backend.copilot.graphiti.health import (
+    probe_database,
+    probe_embedder,
+    probe_llm,
+)
+from backend.copilot.graphiti.recall import live_fact_predicate
 from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.graphiti.scope_resolution import resolve_memory_scope
+from backend.data.dream_pass_models import DreamPassRecord
 from backend.util.clients import get_scheduler_client
 from backend.util.url_redaction import redact_url
 
@@ -51,6 +63,21 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 # Response models
 # ---------------------------------------------------------------------------
+
+
+class MemoryHealthCheck(BaseModel):
+    """One thing memory needs, and whether it works."""
+
+    name: str
+    ok: bool
+    message: str | None = None
+
+
+class MemoryHealthResponse(BaseModel):
+    """Whether memory can save and search right now."""
+
+    healthy: bool
+    checks: list[MemoryHealthCheck]
 
 
 class MemoryOverview(BaseModel):
@@ -122,6 +149,9 @@ class GraphNode(BaseModel):
     type: str | None = None
     name: str | None = None
     summary: str | None = None
+    # Set on the tombstone a hard forget leaves of an episode; its text is
+    # gone, and only its title and this stamp are shown.
+    hard_deleted_at: str | None = None
 
 
 class GraphEdge(BaseModel):
@@ -201,7 +231,7 @@ async def _resolve_memory_scope(user_id: str, expert_id: str | None) -> MemorySc
         raise HTTPException(status_code=404, detail="Expert not found")
 
     try:
-        return MemoryScope.for_expert(user_id, expert.id)
+        return await resolve_memory_scope(user_id, expert.id, expert.organization_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -243,15 +273,17 @@ def _audit_cross_user_access(
 async def _resolve_and_audit_memory_scope(
     *,
     request: Request,
+    user_id: str,
     caller_id: str,
-    target_id: str,
     jwt_payload: dict,
     expert_id: str | None,
-) -> MemoryScope:
-    """Resolve an authorized scope while auditing successful and failed attempts.
+) -> tuple[str, MemoryScope]:
+    """Resolve the target user and an authorized scope, auditing successful and
+    failed attempts.
 
     ``expert_id`` is required so an account-only caller says so explicitly
     instead of landing in the account graph by omission."""
+    target_id = _resolve_user_id(user_id, caller_id)
     try:
         memory_scope = await _resolve_memory_scope(target_id, expert_id)
     except Exception:
@@ -272,7 +304,7 @@ async def _resolve_and_audit_memory_scope(
         expert_id=memory_scope.expert_id,
         group_id=memory_scope.group_id,
     )
-    return memory_scope
+    return target_id, memory_scope
 
 
 async def _mark_schedule_failed(kind: JobKind, job_id: str, exc: Exception) -> None:
@@ -347,11 +379,10 @@ async def _get_memory_overview_impl(
     jwt_payload: dict,
     expert_id: str | None,
 ) -> MemoryOverview:
-    target = _resolve_user_id(user_id, caller_id)
-    memory_scope = await _resolve_and_audit_memory_scope(
+    target, memory_scope = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=expert_id,
     )
@@ -381,6 +412,42 @@ async def _get_memory_overview_impl(
         mentions_edges=mentions,
         communities=communities,
     )
+
+
+@router.get("/health", response_model=MemoryHealthResponse)
+async def get_memory_health(
+    refresh: Annotated[bool, Query()] = False,
+) -> MemoryHealthResponse:
+    """Can memory work? Checks the database, the embeddings key (with one
+    tiny real request, cached for a minute) and the extraction key.
+
+    The keys are read from this process's settings; the copilot executor
+    that runs memory is configured from the same environment. ``refresh``
+    skips the cached probe results so an explicit recheck asks again.
+    """
+    database_problem, embedder, extractor = await asyncio.gather(
+        probe_database(),
+        probe_embedder(force=refresh),
+        probe_llm(force=refresh),
+    )
+    checks = [
+        MemoryHealthCheck(
+            name="Memory database",
+            ok=database_problem is None,
+            message=database_problem,
+        ),
+        MemoryHealthCheck(
+            name="Embeddings (search and saving)",
+            ok=embedder.status == "ok",
+            message=embedder.message,
+        ),
+        MemoryHealthCheck(
+            name="Fact extraction",
+            ok=extractor.status == "ok",
+            message=extractor.message,
+        ),
+    ]
+    return MemoryHealthResponse(healthy=all(c.ok for c in checks), checks=checks)
 
 
 @router.get("/{user_id}/overview", response_model=MemoryOverview)
@@ -430,11 +497,10 @@ async def _list_entities_impl(
     expert_id: str | None,
     limit: int,
 ) -> EntityListResponse:
-    target = _resolve_user_id(user_id, caller_id)
-    memory_scope = await _resolve_and_audit_memory_scope(
+    target, memory_scope = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=expert_id,
     )
@@ -524,20 +590,22 @@ async def _list_facts_impl(
     status: str,
     scope: str | None,
 ) -> FactListResponse:
-    target = _resolve_user_id(user_id, caller_id)
-    memory_scope = await _resolve_and_audit_memory_scope(
+    target, memory_scope = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=expert_id,
     )
     group_id = memory_scope.group_id
 
-    # Build optional filters
+    # Build optional filters. "active" means live and active under the recall
+    # policy, so a forgotten or expired fact never shows as active.
     where_clauses = ["e.group_id = $g"]
     params: dict[str, Any] = {"g": group_id, "limit": limit}
-    if status != "any":
+    if status == "active":
+        where_clauses.append(live_fact_predicate("e", include_tentative=False))
+    elif status != "any":
         where_clauses.append("e.status = $status")
         params["status"] = status
     if scope:
@@ -554,8 +622,8 @@ async def _list_facts_impl(
             RETURN e.uuid AS uuid,
                    src.name AS source,
                    tgt.name AS target,
-                   e.name AS name,
-                   e.fact AS fact,
+                   coalesce(e.name_redacted, e.name) AS name,
+                   coalesce(e.fact_redacted, e.fact) AS fact,
                    e.status AS status,
                    e.scope AS scope,
                    e.confidence AS confidence,
@@ -656,11 +724,10 @@ async def _list_communities_impl(
     expert_id: str | None,
     limit: int,
 ) -> CommunityListResponse:
-    target = _resolve_user_id(user_id, caller_id)
-    memory_scope = await _resolve_and_audit_memory_scope(
+    target, memory_scope = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=expert_id,
     )
@@ -759,11 +826,10 @@ async def _get_graph_impl(
     include_episodes: bool,
     include_communities: bool,
 ) -> GraphResponse:
-    target = _resolve_user_id(user_id, caller_id)
-    memory_scope = await _resolve_and_audit_memory_scope(
+    target, memory_scope = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=expert_id,
     )
@@ -781,6 +847,11 @@ async def _get_graph_impl(
     driver = open_driver(memory_scope)
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
+    # FalkorDB scans membership lists linearly, and one list of 10,000 UUIDs
+    # runs past its one-second read limit on a large graph. Bucket by internal
+    # node ID to keep each lookup small, but compare UUIDs because IDs can be
+    # reused.
+    node_uuid_buckets: list[list[str]] = [[] for _ in range(256)]
     truncated = False
 
     try:
@@ -791,16 +862,22 @@ async def _get_graph_impl(
                 f"""
                 MATCH (n:{label} {{group_id: $g}})
                 RETURN n.uuid AS uuid,
+                       id(n) AS node_id,
                        n.name AS name,
                        n.summary AS summary,
+                       toString(n.hard_deleted_at) AS hard_deleted_at,
                        labels(n) AS all_labels
                 LIMIT $limit
                 """,
                 g=group_id,
-                limit=node_limit,
+                # One extra row tells "exactly node_limit" from "more".
+                limit=node_limit + 1,
             )
             rows = result[0] if result else []
             for r in rows:
+                if len(nodes) >= node_limit:
+                    truncated = True
+                    break
                 # Custom entity types (Person, Organization, etc.) appear
                 # alongside the base "Entity" label. Pick the first
                 # non-base label as the "type".
@@ -810,18 +887,18 @@ async def _get_graph_impl(
                     if lbl not in {"Entity", "Episodic", "Community", "Node"}:
                         custom_type = lbl
                         break
+                uuid = str(r.get("uuid", ""))
+                node_uuid_buckets[r["node_id"] % len(node_uuid_buckets)].append(uuid)
                 nodes.append(
                     GraphNode(
-                        uuid=str(r.get("uuid", "")),
+                        uuid=uuid,
                         label=label,
                         type=custom_type,
                         name=r.get("name"),
                         summary=r.get("summary"),
+                        hard_deleted_at=r.get("hard_deleted_at"),
                     )
                 )
-                if len(nodes) >= node_limit:
-                    truncated = True
-                    break
             if truncated:
                 break
 
@@ -843,18 +920,21 @@ async def _get_graph_impl(
         result = await driver.execute_query(
             f"""
             MATCH (src)-[e:{edge_label_filter} {{group_id: $g}}]->(tgt)
+            WHERE src.uuid IN $node_uuid_buckets[id(src) % size($node_uuid_buckets)]
+              AND tgt.uuid IN $node_uuid_buckets[id(tgt) % size($node_uuid_buckets)]
             RETURN e.uuid AS uuid,
                    type(e) AS label,
                    src.uuid AS source,
                    tgt.uuid AS target,
-                   e.name AS name,
-                   e.fact AS fact,
+                   coalesce(e.name_redacted, e.name) AS name,
+                   coalesce(e.fact_redacted, e.fact) AS fact,
                    e.status AS status,
                    e.scope AS scope
             LIMIT $limit
             """,
             g=group_id,
-            limit=edge_limit,
+            limit=edge_limit + 1,
+            node_uuid_buckets=node_uuid_buckets,
         )
         rows = result[0] if result else []
         for r in rows:
@@ -864,6 +944,9 @@ async def _get_graph_impl(
             # the rendered graph well-formed when truncation cuts in.
             if src not in node_uuids or tgt not in node_uuids:
                 continue
+            if len(edges) >= edge_limit:
+                truncated = True
+                break
             edges.append(
                 GraphEdge(
                     uuid=str(r.get("uuid", "")),
@@ -876,9 +959,6 @@ async def _get_graph_impl(
                     scope=r.get("scope"),
                 )
             )
-            if len(edges) >= edge_limit:
-                truncated = True
-                break
     except ResponseError as exc:
         # Missing graph (new user) — return an empty payload rather than
         # 500; the frontend renders the empty state. Any other FalkorDB
@@ -999,6 +1079,44 @@ class CommunityRebuildJobStatus(JobStatus[RebuildResult]):
     """JobStatus envelope for ``kind="rebuild"``."""
 
 
+class PublicDreamPassRecord(DreamPassRecord):
+    """Admin-visible pass record without the live lock credential."""
+
+    lease_token: str | None = Field(default=None, exclude=True)
+
+
+def _public_pass_record(record: DreamPassRecord) -> PublicDreamPassRecord:
+    return PublicDreamPassRecord.model_validate(record.model_dump())
+
+
+class DreamPassRecordResponse(BaseModel):
+    """One dream pass's durable record, and the ``DreamPassResult`` read off
+    it: what the eval driver scores, with usage for batch passes too."""
+
+    record: PublicDreamPassRecord
+    result: DreamPassResult
+
+
+class DreamPassListResponse(BaseModel):
+    """A user's dream passes, every scope, newest first."""
+
+    passes: list[PublicDreamPassRecord]
+
+
+# What a cancelled pass's record says when the admin gave no reason.
+ADMIN_CANCEL_REASON = "cancelled by an admin"
+
+
+class DreamPassCancelRequest(BaseModel):
+    """Why an admin cancels a dream pass, for the log; the pass records
+    ``cancelled: by_admin``."""
+
+    # Stripped before the length check, so a blank reason is refused.
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
+
+
 @router.post(
     "/{user_id}/dream",
     response_model=JobTriggerResponse,
@@ -1009,18 +1127,29 @@ async def trigger_dream_pass(
     user_id: Annotated[str, Path(description="User id or 'me'")],
     caller_id: Annotated[str, Depends(get_user_id)],
     jwt_payload: Annotated[dict, Security(get_jwt_payload)],
+    force: Annotated[
+        bool,
+        Query(
+            description=(
+                "Expire a fresh open dream pass of the account first instead "
+                "of skipping behind it"
+            )
+        ),
+    ] = False,
 ) -> JSONResponse:
     """Fire a dream pass and return 202 + job_id immediately.
 
     Frontend polls ``GET /api/admin/memory/{user_id}/dream/{job_id}``
     for progress. Runs ONLY the dream pass submitter — for the full
-    nightly fan-out use ``POST /{user_id}/nightly``.
+    nightly fan-out use ``POST /{user_id}/nightly``. The pass goes through
+    the same guard as the nightly one: it skips behind a fresh open pass of
+    the account unless ``force`` expires that pass first. ``force`` does not
+    take a lock another pass holds.
     """
-    target = _resolve_user_id(user_id, caller_id)
-    await _resolve_and_audit_memory_scope(
+    target, _ = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=None,
     )
@@ -1032,7 +1161,7 @@ async def trigger_dream_pass(
 
     try:
         await get_scheduler_client().schedule_immediate_dream_pass(
-            user_id=target, job_id=job_id
+            user_id=target, job_id=job_id, force=force
         )
     except Exception as exc:
         logger.warning(
@@ -1057,6 +1186,37 @@ async def trigger_dream_pass(
     return JSONResponse(status_code=202, content=payload.model_dump(mode="json"))
 
 
+# Declared before ``GET /{user_id}/dream/{job_id}``, which would otherwise
+# read "passes" as a job id.
+@router.get(
+    "/{user_id}/dream/passes",
+    response_model=DreamPassListResponse,
+)
+async def list_dream_pass_records(
+    request: Request,
+    user_id: Annotated[str, Path(description="User id or 'me'")],
+    caller_id: Annotated[str, Depends(get_user_id)],
+    jwt_payload: Annotated[dict[str, Any], Security(get_jwt_payload)],
+    status: Annotated[
+        Literal["open", "all"],
+        Query(description="Only the passes still running, or all of them"),
+    ] = "all",
+    limit: Annotated[
+        int, Query(ge=1, le=100, description="How many passes, newest first")
+    ] = 20,
+) -> DreamPassListResponse:
+    """List a user's dream passes, across the account and every expert,
+    newest first: the durable records, each as ``GET .../record`` returns
+    it. A finished pass keeps its phase outputs, operations and usage; its
+    input bundle went when it closed, and its lease with it, or, for a pass
+    whose close left a cleanup pending, once that cleanup finished."""
+    target = _resolve_and_audit_target(
+        request=request, user_id=user_id, caller_id=caller_id, jwt_payload=jwt_payload
+    )
+    passes = await read_user_passes(target, open_only=status == "open", limit=limit)
+    return DreamPassListResponse(passes=[_public_pass_record(row) for row in passes])
+
+
 @router.get(
     "/{user_id}/dream/{job_id}",
     response_model=DreamJobStatus,
@@ -1069,12 +1229,8 @@ async def get_dream_pass_status(
     jwt_payload: Annotated[dict, Security(get_jwt_payload)],
 ) -> DreamJobStatus:
     """Read the current status of a fire-and-forget dream pass job."""
-    target = _resolve_user_id(user_id, caller_id)
-    _audit_cross_user_access(
-        request=request,
-        caller_id=caller_id,
-        target_id=target,
-        jwt_payload=jwt_payload,
+    target = _resolve_and_audit_target(
+        request=request, user_id=user_id, caller_id=caller_id, jwt_payload=jwt_payload
     )
     status = await read_status(kind="dream_pass", job_id=job_id)
     if status is None:
@@ -1082,6 +1238,75 @@ async def get_dream_pass_status(
     if status.user_id != target:
         raise HTTPException(status_code=403, detail="job belongs to a different user")
     return DreamJobStatus.model_validate(status.model_dump())
+
+
+@router.get(
+    "/{user_id}/dream/{pass_id}/record",
+    response_model=DreamPassRecordResponse,
+)
+async def get_dream_pass_record(
+    request: Request,
+    user_id: Annotated[str, Path(description="User id or 'me'")],
+    pass_id: Annotated[str, Path(description="The dream pass id")],
+    caller_id: Annotated[str, Depends(get_user_id)],
+    jwt_payload: Annotated[dict, Security(get_jwt_payload)],
+) -> DreamPassRecordResponse:
+    """Read one dream pass's durable record, on either route.
+
+    The job status above is a Redis row that lapses after six hours and, for
+    a batch pass, carries no usage; the record outlives the pass and holds
+    what its phases used, unless a cancel or a newer pass closed it first
+    (the cost log still has that usage). 404 for a pass that does not exist
+    or belongs to another user, alike.
+    """
+    target = _resolve_and_audit_target(
+        request=request, user_id=user_id, caller_id=caller_id, jwt_payload=jwt_payload
+    )
+    record = await read_dream_pass(pass_id, user_id=target)
+    if record is None:
+        raise HTTPException(status_code=404, detail="dream pass not found")
+    return DreamPassRecordResponse(
+        record=_public_pass_record(record), result=dream_pass_result_from_row(record)
+    )
+
+
+@router.post(
+    "/{user_id}/dream/{pass_id}/cancel",
+    response_model=DreamPassRecordResponse,
+)
+async def cancel_dream_pass_run(
+    request: Request,
+    user_id: Annotated[str, Path(description="User id or 'me'")],
+    pass_id: Annotated[str, Path(description="The dream pass id")],
+    caller_id: Annotated[str, Depends(get_user_id)],
+    jwt_payload: Annotated[dict[str, Any], Security(get_jwt_payload)],
+    body: DreamPassCancelRequest | None = None,
+) -> DreamPassRecordResponse:
+    """Cancel an open dream pass and return its record, now CANCELLED.
+
+    The row closes at once; the pass itself stops at its next check (a phase
+    boundary, its batch submit, or just before apply, on either route)
+    without applying. A batch pass waiting on its provider has that batch
+    cancelled too, and the batch executor drops it at its next poll, which
+    releases the pass's lock. A pass already past its last check still
+    applies, once, and whatever a pass applied stays. 404 for a pass that
+    does not exist or belongs to another user, alike; 409 once the pass has
+    ended.
+    """
+    target = _resolve_and_audit_target(
+        request=request, user_id=user_id, caller_id=caller_id, jwt_payload=jwt_payload
+    )
+    reason = (body.reason if body else None) or ADMIN_CANCEL_REASON
+    cancel = await cancel_dream_pass(pass_id, user_id=target, reason=reason)
+    if cancel.record is None:
+        raise HTTPException(status_code=404, detail="dream pass not found")
+    if not cancel.cancelled:
+        ended = cancel.record.status.value.lower()
+        raise HTTPException(status_code=409, detail=f"dream pass already {ended}")
+    return DreamPassRecordResponse(
+        record=_public_pass_record(cancel.record),
+        result=dream_pass_result_from_row(cancel.record),
+    )
 
 
 @router.post("/{user_id}/ratification", response_model=RatificationResult)
@@ -1098,11 +1323,10 @@ async def trigger_ratification_pass(
     community rebuild. Useful for testing ratification behavior
     without the full nightly fan-out.
     """
-    target = _resolve_user_id(user_id, caller_id)
-    await _resolve_and_audit_memory_scope(
+    target, _ = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=None,
     )
@@ -1142,11 +1366,10 @@ async def trigger_nightly_batch(
     batch-family submitter runs in sequence sharing one ``nightly_id``
     for cost-log attribution.
     """
-    target = _resolve_user_id(user_id, caller_id)
-    await _resolve_and_audit_memory_scope(
+    target, _ = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=None,
     )
@@ -1193,12 +1416,8 @@ async def get_nightly_batch_status(
     jwt_payload: Annotated[dict, Security(get_jwt_payload)],
 ) -> NightlyJobStatus:
     """Read the current status of a fire-and-forget nightly batch job."""
-    target = _resolve_user_id(user_id, caller_id)
-    _audit_cross_user_access(
-        request=request,
-        caller_id=caller_id,
-        target_id=target,
-        jwt_payload=jwt_payload,
+    target = _resolve_and_audit_target(
+        request=request, user_id=user_id, caller_id=caller_id, jwt_payload=jwt_payload
     )
     status = await read_status(kind="nightly", job_id=job_id)
     if status is None:
@@ -1237,11 +1456,10 @@ async def rebuild_communities(
     for progress.
     """
     _ = force  # not yet plumbed through the with_status wrapper
-    target = _resolve_user_id(user_id, caller_id)
-    await _resolve_and_audit_memory_scope(
+    target, _ = await _resolve_and_audit_memory_scope(
         request=request,
+        user_id=user_id,
         caller_id=caller_id,
-        target_id=target,
         jwt_payload=jwt_payload,
         expert_id=None,
     )
@@ -1264,7 +1482,7 @@ async def rebuild_communities(
         raise HTTPException(
             status_code=500,
             detail=(
-                f"Community rebuild scheduling failed: " f"{type(exc).__name__}: {exc}"
+                f"Community rebuild scheduling failed: {type(exc).__name__}: {exc}"
             ),
         )
 
@@ -1290,12 +1508,8 @@ async def get_community_rebuild_status(
     jwt_payload: Annotated[dict, Security(get_jwt_payload)],
 ) -> CommunityRebuildJobStatus:
     """Read the current status of a fire-and-forget community rebuild job."""
-    target = _resolve_user_id(user_id, caller_id)
-    _audit_cross_user_access(
-        request=request,
-        caller_id=caller_id,
-        target_id=target,
-        jwt_payload=jwt_payload,
+    target = _resolve_and_audit_target(
+        request=request, user_id=user_id, caller_id=caller_id, jwt_payload=jwt_payload
     )
     status = await read_status(kind="rebuild", job_id=job_id)
     if status is None:
@@ -1303,3 +1517,17 @@ async def get_community_rebuild_status(
     if status.user_id != target:
         raise HTTPException(status_code=403, detail="job belongs to a different user")
     return CommunityRebuildJobStatus.model_validate(status.model_dump())
+
+
+def _resolve_and_audit_target(
+    *, request: Request, user_id: str, caller_id: str, jwt_payload: dict
+) -> str:
+    """Resolve the target user of a route that reads no memory scope, auditing it."""
+    target_id = _resolve_user_id(user_id, caller_id)
+    _audit_cross_user_access(
+        request=request,
+        caller_id=caller_id,
+        target_id=target_id,
+        jwt_payload=jwt_payload,
+    )
+    return target_id
