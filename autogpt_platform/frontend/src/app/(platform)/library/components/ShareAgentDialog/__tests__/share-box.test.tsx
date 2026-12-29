@@ -72,6 +72,8 @@ afterEach(() => {
 
 const sharedWith = () => screen.findByRole("region", { name: "Shared with" });
 const addATeam = () => screen.findByRole("region", { name: "Add a team" });
+const regionsInBox = () =>
+  within(screen.getByRole("dialog")).queryAllByRole("region");
 const rows = async () =>
   within(await sharedWith())
     .getAllByRole("listitem")
@@ -227,18 +229,7 @@ describe("the share box, first", () => {
 
   it("waits with grey rows and pills, and offers nothing to press", async () => {
     let answer = () => {};
-    const held = new Promise<void>((resolve) => (answer = resolve));
-    const listen = acme.listen.bind(acme);
-    listen();
-    const { server } = await import("@/mocks/mock-server");
-    const { delay, http, HttpResponse } = await import("msw");
-    void delay;
-    server.use(
-      http.get("*/graphs/graph-1/grants", async () => {
-        await held;
-        return HttpResponse.json({ grants: [], may_share: true });
-      }),
-    );
+    acme.holdListing = new Promise((resolve) => (answer = resolve));
     openBox();
 
     try {
@@ -258,7 +249,7 @@ describe("the share box, first", () => {
     expect(
       await screen.findByText("We couldn't load who has this."),
     ).toBeDefined();
-    expect(screen.queryByRole("region")).toBeNull();
+    expect(regionsInBox()).toHaveLength(0);
 
     acme.listing = null;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -294,7 +285,7 @@ describe("the share box, with many teams", () => {
     fireEvent.change(search, { target: { value: "zebra" } });
     expect(screen.getByText("No team matches “zebra”.")).toBeDefined();
     fireEvent.change(search, { target: { value: "HIR" } });
-    fireEvent.click(await pickFromSearch(/^H?Hiring/));
+    fireEvent.click(screen.getByRole("button", { name: /Hiring/ }));
 
     expect(
       within(await screen.findByTestId("share-picked-team")).getByText(
@@ -311,10 +302,6 @@ describe("the share box, with many teams", () => {
     expect(screen.queryByRole("button", { name: /more team/ })).toBeNull();
   });
 });
-
-function pickFromSearch(name: RegExp) {
-  return screen.findByRole("button", { name });
-}
 
 describe("sharing with a team", () => {
   it("says who gets it and what they can do, and sends nothing before the button", async () => {
@@ -611,7 +598,7 @@ describe("who may not share", () => {
       openBox({ ...WORKFLOW, owner_type: owner } as typeof WORKFLOW);
 
       expect(await screen.findByText(words)).toBeDefined();
-      expect(screen.queryByRole("region")).toBeNull();
+      expect(regionsInBox()).toHaveLength(0);
       expect(
         within(screen.getByRole("dialog")).queryAllByRole("button"),
       ).toHaveLength(0);

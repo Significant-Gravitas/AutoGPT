@@ -123,6 +123,8 @@ export class ShareServer {
   /** What it says beside the list, when they may not share. */
   standing: Record<string, unknown> = {};
   listing: Failure | null = null;
+  /** Holds the list back until it's let go. */
+  holdListing: Promise<void> | null = null;
   share: Failure | "lost" | null = null;
   stop: Failure | "lost" | null = null;
   /** Holds each share back until it's let go. */
@@ -135,8 +137,9 @@ export class ShareServer {
       http.get(`${API}/orgs/org-1/workspaces`, () => reply(this.teams)),
       http.get(`${API}/orgs/org-1/members`, () => reply(MEMBERS)),
       http.get(`${API}/graphs/graph-1/versions`, () => reply(this.versions)),
-      http.get(GRANTS_URL, () =>
-        reply(
+      http.get(GRANTS_URL, async () => {
+        await this.holdListing;
+        return reply(
           this.listing ?? {
             grants: this.grants,
             may_share: true,
@@ -144,8 +147,8 @@ export class ShareServer {
             team_to_join: null,
             ...this.standing,
           },
-        ),
-      ),
+        );
+      }),
       http.post(GRANTS_URL, async ({ request }) => {
         const body = (await request.json()) as Record<string, unknown>;
         this.shares.push(body);
