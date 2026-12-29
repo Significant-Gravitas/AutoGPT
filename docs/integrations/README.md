@@ -111,6 +111,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Airtable Webhook Trigger](block-integrations/airtable/triggers.md#airtable-webhook-trigger) | Starts a flow whenever Airtable emits a webhook event |
 | [Baas Bot Delete Recording](block-integrations/baas/bots.md#baas-bot-delete-recording) | Permanently delete a meeting's recorded data |
 | [Baas Bot Fetch Meeting Data](block-integrations/baas/bots.md#baas-bot-fetch-meeting-data) | Retrieve recorded meeting data |
+| [Battle Training](block-integrations/data.md#battle-training) | Read public arena data |
 | [Clover Find Items](block-integrations/clover/items.md#clover-find-items) | Find the items a Clover business sells, with price and how many are in stock, or only those running low |
 | [Clover Find Orders](block-integrations/clover/orders.md#clover-find-orders) | Find a Clover business's orders for a day or a range of days, with line items, payments, tips, refunds and totals |
 | [Clover Get Business](block-integrations/clover/business.md#clover-get-business) | Get the connected Clover business's name, time zone and currency, e |

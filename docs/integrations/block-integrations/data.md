@@ -10,6 +10,38 @@ layout:
 Blocks for creating, reading, and manipulating data structures including lists, dictionaries, spreadsheets, and persistent storage.
 <!-- END MANUAL -->
 
+## Battle Training
+
+### What it is
+Read public arena data. The battle.training API covers the Armor ladder top bots with score, rating and win-loss-draw record, a single bot profile, a bot's recent match sets with watch links, and overall arena status. Uses the public API, which needs no account or key.
+
+### How it works
+<!-- MANUAL: how_it_works -->
+The block reads the public battle.training API endpoints documented at https://api.battle.training/llms.txt, with no account or API key. The `action` input selects the ladder, a bot profile, recent match sets, or arena status, and the response is formatted into a bounded text summary. Open data is CC BY 4.0 and credited in ladder output; ladder rank is a bot competition result, not an official model benchmark.
+<!-- END MANUAL -->
+
+### Inputs
+
+| Input | Description | Type | Required |
+|-------|-------------|------|----------|
+| action | ladder (top bots on the public Armor ladder), bot (one bot profile), matches (recent match sets for a bot), or status (arena totals and ladder top 5) | "ladder" \| "bot" \| "matches" \| "status" | No |
+| bot | Bot name, required for the bot and matches actions | str | No |
+| limit | Most ladder rows or matches to return | int | No |
+
+### Outputs
+
+| Output | Description | Type |
+|--------|-------------|------|
+| error | Error message if the operation failed | str |
+| result | The formatted arena data | str |
+
+### Possible use case
+<!-- MANUAL: use_case -->
+Check ladder standings before deciding a bot's next steps, look up a bot profile and its active version, or pull recent match sets with replay watch links for review.
+<!-- END MANUAL -->
+
+---
+
 ## Create Dictionary
 
 ### What it is
