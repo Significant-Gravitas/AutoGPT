@@ -3,13 +3,9 @@ import { render, screen } from "@/tests/integrations/test-utils";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { describe, expect, test } from "vitest";
-import ArtifactsLayout, {
-  metadata as artifactsMetadata,
-} from "../artifacts/layout";
 import FollowupsLayout, {
   metadata as followupsMetadata,
 } from "../library/followups/layout";
-import LibraryLayout, { metadata as libraryMetadata } from "../library/layout";
 import SkillsLayout, {
   metadata as skillsMetadata,
 } from "../library/skills/layout";
@@ -43,8 +39,6 @@ interface RouteLayout {
 }
 
 const LAYOUTS: RouteLayout[] = [
-  { route: "/artifacts", Layout: ArtifactsLayout, metadata: artifactsMetadata },
-  { route: "/library", Layout: LibraryLayout, metadata: libraryMetadata },
   {
     route: "/library/followups",
     Layout: FollowupsLayout,

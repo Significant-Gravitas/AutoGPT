@@ -7,7 +7,11 @@ import type { Org } from "@/services/org-team/store";
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { OrganizationButtons } from "../../OrganizationSwitcher/components/OrganizationButtons";
 import { SwitchToList } from "../../OrganizationSwitcher/components/SwitchToList";
-import { JUST_YOU, type Person } from "../../OrganizationSwitcher/helpers";
+import {
+  JUST_YOU,
+  type Person,
+  settingsLabel,
+} from "../../OrganizationSwitcher/helpers";
 import { useOrganizationFacts } from "../../OrganizationSwitcher/useOrganizationFacts";
 import { useOrganizationPlaces } from "../../OrganizationSwitcher/useOrganizationPlaces";
 import { InitialAvatar } from "./InitialAvatar";
@@ -89,10 +93,7 @@ function OrganizationCard({ org, letters }: OrganizationCardProps) {
         <OpenMark />
       </div>
       <OrganizationButtons facts={facts}>
-        <span className="flex min-w-0">
-          <span className="truncate">{org.name}</span>
-          <span className="shrink-0">{"\u00a0settings"}</span>
-        </span>
+        {settingsLabel(org.name)}
       </OrganizationButtons>
     </div>
   );

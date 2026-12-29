@@ -20,6 +20,14 @@ export function roleOf(member: OrgMemberResponse) {
   return "a member";
 }
 
+const LONGEST_NAME_ON_A_BUTTON = 16;
+
+export function settingsLabel(name: string) {
+  return [...name].length > LONGEST_NAME_ON_A_BUTTON
+    ? "Organization settings"
+    : `${name} settings`;
+}
+
 // The number stays on its word's line.
 export function membersText(count: number) {
   return count === 1 ? "1\u00a0member" : `${count}\u00a0members`;
