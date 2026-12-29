@@ -19,6 +19,7 @@ import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpe
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   normalizeWhitespace,
   render,
   screen,
@@ -365,6 +366,28 @@ describe("the invitation's sheet", () => {
     expect(within(dialog).getByText("Open until Mon, Dec 28.")).toBeDefined();
   });
 
+  it("asks afresh about another one that arrives while the first is being declined", async () => {
+    const dialog = await openAcme();
+    await press(dialog, "Decline instead");
+
+    waiting = [ACME, BRIGHTBOOKS];
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await press(
+      await screen.findByRole("dialog", { name: "Invitations for you" }),
+      "Join Brightbooks",
+    );
+
+    const next = await screen.findByRole("dialog", {
+      name: "Join Brightbooks?",
+    });
+    expect(
+      within(next).getByRole("button", { name: "Join Brightbooks" }),
+    ).toBeDefined();
+    expect(within(next).queryByText(/Decline this invitation/)).toBeNull();
+  });
+
   it("opens the one an address names among several", async () => {
     waiting = [ACME, BRIGHTBOOKS];
     openHome(getInvitationHref(BRIGHTBOOKS.id));
@@ -457,6 +480,22 @@ describe("the invitation's sheet", () => {
 });
 
 describe("the welcome after joining", () => {
+  // What the app's provider does once the organization has loaded: opening it
+  // waits for that, and must not outlive the test.
+  async function finishOpening(dialog: HTMLElement) {
+    act(() => {
+      useOrgTeamStore.getState().arriveAt("/home");
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await waitFor(() =>
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Open Acme" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+  }
+
   async function join() {
     mockAnswer("accept");
     const dialog = await openAcme();
@@ -489,6 +528,7 @@ describe("the welcome after joining", () => {
     await press(dialog, "Open Acme");
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.org_id);
+    await finishOpening(dialog);
   });
 
   it("opens the first team that isn't General", async () => {
@@ -504,6 +544,7 @@ describe("the welcome after joining", () => {
     );
     expect(router.replace).not.toHaveBeenCalledWith("/home");
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.org_id);
+    await finishOpening(dialog);
   });
 
   it("lists four teams and counts the rest", async () => {

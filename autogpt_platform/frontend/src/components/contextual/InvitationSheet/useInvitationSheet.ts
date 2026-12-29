@@ -54,7 +54,10 @@ export function useInvitationSheet({ onDone }: Args) {
     if (isStale) void setParam(null);
   }, [isStale, setParam]);
 
+  // Another one may have been open before the list: its answer isn't this one's.
   function handlePick(invitation: UserInvitationResponse) {
+    setIsDeclining(false);
+    setRefusal(null);
     void setParam(invitation.id);
   }
 
