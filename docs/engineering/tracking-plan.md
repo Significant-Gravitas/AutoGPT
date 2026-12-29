@@ -106,8 +106,9 @@ something else now use `hire_started.surface`,
 
 - **`distinct_id` is the platform user id** for every backend event, the same
   id the browser passes to `posthog.identify(user.id)`, so both halves land
-  on one person. The anonymous [Account deletion](#account-deletion) events
-  are the only exception (see **No synthetic ids** below).
+  on one person. The anonymous [Account deletion](#account-deletion) and
+  [Chat bot workspaces](#chat-bot-workspaces) events are the only exceptions
+  (see **No synthetic ids** below).
 - **Before login the browser uses the first-party anonymous id**
   (`src/services/analytics/anonymous-id.ts`), passed to `posthog.init` as the
   bootstrap `distinctID`. `identify` merges it into the user at login, and
@@ -130,7 +131,8 @@ something else now use `hire_started.surface`,
 - **No synthetic ids.** A backend event with no user is dropped
   (`posthog_client.capture` does it for every emitter), since a made-up id
   creates a person nobody can merge. The one exception is an event that must
-  not be linked to anyone ([Account deletion](#account-deletion)):
+  not be linked to anyone ([Account deletion](#account-deletion),
+  [Chat bot workspaces](#chat-bot-workspaces)):
   `posthog_client.capture_anonymous` sends it with a fresh random id and
   `$process_person_profile: false`, so PostHog creates no person for it.
 - **No email or name in event properties.** Identify ids only. The email and
@@ -625,6 +627,50 @@ the repeats cannot be removed):
 - kept: `account_deletion_kept` over `account_deletion_completed`, the closed
   accounts whose owners changed their mind within the 14 days. Closed minus
   kept is the accounts erased (give the last 14 days time to run out).
+
+## Chat bot workspaces
+
+Which Slack workspaces, Discord servers, Telegram groups and Teams teams use
+Otto's chat bot. It exists to count them, for example the Slack workspaces
+active in the last 28 days, which the Slack Marketplace asks for.
+
+| Event | Sender | Status | Required properties | Fires when |
+| --- | --- | --- | --- | --- |
+| `bot_workspace_used` | backend | live | `platform` (`slack`, `discord`, `telegram`, `teams`), `workspace_hash`, `kind` (`message`, `command`) | The bot stores a person's message or command (`BotEvent` `message_received` or `command_used`, `backend/data/bot_analytics.py`) and knows which workspace it came from. One event for each, so count distinct `workspace_hash`, not events. |
+
+The event is about the workspace, not a person. It is sent with
+`capture_anonymous()`, like the [Account deletion](#account-deletion) events,
+so PostHog creates no person for it and nothing links it to an account. It
+carries no message content, name, user id or workspace id. `workspace_hash` is
+an HMAC-SHA256 of the platform and the platform's own id for the workspace,
+keyed with `ENCRYPTION_KEY`: the same workspace always has the same hash, and
+the hash cannot be turned back into the id. A new `ENCRYPTION_KEY` gives every
+workspace a new hash, so a count over a window that spans the change counts a
+workspace twice.
+
+Slack workspaces active in the last 28 days:
+
+```sql
+SELECT count(DISTINCT properties.workspace_hash)
+FROM events
+WHERE event = 'bot_workspace_used'
+  AND properties.platform = 'slack'
+  AND properties.environment = 'prod'
+  AND timestamp >= now() - INTERVAL 28 DAY
+```
+
+Not counted:
+
+- the bot joining or leaving a workspace, its own replies, a refused turn and
+  an error;
+- a message the bot does not answer, including one from a person or workspace
+  not linked to an account yet;
+- a message that only picks an expert or a mode, and a click that approves or
+  rejects a held action;
+- a direct message outside Slack, because only Slack says which workspace a
+  direct message came from;
+- the commands of the Slack and Teams bots (`/setup`, `/help`, `/unlink`),
+  which `BotEvent` does not store.
 
 ## LLM analytics
 
