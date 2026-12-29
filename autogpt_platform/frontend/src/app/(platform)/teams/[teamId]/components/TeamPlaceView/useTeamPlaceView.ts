@@ -32,7 +32,7 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
   const { canChange } = useTeamRights(orgID);
-  const [isEditing, setIsEditing] = useState(false);
+  const [dialog, setDialog] = useState<"settings" | "add-people" | null>(null);
 
   useRecordTeamUse({ orgID, teamID, isMember });
 
@@ -46,7 +46,7 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     isError: teamQuery.isError && !isUnavailable,
     refetch: teamQuery.refetch,
     canChange: team !== null && canChange(team),
-    isEditing,
-    setIsEditing,
+    dialog,
+    setDialog,
   };
 }

@@ -33,10 +33,18 @@ interface Props {
   team: TeamResponse;
   onOpenTab: (tab: TeamTab) => void;
   onEdit: () => void;
+  onAddPeople: () => void;
 }
 
 /** What everyone in the team shares, in the team's colour. */
-export function TeamBox({ orgID, orgName, team, onOpenTab, onEdit }: Props) {
+export function TeamBox({
+  orgID,
+  orgName,
+  team,
+  onOpenTab,
+  onEdit,
+  onAddPeople,
+}: Props) {
   const router = useRouter();
   const {
     now,
@@ -153,30 +161,39 @@ export function TeamBox({ orgID, orgName, team, onOpenTab, onEdit }: Props) {
         <RowsSkeleton />
       ) : (
         <RowList>
-          <li>
-            <button
-              type="button"
-              className={ROW_CLASS}
-              onClick={() => onOpenTab("members")}
-            >
-              <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <li className="relative flex items-center gap-3 px-4 py-3 transition-colors duration-fast has-[[data-row]:hover]:bg-surface-hover">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <div className="flex items-center gap-2">
                 <FaceRow people={members} />
-                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                  <Text
-                    as="span"
-                    variant="body"
-                    weight="medium"
-                    className="shrink-0"
+                {mayChange && !team.is_default ? (
+                  <button
+                    type="button"
+                    aria-label="Add people"
+                    onClick={onAddPeople}
+                    className="relative z-raised inline-flex size-6 items-center justify-center rounded-full border border-dashed border-border-strong text-foreground-secondary hover:bg-surface-hover focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
                   >
+                    <Icon icon={PlusSignIcon} size={12} />
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                {/* The whole row opens Members, but for the button in it. */}
+                <button
+                  type="button"
+                  data-row
+                  onClick={() => onOpenTab("members")}
+                  className="shrink-0 rounded-sm after:absolute after:inset-0 focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
+                >
+                  <Text as="span" variant="body" weight="medium">
                     {countMembers(team.member_count)}
                   </Text>
-                  <Text as="span" variant="small" tone="muted">
-                    {aboutMembers}
-                  </Text>
-                </span>
-              </span>
-              <RowArrow />
-            </button>
+                </button>
+                <Text variant="small" tone="muted">
+                  {aboutMembers}
+                </Text>
+              </div>
+            </div>
+            <RowArrow />
           </li>
         </RowList>
       )}

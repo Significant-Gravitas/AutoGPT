@@ -32,6 +32,18 @@ export function teamNameProblem(
     : null;
 }
 
+/** "Mar 3", with the year when it is not this year. */
+export function formatDay(value: Date | string, now: number) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
 /** General first, then by name. */
 export function sortTeams(teams: TeamResponse[]) {
   return [...teams].sort(

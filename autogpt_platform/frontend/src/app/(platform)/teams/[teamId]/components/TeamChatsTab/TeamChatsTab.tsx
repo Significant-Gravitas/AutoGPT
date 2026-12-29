@@ -12,6 +12,7 @@ interface Props {
   team: TeamResponse;
   onOpenTab: (tab: TeamTab) => void;
   onEdit: () => void;
+  onAddPeople: () => void;
 }
 
 /** What is yours in the team, and what everyone in it shares. */
@@ -21,6 +22,7 @@ export function TeamChatsTab({
   team,
   onOpenTab,
   onEdit,
+  onAddPeople,
 }: Props) {
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)] lg:gap-6">
@@ -31,6 +33,7 @@ export function TeamChatsTab({
         team={team}
         onOpenTab={onOpenTab}
         onEdit={onEdit}
+        onAddPeople={onAddPeople}
       />
     </div>
   );

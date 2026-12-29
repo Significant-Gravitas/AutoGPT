@@ -421,11 +421,9 @@ describe("Everyone in the team", () => {
     render(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
-    const row = await box.findByRole("button", { name: /8 members/ });
-    expect(within(row).getByText("+3")).toBeDefined();
-    expect(
-      within(row).getByText("Team admins: Person and 2 others"),
-    ).toBeDefined();
+    const row = await box.findByRole("button", { name: "8 members" });
+    expect(box.getByText("+3")).toBeDefined();
+    expect(box.getByText("Team admins: Person and 2 others")).toBeDefined();
 
     await userEvent.click(row);
 

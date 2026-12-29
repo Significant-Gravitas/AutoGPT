@@ -259,7 +259,7 @@ describe("A member's team place", () => {
     await userEvent.click(await screen.findByRole("tab", { name: "Members" }));
 
     expect(
-      await screen.findByText("Everyone in Acme is in this team."),
+      await screen.findByText(/^Everyone at Acme is in General/),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Leave team" })).toBeNull();
   });
