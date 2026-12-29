@@ -8,7 +8,7 @@ import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
 import { ancestorsOf } from "./components/WorkspaceFolders/folderTree";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { FILES_TEAM_PARAM, useFilesScope } from "./useFilesScope";
+import { EVERY_TEAM, FILES_TEAM_PARAM, useFilesScope } from "./useFilesScope";
 
 export type OriginFilter = "all" | "uploaded" | "generated";
 export type ArtifactsView = "list" | "grid";
@@ -157,10 +157,9 @@ export function useArtifactsPage({
     team,
     showEveryTeam: () => {
       const params = new URLSearchParams(currentSearch);
-      params.delete(FILES_TEAM_PARAM);
+      params.set(FILES_TEAM_PARAM, EVERY_TEAM);
       params.delete(FOLDER_PARAM);
-      const rest = params.toString();
-      router.replace(rest ? `${pathname}?${rest}` : pathname);
+      router.replace(`${pathname}?${params.toString()}`);
     },
     // Entering a folder is a step forward, so the back button leaves it;
     // leaving replaces, so back does not drop you straight back inside.
