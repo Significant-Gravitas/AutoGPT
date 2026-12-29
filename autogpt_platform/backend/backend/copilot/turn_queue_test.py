@@ -180,6 +180,30 @@ async def test_enqueue_turn_packs_metadata_into_metadata_payload() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("author", ["u1", None])
+async def test_a_queued_row_keeps_who_typed_it(author: str | None) -> None:
+    db = MagicMock()
+    db.get_next_sequence = AsyncMock(return_value=1)
+    db.add_chat_message = AsyncMock(return_value=_pyd_message())
+    db.update_chat_session_status = AsyncMock(return_value=True)
+    with (
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "count_inflight_turns", new=AsyncMock(return_value=0)),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+    ):
+        await turn_queue.try_enqueue_turn(
+            user_id="u1",
+            inflight_cap=15,
+            session_id="s1",
+            organization_id=None,
+            team_id=None,
+            message="hello",
+            author_user_id=author,
+        )
+    assert db.add_chat_message.call_args.kwargs["author_user_id"] == author
+
+
+@pytest.mark.asyncio
 async def test_enqueue_turn_records_an_impersonated_turn() -> None:
     db = MagicMock()
     db.get_next_sequence = AsyncMock(return_value=1)

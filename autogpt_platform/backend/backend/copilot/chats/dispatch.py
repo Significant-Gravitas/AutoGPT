@@ -182,6 +182,7 @@ async def _queue_behind_cap(
             message_id=attempt.message_id,
             message_metadata=attempt.message_metadata,
             is_user_message=request.is_user_message,
+            author_user_id=user_id if request.is_user_message else None,
             context=request.context,
             file_ids=attempt.file_ids,
             model=request.model,

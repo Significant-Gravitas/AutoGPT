@@ -140,6 +140,9 @@ class PendingMessage(BaseModel):
     # session sent).  Set only by internal callers; the HTTP pending route
     # never forwards it, so a human message stays metadata-free.
     metadata: dict[str, Any] | None = None
+    # Who typed it, stored as the row's author. None for a message a model or a
+    # block sent.
+    author_user_id: str | None = None
     model_image: ToolImage | None = None
 
 

@@ -47,14 +47,19 @@ async def owner_and_expert():
 
 
 async def _chat(
-    user_id: str, expert_id: str, *, hours_ago: int, origin: str | None = None
+    user_id: str,
+    expert_id: str,
+    *,
+    hours_ago: int,
+    origin: str | None = None,
+    **metadata: str | bool,
 ) -> str:
     chat = await prisma.models.ChatSession.prisma().create(
         data={
             "userId": user_id,
             "expertId": expert_id,
             "organizationId": "org-idle",
-            "metadata": Json({"origin": origin} if origin else {}),
+            "metadata": Json({"origin": origin, **metadata} if origin else {}),
             "updatedAt": NOW - timedelta(hours=hours_ago),
         }
     )
@@ -108,3 +113,35 @@ async def test_last_use_is_a_counted_chat_or_the_owners_own_message(
     assert await _last_used(
         user_id, expert_id, exclude_session_id=routine
     ) == NOW - timedelta(hours=3)
+
+
+async def test_a_chat_that_another_chat_or_a_workflow_opened_is_not_use(
+    owner_and_expert,
+):
+    """An idle run's subtasks and AutoPilot block chats would otherwise make
+    the expert look used, and start the next billed run."""
+    user_id, expert_id = owner_and_expert
+    await _chat(user_id, expert_id, hours_ago=9, origin="automation")
+    await _chat(
+        user_id,
+        expert_id,
+        hours_ago=2,
+        origin="automation",
+        delegated_by_session_id="the-idle-runs-chat",
+    )
+    await _chat(user_id, expert_id, hours_ago=1, origin="automation", for_workflow=True)
+
+    assert await _last_used(
+        user_id, expert_id, count_automation=True
+    ) == NOW - timedelta(hours=9)
+
+    # A chat the owner drives counts, whatever opened it.
+    await _chat(
+        user_id,
+        expert_id,
+        hours_ago=4,
+        origin="interactive",
+        delegated_by_session_id="the-owners-chat",
+    )
+
+    assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=4)

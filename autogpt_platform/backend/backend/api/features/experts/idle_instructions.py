@@ -474,12 +474,17 @@ class _LastActivity(BaseModel):
 # latest message in any chat of the expert, so that talking in a chat automation
 # opened (an idle run's, a routine's) counts. One query whatever the number of
 # chats. $1 owner, $2 expert, $3 chats left out, $4 count automation chats.
+# An automation chat that another chat or a workflow opened never counts: an idle
+# run opens those (subtasks, AutoPilot blocks), and would start the next one.
 _LAST_ACTIVITY_SQL = """
 SELECT GREATEST(
     (SELECT MAX(s."updatedAt") FROM {schema_prefix}"ChatSession" s
       WHERE s."userId" = $1 AND s."expertId" = $2 AND s."archivedAt" IS NULL
         AND NOT (s."id" = ANY($3::text[]))
-        AND ($4::boolean OR s."metadata"->>'origin' IS DISTINCT FROM 'automation')),
+        AND (s."metadata"->>'origin' IS DISTINCT FROM 'automation'
+          OR ($4::boolean
+            AND s."metadata"->>'delegated_by_session_id' IS NULL
+            AND s."metadata"->>'for_workflow' IS DISTINCT FROM 'true'))),
     (SELECT MAX(m."createdAt") FROM {schema_prefix}"ChatMessage" m
       JOIN {schema_prefix}"ChatSession" s ON s."id" = m."sessionId"
       WHERE m."authorUserId" = $1 AND m."role" = 'user'

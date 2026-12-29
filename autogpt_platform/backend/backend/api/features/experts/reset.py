@@ -3,8 +3,9 @@
 Firing stays undoable: a rehire brings the same expert back with everything
 it learned. A reset is the other thing people asked for, a factory reset
 that cannot be undone. It erases the expert's memory graph and its
-computer's volume, puts its soul and routines back to the template, and
-archives its chats (the product calls them removed: they never open again).
+computer's volume, puts its soul and routines back to the template, pauses
+its idle instruction, and archives its chats (the product calls them removed:
+they never open again).
 Approvals still waiting in those chats are declined, so Needs you does not
 offer to run something in a chat that is gone.
 
@@ -110,6 +111,8 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
         if template is not None:
             await _reset_soul(expert_id, template)
             routines = await _reset_routines(user_id, expert_id, template.id)
+        # First: with no chats left the expert looks idle since it was hired.
+        await _pause_idle_instruction(user_id, expert_id)
         chats = await _archive_chats(user_id, expert_id)
         approvals = await _decline_waiting_approvals(user_id, expert_id)
         # Again, now nothing can reach the archived chats: catches an episode
@@ -238,6 +241,14 @@ async def _reset_routines(user_id: str, expert_id: str, template_id: str) -> int
     )
     failed = await install_routines(expert_id, template_routines)
     return len(template_routines) - len(failed)
+
+
+async def _pause_idle_instruction(user_id: str, expert_id: str) -> None:
+    """Stop it as routines are switched off, keeping its settings."""
+    await prisma.models.ExpertIdleInstruction.prisma().update_many(
+        where={"expertId": expert_id, "userId": user_id, "pausedAt": None},
+        data={"pausedAt": datetime.now(UTC)},
+    )
 
 
 async def _archive_chats(user_id: str, expert_id: str) -> int:

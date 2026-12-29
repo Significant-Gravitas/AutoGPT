@@ -108,6 +108,9 @@ describe("Reset expert", () => {
     expect(text).toContain("Routines you switched on are switched off.");
     expect(text).toContain("The ones Maria came with come back, also off");
     expect(text).toContain("Removed");
+    expect(text).toContain(
+      "What they do when idle, paused until you resume it",
+    );
     expect(text).toContain("can't be opened again");
     expect(text).toContain("Approvals from those chats waiting in Needs you");
     expect(text).toContain("The skills Maria has learned");

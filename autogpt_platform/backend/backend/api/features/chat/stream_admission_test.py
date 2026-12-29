@@ -948,6 +948,7 @@ def test_a_turn_queued_behind_the_running_cap_carries_the_request(
         "message_id": scoped_client_message_id(world.user_id, CHAT_ID, "click-1"),
         "message_metadata": None,
         "is_user_message": True,
+        "author_user_id": world.user_id,
         "context": _CONTEXT,
         "file_ids": None,
         "model": "standard",

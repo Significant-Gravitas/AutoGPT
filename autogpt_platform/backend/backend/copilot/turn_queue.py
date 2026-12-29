@@ -194,6 +194,7 @@ async def try_enqueue_turn(
     request_arrival_at: float = 0.0,
     envelope: TurnEnvelope | None = None,
     impersonated: bool = False,
+    author_user_id: str | None = None,
 ) -> ChatMessage | None:
     """Admit a queued turn against the user's hard cap.
 
@@ -224,6 +225,7 @@ async def try_enqueue_turn(
         request_arrival_at=request_arrival_at,
         envelope=envelope,
         impersonated=impersonated,
+        author_user_id=author_user_id,
     )
 
 
@@ -249,6 +251,7 @@ async def enqueue_turn(
     tool_name: str | None = None,
     only_if_idle: bool = False,
     impersonated: bool = False,
+    author_user_id: str | None = None,
 ) -> ChatMessage | None:
     """Persist the user's pending message and flip the session to
     ``"queued"``.  Caller is responsible for the in-flight cap check
@@ -334,6 +337,7 @@ async def enqueue_turn(
                     content=message,
                     sequence=live_sequence,
                     metadata=metadata or None,
+                    author_user_id=author_user_id,
                 )
             except BaseException as exc:
                 if only_if_idle:
