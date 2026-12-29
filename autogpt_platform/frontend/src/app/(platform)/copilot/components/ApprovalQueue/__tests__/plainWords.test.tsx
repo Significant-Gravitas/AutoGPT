@@ -90,10 +90,10 @@ test("a command's card says what it does, and keeps the command one tap away", a
 });
 
 test("the check's note and the files a command runs are with the command", async () => {
-  await renderChat(realCard("Command On Your Computer"));
+  await renderChat(realCard("Command That Runs A File"));
   const lines = [
     "The check's note: “Can't be undone, and wasn't named in the request.”",
-    "It runs code from “/Users/sam/Pictures/dupes.py”, which the check read.",
+    "It runs code from /home/user/app/move.sh, which the check read.",
   ];
 
   lines.forEach((line) => expect(screen.queryByText(line)).toBeNull());
@@ -106,7 +106,7 @@ test("what nobody has checked is said beside the words, not under the command", 
 
   expect(
     screen.getByText(
-      "It runs code from “/home/user/app/move.sh”, which nobody has checked. Look at it before you approve.",
+      "It runs code from /home/user/app/move.sh, which nobody has checked. Look at it before you approve.",
     ),
   ).toBeDefined();
   expect(shownCode()).toEqual([]);
@@ -127,19 +127,13 @@ test("what a call acts on stays in view, and only its code is a tap away", async
   expect(screen.getAllByText("shop-live")).toHaveLength(1);
 });
 
-test("a script for the apps on the person's computer is a tap away", async () => {
-  const review = realCard("Explained Script");
-  await renderChat(review);
-  const lineOfIt = /"Place your order" \}\);\n/;
-  const said = screen.getByRole("button", { name: "Show the code" });
+test("an argument that holds nothing but code is a tap away whole", async () => {
+  await renderChat(explained({ step: { code: "wipe_all()" } }));
 
-  expect(
-    screen.getByRole("heading", { name: "Run a script on your computer" }),
-  ).toBeDefined();
-  expect(document.body.textContent).not.toContain("cua.getApp");
-  fireEvent.click(said);
-  expect(screen.getByText("Arguments")).toBeDefined();
-  expect(document.body.textContent).toMatch(lineOfIt);
+  expect(document.body.textContent).not.toContain("wipe_all");
+  fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+  expect(screen.getByText("Step")).toBeDefined();
+  expect(document.body.textContent).toContain("wipe_all()");
 });
 
 test("an outside tool's call stands below what it does as it did without that", async () => {

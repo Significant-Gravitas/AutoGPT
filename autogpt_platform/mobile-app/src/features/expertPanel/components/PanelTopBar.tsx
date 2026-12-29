@@ -1,5 +1,6 @@
 import { ArrowLeft01Icon, Settings02Icon } from "@hugeicons/core-free-icons";
 import { router } from "expo-router";
+import type { ReactNode } from "react";
 import { View } from "react-native";
 
 import { IconButton } from "@/components/IconButton";
@@ -11,11 +12,19 @@ interface Props {
   /** Set in an expert's chat: shows the button that opens its settings. */
   expertID: string | null;
   expertName?: string;
+  /** The expert's notifications bell, before the other buttons. */
+  notifications?: ReactNode;
   onClose: () => void;
 }
 
 /** The chat panel's own header: back to the chat, manage the expert, and share. */
-export function PanelTopBar({ sessionID, expertID, expertName, onClose }: Props) {
+export function PanelTopBar({
+  sessionID,
+  expertID,
+  expertName,
+  notifications,
+  onClose,
+}: Props) {
   const styles = useStyles();
 
   function openManage() {
@@ -28,6 +37,7 @@ export function PanelTopBar({ sessionID, expertID, expertName, onClose }: Props)
     <View style={styles.bar}>
       <IconButton icon={ArrowLeft01Icon} label="Back to chat" onPress={onClose} variant="floating" />
       <View style={styles.right}>
+        {notifications}
         {expertID ? (
           <IconButton
             icon={Settings02Icon}

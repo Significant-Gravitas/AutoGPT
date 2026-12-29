@@ -30,7 +30,11 @@ from prisma.enums import ReviewStatus
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
-from backend.copilot.context import get_current_envelope
+from backend.copilot.context import (
+    get_current_envelope,
+    get_current_sandbox,
+    is_local_pc_executor,
+)
 from backend.copilot.model import ChatSession, chat_of_origin
 from backend.copilot.stopped_call import Stopped
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
@@ -49,7 +53,7 @@ from . import (
     repeat,
 )
 from . import review as review_store
-from . import shadow_arms, shown_before
+from . import shadow_arms
 from .card_approval import approved_on_card
 from .check_words import refusal_message
 from .classifier import Judgement, supervise
@@ -57,8 +61,6 @@ from .executed_files import RunFiles
 from .file_finder import shortened
 from .headline import Headline
 from .judged_input import RUN_FILES_KEY, RUNS_KEY, judged_args, typed_messages
-from .local_pc import runs_on_local_pc
-from .local_pc_files import with_changed_files
 from .policy import (
     DEFAULT_MODE,
     PARKABLE,
@@ -318,8 +320,7 @@ async def check_action(
         return Decision(allowed=False, reason=_CONSUMED)
     if review is not None and review.status == ReviewStatus.REJECTED:
         await review_store.discard(review, user_id)
-        on_the_card = review_store.subject_key(review) or tool_name
-        key = await held.rule_key(session_id, review_id, on_the_card)
+        key = await held.rule_key(session_id, review_id, tool_name)
         await declined.decline(session, user_id, key, args, review)
         return Decision(allowed=False, reason=_REJECTED)
     if review is not None and review.status == ReviewStatus.WAITING:
@@ -360,7 +361,6 @@ async def check_action(
         )
 
     files_of = _once(context_of) if context_of is not None else None
-    all_files_of = _once(partial(with_changed_files, args, session, files_of))
     own = partial(
         _supervisor_judgement, tool_name, args, session, subject, effect, files_of
     )
@@ -372,11 +372,11 @@ async def check_action(
         session,
         subject,
         effect,
-        all_files_of,
-        tool_call_id=tool_call_id,
-        review_id=review_id,
+        files_of,
+        tool_call_id,
+        review_id,
     )
-    judge = partial(deciding.judgement, user_id, session, subject, own, tuned)
+    judge = partial(deciding.judgement, user_id, session, own, tuned)
     ruling = await rule_on(
         session,
         user_id,
@@ -422,7 +422,9 @@ async def check_action(
         cost_context=await capture_cost_context(user_id),
         generation=held.card_generation(),
     )
-    summary = await _in_plain_words(tool_name, args, subject, all_files_of)
+    summary = await _in_plain_words(
+        tool_name, args, subject, files_of, user_id, session
+    )
     decision = await _park(call, user_id, session, subject, ruling, summary)
     record("card" if decision.review_id else "error", summary=summary)
     return decision
@@ -436,7 +438,6 @@ async def _approved(
     if review_store.is_spend_card(card):
         await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
     await declined.approve(session.session_id, user_id, card)
-    await shown_before.approve(session.session_id, card)
     return Decision(
         allowed=True,
         approved=True,
@@ -621,20 +622,12 @@ def _repeat_check(
 
 
 def _once(read: Callable[[], Awaitable[_T]]) -> Callable[[], Awaitable[_T]]:
-    """``read``, for several who want what it reads: only the first one reads it, and
-    where it could not, nobody can."""
+    """``read``, for several who want what it reads: only the first one reads it."""
     answers: list[_T] = []
-    failures: list[Exception] = []
 
     async def first_or_same() -> _T:
-        if failures:
-            raise failures[0]
         if not answers:
-            try:
-                answers.append(await read())
-            except Exception as failure:
-                failures.append(failure)
-                raise
+            answers.append(await read())
         return answers[0]
 
     return first_or_same
@@ -676,7 +669,7 @@ async def _shadow_inputs(
     subject = await subject_of() if subject_of is not None else None
     effect = subject.effect if subject is not None else effect
     files = None
-    if context_of is not None and _shadow_reads(tool_name, effect):
+    if context_of is not None and effect is not Effect.UNGATED:
         files = await context_of()
     arm_call, arms_failed = shadow_arms.arm_call(
         chat,
@@ -694,12 +687,6 @@ async def _shadow_inputs(
         arm_call=arm_call,
         arms_failed=arms_failed,
     )
-
-
-def _shadow_reads(tool_name: str, effect: Effect) -> bool:
-    """Not on the person's own computer: approvals are not on for them, so no file of
-    theirs is sent to be judged."""
-    return effect is not Effect.UNGATED and runs_on_local_pc(tool_name) is None
 
 
 async def _shadow_finding(
@@ -793,22 +780,29 @@ async def _in_plain_words(
     args: dict[str, Any],
     subject: Subject | None,
     files_of: Callable[[], Awaitable[RunFiles | None]] | None,
+    user_id: str,
+    session: ChatSession,
 ) -> plain_words.Summary | None:
     """What the code that the call runs does, for its card. No fault here keeps the card
     from opening, and nothing holds it up for long."""
-    if subject is None and not is_shell(tool_name):
+    if subject is None and not _is_a_cloud_command(tool_name):
         return None
-    pc = runs_on_local_pc(tool_name)
     try:
         async with asyncio.timeout(_PLAIN_WORDS_S):
             files = await _files_or_that_they_are_unread(files_of)
-            return await plain_words.summarized(args, subject, pc, files)
+            return await plain_words.summarized(args, subject, files, user_id, session)
     except TimeoutError:
         waited = round(_PLAIN_WORDS_S * 1000)
         return plain_words.Summary(missing="timeout", ms=waited)
     except Exception:
         logger.warning(f"No plain words for a card of {tool_name}", exc_info=True)
-        return None
+        return plain_words.Summary(missing="failed")
+
+
+def _is_a_cloud_command(tool_name: str) -> bool:
+    """Not one on the person's own computer (Local PC): the models are told that the files
+    are copies, and there they are the person's own."""
+    return is_shell(tool_name) and not is_local_pc_executor(get_current_sandbox())
 
 
 async def _files_or_that_they_are_unread(

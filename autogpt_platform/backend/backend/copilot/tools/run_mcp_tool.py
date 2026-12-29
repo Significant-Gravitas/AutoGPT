@@ -34,7 +34,7 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     run_with_credential_lease_guard,
 )
-from backend.integrations.credential_scope import acting_team_expert
+from backend.integrations.credential_scope import acting_team_expert, usable_here
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
 from backend.util.request import (
@@ -240,7 +240,7 @@ class RunMCPToolTool(BaseTool):
         # expert that does have usable access to this server.
         allowed_ids: set[str] | None = None
         if session.expert_id is not None:
-            allowed_ids = set(
+            allowed_ids = usable_here(
                 await experts_db().expert_allowed_credential_ids(
                     user_id, session.expert_id
                 )

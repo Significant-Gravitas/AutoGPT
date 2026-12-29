@@ -190,12 +190,15 @@ def _reason_line(payload: dict[str, Any]) -> str | None:
 
 
 def _what_it_does(payload: dict[str, Any]) -> list[str]:
-    """A channel shows no command, so this is all that a person there reads of one."""
+    """A channel shows no command, so this is all that a person there reads of one: also
+    the lines that the web card has with the command."""
     if words := payload.get("plain_words"):
         said = PlainWords.model_validate(words)
+        folded = payload.get("folded") or {}
         return [
             f"What it does (automatic summary, can be wrong): {said.title}. "
-            f"{said.does} {said.undo}"
+            f"{said.does} {said.undo}",
+            *(folded.get("lines") or []),
         ]
     if payload.get("plain_words_missing"):
         return [

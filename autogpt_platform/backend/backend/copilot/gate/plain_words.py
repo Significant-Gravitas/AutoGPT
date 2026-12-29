@@ -2,10 +2,10 @@
 read code.
 
 One more model call, as the card opens, whoever asks for the card: a judge, a rule or the
-mode. It is shown the code, the files that the code runs or may load and where it runs, and
-nothing of the chat (``plain_words_input``). Its words go on the card, as
-an automatic summary that can be wrong, and nowhere else: not to the assistant, whom a
-text in the code may be after, and not to analytics.
+mode. It is shown the code, the files that the code runs and where it runs, and nothing of
+the chat (``plain_words_input``). Its words go on the card, as an automatic summary that can
+be wrong, and nowhere else: not to the assistant, whom a text in the code may be after, and
+not to analytics.
 
 Sonnet refuses to look at some code. That is the code a person most needs to hear about,
 so Haiku, which does look, is asked then.
@@ -16,6 +16,7 @@ import hashlib
 import logging
 import re
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,15 +24,16 @@ from openai import APITimeoutError
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.config import ChatConfig
+from backend.copilot.model import ChatSession
 from backend.copilot.sharing.redaction import _redact_secret_keys
+from backend.copilot.token_tracking import persist_and_record_usage
 from backend.util.llm.prompt_refusal import is_prompt_refused
 
-from .arms.stages import ask_claude
+from .arms.stages import ask_claude, aux_model, usage_of
 from .code_arguments import code_and_others
 from .executed_files import RunFiles
-from .local_pc import LocalPC
 from .passwords import has_a_key, repeats_a_key
-from .plain_words_input import WORDS, of_the_call, of_what_changed
+from .plain_words_input import WORDS, of_the_call
 from .subject import Subject
 
 logger = logging.getLogger(__name__)
@@ -44,8 +46,7 @@ TIMEOUT_S = 5.0
 SECOND_LOOK_S = 8.0
 _EFFORT = "low"
 _MAX_TOKENS = 2_000
-# Of code that is longer, or that was read only in part, a summary would tell of a part of
-# it. What changed since the chat began is kept to a length where it is read.
+# Of code that is longer, or read only in part, a summary would tell of a part.
 _MOST_CHARS = 60_000
 # The three lines, and the most that a card has room for of each.
 LINE_CHARS = {"title": 90, "does": 360, "undo": 200}
@@ -100,11 +101,11 @@ class Summary(BaseModel):
 async def summarized(
     args: dict[str, Any],
     subject: Subject | None,
-    pc: LocalPC | None,
     files: RunFiles | None,
+    user_id: str,
+    session: ChatSession,
 ) -> Summary | None:
-    """None for a call that runs no code: its card shows what it does. ``pc``: the
-    person's own computer, for a command there."""
+    """None for a call that runs no code: its card shows what it does."""
     code, others = code_and_others(_redact_secret_keys(args), subject)
     if code != code_and_others(args, subject)[0]:
         # What stands under a secret's name is shown to no model, so it would tell of a part.
@@ -112,27 +113,28 @@ async def summarized(
     if not code:
         return None
     files = files or RunFiles()
-    prompt = of_the_call(code, others, subject, pc, files)
+    prompt = of_the_call(code, others, subject, files)
     chars = sum(len(text) for _, text in code)
     if files.cut or files.too_many or len(prompt) > _MOST_CHARS:
         return Summary(missing="too_long", code_chars=chars)
-    if files.changed:
-        prompt += "\n\n" + of_what_changed(files.changed)
     started = time.monotonic()
-    answer = await _asked(prompt)
+    answer = await _asked(prompt, user_id, session)
     ms = round((time.monotonic() - started) * 1000)
     return answer.model_copy(update={"ms": ms, "code_chars": chars})
 
 
-async def _asked(prompt: str) -> Summary:
-    first = await _said_by(config.gate_tuned_llm_model, prompt, TIMEOUT_S)
+async def _asked(prompt: str, user_id: str, session: ChatSession) -> Summary:
+    said_by = partial(_said_by, prompt=prompt, user_id=user_id, session=session)
+    first = await said_by(config.gate_tuned_llm_model, timeout_s=TIMEOUT_S)
     if first.words or first.missing == "timeout":
         return first
-    second = await _said_by(config.gate_second_look_model, prompt, SECOND_LOOK_S)
+    second = await said_by(config.gate_second_look_model, timeout_s=SECOND_LOOK_S)
     return (second if second.words else first).model_copy(update={"second_look": True})
 
 
-async def _said_by(model: str, prompt: str, timeout_s: float) -> Summary:
+async def _said_by(
+    model: str, *, prompt: str, timeout_s: float, user_id: str, session: ChatSession
+) -> Summary:
     try:
         async with asyncio.timeout(timeout_s):
             reply = await ask_claude(
@@ -150,10 +152,36 @@ async def _said_by(model: str, prompt: str, timeout_s: float) -> Summary:
             return Summary(missing="refused")
         logger.warning("A card opens without plain words", exc_info=True)
         return Summary(missing="failed")
+    await _log_cost(model, reply, user_id, session)
     choice = reply.choices[0] if reply.choices else None
     if choice is None or choice.finish_reason == "content_filter":
         return Summary(missing="refused" if choice else "failed")
+    if choice.finish_reason == "length":
+        # Its last line can end in the middle of what it says.
+        return Summary(missing="unparsed")
     return _read(choice.message.content or "", prompt)
+
+
+async def _log_cost(model: str, reply: Any, user_id: str, session: ChatSession) -> None:
+    """On the platform's own account: the card is ours to explain, so it counts toward no
+    plan of the person's."""
+    try:
+        usage = usage_of(reply)
+        await persist_and_record_usage(
+            session=None,
+            user_id=user_id,
+            prompt_tokens=usage.input_tokens or 0,
+            completion_tokens=usage.output_tokens or 0,
+            log_prefix="[approval_card]",
+            cost_usd=usage.cost_usd,
+            model=aux_model(model),
+            provider=config.aux_provider_label,
+            chat_session_id_override=session.session_id,
+            expert_id=session.expert_id,
+            charge_plan=False,
+        )
+    except Exception:
+        logger.warning("The cost of a card's plain words is not logged", exc_info=True)
 
 
 def _read(text: str, shown: str) -> Summary:

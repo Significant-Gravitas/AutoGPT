@@ -30,7 +30,6 @@ firing turn makes back to the row — lives in ``routine_jobs``.
 """
 
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
 import prisma
@@ -42,9 +41,13 @@ from pydantic import ValidationError
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
 from backend.api.features.experts.routine_jobs import (
+    LOST_FILTER,
     create_routine_schedules,
     delete_routine_schedules,
+    listed_jobs_permissions,
+    names_same_jobs,
     spread_crons,
+    stored_filter,
 )
 from backend.api.features.experts.routine_scope import (
     personal_owner_where,
@@ -73,6 +76,7 @@ logger = logging.getLogger(__name__)
 
 # Passes a delete makes at a routine whose jobs keep changing under it.
 _DELETE_ATTEMPTS = 3
+_ENABLE_ATTEMPTS = 3
 
 
 async def to_model(row: prisma.models.ExpertRoutine) -> ExpertRoutine:
@@ -105,6 +109,7 @@ async def to_model(row: prisma.models.ExpertRoutine) -> ExpertRoutine:
         customized=row.customizedAt is not None,
         grants_credentials=row.grantsCredentials,
         credential_pins=_credential_pins(row.credentialPins),
+        schedule_ids=list(row.scheduleIds),
     )
 
 
@@ -165,18 +170,14 @@ async def get_routine(
 
 
 async def install_routines(
-    expert_id: str,
-    template_routines: list[prisma.models.ExpertRoutine],
-    *,
-    session_mode: prisma.enums.ExpertRoutineSession | None = None,
+    expert_id: str, template_routines: list[prisma.models.ExpertRoutine]
 ) -> list[str]:
     """Copy a template's routine proposals onto a new hire, all switched off.
 
     Deliberately creates no scheduler jobs: a cadence that fires unattended
     from the day of hire is a much bigger promise than a skill, and nobody has
     made it yet. The rows exist so the expert can offer them on its first turn.
-    *session_mode* replaces the template's. Returns the titles that failed to
-    install.
+    Returns the titles that failed to install.
     """
     failed: list[str] = []
     for routine in template_routines:
@@ -187,7 +188,7 @@ async def install_routines(
             "prompt": routine.prompt,
             "crons": routine.crons,
             "asks": routine.asks,
-            "sessionMode": session_mode or routine.sessionMode,
+            "sessionMode": routine.sessionMode,
             # Spelled out rather than left to the column default: this is the
             # line that decides a hired routine reaches nothing, and a default
             # is a thing somebody edits without reading what it was holding up.
@@ -206,28 +207,6 @@ async def install_routines(
             )
             failed.append(routine.title)
     return failed
-
-
-async def install_missing_routines(
-    expert_id: str,
-    template_id: str,
-    *,
-    session_mode: prisma.enums.ExpertRoutineSession,
-    removed_from: Callable[[str], Awaitable[set[str]]],
-) -> list[str]:
-    """`install_routines` for those of the template's that the expert doesn't have,
-    in the order the roster declares them. Not those *removed_from* it, by key."""
-    rows = await prisma.models.ExpertRoutine.prisma().find_many(
-        where={"expertId": {"in": [expert_id, template_id]}},
-        order=[{"createdAt": "asc"}, {"id": "asc"}],
-    )
-    # Asked after the rows are read: one removed in between is in one of the two.
-    removed = await removed_from(expert_id)
-    settled = {row.key for row in rows if row.expertId == expert_id} | removed
-    missing = [
-        row for row in rows if row.expertId == template_id and row.key not in settled
-    ]
-    return await install_routines(expert_id, missing, session_mode=session_mode)
 
 
 async def list_routines(
@@ -270,13 +249,54 @@ async def enable_routine(
     confirmation, in the context block, and in any UI reading the row.
 
     *permissions* is the filter of the turn switching it on, which every fire
-    runs under; without one, jobs it replaces pass theirs on.
+    runs under; without one, jobs it replaces pass theirs on, and with no jobs
+    the filter stored on the row applies. Whichever wins is stored again.
 
     Creates one scheduler job per cron, or exactly one for a ``run_at``. A
     partial failure leaves nothing behind: a routine that fires at 08:30 but
     not at 13:00 is a quieter lie than one that does not fire at all.
+
+    A change that lands between reading the row and writing it, such as an
+    edit in chat, is never written over: the switch starts again from the row
+    as it now stands, and gives up with ``RoutineChangingError`` when it keeps
+    changing.
     """
-    row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+    for _ in range(_ENABLE_ATTEMPTS):
+        row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+        updated = await _enable_as_read(
+            user_id,
+            expert_id,
+            row,
+            prompt=prompt,
+            crons=crons,
+            run_at=run_at,
+            session_mode=session_mode,
+            pinned_session_id=pinned_session_id,
+            grants_credentials=grants_credentials,
+            credential_pins=credential_pins,
+            permissions=permissions,
+        )
+        if updated is not None:
+            return await to_model(updated)
+    raise RoutineChangingError(routine_id)
+
+
+async def _enable_as_read(
+    user_id: str,
+    expert_id: str | None,
+    row: prisma.models.ExpertRoutine,
+    *,
+    prompt: str | None,
+    crons: list[str] | None,
+    run_at: datetime | None,
+    session_mode: str | None,
+    pinned_session_id: str | None,
+    grants_credentials: bool | None,
+    credential_pins: CredentialPins | None,
+    permissions: CopilotPermissions | None,
+) -> prisma.models.ExpertRoutine | None:
+    """One try of `enable_routine`, from *row* as read. None, with the jobs it
+    made dropped, when the row changed or went meanwhile."""
     resolved_prompt = prompt or row.prompt
     customized = prompt is not None or crons is not None or run_at is not None
     # ``customizedAt``, not just this call: the asks are answered once, and the
@@ -354,7 +374,7 @@ async def enable_routine(
     # access is already gone makes no job. One lost after this is caught by
     # the check around the row's write, and the jobs are dropped.
     await refuse_without_access(user_id, saved_org, None, "create")
-    schedule_ids = await create_routine_schedules(
+    schedule_ids, resolved_permissions = await create_routine_schedules(
         user_id=user_id,
         expert_id=expert_id,
         row=row,
@@ -367,7 +387,7 @@ async def enable_routine(
         permissions=permissions,
     )
     now = datetime.now(timezone.utc)
-    data: prisma.types.ExpertRoutineUpdateInput = {
+    data: prisma.types.ExpertRoutineUpdateManyMutationInput = {
         "prompt": resolved_prompt,
         "crons": resolved_crons,
         "runAt": resolved_run_at,
@@ -378,6 +398,7 @@ async def enable_routine(
         # Re-arming a spent one-shot makes it pending again; leaving the old
         # stamp would enable a row that still reads as already run.
         "firedAt": None,
+        "permissions": stored_filter(resolved_permissions),
     }
     # ``None`` means "leave the grant as it is", which is what an owner
     # adjusting a cadence expects. Only an explicit answer moves it, in either
@@ -394,8 +415,15 @@ async def enable_routine(
         # Checked where it writes (`checked_writes`): a refusal here, the
         # caller's access gone since, drops the jobs below like any failure.
         async with checked_writes(user_id, saved_org, None, "create"):
-            updated = await prisma.models.ExpertRoutine.prisma().update(
-                where={"id": row.id}, data=data
+            # Every switch rewrites the job list, every edit stamps
+            # ``customizedAt``, and a first run saves its chat.
+            written = await prisma.models.ExpertRoutine.prisma().update_many(
+                where={
+                    **names_same_jobs(row),
+                    "customizedAt": row.customizedAt,
+                    "sessionId": row.sessionId,
+                },
+                data=data,
             )
     except Exception:
         # The jobs exist and nothing records them, so they would fire forever
@@ -403,15 +431,17 @@ async def enable_routine(
         # caller in the state they started in.
         await _drop_schedules(user_id, schedule_ids)
         raise
-    if updated is None:
+    if not written:
         await _drop_schedules(user_id, schedule_ids)
-        raise RoutineNotFoundError(routine_id)
+        return None
     # Switching on a routine that was already on is how a cadence gets changed,
     # and its old jobs are still armed. Cleared last, and only once the row
     # names the new ones: a failure here leaves an extra run to explain, while
     # clearing first would leave a routine that says it is running and is not.
     await delete_routine_schedules(user_id, row)
-    return await to_model(updated)
+    # Read outside the undo above: the row names the new jobs now, so a read
+    # that fails must not take them away.
+    return await prisma.models.ExpertRoutine.prisma().find_unique(where={"id": row.id})
 
 
 def _pins_json(pins: CredentialPins) -> prisma.Json:
@@ -583,14 +613,23 @@ async def disable_routine(
     saved_org = await saved_personal_org(row)
     if saved_org is not None:
         await personal_routine_scope(user_id, saved_org, "create")
+    row, filter_lost = await _keep_job_filter(
+        user_id, expert_id, routine_id, row, organization_id
+    )
+    data: prisma.types.ExpertRoutineUpdateInput = {
+        "scheduleIds": [],
+        "enabledAt": None,
+        "pausedByExpertArchive": False,
+    }
+    if filter_lost:
+        # Written whatever the row holds: it only makes the routine stricter,
+        # refusing a switch-on from the app rather than running one with no
+        # filter. The row is written before any job goes, so a switch-off
+        # that fails here leaves the jobs, and their filter, for a retry.
+        data["permissions"] = prisma.Json(LOST_FILTER)
     async with checked_writes(user_id, saved_org, None, "create"):
         updated = await prisma.models.ExpertRoutine.prisma().update(
-            where={"id": row.id},
-            data={
-                "scheduleIds": [],
-                "enabledAt": None,
-                "pausedByExpertArchive": False,
-            },
+            where={"id": row.id}, data=data
         )
     if updated is None:
         raise RoutineNotFoundError(routine_id)
@@ -619,11 +658,98 @@ async def disable_routine(
     return await to_model(updated)
 
 
+async def _keep_job_filter(
+    user_id: str,
+    expert_id: str | None,
+    routine_id: str,
+    row: prisma.models.ExpertRoutine,
+    organization_id: str | None,
+) -> tuple[prisma.models.ExpertRoutine, bool]:
+    """Copy the filter of a routine switched on before the row kept one from
+    its jobs onto the row, before switching it off deletes them. Returns the
+    row as last read, and whether the filter was lost.
+
+    The jobs hold the only copy, and switching back on from the app passes
+    none. The copy is saved only while the row still names the jobs it came
+    from: a switch-on landing in between stored its own, newer filter, and a
+    job dropping itself changes the list, so the row is read again.
+
+    Only a row that never stored a filter needs this: a switch-on with none
+    stores ``NO_FILTER``. Switching off always goes ahead. When the copy can't
+    be made, because the scheduler can't be listed or the row keeps changing,
+    the filter is lost, and the caller stores ``LOST_FILTER`` with the
+    switch-off so a later switch-on that brings no filter of its own is
+    refused rather than run with none. One that brings a filter replaces the
+    marker.
+    """
+    # Set once a copy misses: the filter was on the jobs read, so a row read
+    # again with no jobs left (they dropped themselves) has lost it.
+    missed = False
+    for _ in range(_DELETE_ATTEMPTS):
+        if row.permissions is not None:
+            return row, False
+        if not row.scheduleIds:
+            return row, missed
+        try:
+            found, kept = await listed_jobs_permissions(user_id, list(row.scheduleIds))
+        except Exception:
+            logger.warning(
+                "Could not list the jobs of routine %s for their tool filter; "
+                "switching it off with the filter marked lost",
+                row.id,
+                exc_info=True,
+            )
+            return row, True
+        if kept is None:
+            # Jobs still scheduled with no filter ran with none. None left means
+            # the filter went with jobs that removed themselves before the row
+            # dropped their ids.
+            return row, not found
+        if await _save_filter_if_unchanged(
+            row, prisma.Json(kept.model_dump(mode="json"))
+        ):
+            return row, False
+        missed = True
+        row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+    if row.permissions is not None:
+        return row, False
+    logger.warning(
+        "Routine %s kept changing while its tool filter was saved; "
+        "switching it off with the filter marked lost",
+        row.id,
+    )
+    return row, True
+
+
+async def _save_filter_if_unchanged(
+    row: prisma.models.ExpertRoutine, permissions: prisma.Json
+) -> bool:
+    """Store *permissions* on the row while it still names the jobs read.
+
+    Prisma's Python client can't match a NULL Json column, which is what a
+    row switched on before it stored a filter holds, so the job list stands
+    in for it: every switch-on writes its new jobs and its filter in one
+    update, so a row that still names the jobs read still holds the filter
+    read.
+    """
+    saved = await prisma.models.ExpertRoutine.prisma().update_many(
+        where=names_same_jobs(row),
+        data={"permissions": permissions},
+    )
+    return saved > 0
+
+
 async def get_owned_routine(
-    user_id: str, expert_id: str | None, routine_id: str
+    user_id: str,
+    expert_id: str | None,
+    routine_id: str,
+    *,
+    organization_id: str | None = None,
 ) -> ExpertRoutine:
     """One of the owner's routines; ``RoutineNotFoundError`` for anyone else's."""
-    return await to_model(await _owned_routine(user_id, expert_id, routine_id))
+    return await to_model(
+        await _owned_routine(user_id, expert_id, routine_id, organization_id)
+    )
 
 
 async def delete_routine(
@@ -643,18 +769,20 @@ async def delete_routine(
     """
     for _ in range(_DELETE_ATTEMPTS):
         row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
-        saved_org = await saved_personal_org(row)
+        saved_org, team_id = await saved_personal_org(row), None
         if saved_org is not None:
-            await personal_routine_scope(user_id, saved_org, "delete")
+            _, team_id = await personal_routine_scope(user_id, saved_org, "delete")
         scheduler = get_scheduler_client()
         for schedule_id in row.scheduleIds:
             try:
                 await scheduler.delete_schedule(schedule_id, user_id=user_id)
             except NotFoundError:
                 pass  # already gone, which is what the delete wants
-        removed = await prisma.models.ExpertRoutine.prisma().delete_many(
-            where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}}
-        )
+        # Checked again where the row goes: access can end while its jobs do.
+        async with checked_writes(user_id, saved_org, team_id, "delete"):
+            removed = await prisma.models.ExpertRoutine.prisma().delete_many(
+                where=names_same_jobs(row)
+            )
         if removed:
             break
     else:

@@ -1,31 +1,12 @@
 """Shared Local PC executor helpers."""
 
-import contextlib
 import unicodedata
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from html import escape
-from typing import TypeVar
-
-_T = TypeVar("_T")
-_TRIES = 3
-
-
-class LocalPCBusyError(OSError):
-    """The companion refused a request, being at work on as many as it takes at a time.
-    Nothing ran."""
 
 
 class LocalPCExecutorMarker:
     pass
-
-
-async def when_it_has_room(ask: Callable[[], Awaitable[_T]]) -> _T:
-    """What ``ask`` asks the companion, a few times over while that is busy: before each
-    time it waits until the companion says that it has room again."""
-    for _ in range(_TRIES - 1):
-        with contextlib.suppress(LocalPCBusyError):
-            return await ask()
-    return await ask()
 
 
 _UNREACHABLE = "unreachable: "

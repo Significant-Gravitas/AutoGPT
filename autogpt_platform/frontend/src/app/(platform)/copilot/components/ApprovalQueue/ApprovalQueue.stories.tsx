@@ -502,12 +502,11 @@ export const RealWorkflow = realStory("Workflow");
 export const RealSandboxCommand = realStory("Sandbox Command");
 export const RealCheckedCommand = realStory("Checked Command");
 export const RealExplainedCommand = realStory("Explained Command");
-export const RealCommandOnYourComputer = realStory("Command On Your Computer");
+export const RealCommandThatRunsAFile = realStory("Command That Runs A File");
 // Nobody has looked at the file that it runs, and that is said beside the words.
 export const RealUncheckedCommand = realStory("Unchecked Command");
 export const RealExplainedCodeStep = realStory("Explained Code Step");
 export const RealExplainedOutsideTool = realStory("Explained Outside Tool");
-export const RealExplainedScript = realStory("Explained Script");
 export const RealCommandWithoutWords = realStory("Command Without Words");
 export const RealGmailNewsletter = realStory("Gmail Newsletter");
 // A step of a workflow Otto started, parked on its own review: its card in the chat.
@@ -518,7 +517,7 @@ export const RealCommandsInALongList: Story = {
   args: queueOf(
     [
       "Explained Command",
-      "Command On Your Computer",
+      "Command That Runs A File",
       "Command Without Words",
       "Gmail Send",
     ].map(realCard),

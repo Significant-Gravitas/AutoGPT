@@ -20,8 +20,6 @@ Escalation = Literal[
     "declared_outside",
     "jev_unsure",
     "vouched_for",
-    # It runs on the person's own computer, where Jev is not asked.
-    "local_pc",
 ]
 Failed = Literal["jev", "llm", "jev+llm"]
 # Why Sonnet gave no answer. It refuses to look at some calls; the rest is an outage.

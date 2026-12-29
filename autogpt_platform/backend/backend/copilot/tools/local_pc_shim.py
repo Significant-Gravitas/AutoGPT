@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from backend.copilot.local_executor import LocalPCBusyError, LocalPCExecutorMarker
+from backend.copilot.local_executor import LocalPCExecutorMarker
 
 from .local_pc_errors import translate_shim_error
 from .local_pc_llm import LocalLLMError
@@ -168,19 +168,6 @@ def _friendly(payload: dict, shim: "LocalPCShim | None", fallback: str) -> str:
         payload.get("details"),
         shim,
     )
-
-
-def _file_error(payload: Any, shim: "LocalPCShim | None", fallback: str) -> OSError:
-    """What the companion's refusal of a file request is raised as."""
-    message = _friendly(payload, shim, fallback)
-    code = payload.get("code") if isinstance(payload, dict) else None
-    if code == "FILE_TOO_LARGE":
-        return ShimFileTooLargeError(message)
-    if code == "PATH_NOT_FOUND":
-        return FileNotFoundError(message)
-    if code == ShimOverloadedError.code:
-        return LocalPCBusyError(message)
-    return OSError(message)
 
 
 def _translate_unconfirmed(
@@ -919,7 +906,11 @@ class _FilesProxy:
     async def _file_read(self, request: dict[str, Any]) -> str:
         resp = await self._shim._rpc("FILE_READ", request)
         if resp.get("type") == "ERROR":
-            raise _file_error(resp.get("payload", {}), self._shim, "FILE_READ failed")
+            error = resp.get("payload", {})
+            message = _friendly(error, self._shim, "FILE_READ failed")
+            if isinstance(error, dict) and error.get("code") == "FILE_TOO_LARGE":
+                raise ShimFileTooLargeError(message)
+            raise OSError(message)
         return resp["payload"]["content"]
 
     async def write(self, path: str, content: str | bytes) -> None:
@@ -978,8 +969,7 @@ class _FilesProxy:
         include_hidden: bool = False,
         max_entries: int = 1000,
     ) -> dict:
-        """Cross-OS portable replacement for shell `ls` / `find`. ``at`` in the answer
-        is the time by that computer's own clock, as the entries' ``mtime`` are."""
+        """Cross-OS portable replacement for shell `ls` / `find`."""
         resp = await self._shim._rpc(
             "FILE_LIST",
             {
@@ -991,8 +981,10 @@ class _FilesProxy:
             },
         )
         if resp.get("type") == "ERROR":
-            raise _file_error(resp.get("payload", {}), self._shim, "FILE_LIST failed")
-        return {**resp["payload"], "at": resp.get("ts")}
+            raise OSError(
+                _friendly(resp.get("payload", {}), self._shim, "FILE_LIST failed")
+            )
+        return resp["payload"]
 
     async def delete(
         self, path: str, *, recursive: bool = False, missing_ok: bool = False

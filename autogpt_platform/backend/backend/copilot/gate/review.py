@@ -30,19 +30,12 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sharing.redaction import _redact_secret_keys
 from backend.data.db_accessors import review_db
 
-from . import shown_before
 from .check_words import CUT_SHORT, CardWords
 from .classifier import DecidedBy, Judgement
 from .code_arguments import names_of_code
 from .headline import Headline, headline_for
 from .plain_words import Missing, PlainWords, Summary
-from .policy import (
-    DEFAULT_MODE,
-    PARKABLE,
-    effect_for,
-    is_computer_use,
-    is_irreversible,
-)
+from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible
 from .references import Reference, listed_ids, resolve_references
 
 if TYPE_CHECKING:
@@ -244,9 +237,7 @@ def review_payload(
             else None
         ),
         chat_rules_allowed=offered,
-        headline=_headline(
-            headline_of(tool_name, args, subject, references), subject, said
-        ),
+        headline=headline_of(tool_name, args, subject, references),
         spend=spend,
         # By the rule "allow", so only where the card offers it.
         approve_covers_chat=(
@@ -270,16 +261,6 @@ def _judges_words(judgement: Judgement | None, reason: str) -> CardWords:
     if answer and answer.card:
         return answer.card
     return CardWords(reason=" ".join(reason.split())[:_MAX_REASON_CHARS])
-
-
-def _headline(
-    headline: Headline, subject: "GateSubject | None", said: PlainWords | None
-) -> Headline:
-    """That of a script for the person's apps is the script, but where the card says in
-    plain words what it does."""
-    if said is None or subject is None or not is_computer_use(subject.key):
-        return headline
-    return headline.model_copy(update={"object": None})
 
 
 def headline_of(
@@ -408,8 +389,8 @@ async def open_review(
     summary: Summary | None = None,
 ) -> Headline | None:
     """Park the call for approval; the card's headline, or None if nothing was
-    recorded. ``generation`` is stamped on a new card, as its held call has it, and so are
-    ``repeat`` (``REPEAT``) and the state that the tuned judge's answer has."""
+    recorded. ``generation`` is stamped on a new card, as its held call has it, and so is
+    ``repeat`` (``REPEAT``)."""
     try:
         references = await resolve_references(tool_name, args, user_id, session)
         payload = review_payload(
@@ -441,8 +422,6 @@ async def open_review(
         payload[HELD_GENERATION] = generation
     if repeat is not None:
         payload[REPEAT] = repeat
-    if judgement and judgement.tuned and judgement.tuned.state:
-        payload[shown_before.STATE] = judgement.tuned.state
     if not await open_review_row(review_id, user_id, session, payload, headline.text):
         return None
     return headline

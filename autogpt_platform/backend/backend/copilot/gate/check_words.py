@@ -100,7 +100,7 @@ _NOTE_CHARS = 160
 _PLAIN_QUOTES = str.maketrans({"“": '"', "”": '"'})
 # All of a card's lines have to fit one message in a linked channel (``channel``), with
 # what it says that the call does.
-_LINE_CHARS = 350
+_LINE_CHARS = 300
 
 
 class CardWords(BaseModel):
@@ -193,9 +193,7 @@ def _not_read(files: RunFiles) -> list[str]:
 
 
 def _named(names: list[str]) -> str:
-    """In quotation marks, which they cannot end early: anyone can have written them."""
-    quoted = [f"“{name.translate(_PLAIN_QUOTES)}”" for name in names]
-    return ", ".join(shortened(quoted))
+    return ", ".join(shortened(names))
 
 
 def _plain(line: str) -> str:

@@ -47,7 +47,6 @@ from backend.copilot.context import (
 )
 from backend.copilot.credential_selection import selected_credentials
 from backend.copilot.gate.executed_files import RunFiles
-from backend.copilot.gate.local_pc_files import scripts_there
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.run_files import all_that_fit, read_run_files
 from backend.copilot.gate.shell_write import workspace_write_target
@@ -63,8 +62,6 @@ from backend.copilot.integration_creds import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import allowed_providers
-from backend.copilot.sdk.computer_use_approval import shell_subject
-from backend.copilot.sdk.computer_use_asking import computer_of
 from backend.copilot.sdk.env import config as chat_config
 from backend.copilot.tools.team_expert_answers import shell_note
 from backend.integrations.credential_lease import (
@@ -209,12 +206,7 @@ class BashExecTool(BaseTool):
     async def gate_subject(
         self, user_id: str, session: ChatSession, args: dict[str, Any]
     ) -> Subject | None:
-        """A command that only writes one workspace file is judged as that write. One
-        on the user's own computer is not what the same words are in the sandbox."""
-        sandbox = get_current_sandbox()
-        if is_local_pc_executor(sandbox):
-            guard = sandbox.capture_connection_guard()
-            return shell_subject(await computer_of(sandbox, guard, session))
+        """A command that only writes one workspace file is judged as that write."""
         command = args.get("command")
         target = workspace_write_target(command) if isinstance(command, str) else None
         if target is None or not await _lands_on(target):
@@ -226,12 +218,14 @@ class BashExecTool(BaseTool):
         sandbox was made."""
         command = args.get("command")
         sandbox = get_current_sandbox()
-        if not isinstance(command, str) or sandbox is None:
+        # The probes below run commands on the box; on a Local PC that box is
+        # the user's own machine, so they are not run there.
+        if (
+            not isinstance(command, str)
+            or sandbox is None
+            or is_local_pc_executor(sandbox)
+        ):
             return None
-        if is_local_pc_executor(sandbox):
-            # Not its login files: telling which of those changed runs commands on the
-            # box, which here is the user's own machine.
-            return await scripts_there(command, sandbox)
         async with asyncio.TaskGroup() as group:
             # `bash -l` runs these before the command itself.
             login_files = group.create_task(changed_login_files(sandbox))

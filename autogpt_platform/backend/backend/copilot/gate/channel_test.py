@@ -44,7 +44,7 @@ def test_a_card_the_check_opens_says_in_a_channel_what_it_says_in_the_app():
         "This fits what you asked, but it would be hard to undo and you didn't name it, "
         "so Otto is asking first.",
         "The check's note: “Uploads the build.”",
-        "It runs code from “/home/user/ship.sh”, which the check read.",
+        "It runs code from /home/user/ship.sh, which the check read.",
     ]
     assert [option.choice for option in shown.options] == [
         "approve",
@@ -71,8 +71,10 @@ _LONGEST = PlainWords(**{line: "x" * most for line, most in LINE_CHARS.items()})
         (True, None, 3),
         # Those, and that nothing says what it does.
         (True, Summary(missing="too_long"), 4),
-        # The files that nobody has checked, that it is cut and what it does.
-        (False, Summary(words=_LONGEST), 3),
+        # The files that nobody has checked, that it is cut, what it does and the note.
+        (False, Summary(words=_LONGEST), 4),
+        # That it is cut, what it does, the note and the files.
+        (True, Summary(words=_LONGEST), 4),
     ],
 )
 def test_the_longest_card_still_fits_one_message(answered, summary, others_n):
@@ -94,6 +96,6 @@ def test_the_longest_card_still_fits_one_message(answered, summary, others_n):
     _, reason, *others = shown.text.splitlines()
     assert len(others) == others_n
     # However many could not be read, the reason still says what else is not known.
-    assert "The check couldn't read “no/home/user/long" in reason
-    assert "… It isn't clear what this runs: “/home/user/long" in reason
+    assert "The check couldn't read no/home/user/long" in reason
+    assert "… It isn't clear what this runs: /home/user/long" in reason
     assert len(shown.text) <= discord_config.MAX_MESSAGE_LENGTH

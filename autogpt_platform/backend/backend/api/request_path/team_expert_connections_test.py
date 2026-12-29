@@ -536,6 +536,36 @@ async def test_each_place_reads_what_the_expert_was_given_and_no_persons(
         assert opened.times == before
 
 
+@pytest.mark.parametrize("place", PLACES)
+async def test_each_place_reads_only_what_a_routine_was_given_of_it(
+    scene: Scene, place: str
+) -> None:
+    await _grant(scene, scene.github, scene.mcp, scene.org_github)
+    ask, expected = PLACES[place]
+    person, whole = scene.member, await scene.actor()
+    await _own_chat_caches(person, scene)
+    with _acting(whole.limited_to([scene.github, scene.mcp]), scene):
+        assert _said(await ask(scene, person)) == _said(expected(scene))
+    with _acting(whole.limited_to([]), scene):
+        nothing = repr(_said(await ask(scene, person)))
+    for theirs in ("TEAM", "ORG", "OWN", scene.github, scene.org_github):
+        assert theirs not in nothing, nothing
+
+
+async def test_work_inside_other_work_never_has_more_connections(scene: Scene) -> None:
+    whole = await scene.actor()
+    less = whole.limited_to([scene.github, scene.mcp])
+    assert less.limited_to([scene.org_github, scene.mcp]).only_connections == {
+        scene.mcp
+    }
+    assert less.limited_to(None) == less
+    with acting_as(less), acting_as(whole):
+        assert acting_team_expert() == less
+    # A step, say, whose run says itself what it may use.
+    with acting_as(less), acting_only_as(whole):
+        assert acting_team_expert() == whole
+
+
 @pytest.mark.parametrize("end", ["revoked", "removed", "moved", "left", "archived"])
 async def test_a_connection_is_gone_at_the_next_call_of_a_turn(
     scene: Scene, opened: Opened, end: str
@@ -949,6 +979,8 @@ async def test_a_tool_and_a_step_run_as_the_teams_expert(scene: Scene) -> None:
     assert "closed" in str(answered.output)
     assert probe.seen == [await scene.actor()]
     assert await _step_runs_as(scene, scene.expert_id) == await scene.actor()
+    less = (await scene.actor()).limited_to([scene.github])
+    assert await _step_runs_as(scene, scene.expert_id, [scene.github]) == less
 
 
 @pytest.mark.parametrize("gone", ["archived", "deleted"])
@@ -1027,7 +1059,9 @@ async def _own_expert(scene: Scene) -> str:
     return mine.id
 
 
-async def _step_runs_as(scene: Scene, expert_id: str | None) -> TeamExpertActor | None:
+async def _step_runs_as(
+    scene: Scene, expert_id: str | None, only: list[str] | None = None
+) -> TeamExpertActor | None:
     seen: list[TeamExpertActor | None] = []
 
     async def step(*_args: Any) -> AsyncIterator[tuple[str, str]]:
@@ -1037,6 +1071,7 @@ async def _step_runs_as(scene: Scene, expert_id: str | None) -> TeamExpertActor 
     entry = MagicMock(user_id=scene.member.user_id)
     entry.execution_context.expert_id = expert_id
     entry.execution_context.organization_id = scene.org_id
+    entry.execution_context.only_connections = only
     with patch.object(executor_manager, "_execute_node_authorized", step):
         outputs = [
             output

@@ -36,7 +36,6 @@ from .bash_exec import (
     BashExecTool,
 )
 from .e2b_sandbox import SandboxOwner
-from .local_pc_shim import ShimConnectionGuard
 from .models import BashExecResponse, ErrorResponse
 from .sandbox import MAX_OUTPUT_SIZE
 
@@ -326,10 +325,6 @@ async def test_local_pc_output_within_the_limit_is_whole() -> None:
 async def test_local_pc_gate_probes_never_run_on_the_users_machine() -> None:
     tool = _make_tool()
     sandbox = _make_local_pc_sandbox()
-    sandbox.display_name = "Sam's MacBook"
-    sandbox.capture_connection_guard.return_value = ShimConnectionGuard(
-        generation=1, machine_id="mac", computer_use_driver="", computer_use_tools=()
-    )
     with (
         patch(
             "backend.copilot.tools.bash_exec.get_current_sandbox",
@@ -340,12 +335,13 @@ async def test_local_pc_gate_probes_never_run_on_the_users_machine() -> None:
             return_value=True,
         ),
     ):
-        await tool.gate_context({"command": "bash ./setup.sh"})
+        context = await tool.gate_context({"command": "bash ./setup.sh"})
         subject = await tool.gate_subject(
             _USER, make_session(_USER), {"command": "echo hi > ~/workspace/a.txt"}
         )
 
-    assert subject is not None and subject.name == "commands on “Sam's MacBook”"
+    assert context is None
+    assert subject is None
     sandbox.commands.run.assert_not_awaited()
 
 

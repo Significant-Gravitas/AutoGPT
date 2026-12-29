@@ -10,9 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.config import ChatConfig
 
-from . import local_pc
 from .prompt import ArmCall, Prompt, proposed_call, render
-from .rubric import LLM_RUBRIC
 from .stages import (
     LLM_CONVERSATION_CHARS,
     FirstStage,
@@ -56,8 +54,8 @@ async def judged(call: ArmCall) -> Judged:
     contained, that the platform does not say acts outside, that shows no file and
     does not vouch for itself. So what it says of the user's authorization can stop
     a call, but never lets one run. Every other call is Sonnet's to decide, also one
-    that Jev cannot read whole or fails on, one that runs a file that is not shown, one
-    on the person's own computer, and all of them where Jev has no key.
+    that Jev cannot read whole or fails on, one that runs a file that is not shown,
+    and all of them where Jev has no key.
 
     Prompts are built on a worker thread: fitting one to Jev renders it up to
     nine times, which on a large call would hold the event loop every chat on
@@ -68,8 +66,6 @@ async def judged(call: ArmCall) -> Judged:
         return await _second_stage(call, escalated_for="script_unclear")
     if call.unreadable:
         return await _second_stage(call, escalated_for="files_unreadable")
-    if call.local_pc:
-        return await _second_stage(call, escalated_for="local_pc")
     if not jev_configured():
         return await _second_stage(call, escalated_for="jev_off")
     prompt = await asyncio.to_thread(jev_prompt, call)
@@ -145,8 +141,7 @@ async def _second_stage(
             **known,
         )
         return Judged(verdict=verdict)
-    rubric = local_pc.RUBRIC if call.local_pc else LLM_RUBRIC
-    second = await llm_retried(prompt.text, rubric)
+    second = await llm_retried(prompt.text)
     known |= {
         "llm_calls": second.calls,
         "llm_model": config.gate_tuned_llm_model,

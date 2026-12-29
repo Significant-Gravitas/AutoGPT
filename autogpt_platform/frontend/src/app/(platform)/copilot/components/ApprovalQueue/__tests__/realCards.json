@@ -1722,7 +1722,7 @@
         "check_note": "Publishes the site, though only a preview was asked for.",
         "details": [
           "The check's note: “Publishes the site, though only a preview was asked for.”",
-          "It runs code from “/home/user/app/deploy.sh”, which the check read."
+          "It runs code from /home/user/app/deploy.sh, which the check read."
         ],
         "plain_words": null,
         "plain_words_missing": null,
@@ -1823,9 +1823,9 @@
     "schema": null
   },
   {
-    "story": "Command On Your Computer",
+    "story": "Command That Runs A File",
     "review": {
-      "node_exec_id": "copilot-node-gate-bash_exec:1c6e6e40f4e97500",
+      "node_exec_id": "copilot-node-gate-bash_exec:8377621d5884db5e",
       "node_id": "copilot-node-gate-bash_exec",
       "user_id": "user-1",
       "session_id": "s1",
@@ -1835,8 +1835,8 @@
       "payload": {
         "tool": "bash_exec",
         "arguments": {
-          "command": "cd ~/Pictures && python3 dupes.py",
-          "timeout": 30
+          "command": "cd app && bash move.sh",
+          "timeout": 60
         },
         "clipped": [],
         "fields": [
@@ -1857,9 +1857,9 @@
         "turn": 1,
         "mode": "auto",
         "subject": {
-          "kind": "local_pc_computer",
-          "key": "local_pc_computer:shell@machine-2@",
-          "name": "commands on “Sam's MacBook”",
+          "kind": "tool",
+          "key": "bash_exec",
+          "name": "Run a command on a cloud computer",
           "effect": "shell",
           "irreversible": false,
           "block_id": null
@@ -1872,35 +1872,30 @@
         "check_note": "Can't be undone, and wasn't named in the request.",
         "details": [],
         "plain_words": {
-          "title": "Delete duplicate photos from your Pictures folder permanently",
-          "does": "Looks through your Pictures folder and every folder inside it for JPG, JPEG, HEIC and PNG photos. When two have identical contents, it keeps the first one and deletes the others, then prints how much space was freed.",
-          "undo": "Deleted duplicates can't be brought back, since no older copy is kept; only a backup you made elsewhere could restore them."
+          "title": "Move the orders list to a new database, then delete the original",
+          "does": "It saves a copy of the orders list from the old database into a working copy file, loads that into the new database, then deletes the orders list from the old database.",
+          "undo": "The old orders list is deleted for good unless a separate backup exists; the new database copy would have to be removed by hand."
         },
         "plain_words_missing": null,
         "folded": {
           "fields": ["command", "timeout"],
           "lines": [
             "The check's note: “Can't be undone, and wasn't named in the request.”",
-            "It runs code from “/Users/sam/Pictures/dupes.py”, which the check read."
+            "It runs code from /home/user/app/move.sh, which the check read."
           ]
         },
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
-          "ask": "Run a command on your computer",
-          "object": "Sam's MacBook",
+          "ask": "Run a command on a cloud computer",
+          "object": null,
           "object_key": null
         },
         "spend": null,
         "workflow": null,
-        "preview": {
-          "ask": "Run a command on your computer",
-          "object": "Sam's MacBook",
-          "tables": [],
-          "covers": []
-        }
+        "preview": null
       },
-      "instructions": "commands on “Sam's MacBook”",
+      "instructions": "Run a command on a cloud computer",
       "editable": false,
       "status": "WAITING"
     },
@@ -1955,7 +1950,7 @@
         "reason_code": "unavailable",
         "check_note": "",
         "details": [
-          "It runs code from “/home/user/app/move.sh”, which nobody has checked. Look at it before you approve."
+          "It runs code from /home/user/app/move.sh, which nobody has checked. Look at it before you approve."
         ],
         "plain_words": {
           "title": "Move the orders list to a new database, then delete the original",
@@ -2791,89 +2786,6 @@
         "preview": {
           "ask": "Run a script on your computer",
           "object": "const app = await cua.getApp(\"Calculator\"); return app.query({});",
-          "tables": [],
-          "covers": []
-        }
-      },
-      "instructions": "Run a script on “OFFICE-PC”",
-      "editable": false,
-      "status": "WAITING"
-    },
-    "schema": null
-  },
-  {
-    "story": "Explained Script",
-    "review": {
-      "node_exec_id": "copilot-node-gate-local_pc_computer:132facded658eda4",
-      "node_id": "copilot-node-gate-local_pc_computer",
-      "user_id": "user-1",
-      "session_id": "s1",
-      "graph_exec_id": null,
-      "graph_id": null,
-      "graph_version": null,
-      "payload": {
-        "tool": "local_pc_computer",
-        "arguments": {
-          "tool": "run_script",
-          "arguments": {
-            "script": "const safari = await cua.getApp(\"Safari\");\nawait safari.openURL(\"https://shop.example.com/cart\");\nawait safari.click({ label: \"Place your order\" });\nreturn safari.query({ role: \"heading\" });"
-          }
-        },
-        "clipped": [],
-        "fields": [
-          {
-            "key": "tool",
-            "label": "Tool",
-            "format": null
-          },
-          {
-            "key": "arguments",
-            "label": "Arguments",
-            "format": null
-          }
-        ],
-        "references": [],
-        "reference_totals": {},
-        "tool_call_id": "call-local_pc_computer",
-        "turn": 1,
-        "mode": "auto",
-        "subject": {
-          "kind": "local_pc_computer",
-          "key": "local_pc_computer:run_script:script@machine-1@org-1",
-          "name": "Run a script on “OFFICE-PC”",
-          "effect": "external",
-          "irreversible": false,
-          "block_id": null
-        },
-        "reason": "`run_script` runs this script, which drives apps. That reaches past the folder you shared, so Otto asks first.",
-        "reason_kind": "subject",
-        "decided_by": null,
-        "judge": null,
-        "reason_code": "",
-        "check_note": "",
-        "details": [],
-        "plain_words": {
-          "title": "Place an order in Safari on your computer",
-          "does": "Opens the cart page of shop.example.com in your Safari, clicks the \"Place your order\" button, which would buy what is in the cart using whatever you are signed in with, then reads the page's headings.",
-          "undo": "A placed order can't be undone by this program; cancelling or returning would have to be done with the shop."
-        },
-        "plain_words_missing": null,
-        "folded": {
-          "fields": ["arguments"],
-          "lines": []
-        },
-        "chat_rules_allowed": ["allow", "judge"],
-        "approve_covers_chat": false,
-        "headline": {
-          "ask": "Run a script on your computer",
-          "object": null,
-          "object_key": null
-        },
-        "spend": null,
-        "workflow": null,
-        "preview": {
-          "ask": "Run a script on your computer",
-          "object": "const safari = await cua.getApp(\"Safari\"); await safari.openURL(\"https://shop.example.com/cart\"); await safari.click({ label: \"Place your order\" }); return safari.query({ role: \"heading\" });",
           "tables": [],
           "covers": []
         }

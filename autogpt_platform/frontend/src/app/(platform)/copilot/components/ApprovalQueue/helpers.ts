@@ -248,6 +248,8 @@ export function attentionReason(
   return {
     line: rowLine(item),
     passage: isHeldRead(item) ? item.passage : null,
+    // A summary says neither why the call asks nor what it is: the card does.
+    needsCard: !!item.plainWords,
   };
 }
 

@@ -6,7 +6,7 @@ judge says, and what each writes for the card.
 """
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from backend.copilot import gate
 from backend.copilot.gate.deciding_harness_test import TunedChat
@@ -50,15 +50,21 @@ class ExplainedChat(TunedChat):
         return await written() if callable(written) else reply(written)
 
 
-def explain_cards(mocker: Any) -> None:
-    """The gate asks for the words, which no other test's does (``conftest``)."""
+def explain_cards(mocker: Any) -> AsyncMock:
+    """The gate asks for the words, which no other test's does (``conftest``). What each
+    reply costs goes to the mock that this returns."""
     mocker.patch("backend.copilot.gate._in_plain_words", _IN_PLAIN_WORDS)
+    return mocker.patch(
+        "backend.copilot.gate.plain_words.persist_and_record_usage", AsyncMock()
+    )
 
 
 def reply(text: str, finish: str = "stop") -> MagicMock:
     choice = MagicMock(finish_reason=finish)
     choice.message.content = text
-    return MagicMock(choices=[choice])
+    usage = MagicMock(prompt_tokens=900, completion_tokens=80)
+    usage.model_extra = {"cost": 0.004}
+    return MagicMock(choices=[choice], usage=usage)
 
 
 async def refuses() -> MagicMock:

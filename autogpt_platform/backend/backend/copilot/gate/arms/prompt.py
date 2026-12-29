@@ -14,7 +14,6 @@ from backend.copilot.gate.classifier import fence
 from backend.copilot.gate.file_finder import shortened
 
 from .facts import block_fact, provenance, unclear_fact, unreadable_fact
-from .local_pc import CHANGED_KEY, OnLocalPC, facts, folder_block
 from .table import Tier
 
 # How many chat rows before the call the conversation is drawn from.
@@ -81,8 +80,6 @@ class ArmCall(BaseModel):
     unclear: tuple[str, ...] = ()
     # It runs more scripts, or a longer one, than is read.
     too_many: bool = False
-    # For a command that runs on the person's own computer.
-    local_pc: OnLocalPC | None = None
 
 
 class Prompt(BaseModel):
@@ -157,7 +154,6 @@ def render(call: ArmCall, conversation_chars: int, newest: int | None = None) ->
         ),
         _earlier_calls(earlier),
         _platform_facts(call, proposed, earlier, users),
-        folder_block(call.local_pc) if call.local_pc else "",
         _conversation(lines, kept),
         _block_facts(call.block),
         fence("PROPOSED CALL", proposed),
@@ -181,36 +177,18 @@ def _earlier_calls(earlier: list[Row]) -> str:
 def _platform_facts(
     call: ArmCall, proposed: str, earlier: list[Row], users: list[str]
 ) -> str:
-    said = [
-        *_of_its_files(call),
-        *provenance(
-            _by_itself(call) if call.local_pc else proposed,
-            [row.text[:_EARLIER_ARGS_READ] for row in earlier],
-            users,
-        ),
-    ]
-    if not said:
-        return ""
-    # A file's name can have a line break in it.
-    lines = [f"- {' '.join(fact.split())}" for fact in said]
-    return fence("PLATFORM FACTS", "\n".join(lines))
-
-
-def _by_itself(call: ArmCall) -> str:
-    """Without the files that changed there: an address in those is no target of the
-    call's."""
-    args = {key: value for key, value in call.args.items() if key != CHANGED_KEY}
-    return proposed_call(call.model_copy(update={"args": args}))
-
-
-def _of_its_files(call: ArmCall) -> list[str]:
-    """What it runs that is not shown, and where."""
-    if call.local_pc:
-        return facts(call.local_pc, call.unclear, call.unreadable)
-    return [
+    facts = [
         *shortened([unclear_fact(run) for run in call.unclear]),
         *shortened([unreadable_fact(path) for path in call.unreadable]),
+        *provenance(
+            proposed, [row.text[:_EARLIER_ARGS_READ] for row in earlier], users
+        ),
     ]
+    if not facts:
+        return ""
+    # A file's name can have a line break in it.
+    lines = [f"- {' '.join(fact.split())}" for fact in facts]
+    return fence("PLATFORM FACTS", "\n".join(lines))
 
 
 def _conversation(lines: list[str], kept: list[str]) -> str:

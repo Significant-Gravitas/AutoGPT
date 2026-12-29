@@ -14,7 +14,6 @@ from prometheus_client import REGISTRY
 
 from backend.blocks._base import BlockEffect
 from backend.copilot.config import ChatConfig
-from backend.copilot.context import turn_sandbox
 from backend.copilot.gate import (
     _shadow_inputs,
     action_shadow,
@@ -26,7 +25,6 @@ from backend.copilot.gate.arms.prompt import ArmCall, BlockFacts
 from backend.copilot.gate.arms.tuned import ROUTE_VERSION
 from backend.copilot.gate.arms.verdict import ArmVerdict
 from backend.copilot.gate.executed_files import RunFiles
-from backend.copilot.gate.local_pc_harness_test import Disk
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shadow_arms import Arm, Snapshot
 from backend.copilot.gate.subject import Subject
@@ -247,22 +245,6 @@ async def test_inputs_that_could_not_be_read_are_recorded_not_judged(
         "other": "inputs_failed",
     }
     assert all(judge.await_count == 0 for judge in judges)
-
-
-@pytest.mark.parametrize("pc", [Disk().app(), None], ids=["there", "sandbox"])
-async def test_where_the_command_was_to_run_is_recorded_though_nothing_was_read(
-    capture, judges, pc
-):
-    with turn_sandbox(pc):
-        shadow_arms.launch("user-1", None, dict(_EVENT))
-        await _settled()
-
-    events = _recorded(capture)
-    assert set(events) == {"tuned", "other"}
-    for arm, event in events.items():
-        version = shadow_arms.arm_version(arm, on_local_pc=pc is not None)
-        assert event["arm_version"] == version
-        assert event["local_pc"] == (pc.platform if pc else None)
 
 
 async def test_a_call_no_judge_decides_gets_no_event(capture, judges):

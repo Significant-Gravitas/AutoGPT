@@ -30,7 +30,6 @@ from .file_finder import (
     run_targets_in_time,
 )
 from .package_scripts import scripts_code
-from .shell_commands import Shell
 
 logger = logging.getLogger(__name__)
 # The start of the file at a path, None for one that is not there; raises when that
@@ -60,21 +59,10 @@ _MAX_CHARS_READ_ON = 64_000
 _SHELL_SCRIPT = re.compile(r"#![ \t]*\S*/bin/(env[ \t]+(-S[ \t]*)?)?(ba|da)?sh(?!\S)")
 
 
-async def read_run_files(
-    command: str, read: Read, shell: Shell | None = None
-) -> RunFiles:
-    """The files ``command`` runs, as the supervisor reads them. In the sandbox's shell,
-    or the ``shell`` that reads it."""
+async def read_run_files(command: str, read: Read) -> RunFiles:
+    """The files ``command`` runs, as the supervisor reads them."""
     started = asyncio.get_running_loop().time()
-    found = await run_targets_in_time(command, shell)
-    return await read_targets(command, found, read, started)
-
-
-async def read_targets(
-    command: str, found: RunTargets, read: Read, started: float | None = None
-) -> RunFiles:
-    """The files that were found in ``command``, since the time ``started``."""
-    started = started or asyncio.get_running_loop().time()
+    found = await run_targets_in_time(command)
     if found.too_many:  # Held, whatever is in them.
         return RunFiles(unclear=found.unclear, too_many=True)
     reading = _Reading(read)
@@ -206,17 +194,18 @@ class _Reading:
 
     async def read_all(self, targets: list[Target]) -> dict[str, str | None]:
         """Each file's text by its path. None for one that could not be read, which is
-        by its name, as it may be in any of the places it is looked for in, or by its path
-        where another has that name. A file that is not there is left out: the command
-        makes it, runs it from another folder, or fails."""
+        by its name: it may be in any of the places it is looked for in. A file that is
+        not there is left out: the command makes it, runs it from another folder, or
+        fails."""
         await self._ask(path for target in targets for path in target.paths)
         await self._ask(path for target in targets for path in self._then(target))
-        paths = [path for target in targets for path in self.where(target)]
-        read = {path: has for path in paths if isinstance(has := self._has[path], str)}
         texts: dict[str, str | None] = {}
-        for path in paths:
-            name = posixpath.basename(path)
-            texts[path if path in read or name in read else name] = read.get(path)
+        for path in (path for target in targets for path in self.where(target)):
+            has = self._has[path]
+            if isinstance(has, str):
+                texts[path] = has
+            else:
+                texts[posixpath.basename(path)] = None
         return texts
 
     def where(self, target: Target) -> list[str]:

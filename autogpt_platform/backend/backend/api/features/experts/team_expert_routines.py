@@ -5,8 +5,10 @@ switches one on is responsible for it: it runs on their usage in the organizatio
 So whoever changes what a routine that is on does becomes responsible for it. Its
 times stay in the time zone of whoever set them. Every member reads the list.
 
-Each run is to start a new chat, so a routine's row names none. Nothing runs yet:
-switching one on makes no job.
+Each run starts a new chat, so a routine's row names none. The row says when it runs
+next (`team_routine_runs`), and it has no jobs in the scheduler, which belong to a
+person. The row also lists which of the expert's connections its runs may use: none,
+unless whoever switches it on picks some.
 
 Every write goes through `changing_team_experts` and holds the expert's row, so two
 changes to its routines never mix, and none lands on an expert being archived.
@@ -14,9 +16,15 @@ changes to its routines never mix, and none lands on an expert being archived.
 The database manager serves these to the chat tools, so they answer with models.
 """
 
-from datetime import UTC, datetime
+import logging
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
+from typing import Literal
 
 import prisma.models
+from apscheduler.triggers.cron import CronTrigger
+from prisma import Prisma
 from prisma.enums import ExpertRoutineSession, ExpertRoutineSource
 from prisma.types import ExpertRoutineCreateInput, ExpertRoutineUpdateInput
 
@@ -25,6 +33,7 @@ from backend.api.features.experts.team_expert_models import (
     AddTeamExpertRoutineRequest,
     ChangeTeamExpertRoutineRequest,
     TeamExpertRoutine,
+    TeamExpertRoutineChanged,
     TeamExpertRoutineList,
     TeamExpertRoutineSwitchedOn,
 )
@@ -34,24 +43,44 @@ from backend.api.features.experts.team_expert_writes import (
     changing_team_experts,
 )
 from backend.api.features.experts.team_experts import permissions_of, team_standing
-from backend.data.db import query_raw_with_schema
-from backend.data.expert_access import ExpertAccess, team_experts_where
+from backend.api.features.experts.team_routine_runs import SHORTEST_INTERVAL
+from backend.copilot.given_addresses import addresses_in
+from backend.copilot.scheduled_chats.forget import forget_failures
+from backend.data.db import prisma as prisma_client
+from backend.data.db import query_raw_with_schema, transaction
+from backend.data.expert_access import (
+    ExpertAccess,
+    TeamExpertStanding,
+    manages_team_experts,
+    team_experts_where,
+)
+from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.data.user import get_user_by_id
-from backend.util.cron import validate_cron
+from backend.util.cron import next_run, validate_cron
 from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
+    RoutineChangedError,
     RoutineNotFoundError,
     RoutineUnansweredAsksError,
 )
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
+logger = logging.getLogger(__name__)
+
+# Of one expert, besides those of the roster, which it is hired with.
+MOST_ROUTINES = 20
+TOO_MANY = (
+    f"An expert can have {MOST_ROUTINES} routines besides the ones it came with. Remove "
+    "one first."
+)
+TOO_OFTEN = "A routine of a team's expert can run once an hour at most."
 ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_TO_READ = "Join this team to see what its experts do on their own."
+NOT_THE_EXPERTS = "Give the expert that connection first."
+ITS_ROUTINES = "the expert's routines"
+CHANGED = "Somebody has changed this routine meanwhile. Look at it again first."
 GOES_ON = "It has a new name and goes on as before, for whoever is responsible for it."
-NOT_YET = (
-    "The routines of a team's experts don't run yet. This one starts when they do."
-)
 
 
 async def list_team_routines(
@@ -72,10 +101,35 @@ async def list_team_routines(
     )
     if expert is None:
         raise NotFoundError(EXPERT_NOT_FOUND)
+    rows = expert.Routines or []
+    notices = await _notices(prisma_client, standing, expert, rows)
+    routines = [
+        _seen_by(standing, row).model_copy(update={"notice": notices.get(row.id)})
+        for row in rows
+    ]
+    people = {r.responsible_user_id for r in routines if r.responsible_user_id}
+    managers = {
+        person
+        for person in people
+        if await manages_team_experts(person, organization_id, team_id)
+    }
     return TeamExpertRoutineList(
-        routines=[TeamExpertRoutine.of(row) for row in expert.Routines or []],
+        routines=[
+            routine.model_copy(update={"stopped_by": _stopped_by(routine, managers)})
+            for routine in routines
+        ],
         permissions=await permissions_of(user_id, standing),
     )
+
+
+def _stopped_by(
+    routine: TeamExpertRoutine, managers: set[str]
+) -> Literal["nobody_responsible", "not_a_manager"] | None:
+    """Why none of its runs starts although it is on (`team_routine_to_run`), as far
+    as it takes somebody to switch it on again."""
+    if not routine.enabled or routine.responsible_user_id in managers:
+        return None
+    return "not_a_manager" if routine.responsible_user_id else "nobody_responsible"
 
 
 async def add_team_routine(
@@ -98,28 +152,63 @@ async def add_team_routine(
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         await change.lock_expert(expert_id)
-        existing = await change.tx.expertroutine.find_first(
-            where={"id": routine_id, "expertId": expert_id}
-        )
-        if existing is not None:
-            return TeamExpertRoutine.of(existing)
-        data: ExpertRoutineCreateInput = {
-            "id": routine_id,
-            "expertId": expert_id,
-            "title": new.title,
-            "prompt": new.prompt,
-            "crons": _times(new.crons or [], team_id, routine_id, timezone),
-            "timezone": timezone if new.crons else None,
-            "runAt": _future(new.run_at) if new.run_at else None,
-            "sessionMode": ExpertRoutineSession.FRESH,
-            "source": ExpertRoutineSource.OWNER,
-            "customizedAt": datetime.now(UTC),
-        }
-        row = await change.tx.expertroutine.create(data=data)
-        await change.record(
-            "TEAM_EXPERT_ROUTINE_ADDED", expert_id, routineId=routine_id
-        )
+        row = await _added(change, expert_id, new, routine_id, timezone)
     return TeamExpertRoutine.of(row)
+
+
+async def add_team_routine_switched_on(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    new: AddTeamExpertRoutineRequest,
+    *,
+    routine_id: str,
+    connection_ids: list[str] | None = None,
+) -> TeamExpertRoutineSwitchedOn:
+    """`add_team_routine` and `switch_team_routine_on` in one step: both or neither."""
+    timezone = await _timezone(user_id)
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        await change.lock_expert(expert_id)
+        row = await _added(change, expert_id, new, routine_id, timezone)
+        row, notice = await _switched_on(change, row, timezone, connection_ids)
+    return TeamExpertRoutineSwitchedOn(routine=TeamExpertRoutine.of(row), notice=notice)
+
+
+async def _added(
+    change: TeamExpertChange,
+    expert_id: str,
+    new: AddTeamExpertRoutineRequest,
+    routine_id: str,
+    timezone: str,
+) -> prisma.models.ExpertRoutine:
+    """The routine as the caller, who is in *timezone*, adds it to the locked expert."""
+    existing = await change.tx.expertroutine.find_first(
+        where={"id": routine_id, "expertId": expert_id}
+    )
+    if existing is not None:
+        return existing
+    has = await change.tx.expertroutine.count(
+        where={"expertId": expert_id, "source": ExpertRoutineSource.OWNER}
+    )
+    if has >= MOST_ROUTINES:
+        raise ValueError(TOO_MANY)
+    seed = change.standing.team_id
+    data: ExpertRoutineCreateInput = {
+        "id": routine_id,
+        "expertId": expert_id,
+        "title": new.title,
+        "prompt": new.prompt,
+        "crons": _times(new.crons or [], seed, routine_id, timezone),
+        "timezone": timezone if new.crons else None,
+        "runAt": _future(new.run_at) if new.run_at else None,
+        "sessionMode": ExpertRoutineSession.FRESH,
+        "source": ExpertRoutineSource.OWNER,
+        "customizedAt": datetime.now(UTC),
+    }
+    row = await change.tx.expertroutine.create(data=data)
+    await change.record("TEAM_EXPERT_ROUTINE_ADDED", expert_id, routineId=routine_id)
+    return row
 
 
 async def change_team_routine(
@@ -129,7 +218,7 @@ async def change_team_routine(
     expert_id: str,
     routine_id: str,
     wanted: ChangeTeamExpertRoutineRequest,
-) -> TeamExpertRoutine:
+) -> TeamExpertRoutineChanged:
     """Change what the request names. New instructions or a new time answer what a
     routine from the roster asks, and make *user_id* responsible for one that is on.
 
@@ -141,8 +230,14 @@ async def change_team_routine(
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
+        before = row
         row = await _changed(change, row, wanted, timezone)
-    return TeamExpertRoutine.of(row)
+        moved = before.responsibleUserId != row.responsibleUserId
+        theirs = moved and row.responsibleUserId is not None
+        notice = await _notice(change, row) if theirs else None
+    if moved:
+        await forget_failures(before)
+    return TeamExpertRoutineChanged(routine=TeamExpertRoutine.of(row), notice=notice)
 
 
 async def _changed(
@@ -172,6 +267,14 @@ async def _changed(
         data["asks"] = []
         if TeamExpertRoutine.of(row).enabled:
             data["Responsible"] = {"connect": {"id": change.user_id}}
+            if {"crons", "run_at"} & set(wanted.changed):
+                data["nextRunAt"] = next_run(
+                    data.get("crons") or [], data.get("runAt"), timezone
+                )
+        elif row.responsibleUserId not in (None, change.user_id):
+            # Off after three failures, and not for whoever was responsible to resume
+            # any more, now that it does something else.
+            data["Responsible"] = {"disconnect": True}
     updated = await _write(change, row, data)
     await change.record(
         "TEAM_EXPERT_ROUTINE_CHANGED",
@@ -189,53 +292,98 @@ async def switch_team_routine_on(
     expert_id: str,
     routine_id: str,
     wanted: ChangeTeamExpertRoutineRequest | None = None,
+    *,
+    connection_ids: list[str] | None = None,
+    version: str | None = None,
 ) -> TeamExpertRoutineSwitchedOn:
     """Switch the routine on, with *user_id* responsible for it, also when somebody
-    else had switched it on. With *wanted*, change it first, or neither if either is
-    refused; one that is on and gets only a new title goes on as it was.
+    else had switched it on. Its runs may use *connection_ids* of the expert's
+    connections; None keeps what it had. With *wanted*, change it first, or neither if
+    either is refused; one that is on and gets only a new title goes on as it was.
+    *version* is the one they were shown, if the caller knows it.
 
     Raises:
+        RoutineChangedError: it isn't that version any more.
         NotFoundError: no such team, expert or routine, or *user_id* may not see it.
         NotAuthorizedError: they may not manage the team's experts.
         RoutineUnansweredAsksError: what it asks isn't answered.
-        ValueError: its times don't work, such as a single one that has passed.
+        ValueError: its times don't work, such as a single one that has passed, or
+            the expert doesn't have one of the connections.
     """
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
-        was = TeamExpertRoutine.of(row)
+        if version not in (None, TeamExpertRoutine.of(row).version):
+            raise RoutineChangedError(CHANGED)
+        before = row
+        was_on = TeamExpertRoutine.of(row).enabled
         if wanted is not None:
             row = await _changed(change, row, wanted, timezone)
-            if was.enabled and wanted.only_renames:
-                return TeamExpertRoutineSwitchedOn(
-                    routine=TeamExpertRoutine.of(row), notice=GOES_ON
-                )
-        if row.asks:
-            raise RoutineUnansweredAsksError(
-                f"'{row.title}' needs answers before it can run: " + "; ".join(row.asks)
-            )
-        timezone = row.timezone or timezone
-        crons = _times(row.crons, team_id, row.key or row.id, timezone)
-        if row.runAt is not None:
-            _future(row.runAt)
-        elif not crons:
-            raise ValueError("Say when it runs first.")
-        if not was.enabled or was.responsible_user_id != user_id:
-            data: ExpertRoutineUpdateInput = {
-                "crons": crons,
-                "timezone": timezone if crons else None,
-                "enabledAt": datetime.now(UTC),
-                "firedAt": None,
-                "Responsible": {"connect": {"id": user_id}},
-                # From here on a new roster no longer rewords it, on or off.
-                "customizedAt": row.customizedAt or datetime.now(UTC),
-            }
-            row = await _write(change, row, data)
-            await change.record(
-                "TEAM_EXPERT_ROUTINE_SWITCHED_ON", expert_id, routineId=routine_id
-            )
-        notice = await _notice(change, expert_id)
+        if (
+            wanted is not None
+            and wanted.only_renames
+            and was_on
+            and connection_ids is None
+        ):
+            notice = GOES_ON
+        else:
+            row, notice = await _switched_on(change, row, timezone, connection_ids)
+    if before.responsibleUserId != row.responsibleUserId or before.enabledAt is None:
+        await forget_failures(before)
     return TeamExpertRoutineSwitchedOn(routine=TeamExpertRoutine.of(row), notice=notice)
+
+
+async def _switched_on(
+    change: TeamExpertChange,
+    row: prisma.models.ExpertRoutine,
+    timezone: str,
+    connection_ids: list[str] | None,
+) -> tuple[prisma.models.ExpertRoutine, str]:
+    """The routine on, with the caller, who is in *timezone*, responsible for it, and
+    what they should know. Its runs may use *connection_ids*; None keeps what it had."""
+    if row.asks:
+        raise RoutineUnansweredAsksError(
+            f"'{row.title}' needs answers before it can run: " + "; ".join(row.asks)
+        )
+    timezone = row.timezone or timezone
+    crons = _times(row.crons, change.standing.team_id, row.key or row.id, timezone)
+    if row.runAt is not None:
+        _future(row.runAt)
+    elif not crons:
+        raise ValueError("Say when it runs first.")
+    given = await _given(change.tx, change.standing, str(row.expertId))
+    if connection_ids is None:
+        only = [id for id in row.connectionIds if id in given]
+    elif unknown := set(connection_ids) - given.keys():
+        raise ValueError(f"{NOT_THE_EXPERTS} (#{', #'.join(sorted(unknown))})")
+    else:
+        only = sorted(set(connection_ids))
+    was = TeamExpertRoutine.of(row)
+    if (
+        not was.enabled
+        or was.responsible_user_id != change.user_id
+        or only != row.connectionIds
+    ):
+        data: ExpertRoutineUpdateInput = {
+            "crons": crons,
+            "timezone": timezone if crons else None,
+            "enabledAt": datetime.now(UTC),
+            "firedAt": None,
+            "connectionIds": only,
+            "Responsible": {"connect": {"id": change.user_id}},
+            # From here on a new roster no longer rewords it, on or off.
+            "customizedAt": row.customizedAt or datetime.now(UTC),
+        }
+        if not was.enabled:
+            data["nextRunAt"] = next_run(crons, row.runAt, timezone)
+        row = await _write(change, row, data)
+        await change.record(
+            "TEAM_EXPERT_ROUTINE_SWITCHED_ON",
+            str(row.expertId),
+            routineId=row.id,
+            connectionIds=only,
+        )
+    return row, await _notice(change, row)
 
 
 async def switch_team_routine_off(
@@ -255,15 +403,22 @@ async def switch_team_routine_off(
         user_id, organization_id, team_id, "stop"
     ) as change:
         row = await _locked_routine(change, expert_id, routine_id)
-        if row.enabledAt is None:
-            return TeamExpertRoutine.of(row)
-        row = await _write(
-            change, row, {"enabledAt": None, "Responsible": {"disconnect": True}}
-        )
+        before = row
+        # One its failures switched off still has somebody responsible, who could resume
+        # it; this ends that too.
+        if row.enabledAt is None and row.responsibleUserId is None:
+            return _seen_by(change.standing, row)
+        off: ExpertRoutineUpdateInput = {
+            "enabledAt": None,
+            "nextRunAt": None,
+            "Responsible": {"disconnect": True},
+        }
+        row = await _write(change, row, off)
         await change.record(
             "TEAM_EXPERT_ROUTINE_SWITCHED_OFF", expert_id, routineId=routine_id
         )
-    return TeamExpertRoutine.of(row)
+    await forget_failures(before)
+    return _seen_by(change.standing, row)
 
 
 async def remove_team_routine(
@@ -288,12 +443,60 @@ async def remove_team_routine(
             routineId=routine_id,
             **({_ROSTER_KEY: row.key} if row.key else {}),
         )
+    await forget_failures(row)
 
 
-async def removed_roster_routines(expert_id: str) -> set[str]:
-    """The keys of the roster's routines that somebody removed from the expert, which
-    a setup that is tried again must not bring back."""
-    rows = await prisma.models.AuditLog.prisma().find_many(
+async def install_roster_routines(expert_id: str, template_id: str) -> list[str]:
+    """Give the expert those of its template's routines it doesn't have, switched off,
+    but for those somebody removed from it. The titles of those that failed: all of
+    them, or none.
+
+    Holds the expert's row, as every change to its routines does, so none is removed or
+    added by another setup in between."""
+    missing: list[prisma.models.ExpertRoutine] = []
+    try:
+        async with transaction() as tx:
+            await query_raw_with_schema(
+                'SELECT 1 FROM {schema_prefix}"Expert" WHERE "id" = $1 FOR UPDATE',
+                expert_id,
+                client=tx,
+            )
+            rows = await tx.expertroutine.find_many(
+                where={"expertId": {"in": [expert_id, template_id]}},
+                order=[{"createdAt": "asc"}, {"id": "asc"}],
+            )
+            settled = {row.key for row in rows if row.expertId == expert_id}
+            settled |= await _removed_roster_routines(tx, expert_id)
+            missing += [
+                row
+                for row in rows
+                if row.expertId == template_id and row.key not in settled
+            ]
+            now = datetime.now(UTC)
+            for place, offer in enumerate(missing):
+                data: ExpertRoutineCreateInput = {
+                    "expertId": expert_id,
+                    # Listed in the roster's order, which one step's rows don't keep.
+                    "createdAt": now + timedelta(milliseconds=place),
+                    "key": offer.key,
+                    "title": offer.title,
+                    "prompt": offer.prompt,
+                    "crons": offer.crons,
+                    "asks": offer.asks,
+                    "sessionMode": ExpertRoutineSession.FRESH,
+                    "source": ExpertRoutineSource.TEMPLATE,
+                }
+                await tx.expertroutine.create(data=data)
+    except Exception:
+        # The expert is still worth having without its offers.
+        logger.exception(f"Failed to install the routines of team expert #{expert_id}")
+        return [offer.title for offer in missing] or [ITS_ROUTINES]
+    return []
+
+
+async def _removed_roster_routines(tx: Prisma, expert_id: str) -> set[str]:
+    """The keys of the roster's routines that somebody removed from the expert."""
+    rows = await tx.auditlog.find_many(
         where={
             "entityType": "Expert",
             "entityId": expert_id,
@@ -314,8 +517,10 @@ async def _locked_routine(
     is done: a new roster, which writes the row alone, waits too."""
     await change.lock_expert(expert_id)
     await query_raw_with_schema(
-        'SELECT 1 FROM {schema_prefix}"ExpertRoutine" WHERE "id" = $1 FOR UPDATE',
+        'SELECT 1 FROM {schema_prefix}"ExpertRoutine" '
+        'WHERE "id" = $1 AND "expertId" = $2 FOR UPDATE',
         routine_id,
+        expert_id,
         client=change.tx,
     )
     row = await change.tx.expertroutine.find_first(
@@ -337,15 +542,80 @@ async def _write(
     return updated
 
 
-async def _notice(change: TeamExpertChange, expert_id: str) -> str:
-    """What whoever switches a routine on should know."""
-    expert = await change.expert(expert_id)
-    organization = await change.tx.organization.find_unique_or_raise(
-        where={"id": change.standing.organization_id}
+def _seen_by(
+    standing: TeamExpertStanding, row: prisma.models.ExpertRoutine
+) -> TeamExpertRoutine:
+    """Without its connections for someone outside the team, who isn't told which the
+    expert has either."""
+    routine = TeamExpertRoutine.of(row)
+    if standing.access is ExpertAccess.VIEW:
+        return routine.model_copy(update={"connection_ids": None})
+    return routine
+
+
+async def _given(
+    client: Prisma, standing: TeamExpertStanding, expert_id: str
+) -> dict[str, str]:
+    """The expert's connections by id, each with the name it has."""
+    grants = await client.expertcredential.find_many(where={"expertId": expert_id})
+    place = ConnectionPlace(
+        organization_id=standing.organization_id, team_id=standing.team_id
     )
+    rows = await granted_rows(place, [g.credentialId for g in grants], client)
+    names = {row.id: f"{row.displayName} ({row.provider})" for row in rows}
+    # A sign-in without a title is called after its service, as another one may be.
+    alike = [name for name, times in Counter(names.values()).items() if times > 1]
+    return {
+        id: f"{name[:-1]}, {id[:8]})" if name in alike else name
+        for id, name in names.items()
+    }
+
+
+async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) -> str:
+    """What whoever is responsible for the routine from now on should know."""
+    expert = await change.expert(str(row.expertId))
+    return (await _notices(change.tx, change.standing, expert, [row]))[row.id]
+
+
+async def _notices(
+    client: Prisma,
+    standing: TeamExpertStanding,
+    expert: prisma.models.Expert,
+    rows: list[prisma.models.ExpertRoutine],
+) -> dict[str, str]:
+    """The same for each of the expert's routines, by its id, for somebody who can
+    become responsible for it."""
+    if not standing.may_manage or not rows:
+        return {}
+    given = await _given(client, standing, expert.id)
+    organization = await client.organization.find_unique_or_raise(
+        where={"id": standing.organization_id}
+    )
+    return {row.id: _what_to_know(row, given, expert, organization) for row in rows}
+
+
+def _what_to_know(
+    row: prisma.models.ExpertRoutine,
+    given: dict[str, str],
+    expert: prisma.models.Expert,
+    organization: prisma.models.Organization,
+) -> str:
+    uses = [given[id] for id in row.connectionIds if id in given]
+    opens = addresses_in(row.prompt)
     return (
         f"It runs on your usage in {organization.name}, and everyone in the team who "
-        f"can work with {expert.name} can read its runs. {NOT_YET}"
+        f"can work with {expert.name} can read its runs. It reads and writes its "
+        "result, and sends or changes nothing. "
+        + (
+            f"It may use {', '.join(uses)}. Before it uses these accounts it may search "
+            "the web and open pages. After that it can ask each account anything, also "
+            "with what it read in the others. An account that searches or looks things "
+            "up on the web, opens pages or asks a model is closed from then on, like the "
+            "web itself."
+            if uses
+            else "It may use no connected account."
+        )
+        + (f" Its instructions let it open {', '.join(opens)}." if opens else "")
     )
 
 
@@ -357,9 +627,27 @@ async def _timezone(user_id: str) -> str:
 def _times(crons: list[str], team_id: str, key: str, timezone: str) -> list[str]:
     """*crons* with the minute picked where one leaves it open, each checked."""
     spread = spread_crons(crons, seed=f"{team_id}:{key}")
-    for cron in spread:
-        validate_cron(cron, timezone)
+    if _too_often([validate_cron(cron, timezone) for cron in spread]):
+        raise ValueError(TOO_OFTEN)
     return spread
+
+
+def _too_often(times: list[CronTrigger]) -> bool:
+    """Whether two runs come closer than the shortest interval, in the eight days, a
+    week and the night after it, that begin with the first run of each of *times*. Two
+    that meet only later are kept apart as they are claimed (`team_routine_runs`)."""
+    now = datetime.now(UTC)
+    runs: list[datetime] = []
+    for each in times:
+        last, at = None, each.get_next_fire_time(None, now)
+        until = (at or now) + timedelta(days=8)
+        while at is not None and at < until:
+            if last is not None and at - last < SHORTEST_INTERVAL:
+                return True
+            runs.append(at)
+            last, at = at, each.get_next_fire_time(at, at)
+    runs.sort()
+    return any(b - a < SHORTEST_INTERVAL for a, b in pairwise(runs))
 
 
 def _future(at: datetime) -> datetime:

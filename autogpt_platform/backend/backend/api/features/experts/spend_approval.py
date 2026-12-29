@@ -57,9 +57,6 @@ class SpendApprovalNeeded(BaseModel):
     # The expert's own scope, where its thread message is posted.
     organization_id: str | None = None
     team_id: str | None = None
-    # A team owns the expert, so whoever manages its experts approves, for
-    # everyone: there is nothing to park or to ask the user.
-    by_managers: bool = False
 
     @property
     def refusal(self) -> str:
@@ -109,10 +106,8 @@ async def spend_approval_required(
 
     Like the weekly gate, the spend read is a snapshot: concurrent starts can
     each pass before any of them meters, bounded by their own cost."""
-    past = await _past_the_threshold(expert_id)
-    if past is None:
+    if not settings.config.enable_credit:
         return None
-    spent, threshold = past
     window = approval_window()
     expert = await prisma.models.Expert.prisma().find_first(
         where={
@@ -121,6 +116,10 @@ async def spend_approval_required(
         }
     )
     teams = expert is not None and expert.ownerType == OwnerType.TEAM
+    past = await _past(expert_id, threshold_of(expert))
+    if past is None:
+        return None
+    spent, threshold = past
     if (
         await spend_approved(expert_id, window)
         if teams
@@ -135,21 +134,34 @@ async def spend_approval_required(
         window=window,
         organization_id=expert.organizationId if expert else None,
         team_id=expert.teamId if expert else None,
-        by_managers=teams,
     )
 
 
-async def waits_for_managers(expert_id: str) -> bool:
-    """Whether paid work of an expert a team owns is refused until someone who
-    manages the team's experts approves more."""
-    return await _past_the_threshold(
-        expert_id
-    ) is not None and not await spend_approved(expert_id, approval_window())
+async def approval_needed_by_team(
+    expert: prisma.models.Expert,
+) -> tuple[int, int] | None:
+    """What an expert a team owns has spent and its threshold, while its paid work is
+    refused until someone who manages the team's experts approves more."""
+    past = await _past(expert.id, threshold_of(expert))
+    if past is None or await spend_approved(expert.id, approval_window()):
+        return None
+    return past
 
 
-async def _past_the_threshold(expert_id: str) -> tuple[int, int] | None:
-    """Its spend in the window and the threshold, once it reached that."""
-    threshold = approval_threshold()
+def threshold_of(expert: prisma.models.Expert | None) -> int | None:
+    """The threshold that holds for it: what the managers of a team's expert set, else
+    the platform's. None when it never waits."""
+    if (
+        expert is None
+        or expert.ownerType != OwnerType.TEAM
+        or expert.spendApprovalThreshold is None
+    ):
+        return approval_threshold()
+    return expert.spendApprovalThreshold or None
+
+
+async def _past(expert_id: str, threshold: int | None) -> tuple[int, int] | None:
+    """Its spend in the window and *threshold*, once it reached that."""
     if threshold is None or not settings.config.enable_credit:
         return None
     spent = await get_spend(expert_id, approval_window())

@@ -23,7 +23,6 @@ from backend.util.posthog_events import PostHogEvent
 from .action_shadow import RUBRIC_VERSION, ModeVerdict, subject_kind
 from .chat_rules import ChatRule
 from .classifier import Judgement
-from .local_pc import runs_on_local_pc
 from .plain_words import VERSION as PLAIN_WORDS_VERSION
 from .plain_words import Summary
 from .policy import POLICY_VERSION, AutopilotMode, Effect
@@ -56,13 +55,12 @@ def record_decision(
     ``started``: when it reached the gate, by the monotonic clock. ``summary``: what its
     card says of the code it runs."""
     try:
-        pc = runs_on_local_pc(tool_name)
         posthog_client.capture(
             user_id,
             PostHogEvent.CHAT_GATE_DECISION,
             {
                 # First, as the gate's own verdict stands in place of the judge's.
-                **_judges(judgement, on_local_pc=pc is not None),
+                **_judges(judgement),
                 "tool_name": tool_name,
                 "tool_call_id": tool_call_id,
                 "mode": mode,
@@ -72,7 +70,6 @@ def record_decision(
                 "impersonated": is_turn_impersonated(),
                 "effect": effect.value,
                 "subject_kind": subject_kind(subject),
-                "local_pc": pc.system if pc else None,
                 "policy_version": POLICY_VERSION,
                 "verdict": decided,
                 "decided_by": ruled.decided_by,
@@ -154,7 +151,7 @@ def _seconds(since: datetime, until: datetime | None) -> int | None:
     return None if until is None else max(0, round((until - since).total_seconds()))
 
 
-def _judges(judgement: Judgement | None, *, on_local_pc: bool) -> dict[str, Any]:
+def _judges(judgement: Judgement | None) -> dict[str, Any]:
     """Which judge answered, and what it records of its answer."""
     if judgement is None:
         return {"judge": None}
@@ -170,10 +167,8 @@ def _judges(judgement: Judgement | None, *, on_local_pc: bool) -> dict[str, Any]
         }
     return {
         **(answer.verdict.model_dump() if answer.verdict else {}),
-        **answer.changed,
         "judge": "tuned",
-        # The shadow's own, for the same judge. How long it had here is ``deadline_s``.
-        "judge_version": arm_version("tuned", on_local_pc=on_local_pc),
+        "judge_version": arm_version("tuned"),
         "judge_ms": judgement.judge_ms,
         "stopped": answer.stopped,
         "deadline_s": answer.deadline_s,

@@ -5,6 +5,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from backend.copilot.context import get_current_sandbox, is_local_pc_executor
+
 from .references import Reference
 
 # Tool -> (the action, the arguments that name its object, first match wins).
@@ -53,6 +55,8 @@ _ASK: dict[str, tuple[str, tuple[str, ...]]] = {
     "run_capability": ("Run a block", ()),
     "run_agent": ("Run a workflow", ()),
 }
+# The same tool, in a chat that works on the person's own computer (Local PC).
+_ON_THEIR_COMPUTER = "Run a command on your computer"
 # Tool -> the id whose resolved name is the object when no argument names one.
 _OBJECT_ID: dict[str, str] = {
     "edit_agent": "agent_id",
@@ -97,6 +101,8 @@ def headline_for(
     references: list[Reference] | None = None,
 ) -> Headline:
     ask, keys = _ASK.get(tool_name, (f"Run {tool_name.replace('_', ' ')}", ()))
+    if tool_name == "bash_exec" and is_local_pc_executor(get_current_sandbox()):
+        ask = _ON_THEIR_COMPUTER
     headline = named(ask, keys, args)
     if headline.object:
         return headline

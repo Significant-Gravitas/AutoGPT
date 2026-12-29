@@ -7,6 +7,9 @@ CreditTransaction joined through AgentGraphExecution.expertId — these
 counters are a cache, safe to lose (a lost key under-counts one window's
 spend, which only ever errs in the user's favor).
 
+A chat turn's cost counts too, except for an expert a team owns: its limits are in
+the organization's credits, which thinking doesn't use.
+
 Every charge lands in three buckets: the ISO week the weekly budget
 enforces, the UTC day, and a 5-hour window. The 5-hour windows run back to
 back from the Unix epoch, so every one is exactly five hours long and their

@@ -20,9 +20,6 @@ of three subjects:
   links or files to open, an inspector port). Its card shows the path, the
   script or what runs.
 
-A command there (``bash_exec``) is a subject of its own too, which the gate
-rules on as it does in the sandbox.
-
 Each is keyed to the :class:`Place` the call runs in, so a rule on it counts
 for one computer, in one organization, and for no other.
 
@@ -38,10 +35,11 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from backend.blocks._preview import ChangePreview
 from backend.copilot.constants import AUTOPILOT_NAME
-from backend.copilot.gate.policy import LOCAL_PC, Effect
+from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
 from backend.copilot.local_pc_name import one_line
 
+_KEY_PREFIX = "local_pc_computer"
 # Offered only where the user turned the clipboard on, maybe long after a yes
 # to computer use.
 CLIPBOARD_TOOLS = frozenset({"clipboard_read", "clipboard_write"})
@@ -104,7 +102,7 @@ class Place(BaseModel):
         return part
 
     def key(self, what: str) -> str:
-        return f"{LOCAL_PC}:{what}@{self.machine_id}@{self.organization_id or ''}"
+        return f"{_KEY_PREFIX}:{what}@{self.machine_id}@{self.organization_id or ''}"
 
 
 class Computer(BaseModel):
@@ -181,19 +179,6 @@ def use_subject(computer: Computer) -> Subject:
             ask="Use your computer", object=computer.shown, covers=_CALL_ARGUMENTS
         ),
         approve_covers_chat=True,
-    )
-
-
-def shell_subject(computer: Computer) -> Subject:
-    """Commands on *computer*. Which of them ask is for a judge to say, as in the
-    sandbox."""
-    return Subject(
-        key=computer.place.key("shell"),
-        name=f"commands on {computer.where}",
-        effect=Effect.SHELL,
-        preview=ChangePreview(
-            ask=f"Run a command on {_THEIR_COMPUTER}", object=computer.shown
-        ),
     )
 
 

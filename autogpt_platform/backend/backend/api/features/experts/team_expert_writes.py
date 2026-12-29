@@ -163,9 +163,9 @@ class TeamExpertChange:
         return resumed
 
     async def record(
-        self, action: Action, expert_id: str, **details: str | list[str]
+        self, action: Action, expert_id: str, **details: str | list[str] | int | None
     ) -> None:
-        after: dict[str, str | list[str] | bool] = {**details}
+        after: dict[str, str | list[str] | int | None] = {**details}
         if self.standing.access is ExpertAccess.VIEW:
             after["fromOutsideTheTeam"] = True
         await self.tx.auditlog.create(

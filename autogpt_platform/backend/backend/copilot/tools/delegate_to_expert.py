@@ -582,6 +582,7 @@ async def open_delegation_thread(
         delegated_by_expert_id=session.expert_id,
         delegated_by_session_id=session.session_id,
         origin=child_session_origin(session.metadata),
+        for_workflow=session.metadata.for_workflow,
         # Decided here, from the expert row already in hand, so the
         # thread cannot pick up a looser default written in between.
         inherited_autopilot_mode=child_autopilot_mode(session, target.autopilot_mode),

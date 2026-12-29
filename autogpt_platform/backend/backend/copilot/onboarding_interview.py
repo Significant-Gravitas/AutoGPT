@@ -635,6 +635,7 @@ async def _known_about_the_person(session: "ChatSession") -> str:
             kickoff_turn=False,
             user_id=session.user_id,
             organization_id=session.organization_id,
+            company_organization_id=session.company_organization_id,
             expert_blocks=[],
         )
     except Exception as exc:

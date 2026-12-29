@@ -9,7 +9,7 @@ where the SQL block runs it.
 import re
 from typing import Any
 
-from .policy import Effect, is_computer_use
+from .policy import Effect
 from .subject import Subject
 
 _NAMES = frozenset({"command", "code", "script", "source", "sql"})
@@ -19,9 +19,15 @@ _READS_AS_CODE = re.compile(r"[;{}=]|\w\(")
 # Some tools that run SQL call it a query, as others call what they search for.
 _QUERY = "query"
 _SQL_BLOCK = "block:4dc35c0f-4fd8-465e-9616-5a216f1ba2bc"
+# By the shape of a statement, as a person asks to "create a summary" or to "update me" too.
 _READS_AS_SQL = re.compile(
-    r"(^|\()\s*(select|insert|update|delete|merge|create|alter|drop|truncate|grant|revoke)\b"
-    r".+\b(from|into|set|table|view|index|schema|function|policy|on|as)\b",
+    r"(?:^|\()\s*(?:select\b.+?\bfrom\b|(?:insert|merge)\s+into\b|delete\s+from\b"
+    r"|update\s+[\w.\"`\[\]]+(?:\s+(?:as\s+)?\w+)?\s+set\b[^=]{1,200}="
+    r"|(?:create|alter|drop)\s+(?:(?:or\s+replace|temp(?:orary)?|unique|materialized)\s+)*"
+    r"(?:table|view|schema|database|index|function|procedure)\b(?!\s+(?:of|for)\b)"
+    r"|create\s+policy\b.+?\bon\b|(?:alter|drop)\s+(?:policy|trigger|role|user)\b"
+    r"|truncate\s+table\b|(?:grant|revoke)\s+(?:(?:all|privileges|select|insert|update"
+    r"|delete|usage|execute)[\s,]+)+on\b)",
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
 # It is told from its start, as looking for that takes longer the more lines there are.
@@ -67,11 +73,7 @@ def _is_code(key: str, value: Any, subject: Subject | None) -> bool:
     if not isinstance(value, str) or not value.strip():
         return False
     named = key in _NAMES or key.endswith("_code")
-    if (
-        subject is None
-        or subject.effect is Effect.SHELL
-        or is_computer_use(subject.key)
-    ):
+    if subject is None or subject.effect is Effect.SHELL:
         return named
     if key == _QUERY and subject.key == _SQL_BLOCK:
         return True

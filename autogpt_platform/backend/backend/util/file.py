@@ -627,6 +627,11 @@ def _split_data_uri(value: str) -> tuple[str, bool, str] | None:
     return mime_type.strip() or "text/plain", is_base64, data
 
 
+def is_data_uri(value: str) -> bool:
+    """Whether *value* is itself the file it names, as `decode_data_uri` reads it."""
+    return _split_data_uri(value) is not None
+
+
 def decode_data_uri(
     value: str, max_bytes: int | None = None
 ) -> tuple[str, bytes] | None:

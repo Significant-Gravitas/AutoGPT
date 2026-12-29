@@ -13,20 +13,13 @@ from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.copilot.gate import check_action
 from backend.copilot.gate.declined_harness_test import playing
 from backend.copilot.gate.plain_words_harness_test import (
-    HAIKU,
-    SONNET,
     WORDS,
     ExplainedChat,
     explain_cards,
 )
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject, block_subject, mcp_subject
-from backend.copilot.sdk.computer_use_approval import (
-    Computer,
-    Place,
-    computer_subject,
-    shell_subject,
-)
+from backend.copilot.sdk.computer_use_approval import Computer, Place, computer_subject
 from backend.util.posthog_events import PostHogEvent
 
 _OUTSIDE = mcp_subject("https://db.example/mcp", "run_query")
@@ -68,16 +61,6 @@ async def _block_card(
 ) -> dict[str, Any]:
     subject = block_subject(block, inputs, priced=False)
     return await _held(chat, {"id": block.id, "input": inputs}, subject)
-
-
-async def _script_card(chat: ExplainedChat, **others: str) -> dict[str, Any]:
-    """Of a script that works the apps on the person's own computer."""
-    arguments = {"script": "await cua.getApp('Mail')", **others}
-    spec = {"approval_arguments": {"script": "runs this script"}}
-    computer = Computer(place=Place(machine_id="sams-mac"), name="Sam's MacBook")
-    subject = computer_subject("run_script", arguments, spec, computer)
-    call = {"tool": "run_script", "arguments": arguments}
-    return await _held(chat, call, subject, tool="local_pc_computer")
 
 
 def _is_as_it_was(chat: ExplainedChat, card: dict[str, Any]) -> bool:
@@ -123,6 +106,14 @@ async def test_only_what_the_words_are_about_is_folded_away(inputs, fields):
     )
 
 
+async def test_an_argument_that_holds_nothing_but_code_is_folded_whole():
+    inputs = {"step": {"code": "f()", "after": {"code": "g()"}}, "none": {}}
+
+    card = await _block_card(ExplainedChat(), ExecuteCodeStepBlock(), inputs)
+
+    assert card["folded"] == {"fields": ["step"], "lines": [_NOTE]}
+
+
 async def test_where_nothing_is_the_checks_note_stays_in_view():
     inputs = {"step": {"code": "f()", "sandbox": "sbx"}}
 
@@ -141,46 +132,18 @@ async def test_a_code_block_is_told_that_it_runs_on_a_cloud_computer():
     assert "A cloud computer that this chat uses." in shown and "The tool" not in shown
 
 
-async def test_a_script_for_the_apps_there_is_told_whose_computer_it_works():
+async def test_a_script_for_the_apps_on_the_persons_own_computer_has_none_yet():
+    """The models are told only of a cloud computer and of the person's accounts."""
     chat = ExplainedChat()
-
-    card = await _script_card(chat)
-
-    assert card["plain_words"] == WORDS.model_dump()
-    # Its arguments are the script and nothing else, and no code is in view.
-    assert card["folded"] == {"fields": ["arguments"], "lines": []}
-    assert card["headline"]["object"] is None
-    [(_, shown)] = chat.shown
-    assert "await cua.getApp('Mail')" in shown
-    assert "The person's own computer, whose apps this script works" in shown
-    assert "connected accounts" not in shown
-
-
-async def test_a_command_there_still_says_whose_computer_it_runs_on():
+    arguments = {"script": "await cua.getApp('Mail')"}
+    spec = {"approval_arguments": {"script": "runs this script"}}
     computer = Computer(place=Place(machine_id="sams-mac"), name="Sam's MacBook")
+    subject = computer_subject("run_script", arguments, spec, computer)
+    call = {"tool": "run_script", "arguments": arguments}
 
-    card = await _held(
-        ExplainedChat(), {"command": "ls"}, shell_subject(computer), tool="bash_exec"
-    )
+    card = await _held(chat, call, subject, tool="local_pc_computer")
 
-    assert card["plain_words"] == WORDS.model_dump()
-    assert card["headline"]["object"] == "Sam's MacBook"
-
-
-async def test_without_words_its_headline_is_the_script():
-    chat = ExplainedChat()
-    chat.written = {SONNET: "", HAIKU: ""}
-
-    card = await _script_card(chat)
-
-    assert card["headline"]["object"] == "await cua.getApp('Mail')"
-
-
-async def test_an_argument_that_is_only_in_part_code_stays_in_view():
-    card = await _script_card(ExplainedChat(), window="Mail")
-
-    assert card["plain_words"] == WORDS.model_dump()
-    assert card["folded"] == {"fields": [], "lines": []}
+    assert _is_as_it_was(chat, card)
 
 
 async def test_all_the_code_of_a_call_is_shown_wherever_in_it_that_is():
@@ -247,6 +210,14 @@ async def test_what_stands_in_the_place_of_such_code_does_not_count_as_it():
         {"query": "-- last year's\n  update orders\n  set shown = false"},
         {"query": "WITH old AS (SELECT * FROM orders) TABLE old"},
         {"query": "TRUNCATE TABLE orders"},
+        {"query": "insert into orders values (1)"},
+        {"query": "UPDATE ONLY shop.orders SET shown = false"},
+        {"query": 'create or replace view "late" as table orders'},
+        {"query": "alter table orders disable row level security"},
+        {"query": "create policy open on orders to anon"},
+        {"query": "drop policy only_mine"},
+        {"query": "GRANT SELECT, INSERT ON orders TO anon"},
+        {"query": "revoke all privileges on orders from sam"},
         {"query": "mutation { issueDelete(id: 4) }"},
         {"script": "send(all)"},
         {"command": "reboot"},
@@ -265,6 +236,12 @@ async def test_an_outside_tools_code_is_known_by_how_it_reads(inputs):
         {"text": "Hallo", "language_code": "de", "country_code": 49},
         {"code": "SAVE20"},
         {"source": "Google News", "query": "with love from Paris"},
+        {"query": "Create a summary of the meetings on Monday"},
+        {"query": "Update me on news from OpenAI"},
+        {"query": "Update the set list for Friday"},
+        {"query": "Create table of contents for the report on sales"},
+        {"query": "Grant all users access on Monday"},
+        {"query": "Insert the photo into the deck"},
         {"script": "Hi, I'm Anna. Welcome to our spring sale!"},
         {"command": "  "},
     ],

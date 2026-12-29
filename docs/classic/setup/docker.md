@@ -77,7 +77,7 @@ services:
 
 4. Download [`.env.template`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template) and save it as `.env` in the AutoGPT folder.
 5. Follow the standard [configuration instructions](autogpt-classic-agent-setup.md#completing-the-setup),
-   from step 3 onwards and excluding `poetry install` steps.
+   from step 3 onwards and excluding `uv sync` steps.
 6. Pull the image from [Docker Hub](https://hub.docker.com/r/significantgravitas/auto-gpt).
    The `latest-dev` tag is built from `master`, the code these pages describe. The `latest` tag
    is v0.5.1 from April 2024, which lacks newer options such as `--workspace`.
@@ -106,7 +106,7 @@ changes to the codebase.
 
 1. In `classic/original_autogpt`, copy `.env.template` to `.env`.
 2. Follow the standard [configuration instructions](autogpt-classic-agent-setup.md#completing-the-setup),
-   from step 3 onwards and excluding `poetry install` steps.
+   from step 3 onwards and excluding `uv sync` steps.
 3. To keep agent state between runs, add `- ./.autogpt:/app/.autogpt` under `volumes`
    in `docker-compose.yml`.
 4. Use Docker Engine 28.0 or later. The API has no authentication, so `docker-compose.yml`

@@ -7,11 +7,11 @@ is located.
 
 ## Command Line Interface
 
-Running `poetry run autogpt` (or any of its subcommands) with `--help` lists all the possible
+Running `uv run autogpt` (or any of its subcommands) with `--help` lists all the possible
 sub-commands and arguments you can use:
 
 ```shell
-$ poetry run autogpt --help
+$ uv run autogpt --help
 Usage: autogpt [OPTIONS] COMMAND [ARGS]...
 
 Options:
@@ -26,7 +26,7 @@ Commands:
 {% hint style="info" %}
 **For Windows users**
 
-On Windows, you can also use `.\autogpt.bat` in the `original_autogpt` folder instead of `poetry run autogpt`.
+On Windows, you can also use `.\autogpt.bat` in the `original_autogpt` folder instead of `uv run autogpt`.
 Everything else (subcommands, arguments) should work the same.
 {% endhint %}
 
@@ -34,7 +34,7 @@ Everything else (subcommands, arguments) should work the same.
 **Usage with Docker**
 
 For use with Docker, run the examples in the folder with your `docker-compose.yml`
-(`classic/original_autogpt` in a clone of the repository), and replace `poetry run autogpt`
+(`classic/original_autogpt` in a clone of the repository), and replace `uv run autogpt`
 with `docker compose run --rm auto-gpt`:
 
 * `docker compose run --rm auto-gpt run --continuous`
@@ -50,10 +50,10 @@ The `run` sub-command starts AutoGPT with the legacy CLI interface.
 
 <details>
 
-<summary><code>poetry run autogpt run --help</code></summary>
+<summary><code>uv run autogpt run --help</code></summary>
 
 ```shell
-$ poetry run autogpt run --help
+$ uv run autogpt run --help
 Usage: autogpt run [OPTIONS]
 
   Sets up and runs an agent, based on the task specified by the user, or resumes
@@ -110,7 +110,7 @@ This means you can *resume* agents at a later time. See also [agent state](#agen
 
 {% hint style="info" %}
 For legacy reasons, the CLI will default to the `run` subcommand when none is
-specified: running `poetry run autogpt` does the same as `poetry run autogpt run`,
+specified: running `uv run autogpt` does the same as `uv run autogpt run`,
 but this may change in the future.
 {% endhint %}
 
@@ -123,7 +123,7 @@ It is potentially dangerous and may cause your AI to run forever.
 Use at your own risk.
 
 ```shell
-poetry run autogpt run --continuous
+uv run autogpt run --continuous
 ```
 
 To exit the program, press Ctrl+C
@@ -137,10 +137,10 @@ already allow. When it writes a file, you usually see a diff, but not if a shell
 [Agent Client Protocol](https://agentclientprotocol.com/get-started/clients) (ACP).
 
 **1. Install AutoGPT.** With [uv](https://docs.astral.sh/uv/getting-started/installation/), this takes one command. You don't
-need Poetry or a copy of the repository:
+need a copy of the repository:
 
 ```shell
-uv tool install --python 3.12 "git+https://github.com/Significant-Gravitas/AutoGPT#subdirectory=classic"
+uv tool install "git+https://github.com/Significant-Gravitas/AutoGPT#subdirectory=classic"
 ```
 
 `uv tool upgrade autogpt-classic` updates it later.
@@ -163,8 +163,8 @@ uv tool install --python 3.12 "git+https://github.com/Significant-Gravitas/AutoG
 
 If your program can't find `autogpt`, use the full path. `uv tool dir --bin` shows the folder that it is in.
 
-To run your own copy of the repository instead, use `poetry` as the command, with the arguments `-P`,
-`/path/to/AutoGPT/classic`, `run`, `autogpt` and `acp`.
+To run your own copy of the repository instead, use `uv` as the command, with the arguments `run`, `--project`,
+`/path/to/AutoGPT/classic`, `autogpt` and `acp`.
 
 **3. Set your API key** in `~/.autogpt/.env`, or in the environment variables that your program gives AutoGPT (`env`
 above). If a setting is in both, your program's counts. AutoGPT doesn't read a `.env` file in the folder that you open,
@@ -190,10 +190,10 @@ To use AutoGPT from a program of your own, start `autogpt acp` with one of the
 
 <details>
 
-<summary><code>poetry run autogpt acp --help</code></summary>
+<summary><code>uv run autogpt acp --help</code></summary>
 
 ```shell
-$ poetry run autogpt acp --help
+$ uv run autogpt acp --help
 Usage: autogpt acp [OPTIONS]
 
   Runs AutoGPT inside a code editor or another program that supports the Agent
@@ -233,18 +233,18 @@ Here are some common arguments you can use when running AutoGPT:
 * Run AutoGPT in a different workspace directory
 
     ```shell
-    poetry run autogpt run --workspace <directory>
+    uv run autogpt run --workspace <directory>
     ```
 
 * Run AutoGPT with a component configuration file
 
     ```shell
-    poetry run autogpt run --component-config-file <filename>
+    uv run autogpt run --component-config-file <filename>
     ```
 
 {% hint style="info" %}
 There are shorthands for some of these flags, for example `-w` for `--workspace`.
-Use `poetry run autogpt run --help` for more information.
+Use `uv run autogpt run --help` for more information.
 {% endhint %}
 
 ## Agent State
@@ -285,7 +285,7 @@ Follow the step below to enable your logs. You can include these logs when makin
 To print out debug logs:
 
 ```shell
-poetry run autogpt run --debug
+uv run autogpt run --debug
 ```
 
 ## Disabling Commands

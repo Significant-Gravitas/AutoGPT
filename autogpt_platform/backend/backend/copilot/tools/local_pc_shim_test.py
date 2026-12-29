@@ -731,21 +731,6 @@ class TestFilesReadCapped:
         assert not isinstance(raised.value, ShimFileTooLargeError)
         shim._rpc.assert_awaited_once()
 
-    @pytest.mark.parametrize(
-        "code, is_missing",
-        [("PATH_NOT_FOUND", True), ("PATH_OUTSIDE_ALLOWED_ROOT", False)],
-    )
-    @pytest.mark.asyncio(loop_scope="session")
-    async def test_only_a_file_that_is_not_there_is_a_missing_one(
-        self, code, is_missing
-    ):
-        shim = _make_shim_with_rpc({"type": "ERROR", "payload": {"code": code}})
-
-        with pytest.raises(OSError) as raised:
-            await shim.files.read_capped("/Users/test/workspace/x.txt", 10)
-
-        assert isinstance(raised.value, FileNotFoundError) is is_missing
-
 
 class TestFilesWriteBytes:
     @pytest.mark.asyncio(loop_scope="session")

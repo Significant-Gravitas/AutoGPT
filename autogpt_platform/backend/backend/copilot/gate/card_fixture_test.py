@@ -35,7 +35,6 @@ from backend.copilot.gate.subject import (
     workflow_subject,
 )
 from backend.copilot.gate.tuned_answer import TunedAnswer
-from backend.copilot.sdk.computer_use_approval import shell_subject
 from backend.data.graph import GraphModel, NodeModel
 
 FIXTURE = (
@@ -106,18 +105,8 @@ _CHASE_WORDS = PlainWords(
         "entries can be deleted."
     ),
 )
-_DUPLICATES_WORDS = PlainWords(
-    title="Delete duplicate photos from your Pictures folder permanently",
-    does=(
-        "Looks through your Pictures folder and every folder inside it for JPG, JPEG, "
-        "HEIC and PNG photos. When two have identical contents, it keeps the first one "
-        "and deletes the others, then prints how much space was freed."
-    ),
-    undo=(
-        "Deleted duplicates can't be brought back, since no older copy is kept; only a "
-        "backup you made elsewhere could restore them."
-    ),
-)
+_MOVE = {"command": "cd app && bash move.sh", "timeout": 60}
+_MOVE_FILES = RunFiles(texts={"/home/user/app/move.sh": "pg_dump"})
 _MOVE_WORDS = PlainWords(
     title="Move the orders list to a new database, then delete the original",
     does=(
@@ -138,18 +127,6 @@ _INVOICES_WORDS = PlainWords(
         "one as a list on screen."
     ),
     undo="Nothing is changed.",
-)
-_ORDER_WORDS = PlainWords(
-    title="Place an order in Safari on your computer",
-    does=(
-        'Opens the cart page of shop.example.com in your Safari, clicks the "Place your '
-        'order" button, which would buy what is in the cart using whatever you are '
-        "signed in with, then reads the page's headings."
-    ),
-    undo=(
-        "A placed order can't be undone by this program; cancelling or returning would "
-        "have to be done with the shop."
-    ),
 )
 _PRICES = (
     "update products set price = round(price * 1.08, 2) "
@@ -289,14 +266,13 @@ def build_cards() -> list[dict[str, Any]]:
     cards.append(_sandbox_command_card())
     cards.append(_checked_command_card())
     cards.append(_explained_command_card())
-    cards.append(_command_on_their_computer_card())
+    cards.append(_command_that_runs_a_file_card())
     cards.append(_unchecked_command_card())
     cards.append(_command_without_words_card())
     cards.append(_explained_step_card())
     cards.append(_explained_tool_card())
     cards.append(_workflow_step_card())
     cards += [_computer_card(*entry) for entry in _COMPUTER_CALLS]
-    cards.append(_explained_script_card())
     return json.loads(json.dumps(cards, default=str))
 
 
@@ -338,7 +314,6 @@ def _computer_card(
     arguments: dict[str, Any],
     reaches: dict[str, str],
     team: str,
-    summary: Summary | None = None,
 ) -> dict[str, Any]:
     computer = computer_use.Computer(
         place=computer_use.Place(machine_id="machine-1", organization_id="org-1"),
@@ -351,7 +326,7 @@ def _computer_card(
     call = {"tool": tool, "arguments": arguments}
     return {
         "story": story,
-        "review": _row("local_pc_computer", call, subject, summary=summary),
+        "review": _row("local_pc_computer", call, subject),
         "schema": None,
     }
 
@@ -467,25 +442,15 @@ def _explained_command_card() -> dict[str, Any]:
     return {"story": "Explained Command", "review": row, "schema": None}
 
 
-def _command_on_their_computer_card() -> dict[str, Any]:
-    """The same, for a command that runs on the person's own computer."""
-    args = {"command": "cd ~/Pictures && python3 dupes.py", "timeout": 30}
-    files = RunFiles(texts={"/Users/sam/Pictures/dupes.py": "import hashlib"})
-    summary = Summary(words=_DUPLICATES_WORDS)
-    place = computer_use.Place(machine_id="machine-2")
-    computer = computer_use.Computer(place=place, name="Sam's MacBook")
-    row = _asked_by_the_check(args, shell_subject(computer), summary, files)
-    return {"story": "Command On Your Computer", "review": row, "schema": None}
+def _command_that_runs_a_file_card() -> dict[str, Any]:
+    """The same, where the command only names the file that does it."""
+    row = _asked_by_the_check(_MOVE, None, Summary(words=_MOVE_WORDS), _MOVE_FILES)
+    return {"story": "Command That Runs A File", "review": row, "schema": None}
 
 
 def _unchecked_command_card() -> dict[str, Any]:
-    """One that opens while the check is down: nobody has looked at what it runs."""
-    args = {"command": "cd app && bash move.sh", "timeout": 60}
-    card = card_words(
-        "unavailable",
-        answered=False,
-        files=RunFiles(texts={"/home/user/app/move.sh": "pg_dump"}),
-    )
+    """That one while the check is down: nobody has looked at what it runs."""
+    card = card_words("unavailable", answered=False, files=_MOVE_FILES)
     judgement = Judgement(
         allowed=False,
         reason=held_reason("unavailable"),
@@ -495,7 +460,7 @@ def _unchecked_command_card() -> dict[str, Any]:
     )
     summary = Summary(words=_MOVE_WORDS)
     reason = judgement.reason
-    row = _row("bash_exec", args, None, reason, "subject", judgement, summary)
+    row = _row("bash_exec", _MOVE, None, reason, "subject", judgement, summary)
     return {"story": "Unchecked Command", "review": row, "schema": None}
 
 
@@ -526,21 +491,6 @@ def _explained_tool_card() -> dict[str, Any]:
         "review": _row("run_capability", args, subject, summary=summary),
         "schema": None,
     }
-
-
-def _explained_script_card() -> dict[str, Any]:
-    """One that works the apps on the person's computer."""
-    script = {
-        "script": 'const safari = await cua.getApp("Safari");\n'
-        'await safari.openURL("https://shop.example.com/cart");\n'
-        'await safari.click({ label: "Place your order" });\n'
-        'return safari.query({ role: "heading" });'
-    }
-    reaches = {"script": "runs this script, which drives apps"}
-    summary = Summary(words=_ORDER_WORDS)
-    return _computer_card(
-        "Explained Script", "run_script", script, reaches, "", summary
-    )
 
 
 def _command_without_words_card() -> dict[str, Any]:

@@ -25,7 +25,6 @@ from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 
 from .action_shadow import Inputs, chat_unit, subject_kind
-from .arms import local_pc
 from .arms.call import judged_call
 from .arms.prompt import ArmCall, Row
 from .arms.rubric import LLM_RUBRIC, RUBRIC_SHA256, VOUCHED_QUESTION
@@ -45,7 +44,6 @@ from .arms.tuned import (
 )
 from .arms.verdict import ArmVerdict, FailureReason
 from .executed_files import RunFiles
-from .local_pc import runs_on_local_pc
 from .policy import POLICY_VERSION, Effect, effect_for
 from .shadow_copy import rows_before
 from .subject import Subject
@@ -230,17 +228,14 @@ def _record(
     subject = read.subject if read else None
     effect = subject.effect if subject else effect_for(event["tool_name"])
     files = read.files.shown if read and read.files else {}
-    there = read.arm_call.local_pc if read and read.arm_call else None
-    pc = there.pc if there else runs_on_local_pc(event["tool_name"])
     posthog_client.capture(
         user_id,
         PostHogEvent.CHAT_GATE_SHADOW_ARM_DECISION,
         {
             **event,
             "arm": arm.name,
-            "arm_version": arm_version(arm.name, on_local_pc=pc is not None),
+            "arm_version": arm_version(arm.name),
             "arm_sample_rate": rate,
-            "local_pc": pc.system if pc else None,
             "effect": effect.value,
             "subject_kind": subject_kind(subject),
             "policy_version": POLICY_VERSION,
@@ -255,10 +250,9 @@ def _record(
 
 
 @functools.cache
-def arm_version(name: str, *, on_local_pc: bool = False) -> str:
+def arm_version(name: str) -> str:
     """Changes with anything that changes what the judge records: what it
-    decides, and its cap and deadline, which decide its skips and timeouts. A command on
-    the person's own computer has a version of its own, as the judge is told more."""
+    decides, and its cap and deadline, which decide its skips and timeouts."""
     arm = ARMS[name]
     parts = [
         name,
@@ -279,6 +273,5 @@ def arm_version(name: str, *, on_local_pc: bool = False) -> str:
         str(LLM_TIMEOUT_S),
         str(arm.max_in_flight),
         str(arm.deadline_s),
-        *([local_pc.WORDS] if on_local_pc else []),
     ]
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]

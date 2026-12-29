@@ -1971,6 +1971,13 @@ describe("ExpertDetailPage", () => {
     expect(
       within(section).queryByText("Otto is waiting for your approval."),
     ).toBeNull();
+    // Why it asks and the command are only on the card, so it is answered there.
+    expect(within(section).queryByRole("button", { name: /^Approve/ })).toBe(
+      null,
+    );
+    expect(
+      within(section).getByRole("button", { name: "Decline: Run a command" }),
+    ).toBeDefined();
   });
 
   test("leaves setup items to the Team page's Setup needed card", async () => {
