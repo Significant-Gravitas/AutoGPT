@@ -522,12 +522,15 @@ class TestDecodeDataUri:
 
 @pytest.fixture
 async def media_site(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    """A site that answers ``/<status>`` with that status and an error page."""
+    """A site that answers ``/<status>`` with that status and an error page. Its
+    reason repeats the address it was asked for."""
 
     async def answer(request: web.Request) -> web.Response:
         status = int(request.match_info["status"])
         return web.Response(
-            status=status, reason="Use a listed size", text="<!DOCTYPE html>"
+            status=status,
+            reason=f"Use a listed size, not {request.url}",
+            text="<!DOCTYPE html>",
         )
 
     app = web.Application()
@@ -551,14 +554,27 @@ async def _run_with_media(url: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [400, 403, 404, 429])
-async def test_a_media_url_its_site_refuses_is_a_bad_input(media_site, status: int):
+@pytest.mark.parametrize(
+    "status, login, rest",
+    [
+        (400, "", "?sig=secret"),
+        (403, "", "#token=secret"),
+        (404, "", "?sig=secret#token=secret"),
+        (429, "", ""),
+        (401, "user:secret@", ""),
+    ],
+)
+async def test_a_media_url_its_site_refuses_is_a_bad_input(
+    media_site, status: int, login: str, rest: str
+):
+    address = f"{media_site}/{status}"
     with pytest.raises(BlockExecutionError) as failed:
-        await _run_with_media(f"{media_site}/{status}?sig=secret")
+        await _run_with_media(address.replace("://", f"://{login}") + rest)
 
+    shown = address.replace("://", "://[REDACTED]@") if login else address
     assert (
-        f"Could not download the file from {media_site}/{status}: "
-        f"HTTP {status} Error: Use a listed size" in str(failed.value)
+        f"Could not download the file from {shown}: "
+        f"HTTP {status} Error: Use a listed size, not {address}" in str(failed.value)
     )
     assert "DOCTYPE" not in str(failed.value)
     assert "secret" not in str(failed.value)

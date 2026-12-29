@@ -22,6 +22,7 @@ from backend.util.filename import sanitize_filename as sanitize_filename
 from backend.util.request import HTTPClientError, Requests, Response
 from backend.util.settings import Config
 from backend.util.type import MediaFileType
+from backend.util.url_redaction import redact_url, redact_urls_in_text
 from backend.util.virus_scanner import scan_content_safe
 
 MAX_FILE_SIZE_BYTES = Config().max_file_size_mb * 1024 * 1024
@@ -528,11 +529,13 @@ async def _download(url: str) -> Response:
     try:
         return await Requests().get(url)
     except HTTPClientError as e:
-        # Without the query, which can hold a signature, and without the
-        # refusal's body, which is often a whole web page.
-        refusal = str(e).partition(", Body:")[0]
+        # Without what can be a credential: the login, the query and the
+        # fragment. The site's reason can repeat the query it was sent. Its body
+        # is left out too, as it is often a whole web page.
+        address = redact_url(url).partition("?")[0].partition("#")[0]
+        refusal = redact_urls_in_text(str(e).partition(", Body:")[0])
         raise ValueError(
-            f"Could not download the file from {url.partition('?')[0]}: {refusal}"
+            f"Could not download the file from {address}: {refusal}"
         ) from e
 
 
