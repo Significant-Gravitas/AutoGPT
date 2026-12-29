@@ -1,0 +1,95 @@
+"use client";
+
+import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
+import { Dialog } from "@/components/molecules/Dialog/Dialog";
+
+import { AskForPlan } from "./components/AskForPlan";
+import { NewOrganizationForm } from "./components/NewOrganizationForm";
+import { useStartOrganizationDialog } from "./useStartOrganizationDialog";
+
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+/**
+ * How somebody starts an organization. With a team plan waiting for them, they
+ * see what it gives, name it and create it. Without one nothing is created:
+ * they are shown how to ask AutoGPT for a plan.
+ */
+export function StartOrganizationDialog({ open, onOpenChange }: Props) {
+  const dialog = useStartOrganizationDialog({ open, onOpenChange });
+  const { view, plan } = dialog;
+  const invitations = view === "ready" ? dialog.invitations : [];
+
+  return (
+    <Dialog
+      title={view ? titleFor(view, invitations.length) : undefined}
+      styling={{ maxWidth: "30rem", minWidth: "auto" }}
+      controlled={{
+        isOpen: dialog.isOpen,
+        set: (next) => {
+          if (!next) dialog.handleClose();
+        },
+      }}
+    >
+      <Dialog.Content>
+        {view === "ready" || view === "plain" ? (
+          <NewOrganizationForm
+            // A plan with another name or text is another form; what was typed
+            // for the last one isn't kept.
+            key={JSON.stringify([plan?.name, plan?.about])}
+            plan={view === "ready" ? plan : null}
+            isLoadingPlan={dialog.isLoadingPlan}
+            invitations={invitations}
+            onViewInvitation={dialog.handleViewInvitation}
+            onBusyChange={dialog.setIsBusy}
+            onPlanRefused={dialog.handlePlanRefused}
+            onNotNow={dialog.handleClose}
+          />
+        ) : null}
+        {view === "ask" ? (
+          <AskForPlan
+            company={dialog.typedName}
+            onNotNow={dialog.handleClose}
+          />
+        ) : null}
+        {view === "changed" ? <PlanChanged /> : null}
+      </Dialog.Content>
+    </Dialog>
+  );
+}
+
+function PlanChanged() {
+  return (
+    <>
+      <Text variant="body" tone="secondary" className="px-1">
+        Nothing was created. Reload to see what AutoGPT changed.
+      </Text>
+      <Dialog.Footer className="px-1">
+        <Button onClick={() => window.location.reload()}>Reload</Button>
+      </Dialog.Footer>
+    </>
+  );
+}
+
+function titleFor(
+  view: NonNullable<ReturnType<typeof useStartOrganizationDialog>["view"]>,
+  invitationCount: number,
+) {
+  if (invitationCount === 1) return "One invitation is waiting for you";
+  if (invitationCount > 1) {
+    return `${invitationCount} invitations are waiting for you`;
+  }
+  switch (view) {
+    case "ready":
+      return "Your team plan is ready";
+    case "plain":
+      return "Create organization";
+    case "ask":
+      return "No team plan is set up for you yet";
+    case "changed":
+      return "Your team plan changed";
+  }
+}

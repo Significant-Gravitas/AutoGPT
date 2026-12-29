@@ -7,9 +7,15 @@ import { invitationRowDetail } from "@/services/org-team/invitation-words";
 interface Props {
   invitations: UserInvitationResponse[];
   onPick: (invitation: UserInvitationResponse) => void;
+  /** Where joining isn't what the list is for. */
+  isAside?: boolean;
 }
 
-export function InvitationList({ invitations, onPick }: Props) {
+export function InvitationList({
+  invitations,
+  onPick,
+  isAside = false,
+}: Props) {
   return (
     <ul className="flex flex-col divide-y divide-separator rounded-lg border border-border-base">
       {invitations.map((invitation) => (
@@ -25,10 +31,15 @@ export function InvitationList({ invitations, onPick }: Props) {
           </div>
           <Button
             size="small"
-            aria-label={`Join ${invitation.org_name}`}
+            variant={isAside ? "secondary" : "primary"}
+            aria-label={
+              isAside
+                ? `View the invitation to ${invitation.org_name}`
+                : `Join ${invitation.org_name}`
+            }
             onClick={() => onPick(invitation)}
           >
-            Join
+            {isAside ? "View invitation" : "Join"}
           </Button>
         </li>
       ))}
