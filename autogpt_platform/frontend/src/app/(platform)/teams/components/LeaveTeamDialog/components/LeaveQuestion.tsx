@@ -39,7 +39,7 @@ export function LeaveQuestion({
         Here is what happens to what you have in {teamName}.
       </Text>
       {isLoading ? (
-        <Skeleton className="h-96 w-full" />
+        <Skeleton className="my-3 h-96 w-full" />
       ) : (
         <FateList
           fates={fatesOfLeaving({
