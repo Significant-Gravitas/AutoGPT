@@ -590,8 +590,12 @@ describe("OrganizationSettingsPage", () => {
     await goToTab("Members");
     await screen.findByText("Bob");
     await userEvent.click(screen.getByRole("button", { name: "Remove Bob" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(/^Remove Bob \(bob@acme\.test\) from/),
+    ).toBeDefined();
     await userEvent.click(
-      await screen.findByRole("button", { name: "Remove member" }),
+      within(dialog).getByRole("button", { name: "Remove member" }),
     );
 
     await waitFor(() => {

@@ -31,10 +31,11 @@ export function RemoveMemberDialog({
     >
       <Dialog.Content>
         <Text variant="body">
-          Remove {member?.name || member?.email} from this organization?
-          Workflows others here use go to its owner or a teammate. Everything
-          else they have here, including their chats, files, runs and experts,
-          is deleted. This can&apos;t be undone.
+          Remove{" "}
+          {member?.name ? `${member.name} (${member.email})` : member?.email}{" "}
+          from this organization? Workflows others here use go to its owner or a
+          teammate. Everything else they have here, including their chats,
+          files, runs and experts, is deleted. This can&apos;t be undone.
         </Text>
         <div className="flex justify-end gap-2 pt-4">
           <Button variant="secondary" onClick={onCancel} disabled={isRemoving}>
