@@ -159,6 +159,42 @@ describe("a plan that ends within two weeks", () => {
     },
   );
 
+  it.each([
+    [
+      "those who can renew it",
+      true,
+      "2027-01-05T12:00:00Z",
+      "Acme's plan ends on Fri, Jan 15, in 10 days. Everything works until Mon, Jan 18. After that it's read-only until renewed. Nothing is deleted.",
+    ],
+    [
+      "those who can renew it, on the last day",
+      true,
+      "2027-01-15T12:00:00Z",
+      "Acme's plan ends today. Everything works until Mon, Jan 18. After that it's read-only until renewed. Nothing is deleted.",
+    ],
+    [
+      "a member",
+      false,
+      "2027-01-05T12:00:00Z",
+      "Acme's plan ends on Fri, Jan 15. Everything works until Mon, Jan 18. After that it's read-only until renewed. Nothing you make will be deleted. Dana, its owner, looks after the plan.",
+    ],
+  ])(
+    "names the day everything stops, with grace days, to %s",
+    async (_, can_renew, now, message) => {
+      workInAcme(
+        planStatus({
+          state: "ending",
+          can_renew,
+          full_access_until: new Date("2027-01-19T00:00:00Z"),
+        }),
+      );
+      vi.setSystemTime(new Date(now));
+      openHome();
+
+      expect(await screen.findByText(message)).toBeDefined();
+    },
+  );
+
   it("stays hidden for the day, and is back the next", async () => {
     workInAcme(planStatus({ state: "ending", can_renew: true }));
     const { unmount } = openHome();
