@@ -272,10 +272,14 @@ async def resolve_invocable_skill(
                 shared=skill_registry.shared_refs(parsed.extra),
             )
         except skill_registry.SkillPackageLoadError as exc:
-            # A shared file the skill needs is missing or unreadable: the
-            # caller tells the model why. Other package failures (changed
-            # while loading, listing down) pass the command through as typed.
-            if exc.error.startswith("skill_shared"):
+            # A shared file the skill needs is missing or unreadable, or
+            # takes it over the size cap: the caller tells the model why.
+            # Other package failures (changed while loading, listing down)
+            # pass the command through as typed.
+            if (
+                exc.error.startswith("skill_shared")
+                or exc.error == "skill_package_too_large"
+            ):
                 raise
             return None
         except (
@@ -368,8 +372,8 @@ async def inject_skill_invocation(
     except skill_registry.SkillPackageLoadError as exc:
         logger.warning(f"[skills] /{invocation.name} not expanded: {exc.error}")
         rendered = (
-            f"The user ran /{invocation.name}, but the skill was not loaded. "
-            f"{exc.message} Tell the user."
+            f"The user ran /{invocation.name}, but the skill was not loaded "
+            f"({exc.error}). {exc.message} Tell the user."
         )
     except Exception:
         logger.exception("[skills] could not resolve /%s", invocation.name)

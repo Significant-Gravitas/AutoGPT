@@ -1,6 +1,8 @@
 """Shared files: one copy in an owner's ``_shared/`` folder that several of that
 owner's skills point at with ``shared:`` instead of each carrying their own."""
 
+import asyncio
+import hashlib
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -51,6 +53,12 @@ def _on_disk(patched, *parts: str) -> str:
 def _read(path: str) -> str:
     with open(path) as handle:
         return handle.read()
+
+
+def _lease(held: bool = True):
+    lock = MagicMock()
+    lock.refresh = AsyncMock(return_value=held)
+    return lock
 
 
 @pytest.mark.asyncio
@@ -357,7 +365,9 @@ async def test_a_write_that_lands_over_the_count_cap_is_rolled_back(world, monke
         await skills._rollback_shared_overflow(
             manager,
             None,
+            _lease(),
             full="/skills/_shared/b.md",
+            created=True,
             previous=None,
             previous_meta=None,
         )
@@ -458,7 +468,9 @@ async def test_a_rollback_leaves_a_file_a_later_upload_replaced(world, monkeypat
         await skills._rollback_shared_overflow(
             manager,
             None,
+            _lease(),
             full="/skills/_shared/b.md",
+            created=True,
             previous=None,
             previous_meta=None,
             written_checksum="checksum of the write being rolled back",
@@ -496,3 +508,182 @@ async def test_a_failed_shared_load_does_not_leave_a_stale_manifest(
     await skills.store_shared_file(USER, "a.md", b"a1")
     assert isinstance(await _load("alpha"), skills.ReadSkillResponse)
     assert _read(_on_disk(patched, "alpha", "_shared", "a.md")) == "a1"
+
+
+@pytest.mark.parametrize(
+    "previous, held", [(None, True), (b"old", False)], ids=["unreadable", "lease-lost"]
+)
+@pytest.mark.asyncio
+async def test_a_replacement_that_cannot_be_restored_is_kept(world, previous, held):
+    manager, _ = world
+    manager.files["/skills/_shared/a.md"] = b"new"
+    manager.metadata["/skills/_shared/a.md"] = {}
+
+    await skills._rollback_shared_overflow(
+        manager,
+        None,
+        _lease(held),
+        full="/skills/_shared/a.md",
+        created=False,
+        previous=previous,
+        previous_meta=None,
+    )
+
+    assert manager.files["/skills/_shared/a.md"] == b"new"
+
+
+@pytest.mark.asyncio
+async def test_a_store_tells_the_rollback_what_it_wrote(
+    world, fake_learning_store, monkeypatch
+):
+    manager, _ = world
+    rollback = AsyncMock()
+    monkeypatch.setattr(skills, "_rollback_shared_overflow", rollback)
+    original = manager.write_file
+
+    async def returning_the_row(**kwargs):
+        await original(**kwargs)
+        return await manager.get_file_info_by_path(kwargs["path"])
+
+    manager.write_file = returning_the_row
+
+    await skills.store_shared_file(USER, "style.md", b"v1")
+    await skills.store_shared_file(USER, "style.md", b"v2")
+
+    first, second = [call.kwargs for call in rollback.await_args_list]
+    assert first["created"] and not second["created"]
+    assert second["previous"] == b"v1"
+    assert second["written_checksum"] == hashlib.sha256(b"v2").hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_the_write_lease_is_renewed_while_the_write_runs(monkeypatch):
+    monkeypatch.setattr(skills, "_SKILL_WRITE_LOCK_TTL_SECONDS", 0.003)
+    lock = _lease()
+
+    async with skills._keeping_lease(lock):
+        await asyncio.sleep(0.05)
+    renewals = lock.refresh.await_count
+    await asyncio.sleep(0.01)
+
+    assert renewals > 1
+    assert lock.refresh.await_count == renewals
+
+
+@pytest.mark.asyncio
+async def test_a_save_without_the_lock_cannot_add_a_reference(
+    world, fake_learning_store, monkeypatch
+):
+    manager, _ = world
+    monkeypatch.setattr(
+        skills, "_acquire_skill_write_lock", AsyncMock(return_value=None)
+    )
+
+    with pytest.raises(skills.SkillWriteLockError):
+        await _skill("alpha", ["style.md"])
+    await _skill("plain")
+
+    assert "/skills/alpha/SKILL.md" not in manager.files
+    assert "/skills/plain/SKILL.md" in manager.files
+
+
+@pytest.mark.asyncio
+async def test_a_root_that_is_not_text_does_not_block_a_delete(
+    world, fake_learning_store
+):
+    manager, _ = world
+    await skills.store_shared_file(USER, "style.md", b"v1")
+    manager.files["/skills/binary/SKILL.md"] = b"\xff\xfe\x00"
+    manager.metadata["/skills/binary/SKILL.md"] = {}
+
+    await skills.delete_shared_file(USER, "style.md")
+
+    assert "/skills/_shared/style.md" not in manager.files
+
+
+@pytest.mark.parametrize("expert_id", [None, "expert-1"])
+@pytest.mark.asyncio
+async def test_shared_files_use_the_registry_organization_skill_saves_use(
+    world, monkeypatch, expert_id
+):
+    manager, _ = world
+    resolve = AsyncMock(return_value=MagicMock(organization_id="org-9"))
+    registry = MagicMock(resolve_skill_registry_scope=resolve)
+    monkeypatch.setattr(skills, "skill_learning_db", lambda: registry)
+    managers = AsyncMock(return_value=manager)
+    monkeypatch.setattr(skills, "_get_user_skill_manager", managers)
+    lock = AsyncMock(return_value=None)
+    monkeypatch.setattr(skills, "_acquire_skill_write_lock", lock)
+    owner = {"expert_id": expert_id, "organization_id": "org-asked"}
+
+    with pytest.raises(skills.SkillWriteLockError):
+        await skills.store_shared_file(USER, "style.md", b"v1", **owner)
+    with pytest.raises(skills.SkillWriteLockError):
+        await skills.delete_shared_file(USER, "style.md", **owner)
+    await skills.list_shared_files(USER, **owner)
+
+    assert resolve.await_args.args == (USER, expert_id, "org-asked")
+    for call in managers.await_args_list + lock.await_args_list:
+        assert call.kwargs["organization_id"] == "org-9"
+
+
+@pytest.mark.asyncio
+async def test_a_reference_dropped_after_a_failed_load_is_still_pruned(
+    world, fake_learning_store
+):
+    manager, patched = world
+    await skills.store_shared_file(USER, "a.md", b"a1")
+    await skills.store_shared_file(USER, "b.md", b"b1")
+    await _skill("alpha", ["a.md", "b.md"])
+    await _load("alpha")
+    await skills.store_shared_file(USER, "a.md", b"a2")
+    await skills.store_shared_file(USER, "b.md", b"b2")
+    original = manager.read_file
+
+    async def broken_b(path: str) -> bytes:
+        if path.endswith("/_shared/b.md"):
+            raise OSError("blob gone")
+        return await original(path)
+
+    manager.read_file = broken_b
+    assert isinstance(await _load("alpha"), ErrorResponse)
+    manager.read_file = original
+    await _skill("alpha", [])
+    await _load("alpha")
+
+    assert not os.path.exists(_on_disk(patched, "alpha", "_shared", "a.md"))
+
+
+@pytest.mark.asyncio
+async def test_copying_a_skill_to_an_expert_brings_its_shared_files(
+    world, fake_learning_store
+):
+    manager, _ = world
+    skills.experts_db().add_expert_skill_name = AsyncMock()
+    await skills.store_shared_file(USER, "scripts/run.sh", b"echo hi")
+    await _skill("alpha", ["scripts/run.sh"])
+
+    assert await skills.copy_skill_to_expert(USER, "expert-1", "alpha") == "alpha"
+
+    copied = "/experts/expert-1/skills/_shared/scripts/run.sh"
+    assert manager.files[copied] == b"echo hi"
+    [listed] = await skills.list_shared_files(USER, expert_id="expert-1")
+    assert listed.used_by == ["alpha"]
+
+
+@pytest.mark.asyncio
+async def test_copying_never_overwrites_an_experts_different_shared_file(
+    world, fake_learning_store
+):
+    manager, _ = world
+    await skills.store_shared_file(USER, "new.md", b"new")
+    await skills.store_shared_file(USER, "style.md", b"ottos")
+    await skills.store_shared_file(USER, "style.md", b"experts", expert_id="expert-1")
+    await _skill("alpha", ["new.md", "style.md"])
+
+    with pytest.raises(skills.SkillPackageError, match="style.md"):
+        await skills.copy_skill_to_expert(USER, "expert-1", "alpha")
+
+    assert manager.files["/experts/expert-1/skills/_shared/style.md"] == b"experts"
+    assert "/experts/expert-1/skills/_shared/new.md" not in manager.files
+    assert "/experts/expert-1/skills/alpha/SKILL.md" not in manager.files

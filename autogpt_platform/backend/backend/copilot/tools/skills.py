@@ -29,7 +29,15 @@ import posixpath
 import re
 import uuid
 from asyncio import sleep
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeVar, cast
@@ -1496,6 +1504,13 @@ async def store_user_skills(
                     user_id,
                 )
             try:
+                # A shared-file delete checks usage under this lock, so a save
+                # that adds a reference cannot fall back to an unlocked write.
+                if not lock_held and shared_refs(skill.parsed.extra):
+                    raise SkillWriteLockError(
+                        "could not order the write with changes to the shared "
+                        "files; try again"
+                    )
                 if skill.learning.expected_head is not None:
                     if not lock_held:
                         raise SkillWriteLockError(
@@ -3367,6 +3382,13 @@ async def copy_skill_to_expert(
     verbatim: str | None = None
     if origin == SKILL_ORIGIN_MARKETPLACE:
         verbatim = (await manager.read_file(_skill_md_path(slug))).decode("utf-8")
+    await _copy_shared_files(
+        user_id,
+        expert_id,
+        manager,
+        shared_refs(source.extra),
+        organization_id=organization_id,
+    )
     stored = await store_user_skill(
         user_id,
         name=slug,
@@ -3386,6 +3408,49 @@ async def copy_skill_to_expert(
         organization_id=organization_id,
     )
     return stored.name
+
+
+async def _copy_shared_files(
+    user_id: str,
+    expert_id: str,
+    manager: WorkspaceManager,
+    refs: Sequence[str],
+    *,
+    organization_id: str | None,
+) -> None:
+    """Give *expert_id* the shared files a skill being copied to it points at.
+
+    A file the expert already has with the same content is kept. One with
+    different content is never overwritten, since other skills of that expert
+    may use it: the copy is refused instead of binding the skill to it.
+    """
+    if not refs:
+        return
+    sources = await _resolve_shared_refs(manager, None, refs)
+    prefix = f"{shared_folder(None)}/"
+    missing: list[tuple[str, SkillFileInfo]] = []
+    for source in sources:
+        relative = source.path[len(prefix) :]
+        target = await manager.get_file_info_by_path(
+            f"{shared_folder(expert_id)}/{relative}"
+        )
+        if target is None:
+            missing.append((relative, source))
+        elif await manager.read_file(target.path) != await manager.read_file(
+            source.path
+        ):
+            raise SkillPackageError(
+                f"the expert already has a different shared file '{relative}'"
+            )
+    for relative, source in missing:
+        await store_shared_file(
+            user_id,
+            relative,
+            await manager.read_file(source.path),
+            is_executable=source.is_executable,
+            expert_id=expert_id,
+            organization_id=organization_id,
+        )
 
 
 async def _read_package_files(
@@ -4706,7 +4771,8 @@ def _matches_version_files(
 ) -> bool:
     actual = {f.path: (f.checksum, f.is_executable) for f in files}
     expected = {
-        prefix + f.relative_path: (
+        prefix
+        + f.relative_path: (
             hashlib.sha256(f.content).hexdigest(),
             f.is_executable,
         )
@@ -4828,18 +4894,16 @@ async def _sync_skill_package(
         if from_shared and result is None
     ]
     if shared_failed:
-        # Files this pass already rewrote no longer match their manifest
-        # entry; leaving it would let a later load skip a file that is stale.
+        # Files this pass already rewrote are recorded with no digest: a later
+        # load cannot skip them as current, and can still prune them.
         rewritten = {
-            relative
-            for (_, relative, _), result in zip(entries, results)
-            if result is not None and result.target
+            c.relative: {_MANIFEST_SHA: "", _MANIFEST_EXEC: c.executable}
+            for c in results
+            if c is not None and c.target
         }
-        if rewritten & manifest.keys():
+        if rewritten:
             await _write_package_manifest(
-                manifest_path,
-                {k: v for k, v in manifest.items() if k not in rewritten},
-                session_id,
+                manifest_path, {**manifest, **rewritten}, session_id
             )
         raise SkillPackageLoadError(
             "skill_shared_unavailable",
@@ -5081,6 +5145,8 @@ async def _refs_for_skill_root(
     try:
         raw = await manager.read_file(row.path)
         parsed = parse_skill_markdown(raw.decode("utf-8"), fallback_name=slug)
+    except UnicodeDecodeError:
+        return ()  # not a skill, and retrying would never change that
     except Exception as exc:
         logger.warning(
             "[skills] failed to read shared refs from %s", row.path, exc_info=True
@@ -5112,11 +5178,41 @@ async def _shared_usage(
     return {ref: sorted(set(slugs)) for ref, slugs in usage.items()}
 
 
-async def _shared_lock_organization(user_id: str, expert_id: str | None) -> str | None:
-    """The organization skill saves take the write lock under for this owner."""
-    return (
-        await skill_learning_db().resolve_skill_registry_scope(user_id, expert_id, None)
+async def _shared_registry(
+    user_id: str,
+    expert_id: str | None,
+    scope: WorkspaceScope | None,
+    organization_id: str | None,
+) -> tuple[WorkspaceManager, str | None]:
+    """The manager and lock organization for an owner's shared files: the ones
+    skill saves use, so both see the same files and order against each other."""
+    organization_id = (
+        await skill_learning_db().resolve_skill_registry_scope(
+            user_id, expert_id, organization_id
+        )
     ).organization_id
+    manager = await _get_user_skill_manager(
+        user_id, scope, organization_id=organization_id
+    )
+    return manager, organization_id
+
+
+@asynccontextmanager
+async def _keeping_lease(lock: AsyncClusterLock) -> AsyncIterator[None]:
+    """Renew *lock* for as long as the block runs: a virus scan can outlast
+    one lease, and another writer must not get in part way through."""
+
+    async def renew() -> None:
+        while await lock.refresh():
+            await asyncio.sleep(_SKILL_WRITE_LOCK_TTL_SECONDS / 3)
+
+    task = asyncio.create_task(renew())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 async def list_shared_files(
@@ -5124,9 +5220,10 @@ async def list_shared_files(
     *,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    organization_id: str | None = None,
 ) -> list[SharedFile]:
     """Every shared file of one owner, with the skills that use each."""
-    manager = await _get_user_skill_manager(user_id, scope)
+    manager, _ = await _shared_registry(user_id, expert_id, scope, organization_id)
     prefix = f"{shared_folder(expert_id)}/"
     listed = await _list_package_files(
         manager, skill_folder(expert_id), SHARED_DIR, cap=MAX_SHARED_FILES
@@ -5153,6 +5250,7 @@ async def store_shared_file(
     is_executable: bool = False,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    organization_id: str | None = None,
 ) -> SharedFile:
     """Create or replace one shared file; every skill that lists it sees the new
     content on its next load.
@@ -5181,73 +5279,76 @@ async def store_shared_file(
         if failure is not None:
             raise ValueError(failure.describe())
 
-    manager = await _get_user_skill_manager(user_id, scope)
+    manager, organization_id = await _shared_registry(
+        user_id, expert_id, scope, organization_id
+    )
     lock = await _acquire_skill_write_lock(
-        user_id,
-        expert_id,
-        organization_id=await _shared_lock_organization(user_id, expert_id),
+        user_id, expert_id, organization_id=organization_id
     )
     if lock is None:
         raise SkillWriteLockError(
             "could not order the write with other changes to these skills; try again"
         )
     try:
-        folder = shared_folder(expert_id)
-        existing = await _list_package_files(
-            manager, skill_folder(expert_id), SHARED_DIR, cap=None
-        )
-        full = f"{folder}/{path}"
-        replacing = next((f for f in existing if f.path == full), None)
-        if replacing is None and len(existing) >= MAX_SHARED_FILES:
-            raise SkillPackageError(
-                f"the shared files are full ({MAX_SHARED_FILES} files); delete "
-                "one first",
-                over_limit=True,
+        async with _keeping_lease(lock):
+            folder = shared_folder(expert_id)
+            existing = await _list_package_files(
+                manager, skill_folder(expert_id), SHARED_DIR, cap=None
             )
-        previous: bytes | None = None
-        if replacing is not None:
-            # The copy is only for rolling an overflow back. A blob that cannot
-            # be read must not stop the owner replacing it, which is how a
-            # broken shared file gets fixed.
-            try:
-                previous = await manager.read_file(full)
-            except Exception:
-                logger.warning(
-                    "[skills] could not back up %s before replacing it",
-                    full,
-                    exc_info=True,
+            full = f"{folder}/{path}"
+            replacing = next((f for f in existing if f.path == full), None)
+            if replacing is None and len(existing) >= MAX_SHARED_FILES:
+                raise SkillPackageError(
+                    f"the shared files are full ({MAX_SHARED_FILES} files); delete "
+                    "one first",
+                    over_limit=True,
                 )
-        total = (
-            sum(f.size_bytes for f in existing)
-            - (replacing.size_bytes if replacing is not None else 0)
-            + len(content)
-        )
-        if total > MAX_PACKAGE_BYTES:
-            raise SkillPackageError(
-                f"the shared files would be {total} bytes; the limit is "
-                f"{MAX_PACKAGE_BYTES}",
-                over_limit=True,
+            previous: bytes | None = None
+            if replacing is not None:
+                # The copy is only for rolling an overflow back. A blob that cannot
+                # be read must not stop the owner replacing it, which is how a
+                # broken shared file gets fixed.
+                try:
+                    previous = await manager.read_file(full)
+                except Exception:
+                    logger.warning(
+                        "[skills] could not back up %s before replacing it",
+                        full,
+                        exc_info=True,
+                    )
+            total = (
+                sum(f.size_bytes for f in existing)
+                - (replacing.size_bytes if replacing is not None else 0)
+                + len(content)
             )
-        row = await manager.write_file(
-            content=content,
-            filename=posixpath.basename(path),
-            path=full,
-            mime_type=None,
-            overwrite=True,
-            metadata={_META_EXECUTABLE: True} if is_executable else None,
-        )
-        await _rollback_shared_overflow(
-            manager,
-            expert_id,
-            full=full,
-            previous=previous,
-            previous_meta=(
-                {_META_EXECUTABLE: True}
-                if replacing and replacing.is_executable
-                else None
-            ),
-            written_checksum=getattr(row, "checksum", None),
-        )
+            if total > MAX_PACKAGE_BYTES:
+                raise SkillPackageError(
+                    f"the shared files would be {total} bytes; the limit is "
+                    f"{MAX_PACKAGE_BYTES}",
+                    over_limit=True,
+                )
+            row = await manager.write_file(
+                content=content,
+                filename=posixpath.basename(path),
+                path=full,
+                mime_type=None,
+                overwrite=True,
+                metadata={_META_EXECUTABLE: True} if is_executable else None,
+            )
+            await _rollback_shared_overflow(
+                manager,
+                expert_id,
+                lock,
+                full=full,
+                created=replacing is None,
+                previous=previous,
+                previous_meta=(
+                    {_META_EXECUTABLE: True}
+                    if replacing and replacing.is_executable
+                    else None
+                ),
+                written_checksum=getattr(row, "checksum", None),
+            )
     finally:
         await _release_skill_write_lock(lock, user_id)
     return SharedFile(
@@ -5261,17 +5362,24 @@ async def store_shared_file(
 async def _rollback_shared_overflow(
     manager: WorkspaceManager,
     expert_id: str | None,
+    lock: AsyncClusterLock,
     *,
     full: str,
+    created: bool,
     previous: bytes | None,
     previous_meta: dict[str, Any] | None,
     written_checksum: str | None = None,
 ) -> None:
     """Undo a write that left the shared folder over its count or size cap.
 
-    The lock can expire during the virus scan inside ``write_file``, so a
-    second upload can pass the same pre-write count. Recounting after the
-    write and rolling this file back keeps the folder within the limits.
+    The lease can still be lost (Redis unreachable) during the virus scan
+    inside ``write_file``, so a second upload can pass the same pre-write
+    count. Recounting after the write and rolling this file back keeps the
+    folder within the limits.
+
+    A replaced file is only ever restored, never deleted: skills point at it.
+    When it cannot be restored safely (its old bytes were unreadable, or the
+    lease is gone and a later upload could be overwritten) the new write stays.
 
     When *written_checksum* is given and the file no longer has it, a later
     upload has replaced this write: that upload checks the limits itself, so
@@ -5292,9 +5400,13 @@ async def _rollback_shared_overflow(
     )
     if replaced:
         pass
-    elif previous is None:
+    elif created:
+        # By id, so a later upload's new row is never the one removed.
         if info is not None:
             await manager.delete_file(info.id)
+    elif previous is None or not await lock.refresh():
+        logger.warning("[skills] kept %s over the shared-file limit", full)
+        return
     else:
         await manager.write_file(
             content=previous,
@@ -5316,6 +5428,7 @@ async def delete_shared_file(
     *,
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
+    organization_id: str | None = None,
 ) -> str:
     """Delete one shared file, unless a skill still lists it.
 
@@ -5330,11 +5443,11 @@ async def delete_shared_file(
     error = _package_path_error(path)
     if error:
         raise SkillPackageError(error)
-    manager = await _get_user_skill_manager(user_id, scope)
+    manager, organization_id = await _shared_registry(
+        user_id, expert_id, scope, organization_id
+    )
     lock = await _acquire_skill_write_lock(
-        user_id,
-        expert_id,
-        organization_id=await _shared_lock_organization(user_id, expert_id),
+        user_id, expert_id, organization_id=organization_id
     )
     if lock is None:
         raise SkillWriteLockError(

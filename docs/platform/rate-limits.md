@@ -115,6 +115,19 @@ An Expert posts the result of each finished run in its chat, up to 10 a day per 
 
 Failed generations count too. Past either limit, the request is refused with `429`, the message "Please wait before generating again. Limit: 10 avatars per day.", and a `Retry-After` header. Not configurable.
 
+## Shared skill files
+
+Skills can list files kept once in a shared folder, one folder for your own skills and one for each Expert's.
+
+| Limit | Value |
+|---|---|
+| Files in one shared folder | 100 |
+| Size of one shared file | 2 MB |
+| All the files in one shared folder together | 20 MB |
+| A skill's own files plus the shared files it uses | 20 MB |
+
+An upload that would pass one of the first three limits is refused and the folder stays as it was. A skill over the last limit is not loaded, and Otto or the Expert is told why.
+
 ## Workflows
 
 ### Runs at once

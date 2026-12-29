@@ -18,6 +18,7 @@ from backend.copilot.tools.skills import (
     MAX_PACKAGE_FILES,
     BuiltInSkillError,
     ParsedSkill,
+    SharedFile,
     SharedFileInUseError,
     SkillFile,
     SkillLimitError,
@@ -943,6 +944,49 @@ def test_deleting_a_file_skills_still_use_is_409_and_names_them(
 
     assert response.status_code == 409
     assert "alpha" in response.json()["detail"] and "beta" in response.json()["detail"]
+
+
+def test_shared_routes_pass_the_callers_organization_on(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    owner = mocker.patch(
+        "backend.api.features.skills.routes._require_skill_owner", AsyncMock()
+    )
+    stores = {
+        name: mocker.patch(
+            f"backend.api.features.skills.routes.{name}",
+            AsyncMock(return_value=value),
+        )
+        for name, value in (
+            ("list_shared_files", []),
+            ("store_shared_file", SharedFile(path="a.md", size_bytes=5)),
+            ("delete_shared_file", "a.md"),
+        )
+    }
+
+    client.get("/skills/_shared")
+    _put_shared("a.md")
+    client.delete("/skills/_shared/a.md")
+
+    for mock in [owner, *stores.values()]:
+        assert mock.await_args is not None
+        assert mock.await_args.kwargs["organization_id"] == "test-org"
+
+
+def test_an_upload_that_cannot_be_ordered_is_409(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.skills.routes.store_user_skill",
+        AsyncMock(side_effect=SkillWriteLockError("try again")),
+    )
+
+    response = client.post(
+        "/skills",
+        json={"content": "---\nname: a\ndescription: d\n---\nbody"},
+    )
+
+    assert response.status_code == 409
 
 
 def test_deleting_a_missing_shared_file_is_404(

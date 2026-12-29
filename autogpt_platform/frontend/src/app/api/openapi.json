@@ -22878,7 +22878,8 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          }
+          },
+          "503": { "description": "Which skills use it could not be checked" }
         }
       },
       "put": {

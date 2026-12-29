@@ -240,7 +240,8 @@ async def _store_uploaded_skill(
     organization_id: str | None = None,
 ) -> ParsedSkill:
     """Persist a parsed upload, mapping each refusal to its status: 409 at the
-    per-expert cap, 413 over a package limit, 400 for anything malformed."""
+    per-expert cap or when the write could not be ordered, 413 over a package
+    limit, 400 for anything malformed."""
     try:
         return await store_user_skill(
             user_id,
@@ -257,7 +258,7 @@ async def _store_uploaded_skill(
             summary="Uploaded by owner",
             organization_id=organization_id,
         )
-    except SkillLimitError as exc:
+    except (SkillLimitError, SkillWriteLockError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except (VirusDetectedError, VirusScanError) as exc:
         logger.warning(f"[skills] virus scan rejected an uploaded skill: {exc}")
@@ -300,14 +301,17 @@ async def list_copilot_shared_files(
         default=None,
         description="List this expert's shared files instead of personal Otto's.",
     ),
+    ctx: RequestContext = Security(get_request_context),
 ) -> list[CopilotSharedFile]:
     """Every shared file of one owner and the skills that use it. Shared files
     belong to the owner whose skills use them: another expert's, or another
     user's, are never listed."""
-    await _require_skill_owner(user_id, expert_id)
+    await _require_skill_owner(user_id, expert_id, organization_id=ctx.org_id)
     return [
         CopilotSharedFile(**f.model_dump())
-        for f in await list_shared_files(user_id, expert_id=expert_id)
+        for f in await list_shared_files(
+            user_id, expert_id=expert_id, organization_id=ctx.org_id
+        )
     ]
 
 
@@ -330,14 +334,20 @@ async def put_copilot_shared_file(
     expert_id: str | None = Query(
         default=None, description="Store it as this expert's shared file."
     ),
+    ctx: RequestContext = Security(get_request_context),
 ) -> CopilotSharedFile:
     """Store one file once; every skill that lists it sees the new content the
     next time it loads."""
-    await _require_skill_owner(user_id, expert_id)
+    await _require_skill_owner(user_id, expert_id, organization_id=ctx.org_id)
     data = await _read_upload(file, MAX_PACKAGE_FILE_BYTES)
     try:
         stored = await store_shared_file(
-            user_id, path, data, is_executable=is_executable, expert_id=expert_id
+            user_id,
+            path,
+            data,
+            is_executable=is_executable,
+            expert_id=expert_id,
+            organization_id=ctx.org_id,
         )
     except SkillPackageError as exc:
         raise HTTPException(status_code=413 if exc.over_limit else 400, detail=str(exc))
@@ -369,12 +379,15 @@ async def delete_copilot_shared_file(
     expert_id: str | None = Query(
         default=None, description="Delete this expert's shared file."
     ),
+    ctx: RequestContext = Security(get_request_context),
 ) -> dict[str, str]:
     """Delete a shared file. A file a skill still lists is refused with 409
     naming those skills, so none is left unable to load."""
-    await _require_skill_owner(user_id, expert_id)
+    await _require_skill_owner(user_id, expert_id, organization_id=ctx.org_id)
     try:
-        deleted = await delete_shared_file(user_id, path, expert_id=expert_id)
+        deleted = await delete_shared_file(
+            user_id, path, expert_id=expert_id, organization_id=ctx.org_id
+        )
     except SkillPackageError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except SkillNotFoundError as exc:
