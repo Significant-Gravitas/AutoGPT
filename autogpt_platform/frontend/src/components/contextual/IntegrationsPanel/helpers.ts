@@ -41,6 +41,7 @@ export function typeBadgeLabel(type: CredentialType): string {
 const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   aiml_api: "AI/ML API",
   anysearch: "AnySearch",
+  callrail: "CallRail",
   github: "GitHub",
   google: "Google",
   google_maps: "Google Maps",
@@ -56,6 +57,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   jina: "Jina",
   linkedin: "LinkedIn",
   quickbooks: "QuickBooks",
+  shipstation: "ShipStation",
   sam_gov: "SAM.gov",
   twitter: "X",
   zerobounce: "ZeroBounce",

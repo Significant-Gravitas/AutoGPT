@@ -56,6 +56,8 @@ from pydantic import (
     PrivateAttr,
     TypeAdapter,
     ValidationError,
+    ValidationInfo,
+    field_validator,
 )
 from pydantic.fields import computed_field
 
@@ -99,6 +101,7 @@ from backend.util.text_limits import (
     MAX_GRAPH_NAME_LENGTH,
     MAX_INSTRUCTIONS_LENGTH,
     MAX_LIST_ENTRIES,
+    UNSAVEABLE_CHARACTER,
 )
 
 from .block import BlockInput
@@ -367,6 +370,18 @@ class GraphBaseMeta(BaseDbModel):
     recommended_schedule_cron: str | None = None
     forked_from_id: str | None = None
     forked_from_version: GraphVersion | None = None
+
+    # Unlike the length bound above, this can live on the model: Postgres
+    # text columns cannot store NUL, so no stored row read through
+    # `GraphMeta`/`GraphModel` can carry one. Rejecting it here turns a
+    # create/update into a 422 instead of a 500 from the database.
+    # `instructions` is left out: a save doesn't write it.
+    @field_validator("name", "description")
+    @classmethod
+    def _text_must_not_contain_nul(cls, value: str, info: ValidationInfo) -> str:
+        if "\x00" in value:
+            raise ValueError(f"Workflow {info.field_name} {UNSAVEABLE_CHARACTER}")
+        return value
 
 
 class _SharedSubGraphMemo(BaseModel):

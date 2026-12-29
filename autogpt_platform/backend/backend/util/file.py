@@ -19,9 +19,10 @@ from backend.util.cloud_storage import get_cloud_storage_handler
 from backend.util.filename import MAX_FILENAME_BYTES as MAX_FILENAME_BYTES
 from backend.util.filename import MAX_FILENAME_LENGTH as MAX_FILENAME_LENGTH
 from backend.util.filename import sanitize_filename as sanitize_filename
-from backend.util.request import Requests
+from backend.util.request import HTTPClientError, Requests, Response
 from backend.util.settings import Config
 from backend.util.type import MediaFileType
+from backend.util.url_redaction import redact_url, redact_urls_in_text
 from backend.util.virus_scanner import scan_content_safe
 
 MAX_FILE_SIZE_BYTES = Config().max_file_size_mb * 1024 * 1024
@@ -419,7 +420,7 @@ async def store_media_file(
 
     elif file.startswith(("http://", "https://")):
         # URL - download first to get Content-Type header
-        resp = await Requests().get(file)
+        resp = await _download(file)
 
         # Check file size limit
         if len(resp.content) > MAX_FILE_SIZE_BYTES:
@@ -520,6 +521,22 @@ async def store_media_file(
 
     else:
         raise ValueError(f"Invalid return_format: {return_format}")
+
+
+async def _download(url: str) -> Response:
+    """Fetch a media URL. One its site refuses (4xx) is a ``ValueError``, so a
+    block reports it as a bad input and not as an unknown error of ours."""
+    try:
+        return await Requests().get(url)
+    except HTTPClientError as e:
+        # Without what can be a credential: the login, the query and the
+        # fragment. The site's reason can repeat the query it was sent. Its body
+        # is left out too, as it is often a whole web page.
+        address = redact_url(url).partition("?")[0].partition("#")[0]
+        refusal = redact_urls_in_text(str(e).partition(", Body:")[0])
+        raise ValueError(
+            f"Could not download the file from {address}: {refusal}"
+        ) from e
 
 
 def get_dir_size(path: Path) -> int:
