@@ -33,7 +33,7 @@ export function useOrganizationFacts(org: Org) {
     sheetLine: sheetLine(standing, member),
     isPlanLoading: isPlanLoading || isStatusLoading,
     canInvite,
-    isInviteOff: canInvite && needsPlanToInvite(plan),
+    isInviteOff: canInvite && needsPlanToInvite(plan, status),
     canManageBilling:
       !canInvite && isBillingEnabled && Boolean(member?.is_billing_manager),
   };

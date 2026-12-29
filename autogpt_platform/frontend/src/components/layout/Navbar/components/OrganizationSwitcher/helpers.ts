@@ -1,6 +1,7 @@
 import { formatTierLabel } from "@/app/(platform)/copilot/components/usageHelpers";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import {
   formatPlanDay,
   formatPlanWeekday,
@@ -95,10 +96,14 @@ function planWords(plan: OrgPlanResponse | undefined, endsSoonAt: Date | null) {
 }
 
 // The server refuses an invitation without a plan that counts
-// (`assert_free_seat`, orgs/seats.py).
-export function needsPlanToInvite(plan: OrgPlanResponse | undefined) {
+// (`assert_free_seat`, orgs/seats.py). Either answer about the plan can say so.
+export function needsPlanToInvite(
+  plan: OrgPlanResponse | undefined,
+  status: OrgPlanStatus | null,
+) {
   return (
-    plan !== undefined && ["ended", "canceled", "none"].includes(plan.state)
+    status?.state === "ended" ||
+    (plan !== undefined && ["ended", "canceled", "none"].includes(plan.state))
   );
 }
 
