@@ -51,7 +51,9 @@ function DaysForm({ start, onChoose, onClose }: Omit<Props, "isOpen">) {
 
   return (
     <form onSubmit={handleSubmit}>
-      <div className="grid grid-cols-2 items-start gap-3 pt-2">
+      <div
+        className={`grid grid-cols-2 items-start gap-3 pt-2 ${isWrongWayRound ? "pb-8" : ""}`}
+      >
         <Input
           id="spend-from"
           type="date"

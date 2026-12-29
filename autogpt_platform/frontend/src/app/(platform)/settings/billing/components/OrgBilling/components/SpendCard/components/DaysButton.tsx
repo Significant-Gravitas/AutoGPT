@@ -13,6 +13,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 
+import { useIsMobile } from "@/hooks/use-mobile";
+
 import type { DaysChoice } from "../../../../../spend-days";
 import type { useSpendDays } from "../../../../../useSpendDays";
 import { ChooseDaysDialog } from "./ChooseDaysDialog";
@@ -25,6 +27,7 @@ interface Props {
 export function DaysButton({ orgName, spendDays }: Props) {
   const { choice, days, now, setChoice, chooseDays } = spendDays;
   const [isChoosing, setIsChoosing] = useState(false);
+  const isMobile = useIsMobile();
 
   return (
     <>
@@ -39,7 +42,10 @@ export function DaysButton({ orgName, spendDays }: Props) {
             {days.label}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-60">
+        <DropdownMenuContent
+          align={isMobile ? "start" : "end"}
+          className="w-60"
+        >
           <DropdownMenuRadioGroup
             value={choice}
             onValueChange={(value) => setChoice(value as DaysChoice)}

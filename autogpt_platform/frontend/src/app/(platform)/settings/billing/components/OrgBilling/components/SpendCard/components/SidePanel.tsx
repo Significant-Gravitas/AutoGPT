@@ -39,11 +39,7 @@ export function SidePanel({
         side={isMobile ? "bottom" : "right"}
         aria-describedby={undefined}
         onCloseAutoFocus={onClosed}
-        className={
-          isMobile
-            ? "max-h-[85dvh] overflow-y-auto"
-            : "w-full overflow-y-auto sm:max-w-md"
-        }
+        className={isMobile ? undefined : "w-full overflow-y-auto sm:max-w-md"}
       >
         {above}
         <SheetTitle asChild>

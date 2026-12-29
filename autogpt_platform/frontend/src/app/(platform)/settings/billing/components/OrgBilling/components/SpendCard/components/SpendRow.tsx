@@ -1,4 +1,4 @@
-import { ArrowRight01Icon, LockIcon } from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, SquareLock02Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -130,7 +130,7 @@ function RowContent({
 export function PrivateMark() {
   return (
     <span className="shrink-0 self-center">
-      <Icon icon={LockIcon} size={12} tone="muted" aria-hidden />
+      <Icon icon={SquareLock02Icon} size={12} tone="muted" aria-hidden />
       <span className="sr-only">Private</span>
     </span>
   );
