@@ -38,9 +38,10 @@ MAX_COMMENTS = COMMENT_PAGE_SIZE * MAX_SCAN_PAGES
 # Korean adds endings to them: a letter of theirs next to a keyword ends it.
 _UNSPACED = (
     r"\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff"
-    r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+    r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U0003ffff"
 )
-_SAME_WORD = rf"[^\W{_UNSPACED}]"
+# \u0300 to \u036f are accents that have no letter of their own to join.
+_SAME_WORD = rf"(?:(?![{_UNSPACED}])[\w\u0300-\u036f])"
 
 _TEST_COMMENT = InstagramComment.model_validate(
     {

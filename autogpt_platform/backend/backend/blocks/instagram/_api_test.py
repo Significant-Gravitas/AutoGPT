@@ -154,6 +154,8 @@ async def test_a_search_gives_up_after_the_newest_pages_and_says_so():
         ("leadsé", False),
         ("pre\u0301leads", False),
         ("лидыleads", False),
+        ("x\u0334leads", False),
+        ("LEADS\U00020bb7", True),
         ("𝐋𝐄𝐀𝐃𝐒 please", True),
         ("ＬＥＡＤＳ", True),
         ("LEADS요", True),

@@ -30,4 +30,9 @@ Meta also asks for a Live app, Advanced Access for `instagram_business_manage_co
 
 ## Until then
 
-Run a workflow on a schedule: Get Instagram Comments with `keywords` and `posted_after`, then Send Instagram Private Reply and Reply to Instagram Comment. Keep `posted_after` between runs with Persist Information and Retrieve Information. Move it on to the newest comment's time only when `has_more` is false. When it is true, older matches were left out: keep the old time and run again with a higher `limit`. That reaches the 1,000 newest comments and no further, as each run starts from the newest and there is no cursor, so check a busy post more often. Instagram takes one private reply per comment, so a comment picked up twice gets an error, not a second message.
+Run a workflow on a schedule: Get Instagram Comments with `keywords`, `posted_after` and `limit` at 1,000, then Send Instagram Private Reply, then Reply to Instagram Comment. Two things keep people from being answered twice:
+
+- Save the newest comment's time with Persist Information and use it as the next run's `posted_after`. Don't run the same period again with a higher limit: each run starts from the newest comment and gives the same ones again.
+- Take the public reply's `comment_id` from Send Instagram Private Reply, not from Get Instagram Comments. Instagram takes one private reply per comment, so a comment picked up twice stops there with an error.
+
+A run reaches the 1,000 newest comments and there is no cursor to go further, so check a busy post more often.
