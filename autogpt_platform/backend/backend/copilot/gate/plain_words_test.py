@@ -429,7 +429,7 @@ def _repeating(password: str) -> str:
         ("./reset.sh hunter2", "hunter2", True),
         # A part of another word, or too short to tell.
         ("./reset.sh --token=rest", "the restored one", True),
-        ("curl -u sam:a https://x.example", "a new one", True),
+        ("curl -u sam:b https://x.example", "plan b of theirs", True),
     ],
 )
 async def test_a_summary_does_not_repeat_a_password_of_the_code(
