@@ -36,8 +36,9 @@ export function useCreditsPace({ enabled }: { enabled: boolean }): CreditsPace {
   const ageInDays = organization.data
     ? differenceInCalendarDays(now, new Date(organization.data.created_at))
     : 0;
-  // The day it was made and today both count.
-  const days = Math.min(PACE_DAYS, ageInDays + 1);
+  // The day it was made and today both count. Never none, on a computer whose
+  // clock is behind the server's.
+  const days = Math.min(PACE_DAYS, Math.max(1, ageInDays + 1));
 
   return {
     centsPerDay: isKnown ? (spend.data?.total_spent ?? 0) / days : null,
