@@ -22,7 +22,6 @@ from prisma import Json
 from pydantic import BaseModel
 from referencing import Registry
 
-from .deferred_stripe import loaded_stripe
 from .truncate import truncate
 from .type import type_match
 
@@ -110,12 +109,12 @@ def to_dict(data: Any, **kwargs: Any) -> Any:
     plain Python values."""
     encoders: dict[Any, Any] = {}
     # Either value can only exist once its library is imported, so this never
-    # imports or loads one.
+    # imports one.
     if numpy := sys.modules.get("numpy"):
         encoders[numpy.generic] = numpy.generic.item
     # Without this a Stripe object is encoded by its attributes, which hold the
     # API key it was fetched with.
-    if stripe := loaded_stripe():
+    if stripe := sys.modules.get("stripe"):
         encoders[stripe.StripeObject] = _stripe_object_to_dict
     if encoders:
         kwargs["custom_encoder"] = {

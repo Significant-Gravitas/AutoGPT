@@ -5,8 +5,6 @@ sends a notice here: the customer.subscription.updated webhook does, once per
 flip, keyed by the trial's notification revision.
 """
 
-from __future__ import annotations
-
 from datetime import UTC, datetime
 from typing import Literal
 
