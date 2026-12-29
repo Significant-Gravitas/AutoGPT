@@ -2,7 +2,7 @@ import { redis } from "@devvit/web/server";
 import { createDevvitTest } from "@devvit/test/server/vitest";
 import { describe, expect, vi } from "vitest";
 import { DAY, HOUR, MINUTE } from "../../src/env";
-import { readRecords, saveRecord, type ReleaseRecord } from "../../src/releases/store";
+import { forgetReads, readRecords, saveRecord, type ReleaseRecord } from "../../src/releases/store";
 import { ENDPOINTS } from "../../src/router";
 import {
   ACTIONS_BOT,
@@ -1000,6 +1000,23 @@ describe("the reads", () => {
     expect(second.removed).toBe(true);
     expect(world.reddit.own()).toHaveLength(2);
     expect(before.slice(calls)).toEqual(expect.arrayContaining(["edit", "remove"]));
+  });
+
+  test("a pause while they're under way posts nothing that run, and the release posts on the next", async () => {
+    const world = onSchedule();
+    world.github.add(TAG);
+    const ping = world.github.ping(TAG);
+    // The schedule finds the app paused while this run reads the record's statuses.
+    world.github.during = async () => {
+      if (world.github.requests.at(-1)?.url === statusesOf(ping)) await forgetReads();
+    };
+    await tick(world);
+    world.github.during = null;
+    expect(statusReads(world)).toEqual([statusesOf(ping)]);
+    expect(world.reddit.own()).toEqual([]);
+
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
   });
 });
 

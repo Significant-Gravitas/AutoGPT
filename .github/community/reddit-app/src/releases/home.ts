@@ -156,7 +156,7 @@ export async function checkHome(base: Run): Promise<string[]> {
     if (!liveTags.has(tag)) await guard(run, tag, () => missing(run, tag, record, releases));
   }
   // Last, after the run's edits and take-downs.
-  if (config.followPings) await postPinged(run, live);
+  if (config.followPings) await postPinged(run, live, pauses);
   log("check_done", { releases: releases.length, test: config.testMode, actions: run.done.length });
   return run.done.length ? run.done : ["Nothing to do: the release posts match their notes."];
 }
@@ -385,7 +385,7 @@ function pingedAt(kept: Record<string, KeptPing>): number | null {
 }
 
 // The releases with highlights and no post, oldest first.
-async function postPinged(run: Home, live: Release[]): Promise<void> {
+async function postPinged(run: Home, live: Release[], pauses: number): Promise<void> {
   const now = run.deps.now();
   const waiting: Waiting[] = [];
   for (const release of [...live].reverse()) {
@@ -400,6 +400,13 @@ async function postPinged(run: Home, live: Release[]): Promise<void> {
     waiting.push({ release, rendered, published, kept, read: false, records: null, readIds: new Set(), cantTell: false, unconfirmedSince: null });
   }
   await askGitHub(run, waiting.filter((item) => pingedAt(item.kept) === null), live);
+  // As after the release list: a run that found the app paused, or posting
+  // off, while these reads were under way means this one posts nothing.
+  if ((await readPauses()) !== pauses) {
+    log("check_voided", { reason: "paused while reading ping records" });
+    run.done.push("The app was paused while it read the ping records, so no release was posted by itself.");
+    return;
+  }
   for (const item of waiting) await guard(run, item.release.tag, () => postIfPinged(run, item));
 }
 
