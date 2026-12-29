@@ -17,6 +17,13 @@ async def credential_user_id(
         yield ctx.user_id
 
 
+async def personal_credential_scope() -> AsyncIterator[None]:
+    """For routes of the person's alone, such as onboarding, which no
+    organization is chosen for."""
+    with credential_scope(None):
+        yield
+
+
 @asynccontextmanager
 async def oauth_credential_scope(
     user_id: str, state: OAuthState

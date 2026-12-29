@@ -12,7 +12,8 @@ import { useRoutineRuns } from "../useRoutineRuns";
 import { RoutineRunRow } from "./RoutineRunRow";
 
 interface Props {
-  expertID: string;
+  /** Null for one of Otto's. */
+  expertID: string | null;
   row: RoutineRow;
   isRemoving: boolean;
   error: string | null;

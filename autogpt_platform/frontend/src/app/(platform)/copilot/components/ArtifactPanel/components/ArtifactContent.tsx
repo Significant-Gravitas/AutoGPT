@@ -4,7 +4,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
 import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
-import { Suspense, useState } from "react";
+import { LiveContentContext } from "@/providers/known-pictures/known-pictures";
+import { Suspense, useContext, useState } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { ArtifactRef } from "../../../store";
 import type { ArtifactClassification } from "../helpers";
@@ -234,6 +235,8 @@ function ArtifactRenderer({
   isSourceView: boolean;
   classification: ArtifactClassification;
 }) {
+  const isLive = useContext(LiveContentContext);
+
   // Image: render directly from URL (no content fetch)
   if (classification.type === "image") {
     return (
@@ -265,8 +268,10 @@ function ArtifactRenderer({
 
   if (content === null) return null;
 
+  const isPage = ["html", "react"].includes(classification.type);
+
   // Source view: always show raw text
-  if (isSourceView) {
+  if (isSourceView || (isPage && !isLive)) {
     return (
       <div className="p-4">
         <Text

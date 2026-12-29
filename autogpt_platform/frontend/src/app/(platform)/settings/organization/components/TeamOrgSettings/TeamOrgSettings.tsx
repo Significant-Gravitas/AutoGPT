@@ -11,6 +11,7 @@ import {
 
 import { DangerZoneSection } from "../DangerZoneSection/DangerZoneSection";
 import { InvitationsSection } from "../InvitationsSection/InvitationsSection";
+import { MembersComputersSection } from "../MembersComputersSection/MembersComputersSection";
 import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgProfileSection } from "../OrgProfileSection/OrgProfileSection";
 import { TeamSpendSection } from "../TeamSpendSection/TeamSpendSection";
@@ -57,6 +58,11 @@ export function TeamOrgSettings({
       <TabsLineContent value="profile">
         <div className="flex flex-col gap-8">
           <OrgProfileSection
+            org={org}
+            isAdmin={isAdmin}
+            onSaved={onOrgChanged}
+          />
+          <MembersComputersSection
             org={org}
             isAdmin={isAdmin}
             onSaved={onOrgChanged}

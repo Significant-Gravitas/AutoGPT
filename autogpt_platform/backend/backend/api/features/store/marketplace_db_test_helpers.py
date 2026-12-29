@@ -6,7 +6,9 @@ import prisma.enums
 import prisma.models
 
 from backend.api.features.store import db as store_db
+from backend.blocks.agent import AgentExecutorBlock
 from backend.data.graph import Graph, create_graph
+from backend.util.json import SafeJson
 
 APPROVED = prisma.enums.SubmissionStatus.APPROVED
 PENDING = prisma.enums.SubmissionStatus.PENDING
@@ -148,6 +150,17 @@ async def seed_listing(
             where={"id": listing.id}, data={"activeVersionId": version_ids[0]}
         )
     return version_ids
+
+
+async def add_dependency(parent_graph: str, child_graph: str) -> None:
+    await prisma.models.AgentNode.prisma().create(
+        data={
+            "agentGraphId": parent_graph,
+            "agentGraphVersion": 1,
+            "agentBlockId": AgentExecutorBlock().id,
+            "constantInput": SafeJson({"graph_id": child_graph, "graph_version": 1}),
+        }
+    )
 
 
 async def clean_up(owner: str, graph_ids: list[str]) -> None:

@@ -42,6 +42,7 @@ from backend.api.features.account_deletion.routes import (
     router,
     status_router,
 )
+from backend.api.features.integrations.router import Disconnected
 from backend.data.auth.api_key import create_api_key
 from backend.data.credit import ACCOUNT_DELETION_CANCELLATION_COMMENT
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
@@ -160,7 +161,12 @@ def posthog(mocker: MockerFixture) -> MagicMock:
 @pytest.fixture
 def edges(mocker: MockerFixture, account: Account, posthog: MagicMock) -> Edges:
     creds_manager = mocker.patch(f"{PACKAGE}.connected_apps.creds_manager")
+    creds_manager.store.scoped.return_value = creds_manager.store
     creds_manager.store.get_all_creds = AsyncMock(return_value=_credentials())
+    mocker.patch(
+        f"{PACKAGE}.connected_apps.organizations_with_credentials",
+        AsyncMock(return_value=["org-1"]),
+    )
     _no_autopilot_work(mocker)
     return Edges(
         stripe_list=mocker.patch(
@@ -376,7 +382,10 @@ async def test_a_stripe_error_deletes_nothing(
 async def test_each_connected_app_is_revoked_even_when_one_fails(
     account: Account, api: httpx.AsyncClient, edges: Edges
 ):
-    edges.revoke.side_effect = [RuntimeError("GitHub is down"), None]
+    edges.revoke.side_effect = [
+        RuntimeError("GitHub is down"),
+        Disconnected(revoked=None),
+    ]
 
     response = await api.post(DELETE, json=account.confirm())
 
@@ -386,8 +395,8 @@ async def test_each_connected_app_is_revoked_even_when_one_fails(
         for call in edges.revoke.await_args_list
     ]
     assert revoked == [
-        (account.user_id, "cred-github", {"force": True, "skip_failed_prunes": True}),
-        (account.user_id, "cred-openai", {"force": True, "skip_failed_prunes": True}),
+        (account.user_id, "cred-github", {"force": True, "webhook_seconds": 4.0}),
+        (account.user_id, "cred-openai", {"force": True, "webhook_seconds": 4.0}),
     ]
 
 

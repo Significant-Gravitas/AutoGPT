@@ -178,6 +178,15 @@ export function getWeeklySpendLabel(expert: Expert) {
   return "No budget";
 }
 
+/** Spend-only copy for the budget dialog, which already prefixes "This week:". */
+export function getThisWeekSpendLabel(expert: Expert) {
+  const budgeted = getWeeklySpend(expert);
+  if (budgeted) {
+    return `${creditsToUsdLabel(budgeted.spent)} / ${creditsToUsdLabel(budgeted.budget)}`;
+  }
+  return `${creditsToUsdLabel(expert.weekly_spend ?? 0)} spent, no cap`;
+}
+
 export type ShortSpendWindow = "day" | "fivehour";
 
 /** Each window an owner can restart the count of with its Reset button. */

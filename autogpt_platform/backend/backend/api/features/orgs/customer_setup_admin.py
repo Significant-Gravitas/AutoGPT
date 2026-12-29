@@ -112,6 +112,8 @@ class PendingCustomerSetup(BaseModel):
     organization_id: str | None
     # That organization's name, or the name of the one to create.
     organization_name: str | None
+    # What was written about the company.
+    about: str | None
     # Canceling it turns organizations off for the account again.
     gave_access: bool
     created_at: datetime
@@ -405,6 +407,7 @@ def _pending(
             if setup.organizationId is not None
             else setup.organizationName
         ),
+        about=setup.about,
         gave_access=setup.gaveAccess,
         created_at=setup.createdAt,
     )
@@ -460,6 +463,7 @@ def _audited(terms: ChangedCustomerSetup) -> dict[str, object]:
             mode="json", include={"tier", "seats", "ends_at", "credits"}
         ),
         "note_set": terms.note is not None,
+        "about_set": terms.about is not None,
         "organization_named": terms.organization_name is not None,
         "organization_id": terms.organization_id,
         "confirmed_account_id": terms.confirmed_account_id,

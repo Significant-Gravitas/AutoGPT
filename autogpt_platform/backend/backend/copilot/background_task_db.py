@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from backend.copilot.background_task import (
+    BACKGROUND_NOTICE_KEY,
     BACKGROUND_TIMEOUT_MESSAGE,
     BackgroundChildResult,
     BackgroundOutcome,
@@ -355,7 +356,7 @@ async def enqueue_background_followup(
                 "connection changed. "
                 f"[Open the subtask](/copilot?sessionId={task.child_session_id}) for details."
             )
-            metadata = {"background_task_notice": task.id}
+            metadata = {BACKGROUND_NOTICE_KEY: task.id}
             terminal = True
         if terminal:
             await _append(
@@ -490,7 +491,7 @@ async def background_child_result(
     if task is None:
         return None
     if task.outcome is None:
-        return BackgroundChildResult()
+        return BackgroundChildResult(parent_session_id=task.parent_session_id)
     if task.result_sequence is None:
         # Ended without an answer row: the turn's window still bounds its
         # files, from its launch to the next user row after it.
@@ -510,6 +511,7 @@ async def background_child_result(
             outcome=task.outcome,
             written_from=window.written_from if window else None,
             written_until=window.written_until if window else None,
+            parent_session_id=task.parent_session_id,
         )
     rows = await db.query_raw_with_schema(
         """SELECT message.content, message."toolCalls",
@@ -533,6 +535,7 @@ async def background_child_result(
         tool_calls=[call for row in rows for call in _tool_calls_of(row.tool_calls)],
         written_from=rows[0].written_from if rows else None,
         written_until=rows[0].written_until if rows else None,
+        parent_session_id=task.parent_session_id,
     )
 
 
@@ -663,7 +666,7 @@ async def _finish_followup(tx: Prisma, task: BackgroundTask, error: str | None) 
             task.wake_id + "-notice",
             f"{notice} "
             f"[Open the subtask](/copilot?sessionId={task.child_session_id}) for details.",
-            {"background_task_notice": task.id},
+            {BACKGROUND_NOTICE_KEY: task.id},
             role="assistant",
         )
     return bool(changed)
