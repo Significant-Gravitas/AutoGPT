@@ -1,5 +1,6 @@
 """A chat started by another chat runs where its parent runs."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -114,6 +115,40 @@ async def test_the_child_is_detached_when_creating_its_chat_fails(machine):
         async with child_runtime("user-1", _chat(_local())):
             raise RuntimeError("could not save the chat")
     machine.detach.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled_during", ["creation", "detach"])
+async def test_a_cancelled_open_leaves_no_saved_child(machine, cancelled_during):
+    if cancelled_during == "detach":
+        machine.detach.side_effect = asyncio.CancelledError
+    delete = AsyncMock()
+    with patch(f"{_MOD}.delete_chat_session", delete):
+        with pytest.raises(asyncio.CancelledError):
+            async with child_runtime("user-1", _chat(_local())) as runtime:
+                if cancelled_during == "creation":
+                    raise asyncio.CancelledError
+    delete.assert_awaited_once_with(runtime.session_id, "user-1")
+    machine.detach.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_child_that_opened_is_kept(machine):
+    delete = AsyncMock()
+    with patch(f"{_MOD}.delete_chat_session", delete):
+        async with child_runtime("user-1", _chat(_local())):
+            pass
+    delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_does_not_hide_why_the_open_failed(machine):
+    delete = AsyncMock(side_effect=RuntimeError("database is down"))
+    with patch(f"{_MOD}.delete_chat_session", delete):
+        with pytest.raises(ValueError):
+            async with child_runtime("user-1", _chat(_local())):
+                raise ValueError("could not save the chat")
+    delete.assert_awaited_once()
 
 
 @pytest.mark.asyncio

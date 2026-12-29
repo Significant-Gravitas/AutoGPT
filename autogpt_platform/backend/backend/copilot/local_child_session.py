@@ -15,6 +15,7 @@ Local PC chat.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -29,6 +30,7 @@ from .model import (
     ChatSession,
     ExecutionTargetMetadata,
     LocalExecutionTargetMetadata,
+    delete_chat_session,
 )
 from .tools.local_pc_machine import (
     MachineConnectionStaleError,
@@ -145,6 +147,39 @@ async def child_runtime(
     if not _machine_can_attach_from_parent(presence):
         raise LocalRuntimeUnavailable(_APP_OUT_OF_DATE, retry=False)
 
+    opened = False
+    try:
+        async with _attached_child(
+            presence, child_id, parent.session_id, target.root_grant
+        ) as attached:
+            opened = True
+            yield ChildRuntime(
+                session_id=child_id,
+                execution_target=LocalExecutionTargetMetadata(
+                    machine_id=target.machine_id,
+                    directory_ref=target.directory_ref,
+                    allowed_root=attached.allowed_root,
+                    root_fingerprint=attached.fingerprint,
+                    root_grant=attached.root_grant,
+                    revision=attached.revision,
+                ),
+            )
+    except BaseException:
+        # A cancel or failure from here on means the caller never gets the id
+        # of a chat that may already be saved.
+        if opened:
+            await _discard_child(child_id, user_id)
+        raise
+
+
+@asynccontextmanager
+async def _attached_child(
+    presence: RelayPresence,
+    child_id: str,
+    parent_session_id: str,
+    parent_root_grant: str,
+) -> AsyncIterator[MachineSessionBinding]:
+    """Attach *child_id* on the parent's computer for as long as the block runs."""
     attached: MachineSessionBinding | None = None
     # An attach the computer never answered may still have happened.
     maybe_attached = False
@@ -153,8 +188,8 @@ async def child_runtime(
             attached = await attach_child_machine_session(
                 presence,
                 session_id=child_id,
-                parent_session_id=parent.session_id,
-                parent_root_grant=target.root_grant,
+                parent_session_id=parent_session_id,
+                parent_root_grant=parent_root_grant,
             )
         except MachineControlError as exc:
             maybe_attached = not exc.refused
@@ -164,17 +199,7 @@ async def child_runtime(
             raise
         if attached.session_id != child_id or attached.revision != 1:
             raise LocalRuntimeUnavailable(_APP_OUT_OF_DATE, retry=False)
-        yield ChildRuntime(
-            session_id=child_id,
-            execution_target=LocalExecutionTargetMetadata(
-                machine_id=target.machine_id,
-                directory_ref=target.directory_ref,
-                allowed_root=attached.allowed_root,
-                root_fingerprint=attached.fingerprint,
-                root_grant=attached.root_grant,
-                revision=attached.revision,
-            ),
-        )
+        yield attached
     finally:
         if attached is not None or maybe_attached:
             try:
@@ -185,6 +210,18 @@ async def child_runtime(
                     child_id[:12],
                     exc_info=True,
                 )
+
+
+async def _discard_child(child_id: str, user_id: str) -> None:
+    try:
+        # Shielded: the cancel that got us here must not stop the delete too.
+        await asyncio.shield(delete_chat_session(child_id, user_id))
+    except Exception:
+        logger.warning(
+            "[LocalPC] Could not delete helper chat %s that failed to open",
+            child_id[:12],
+            exc_info=True,
+        )
 
 
 def _machine_can_attach_from_parent(presence: RelayPresence) -> bool:
