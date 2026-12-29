@@ -931,6 +931,7 @@ async def get_library_agent_refs_by_graph_ids(
         where["isDeleted"] = False
     agents = await prisma.models.LibraryAgent.prisma().find_many(
         where=where,
+        include={"AgentGraph": True},
         order=graph_db.OLDEST_ENTRY_FIRST,
     )
     agents.sort(
@@ -944,7 +945,9 @@ async def get_library_agent_refs_by_graph_ids(
             library_model.LibraryAgentRef(
                 id=agent.id,
                 graph_id=agent.agentGraphId,
-                name=agent.name or "",
+                name=library_model.library_display_name(
+                    agent.name, agent.AgentGraph.name if agent.AgentGraph else None
+                ),
                 image_url=agent.imageUrl,
                 is_deleted=agent.isDeleted,
                 organization_id=agent.organizationId,
