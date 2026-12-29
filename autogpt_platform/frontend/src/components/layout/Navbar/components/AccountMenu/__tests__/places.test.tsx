@@ -561,6 +561,31 @@ test("takes no personal organization for the person's own until the server names
   expect(rows()).toEqual(["NNorthwind7 members", "Create organization"]);
 });
 
+test("a personal organization, open, is nobody's in particular until the server says whose", async () => {
+  inPlaces(OWN, [OWN, ACME]);
+  useOrgTeamStore.setState({ personalOrgID: null });
+  await openMenu();
+
+  expect(within(card()).getByText(OWN.name)).toBeDefined();
+  expect(within(card()).queryByText("Personal · just you")).toBeNull();
+  expect(within(card()).queryByRole("link")).toBeNull();
+});
+
+test.each([
+  { named: false, asks: 1 },
+  { named: true, asks: 0 },
+])(
+  "opening the menu asks for the person's own place again only while it is missing (named: $named)",
+  async ({ named, asks }) => {
+    inPlaces(ACME, [OWN, ACME]);
+    if (!named) useOrgTeamStore.setState({ personalOrgID: null });
+    const before = useOrgTeamStore.getState().lookupRetries;
+    await openMenu();
+
+    expect(useOrgTeamStore.getState().lookupRetries).toBe(before + asks);
+  },
+);
+
 test("someone in no organization keeps today's menu", async () => {
   inPlaces(OWN, [OWN]);
   const menu = await openMenu();

@@ -505,20 +505,28 @@ describe("an organization the server stops letting the member use", () => {
     expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
   });
 
-  it("with the member's own personal organization still unnamed when the open one is lost, opens none until the server names it", async () => {
+  it("on a device that never asked for the member's own personal organization, asks once the open one is lost, with none open until the server names it", async () => {
     // Organizations on before the first render, and the saved organization
-    // listed: the device opens it without waiting for the personal one.
+    // listed: the device opens it without asking for the personal one.
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
     someoneElsesListedFirst = true;
     const namePersonal = holdBackThePersonalOrg();
     openTheApp();
     expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    expect(sent.map((request) => request.path)).not.toContain(
+      "/api/proxy/api/orgs/default",
+    );
 
     refusal = { orgID: TEAM_ORG.id, detail: NOT_A_MEMBER };
     await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
 
     // Asked with no organization, the server answers from the member's own.
     expect(await screen.findByText("My own notes")).toBeDefined();
+    await waitFor(() =>
+      expect(afterTheFirstRefusal().map((request) => request.path)).toContain(
+        "/api/proxy/api/orgs/default",
+      ),
+    );
     await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
     expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
     expect(

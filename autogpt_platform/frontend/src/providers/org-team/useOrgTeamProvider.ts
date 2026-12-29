@@ -76,8 +76,8 @@ export function useOrgTeamProvider() {
   const openedFor = useRef<string | null>(null);
   // One lookup of the personal workspace per user and retry, asked for as
   // soon as the user is known so it runs beside the flag request, not after.
-  // With organizations on, only a device with nothing saved waits for it, for
-  // the organization whose plan covers them; organizations off never waits for
+  // With organizations on, only a device with nothing saved reads it, for the
+  // organization whose plan covers them; organizations off never waits for
   // the flag first.
   const personalLookup = useRef<{
     key: string;
@@ -163,8 +163,12 @@ export function useOrgTeamProvider() {
     }
 
     async function openListedOrg() {
-      // The list can't say which personal organization is the person's own.
-      void lookUpPersonalWorkspace(lookupKey);
+      // Not at the start, where the saved organization opens without it. A
+      // retry may be for the person's own place, which the list can't name.
+      const { lookupRetries, personalOrgID } = useOrgTeamStore.getState();
+      if (lookupRetries > 0 && personalOrgID === null) {
+        void lookUpPersonalWorkspace(lookupKey);
+      }
       const list = await fetchOrgList();
       if (cancelled) return;
       const store = useOrgTeamStore.getState();

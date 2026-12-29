@@ -16,6 +16,7 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -308,4 +309,15 @@ test("in your own place the chip and its sheet say Personal", async () => {
   expect(within(sheet).getByText("Just you")).toBeDefined();
   expect(within(sheet).queryByRole("link")).toBeNull();
   expect(within(sheet).getByRole("button", { name: /Acme/ })).toBeDefined();
+});
+
+test("a personal organization the server hasn't named as yours goes by its own name, and opening the sheet asks", async () => {
+  openPage("/library", { active: OWN });
+  act(() => useOrgTeamStore.setState({ personalOrgID: null }));
+  const before = useOrgTeamStore.getState().lookupRetries;
+  const sheet = await openSheet(OWN.name);
+
+  expect(within(sheet).queryByText("Just you")).toBeNull();
+  expect(within(sheet).queryByRole("link")).toBeNull();
+  expect(useOrgTeamStore.getState().lookupRetries).toBe(before + 1);
 });

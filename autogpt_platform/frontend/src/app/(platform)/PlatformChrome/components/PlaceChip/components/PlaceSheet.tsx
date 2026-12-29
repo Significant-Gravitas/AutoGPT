@@ -11,8 +11,10 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import type { Org } from "@/services/org-team/store";
 
 interface Props {
-  /** The open organization; none in the person's own place. */
+  title: string;
+  /** The open organization, if the person is in one. */
   organization: Org | null;
+  isOwnPlace: boolean;
   person: Person;
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
@@ -26,19 +28,18 @@ export function PlaceSheet({
 }: Props) {
   return (
     <Dialog
-      title={organization?.name ?? "Personal"}
+      title={title}
       variant="compact"
       className="max-h-[85vh]"
       controlled={{ isOpen, set: onOpenChange }}
     >
       <Dialog.Content>
-        {organization ? (
-          <OrganizationTop org={organization} />
-        ) : (
+        {organization ? <OrganizationTop org={organization} /> : null}
+        {isOwnPlace ? (
           <Text variant="small" tone="secondary" className="mb-3">
             Just you
           </Text>
-        )}
+        ) : null}
         <div className="h-px bg-separator" />
         <SwitchToList person={person} onSwitch={() => onOpenChange(false)} />
       </Dialog.Content>

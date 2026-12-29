@@ -13,11 +13,17 @@ export function useOrganizationPlaces() {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const personalOrgID = useOrgTeamStore((state) => state.personalOrgID);
   const isLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const retryLookup = useOrgTeamStore((state) => state.retryLookup);
 
   // The list can hold somebody else's personal organization. Until the server
   // has said which one is the person's, none of them is listed as anything.
   function isOther(org: Org) {
     return personalOrgID === null ? !org.isPersonal : org.id !== personalOrgID;
+  }
+
+  // The server can fail to name the person's own place, which is then missing.
+  function askForOwnPlace() {
+    if (isEnabled && orgs.length > 0 && personalOrgID === null) retryLookup();
   }
 
   const organizations = orgs.filter(isOther);
@@ -28,11 +34,13 @@ export function useOrganizationPlaces() {
     organizations,
     ownPlace: orgs.find((org) => org.id === personalOrgID) ?? null,
     active,
-    isInOrganization:
-      !isAlone && active !== null && active.id !== personalOrgID,
+    isInOrganization: !isAlone && active !== null && isOther(active),
     // With no organization open, requests name none, and the server answers
     // them from the person's own place.
-    isActiveKnown: active !== null || (isLoaded && activeOrgID === null),
+    isInOwnPlace: active
+      ? active.id === personalOrgID
+      : isLoaded && activeOrgID === null,
+    askForOwnPlace,
     listState: orgs.length > 0 ? "ready" : isLoaded ? "failed" : "loading",
   } as const;
 }
