@@ -21,7 +21,9 @@ interface Props {
 }
 
 export function PlaceSheet({
+  title,
   organization,
+  isOwnPlace,
   person,
   isOpen,
   onOpenChange,
