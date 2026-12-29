@@ -1,4 +1,8 @@
-import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import {
+  getListExpertIdentitiesMockHandler,
+  getListExpertsMockHandler,
+  getListExpertsResponseMock,
+} from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetV2ListSessionsMockHandler } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetV1ListAllExecutionsMockHandler200 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import {
@@ -174,6 +178,8 @@ interface Place {
   workflows?: LibraryAgent[];
   workflowTotal?: number;
   experts?: ExpertIdentity[];
+  // The team the experts work in: this one unless a test says.
+  expertsTeamID?: string | null;
 }
 
 /** One team's page as the server answers for it. */
@@ -187,6 +193,7 @@ export function serveTeam({
   workflows = [],
   workflowTotal = workflows.length,
   experts = [],
+  expertsTeamID = team.id,
 }: Place = {}) {
   server.use(
     getGetV2GetWorkspaceDetailsMockHandler(team),
@@ -196,6 +203,16 @@ export function serveTeam({
     getGetV2ListSessionsMockHandler({ sessions: chats, total: chatTotal }),
     getListWorkspaceFilesMockHandler({ files, has_more: hasMoreFiles }),
     getListExpertIdentitiesMockHandler(experts),
+    getListExpertsMockHandler(
+      experts.map((each) => ({
+        ...getListExpertsResponseMock()[0],
+        ...each,
+        color: undefined,
+        created_at: undefined,
+        organization_id: ORG_ID,
+        team_id: expertsTeamID,
+      })),
+    ),
     getGetV2ListLibraryAgentsMockHandler({
       agents: workflows,
       pagination: {

@@ -180,6 +180,21 @@ describe("Only you", () => {
     expect(route.push).toHaveBeenLastCalledWith("/home");
   });
 
+  it("offers no expert whose chats are kept in another team", async () => {
+    serveTeam({
+      experts: [expert("Alex")],
+      expertsTeamID: null,
+      chats: [chat({ id: "a", title: "Old one", expert_id: "expert-alex" })],
+    });
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    const row = await box.findByRole("link", { name: /Old one/ });
+    expect(await within(row).findByText("Alex")).toBeDefined();
+    expect(box.getByRole("button", { name: "Otto" })).toBeDefined();
+    expect(box.queryByRole("button", { name: "Alex" })).toBeNull();
+  });
+
   it("keeps the experts there is no room for behind a button", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
@@ -265,6 +280,30 @@ describe("Only you", () => {
     expect(
       await box.findByRole("link", { name: /Launch page copy/ }),
     ).toBeDefined();
+  });
+
+  it("says the files couldn't be read, and reads them again", async () => {
+    let failures = 1;
+    serveTeam();
+    server.use(
+      http.get("/api/proxy/api/workspace/files", () =>
+        failures-- > 0
+          ? HttpResponse.json({ detail: "no" }, { status: 500 })
+          : HttpResponse.json({ files: [file("logo.png")], has_more: true }),
+      ),
+    );
+    render(<TeamPlacePage />);
+
+    const box = await openBox("Only you");
+    expect(
+      await box.findByText("We couldn't load your files in Design."),
+    ).toBeDefined();
+    expect(box.queryByText(/Nothing here yet/)).toBeNull();
+
+    await userEvent.click(box.getByRole("button", { name: "Try again" }));
+
+    const files = await box.findByRole("link", { name: /Your files here/ });
+    expect(within(files).getByText("1+")).toBeDefined();
   });
 
   it("leaves a long team name out of its sentence", async () => {

@@ -4,13 +4,13 @@ import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 
-import type { ExpertIdentity } from "@/app/(platform)/copilot/useExpertMap";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 
 import { newChatInTeam } from "../../../../startInTeam";
+import type { OwnExpert } from "../../../../useOwnExpertsHere";
 import { ChatFace } from "../ChatFace";
 import { MoreExperts } from "./MoreExperts";
 import { useFittingPills } from "./useFittingPills";
@@ -22,11 +22,11 @@ const PILL_CLASS =
 interface Props {
   orgID: string;
   teamID: string;
-  experts: ExpertIdentity[];
+  experts: OwnExpert[];
 }
 
-/** Otto, then the person's own experts, as many as fit on one line. The team's
- *  experts aren't here: nobody can chat with one yet. */
+/** Otto, then the person's own experts in this team, as many as fit on one
+ *  line. The team's experts aren't here: nobody can chat with one yet. */
 export function StartChatRow({ orgID, teamID, experts }: Props) {
   const router = useRouter();
   const { readOnlyReason } = useOrgPlanStatus(orgID);

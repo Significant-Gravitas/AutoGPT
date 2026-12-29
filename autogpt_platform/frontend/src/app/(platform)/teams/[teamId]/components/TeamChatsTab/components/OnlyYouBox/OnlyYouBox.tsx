@@ -28,7 +28,7 @@ interface Props {
 export function OnlyYouBox({ orgID, team }: Props) {
   const {
     now,
-    experts,
+    ownExperts,
     expertOf,
     chats,
     total,
@@ -41,6 +41,7 @@ export function OnlyYouBox({ orgID, team }: Props) {
     refetchChats,
   } = useOnlyYouBox({ orgID, teamID: team.id });
   const isEmpty = !chats.length && !files.count;
+  const hasFailed = isChatsError || files.isError;
 
   return (
     <section
@@ -56,17 +57,23 @@ export function OnlyYouBox({ orgID, team }: Props) {
             : `Your chats and files in ${team.name}`
         }
       />
-      <StartChatRow orgID={orgID} teamID={team.id} experts={experts} />
+      <StartChatRow orgID={orgID} teamID={team.id} experts={ownExperts} />
       {isChatsError ? (
         <LoadFailed
           message={`We couldn't load your chats in ${team.name}.`}
           onRetry={() => void refetchChats()}
         />
       ) : null}
+      {files.isError ? (
+        <LoadFailed
+          message={`We couldn't load your files in ${team.name}.`}
+          onRetry={() => void files.refetch()}
+        />
+      ) : null}
       {isLoading ? (
         <RowsSkeleton />
       ) : isEmpty ? (
-        isChatsError || files.isError ? null : (
+        hasFailed ? null : (
           <Text variant="small" tone="secondary">
             Nothing here yet. Start a chat and it shows up in this box.
           </Text>
