@@ -165,12 +165,15 @@ async def create_workflow_schedule(
         return False
     except ConflictError as e:
         # The expert's schedules were changing (a removal held its lease, or
-        # another holder kept it past the create's short wait). Transient,
-        # not setup to finish: the row keeps its cadence and no schedule id,
-        # so the next pending-schedule pass creates it.
-        logger.info(
+        # another holder kept it past the create's short wait). Nothing
+        # retries on its own: the row keeps its cadence and no schedule id,
+        # so it stays listed as needing its schedule, and the next pending
+        # pass (``create_pending_workflow_schedules``, after a credential
+        # grant) creates it.
+        logger.warning(
             f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
-            f"not created yet (schedules changing, will retry): {e}"
+            f"not created (schedules changing; left without a schedule until "
+            f"the next credential grant): {e}"
         )
         return False
     except Exception as e:

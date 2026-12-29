@@ -439,12 +439,12 @@ async def test_a_schedule_the_scheduler_refuses_is_logged_as_refused(mocker) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_create_conflicting_with_the_experts_lease_is_left_for_a_retry(
+async def test_a_create_conflicting_with_the_experts_lease_is_logged_as_stranded(
     mocker,
 ) -> None:
     """A create refused because the expert's schedules are changing (a
-    removal holds its lease) is transient: logged as such, not as a workflow
-    that needs setup, and nothing is recorded, so the pending pass makes it."""
+    removal holds its lease) records nothing and is not retried on its own,
+    so it is a warning that names what brings the schedule back."""
     seen = _schedule_steps(
         mocker,
         scheduler={
@@ -455,10 +455,84 @@ async def test_a_create_conflicting_with_the_experts_lease_is_left_for_a_retry(
 
     assert await _create_schedule() is False
     assert "recorded" not in seen
-    logger.warning.assert_not_called()
-    [message] = [call.args[0] for call in logger.info.call_args_list]
-    assert "will retry" in message
-    assert "needs setup" not in message
+    logger.info.assert_not_called()
+    [message] = [call.args[0] for call in logger.warning.call_args_list]
+    assert "schedules changing" in message
+    assert "next credential grant" in message
+    assert "will retry" not in message
+
+
+@pytest.mark.asyncio
+async def test_a_grant_refused_by_the_lease_leaves_the_row_for_the_next_grant(
+    mocker,
+) -> None:
+    """The pending pass a credential grant runs finds the expert's lease
+    held past the create's wait. The workflow keeps its cadence and no
+    schedule, so it is still pending, and the pass the next grant runs, once
+    the lease is free, creates and records its schedule."""
+    row = SimpleNamespace(
+        id="wf-1",
+        scheduleCron="0 9 * * 1",
+        scheduleId=None,
+        LibraryAgent=SimpleNamespace(agentGraphId="g1", agentGraphVersion=1),
+        StoreListingVersion=SimpleNamespace(name="SEO Audit"),
+    )
+
+    async def find_many(*, where, include):
+        return [r for r in [row] if r.scheduleId is where["scheduleId"]]
+
+    async def update_many(*, where, data):
+        if row.id != where["id"] or row.scheduleId != where["scheduleId"]:
+            return 0
+        row.scheduleId = data["scheduleId"]
+        return 1
+
+    workflow_client = mocker.MagicMock()
+    workflow_client.find_many = AsyncMock(side_effect=find_many)
+    workflow_client.update_many = AsyncMock(side_effect=update_many)
+    mocker.patch.object(
+        scheduling.prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
+    )
+    mocker.patch.object(
+        scheduling,
+        "get_user_by_id",
+        new=AsyncMock(return_value=SimpleNamespace(timezone="UTC")),
+    )
+
+    @asynccontextmanager
+    async def barrier(_graph_id):
+        yield
+
+    mocker.patch.object(scheduling, "agent_graph_attachment_barrier", barrier)
+    mocker.patch.object(
+        scheduling, "_load_workflow_graph", new=AsyncMock(return_value=_graph([]))
+    )
+    mocker.patch.object(
+        scheduling, "_resolve_workflow_credentials", new=AsyncMock(return_value={})
+    )
+    scheduler_client = mocker.MagicMock()
+    scheduler_client.add_execution_schedule = AsyncMock(
+        side_effect=[
+            ConflictError("Expert schedules are changing. Please retry."),
+            SimpleNamespace(id="sched-1"),
+        ]
+    )
+    mocker.patch.object(
+        scheduling, "get_scheduler_client", return_value=scheduler_client
+    )
+    logger = mocker.patch.object(scheduling, "logger")
+
+    assert await scheduling.create_pending_workflow_schedules("owner", "expert-1") == 0
+    assert (row.scheduleCron, row.scheduleId) == ("0 9 * * 1", None)
+    [message] = [call.args[0] for call in logger.warning.call_args_list]
+    assert "wf-1" in message and "next credential grant" in message
+
+    assert await scheduling.create_pending_workflow_schedules("owner", "expert-1") == 1
+    assert row.scheduleId == "sched-1"
+    assert scheduler_client.add_execution_schedule.await_count == 2
+    # Nothing is left pending, so a later grant creates nothing more.
+    assert await scheduling.create_pending_workflow_schedules("owner", "expert-1") == 0
+    assert scheduler_client.add_execution_schedule.await_count == 2
 
 
 @pytest.mark.asyncio
