@@ -346,6 +346,41 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(scopes[0].org).toBe("org-1");
   });
 
+  it("offers and sends no team in the person's own organization", async () => {
+    useOrgTeamStore.setState({
+      orgs: [organization("org-1", "Ada", true)],
+      teams: [TEAMS[0]],
+    });
+    setLastUsedTeam("org-1", "team-b");
+    renderHost({ newChat: true });
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].org).toBe("org-1");
+    expect(scopes[0].team || null).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
+  });
+
+  it("sends nothing while the teams are loading, and then once", async () => {
+    setLastUsedTeam("org-1", "team-b");
+    useOrgTeamStore.setState({ teams: [], isLoaded: false, isOrgOpen: true });
+    renderHost({ newChat: true });
+    await screen.findByRole("status", { name: "Loading teams" });
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    expect(composer.disabled).toBe(true);
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(scopes).toEqual([]);
+
+    act(() => useOrgTeamStore.setState({ teams: TEAMS, isLoaded: true }));
+    await screen.findByRole("button", startingIn("Research"));
+    await typeAndSend("plan the launch");
+    await waitFor(() =>
+      expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
+    );
+  });
+
   it("moves with the arrows, picks with Enter and closes with Escape", async () => {
     const user = userEvent.setup();
     renderHost({ newChat: true });

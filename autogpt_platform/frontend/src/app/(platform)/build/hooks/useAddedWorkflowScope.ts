@@ -1,6 +1,6 @@
 import { parseAsString, useQueryState } from "nuqs";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { useNewWorkScope } from "@/components/contextual/TeamPicker/useNewWorkScope";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useGraphStore } from "../stores/graphStore";
 import { useBuilderTenantScope } from "./useBuilderTenantScope";
@@ -14,22 +14,22 @@ export function useAddedWorkflowScope() {
   const { organizationId } = tenantScope;
   const [flowID] = useQueryState("flowID", parseAsString);
   const loadedGraph = useGraphStore((state) => state.loadedGraph);
-  const teamSelection = useCreateTeamSelection(organizationId);
+  const newWork = useNewWorkScope(organizationId);
 
   const openGraph = loadedGraph?.id === flowID ? loadedGraph : null;
-  const savedScope = {
-    teamId: openGraph?.team_id ?? tenantScope.teamId,
-    isReady: tenantScope.isReady && (!flowID || openGraph !== null),
-  };
-  const { teamId, isReady } =
-    flowID || organizationId === null ? savedScope : teamSelection;
+  const { teamId, isReady } = flowID
+    ? {
+        teamId: openGraph?.team_id ?? tenantScope.teamId,
+        isReady: tenantScope.isReady && openGraph !== null,
+      }
+    : newWork;
 
   // Says why nothing can be added yet, and asks again for teams that couldn't
   // be loaded.
   function canAdd() {
     if (isReady) return true;
-    const isMissingTeams = !flowID && teamSelection.teamsFailed;
-    if (isMissingTeams) teamSelection.retryTeams();
+    const isMissingTeams = !flowID && newWork.teamsFailed;
+    if (isMissingTeams) newWork.retryTeams();
     toast({
       title: "Failed to add workflow to library",
       description: isMissingTeams
