@@ -157,17 +157,25 @@ def test_an_api_key_is_not_an_app_connection():
     r.return_value.get.assert_not_awaited()
 
 
-def test_no_slug_means_no_install_link():
+def test_a_server_without_an_app_never_looks_anything_up():
+    """The card stays hidden there, so no failed lookup may put an error on it."""
     with (
         patch(_SETTINGS) as settings,
         patch(_CREDS) as creds,
-        patch(_REQUESTS, _requests(_answer(200, {"installations": []}))),
+        patch(_REQUESTS, _requests(_answer(502))) as r,
     ):
         settings.return_value.secrets.github_app_slug = ""
         creds.get = AsyncMock(return_value=_github())
         resp = client.get(URL)
 
-    assert resp.json()["install_url"] is None
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "install_url": None,
+        "is_app_connection": False,
+        "installations": [],
+    }
+    creds.get.assert_not_awaited()
+    r.return_value.get.assert_not_awaited()
 
 
 def test_someone_elses_or_another_providers_credential_is_not_found():

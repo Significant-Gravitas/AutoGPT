@@ -59,7 +59,8 @@ class GithubInstallationsResponse(BaseModel):
     # Where the user installs the app, or changes the repos it can reach;
     # None when this server isn't set up with a GitHub App.
     install_url: str | None
-    # False for a personal token or an OAuth App, which have no installs.
+    # False for a personal token or an OAuth App, which have no installs, and on
+    # a server without a GitHub App.
     is_app_connection: bool
     installations: list[GithubInstallation]
 
@@ -81,6 +82,10 @@ async def list_github_installations(
     user_id: Annotated[str, Security(credential_user_id)],
 ) -> GithubInstallationsResponse:
     url = install_url(Settings().secrets.github_app_slug)
+    if url is None:
+        return GithubInstallationsResponse(
+            install_url=None, is_app_connection=False, installations=[]
+        )
     credential = await _github_credential(user_id, cred_id)
     if not _is_app_token(credential):
         return GithubInstallationsResponse(
