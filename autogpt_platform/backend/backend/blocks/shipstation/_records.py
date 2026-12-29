@@ -33,14 +33,19 @@ CurrencyCode = Annotated[
 
 class Record(BaseModel):
     """Part of a reply. ShipStation sends null for many fields it documents
-    without it, which is read here as the field left out."""
+    without it, which is read here as the field left out. So is the first day of
+    the calendar, which stands for no date."""
 
     @model_validator(mode="before")
     @classmethod
     def _null_is_missing(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        return {name: value for name, value in data.items() if value is not None}
+        return {
+            name: value
+            for name, value in data.items()
+            if value is not None and not str(value).startswith("0001-01-01T")
+        }
 
 
 class DatedRecord(Record):

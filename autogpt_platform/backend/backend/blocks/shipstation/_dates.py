@@ -40,7 +40,7 @@ def local_time(moment: datetime | None, zone: ZoneInfo) -> str:
     try:
         return moment.astimezone(zone).isoformat(timespec="seconds") if moment else ""
     except OverflowError:
-        # A date such as 0001-01-01, which stands for none.
+        # A date at the very end of the calendar, which stands for none.
         return ""
 
 

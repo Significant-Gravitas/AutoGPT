@@ -683,8 +683,9 @@ def _same_number(phone: str, other: str) -> bool:
         return bool(given)
     full, local = sorted((given, stored), key=lambda number: number.startswith("0"))
     national = local.removeprefix("0")
+    # The codes that a leading zero stands in for have two or three digits.
     return (
-        len(full) > len(national) >= _NATIONAL_DIGITS
+        len(full) - 1 > len(national) >= _NATIONAL_DIGITS
         and local.startswith("0")
         and full.endswith(national)
     )

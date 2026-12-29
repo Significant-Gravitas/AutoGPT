@@ -204,6 +204,7 @@ async def test_a_fulfillment_says_whether_it_arrived_or_was_voided():
     records = [
         {"fulfillment_id": "a", "voided": False, "delivered_at": None},
         {"fulfillment_id": "b", "delivered_at": "2026-11-04T02:00:00Z"},
+        {"fulfillment_id": "none", "delivered_at": "0001-01-01T00:00:00Z"},
         {
             "fulfillment_id": "c",
             "voided": True,
@@ -218,7 +219,12 @@ async def test_a_fulfillment_says_whether_it_arrived_or_was_voided():
             order_number="7",
         )
     shown = out["fulfillments"]
-    assert [one["status"] for one in shown] == ["shipped", "delivered", "voided"]
+    assert [one["status"] for one in shown] == [
+        "shipped",
+        "delivered",
+        "shipped",
+        "voided",
+    ]
     assert shown[1]["delivered_at"] == "2026-11-03T20:00:00-06:00"
     assert fake.calls[0][1]["params"]["shipment_number"] == "7"
 
