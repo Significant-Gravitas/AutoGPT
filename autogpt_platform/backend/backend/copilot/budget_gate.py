@@ -20,6 +20,7 @@ import logging
 from datetime import datetime
 
 from pydantic import BaseModel
+from tenacity import stop_before_delay
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import (
@@ -154,9 +155,15 @@ def _worth_another_try(error: BaseException) -> bool:
     )
 
 
-# Asked again here, once and soon, not by the client, which would go on asking an
-# older database manager for a route it lacks while the turn waits.
-@create_retry_decorator(max_attempts=2, max_wait=0.5, retry_if=_worth_another_try)
+# Asked again here, not by the client, which would go on asking an older database
+# manager for a route it lacks while the turn waits. Long enough to wait out a
+# manager restarting.
+@create_retry_decorator(
+    max_attempts=None,
+    max_wait=5,
+    retry_if=_worth_another_try,
+    also_stop=stop_before_delay(45),
+)
 async def _ask_database_manager(
     user_id: str, expert_id: str, *, short_windows: bool
 ) -> None:

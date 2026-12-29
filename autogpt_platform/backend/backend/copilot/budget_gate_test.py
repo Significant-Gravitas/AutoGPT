@@ -8,6 +8,7 @@ import pytest
 
 from backend.copilot.budget_gate import (
     AutoContinueGate,
+    _ask_database_manager,
     expert_refusal_for,
     gate_auto_continue,
     record_refusal,
@@ -462,10 +463,10 @@ def _manager_answer(status: int, body: object) -> httpx.Response:
         # A manager on the previous release, mid-rollout, has no such route:
         # the turn must not wait while the client asks it again and again.
         ([_manager_answer(404, {"detail": "Not Found"})], 1),
-        # A lost answer is asked for once more.
-        ([httpx.ConnectError("reset"), _manager_answer(200, None)], 2),
+        # A manager restarting for a few seconds is waited out.
+        ([*[httpx.ConnectError("refused")] * 5, _manager_answer(200, None)], 6),
     ],
-    ids=["no-route", "lost-answer"],
+    ids=["no-route", "restarting"],
 )
 async def test_the_executor_does_not_wait_on_the_database_manager(
     answers: list[object], requests: int
@@ -474,6 +475,7 @@ async def test_the_executor_does_not_wait_on_the_database_manager(
     with (
         patch("backend.data.db.is_connected", return_value=False),
         patch("httpx.AsyncClient.post", post),
+        patch.object(_ask_database_manager.retry, "sleep", AsyncMock()),
     ):
         refusal = await asyncio.wait_for(
             expert_refusal_for("u-1", "expert-1"), timeout=5
