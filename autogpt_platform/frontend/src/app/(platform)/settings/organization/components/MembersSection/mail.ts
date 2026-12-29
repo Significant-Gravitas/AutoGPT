@@ -1,9 +1,10 @@
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { formatPlanDay } from "@/services/org-team/plan-status";
 
-// The @ stays as it is: some mail apps don't decode it in the address.
+// Everything in the address is encoded, so it can't add a recipient or a text
+// to the link, except the @: some mail apps don't decode it.
 export function mailAddressHref(email: string) {
-  return `mailto:${encodeURIComponent(email).replace("%40", "@")}`;
+  return `mailto:${encodeURIComponent(email).replaceAll("%40", "@")}`;
 }
 
 interface Mail {

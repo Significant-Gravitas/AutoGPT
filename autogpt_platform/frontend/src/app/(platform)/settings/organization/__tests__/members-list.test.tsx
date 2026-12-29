@@ -446,6 +446,23 @@ describe("A plan that stopped", () => {
     );
   });
 
+  it("that ended: an odd address adds nothing to the email", async () => {
+    const address = "o@x?cc=eve@evil.test&body=hi@acme.test";
+    mockOrg({
+      members: [
+        { ...OWNER_MEMBER, user_id: "someone-else", email: address },
+        { ...PLAIN_MEMBER, user_id: "user-owner" },
+      ],
+      plan: { ...ENDED, can_renew: false },
+    });
+    const section = await openMembers();
+
+    const ask = await section.findByRole("link", { name: "Ask Jane to renew" });
+    const mail = new URL(ask.getAttribute("href") ?? "");
+    expect(decodeURIComponent(mail.pathname)).toBe(address);
+    expect([...mail.searchParams.keys()]).toEqual(["subject", "body"]);
+  });
+
   it("that was canceled: a member asks the owner about a new one", async () => {
     mockOrg({
       members: membersViewedAs(PLAIN_MEMBER),
