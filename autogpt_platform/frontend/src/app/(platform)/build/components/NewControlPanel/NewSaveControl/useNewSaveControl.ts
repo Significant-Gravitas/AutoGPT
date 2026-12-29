@@ -27,7 +27,8 @@ type SaveableGraphFormValues = z.infer<typeof formSchema>;
 
 export const useNewSaveControl = () => {
   const tenantScope = useBuilderTenantScope();
-  const { setSaveControlOpen } = useControlPanelStore();
+  const { saveControlOpen, forceOpenSave, setSaveControlOpen } =
+    useControlPanelStore();
 
   const onSuccess = (graph: GraphModel) => {
     setSaveControlOpen(false);
@@ -96,11 +97,18 @@ export const useNewSaveControl = () => {
     [isReady, saveGraph],
   );
 
+  // The team may have been picked on another page, so the shortcut's first save
+  // shows it before anything is saved there.
+  const { hasTeams, teamsFailed } = teamSelection;
+  const isPanelOpen = saveControlOpen || forceOpenSave;
+  const mustShowTeam = !flowID && !isPanelOpen && (hasTeams || teamsFailed);
+
   useEffect(() => {
     const handleKeyDown = async (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "s") {
         event.preventDefault();
-        handleSave(form.getValues());
+        if (mustShowTeam) setSaveControlOpen(true);
+        else handleSave(form.getValues());
       }
     };
 
@@ -109,7 +117,7 @@ export const useNewSaveControl = () => {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [handleSave]);
+  }, [handleSave, mustShowTeam, setSaveControlOpen, form]);
 
   useEffect(() => {
     if (graph) {

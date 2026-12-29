@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { fetchWorkflowFromUrl } from "./fetchWorkflowFromUrl";
-import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { useNewWorkScope } from "@/components/contextual/TeamPicker/useNewWorkScope";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { getCopilotStartHref } from "@/services/org-team/builder";
 
@@ -64,7 +64,7 @@ export function useExternalWorkflowTab() {
   const router = useRouter();
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   // Otto makes the workflow in a new chat, so it goes where new work goes.
-  const { teamId, isReady, teamsFailed, retryTeams } = useCreateTeamSelection();
+  const { teamId, isReady, teamsFailed, retryTeams } = useNewWorkScope();
   const [fileValue, setFileValue] = useState("");
   const [urlValue, setUrlValue] = useState("");
   const [submittingMode, setSubmittingMode] = useState<"url" | "file" | null>(

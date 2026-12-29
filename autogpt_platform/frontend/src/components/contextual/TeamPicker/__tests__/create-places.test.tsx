@@ -443,6 +443,50 @@ it("saves a workflow that has its team already, also when the teams can't be loa
   expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
 });
 
+describe("the save shortcut in the builder", () => {
+  const [save] = PLACES;
+
+  function pressShortcut() {
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  }
+
+  beforeEach(() => useControlPanelStore.setState({ saveControlOpen: false }));
+
+  it("shows the team of a new workflow first, and saves there when pressed again", async () => {
+    setLastUsedTeam("org-1", DESIGN.id);
+    open(save);
+
+    pressShortcut();
+    await shows(save, "Design");
+    expect(sent).toEqual([]);
+
+    pressShortcut();
+    await waitFor(() =>
+      expect(sent).toEqual([{ org: "org-1", team: DESIGN.id }]),
+    );
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("saves at once in the person's own organization", async () => {
+    useOrgTeamStore.setState({
+      orgs: [{ ...organization("org-1", "Personal"), isPersonal: true }],
+      teams: [GENERAL],
+    });
+    open(save);
+
+    pressShortcut();
+    await waitFor(() => expect(sent).toEqual([{ org: "org-1", team: null }]));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  });
+
+  it("opens nothing for a workflow that is saved already", async () => {
+    open({ ...save, searchParams: "?flowID=graph-1" });
+
+    pressShortcut();
+    expect(useControlPanelStore.getState().saveControlOpen).toBe(false);
+  });
+});
+
 describe("a pick in one place", () => {
   it("is the team of every other place open on the page", async () => {
     const [save, duplicate] = PLACES;
