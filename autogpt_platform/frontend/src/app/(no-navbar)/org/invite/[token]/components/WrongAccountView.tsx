@@ -1,9 +1,11 @@
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { AuthCard } from "@/components/auth/AuthCard";
+import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 
-import { WRONG_ACCOUNT_ADVICE } from "../copy";
+import { switchLabel } from "../copy";
+import { InviteCard, InviteHeading } from "./InviteCard";
+import { InvitedBy } from "./InvitedBy";
 
 interface Props {
   details: InvitationDetailsResponse;
@@ -11,25 +13,29 @@ interface Props {
   onSwitchAccount: () => void;
 }
 
+/** The server tells an account the invitation wasn't sent to only which
+ *  organization it is for and, partly, the address it went to. */
 export function WrongAccountView({
   details,
   userEmail,
   onSwitchAccount,
 }: Props) {
   return (
-    <AuthCard title="This invitation is for another account">
-      <div className="flex w-full flex-col items-center gap-6">
-        <Text variant="body" tone="muted" className="text-center">
-          An invitation to join {details.org_name} was sent to {details.email}
-          {userEmail ? `, and you're signed in as ${userEmail}` : ""}.
-        </Text>
-        <Text variant="small" tone="muted" className="text-center">
-          {WRONG_ACCOUNT_ADVICE}
-        </Text>
-        <Button className="w-full" onClick={onSwitchAccount}>
-          Sign in with another account
+    <InviteCard>
+      <InvitedBy details={details} line="An invitation to join" />
+      <InviteHeading title={`This invitation is for ${details.email}`}>
+        You&apos;re signed in as {userEmail}, so it won&apos;t open from here.
+      </InviteHeading>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button onClick={onSwitchAccount}>{switchLabel(details.email)}</Button>
+        <Button as="NextLink" href={HOME_PATH} variant="ghost" tone="secondary">
+          Go to AutoGPT
         </Button>
       </div>
-    </AuthCard>
+      <Text variant="small" tone="muted" className="break-words">
+        Switching signs you out, then you sign in or make an account with that
+        address. Nothing changes in your {userEmail} account.
+      </Text>
+    </InviteCard>
   );
 }

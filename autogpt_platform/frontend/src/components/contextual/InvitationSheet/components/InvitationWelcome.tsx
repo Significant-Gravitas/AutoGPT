@@ -9,6 +9,7 @@ import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import {
   buttonWithName,
   invitedRole,
@@ -26,6 +27,12 @@ interface Props {
   orgId: string;
   orgName: string;
   role: InvitedRole;
+  /** Who sent the invitation, where the server says. */
+  invitedBy?: string | null;
+  /** The account meets the set-up questions before Home. */
+  isNewAccount?: boolean;
+  /** Leaves room for the ✕ of the sheet it is shown in. */
+  isInSheet?: boolean;
   isEntering: boolean;
   /** Opens the organization, on Home or on a page of its own. */
   onEnter: (path?: string) => void;
@@ -35,10 +42,13 @@ export function InvitationWelcome({
   orgId,
   orgName,
   role,
+  invitedBy = null,
+  isNewAccount = false,
+  isInSheet = false,
   isEntering,
   onEnter,
 }: Props) {
-  const { isLoading, teams, people } = useInvitationWelcome(orgId);
+  const { isLoading, teams, people } = useInvitationWelcome(orgId, invitedBy);
   const headingRef = useRef<HTMLDivElement>(null);
 
   // The button that was pressed is gone, so the reader starts at the news.
@@ -52,14 +62,22 @@ export function InvitationWelcome({
       <div
         ref={headingRef}
         tabIndex={-1}
-        className="flex items-start gap-3 pr-10 outline-none"
+        className={cn(
+          "flex items-start gap-3 outline-none",
+          isInSheet && "pr-10",
+        )}
       >
         <OrgTile name={orgName} size="xlarge" />
         <div className="flex min-w-0 flex-1 flex-col">
-          <Text variant="h3" as="h2" className="break-words">
+          <Text
+            variant="h3"
+            as={isInSheet ? "h2" : "h1"}
+            className="break-words"
+          >
             You&apos;re in {orgName}
           </Text>
           <Text variant="small" tone="secondary">
+            {invitedBy ? `${invitedBy} invited you. ` : null}
             You&apos;re {invitedRole(role)}.
           </Text>
         </div>
@@ -78,9 +96,9 @@ export function InvitationWelcome({
           rightIcon={<Icon icon={ArrowRight02Icon} size={18} />}
           onClick={() => onEnter()}
         >
-          {buttonWithName("Open", orgName)}
+          {isNewAccount ? "Continue" : buttonWithName("Open", orgName)}
         </Button>
-        {firstTeam ? (
+        {firstTeam && !isNewAccount ? (
           <Button
             variant="ghost"
             tone="secondary"
@@ -94,6 +112,12 @@ export function InvitationWelcome({
           </Button>
         ) : null}
       </div>
+      {isNewAccount ? (
+        <Text variant="small" tone="muted" className="-mt-2">
+          A few questions first, so Otto knows your work. Then you&apos;re in{" "}
+          {orgName}.
+        </Text>
+      ) : null}
     </div>
   );
 }

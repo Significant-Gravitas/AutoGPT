@@ -7,12 +7,18 @@ import { InvitationQuestion } from "./components/InvitationQuestion";
 import { InvitationWelcome } from "./components/InvitationWelcome";
 import { useInvitationSheet } from "./useInvitationSheet";
 
+interface Props {
+  isNewAccount?: boolean;
+  /** Closed after joining, or with nothing left to answer. */
+  onDone?: () => void;
+}
+
 /**
  * A waiting invitation, answered over Home. The address opens it
  * (`getInvitationHref`), so any page can lead to it.
  */
-export function InvitationSheet() {
-  const sheet = useInvitationSheet();
+export function InvitationSheet({ isNewAccount, onDone }: Props) {
+  const sheet = useInvitationSheet({ onDone });
   const { picked, isJoined } = sheet;
 
   return (
@@ -38,6 +44,8 @@ export function InvitationSheet() {
             orgId={picked.org_id}
             orgName={picked.org_name}
             role={picked}
+            isNewAccount={isNewAccount}
+            isInSheet
             isEntering={sheet.isEntering}
             onEnter={sheet.handleEnter}
           />

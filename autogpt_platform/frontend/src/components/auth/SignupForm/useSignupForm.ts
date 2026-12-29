@@ -14,27 +14,33 @@ import { trackSignupMarketingOptOut } from "@/services/analytics/signup-analytic
 import { environment } from "@/services/environment";
 import { LoginProvider, signupFormSchema } from "@/types/auth";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import z from "zod";
-import { signup as signupAction } from "./actions";
+import { signup as signupAction } from "@/app/(no-navbar)/signup/actions";
 import { isTeamEmail } from "@/lib/auth/team-email";
 import { clearImpersonationEverywhere } from "@/lib/impersonation";
 import { rememberConnectAttempt } from "@/lib/auth/connect-attempt";
 import { useConnectFallback } from "@/components/auth/useConnectFallback";
 import { usePageRestored } from "@/components/auth/usePageRestored";
 
-export function useSignupPage() {
+interface Args {
+  // Where the new account goes, as the address gives it: checked here.
+  next: string | null;
+  // The page takes in the new account itself instead of going to `next`.
+  onSignedUp?: () => Promise<void>;
+}
+
+export function useSignupForm({ next: rawNext, onSignedUp }: Args) {
   useCaptureMarketingPrompt();
 
   const { user, isUserLoading, isLoggedIn } = useAuth();
   const hasSessionCookie = useHasSessionCookie();
   const [hasInitializedAuth, setHasInitializedAuth] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [isAddressTaken, setIsAddressTaken] = useState(false);
   const { toast } = useToast();
   const router = useRouter();
-  const searchParams = useSearchParams();
   const connectFallback = useConnectFallback();
   const [isLoading, setIsLoading] = useState(false);
   const [isSigningUp, setIsSigningUp] = useState(false);
@@ -57,7 +63,6 @@ export function useSignupPage() {
 
   // Same-origin redirect target; off-site values are dropped so a crafted
   // `/signup?next=https://phishing.site` cannot redirect users elsewhere.
-  const rawNext = searchParams.get("next");
   const nextUrl = getAuthDeepLink(rawNext);
   // Round trips (Google, the verification email) carry the whole safe `next`;
   // /auth/callback decides from it, tracking params included.
@@ -179,6 +184,7 @@ export function useSignupPage() {
     }
 
     setIsSigningUp(true);
+    setIsAddressTaken(false);
     clearImpersonationEverywhere();
 
     try {
@@ -191,7 +197,7 @@ export function useSignupPage() {
 
       if (!result.success) {
         if (result.error === "user_already_exists") {
-          setFeedback("User with this email already exists");
+          setIsAddressTaken(true);
           setIsSigningUp(false);
           return;
         }
@@ -216,6 +222,11 @@ export function useSignupPage() {
         setVerificationEmail(result.email);
         setIsLoading(false);
         setIsSigningUp(false);
+        return;
+      }
+
+      if (onSignedUp) {
+        await onSignedUp();
         return;
       }
 
@@ -252,7 +263,7 @@ export function useSignupPage() {
   return {
     form,
     formRef,
-    feedback,
+    isAddressTaken,
     nextUrl: safeNext,
     verificationEmail,
     isLoggedIn: !!user,

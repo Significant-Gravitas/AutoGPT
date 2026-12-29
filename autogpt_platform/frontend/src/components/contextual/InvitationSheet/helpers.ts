@@ -38,14 +38,22 @@ export function describeTeamSize(team: TeamResponse) {
 const FACES = 4;
 const NAMED_PEOPLE = 3;
 
-/** Who is there besides the person, the owner first, in one line. */
+/**
+ * Who is there besides the person, in one line: whoever invited them first,
+ * where that is known, then the owner.
+ */
 export function toWelcomePeople(
   members: OrgMemberResponse[],
   userId: string | undefined,
+  invitedBy: string | null,
 ) {
+  function rank(member: OrgMemberResponse) {
+    if (invitedBy && (member.name || member.email) === invitedBy) return 0;
+    return member.is_owner ? 1 : 2;
+  }
   const others = members
     .filter((member) => member.user_id !== userId)
-    .toSorted((a, b) => Number(b.is_owner) - Number(a.is_owner));
+    .toSorted((a, b) => rank(a) - rank(b));
   const self = members.filter((member) => member.user_id === userId);
   const faces =
     others.length > 1 ? others.slice(0, FACES) : [...others, ...self];
