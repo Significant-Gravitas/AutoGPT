@@ -885,34 +885,15 @@ describe("OrgTeamProvider", () => {
     return fetchMock;
   }
 
-  it("learns which personal organization is the person's own though the saved one opens without it", async () => {
-    window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
-    mockLoggedIn();
-    mockStartup([COMPANY_ORG_API, PERSONAL_ORG_API], null);
-
-    renderProvider();
-
-    await waitFor(() =>
-      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
-    );
-    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
-  });
-
-  it("asks again for the person's own place when the server failed to name it, with the saved one still open", async () => {
+  it("asks which personal organization is the person's own once it is missed, not as the saved one opens", async () => {
     window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
     mockLoggedIn();
     const answer = mockStartup([COMPANY_ORG_API, PERSONAL_ORG_API], null);
-    const working = answer.getMockImplementation()!;
-    answer.mockImplementation((url: unknown) =>
-      url === "/api/proxy/api/orgs/default"
-        ? Promise.resolve({ ok: false, status: 503, json: async () => ({}) })
-        : working(url),
-    );
+    const asked = () => answer.mock.calls.map(([url]) => url);
     renderProvider();
     await waitForOrgs();
-    expect(useOrgTeamStore.getState().personalOrgID).toBeNull();
+    expect(asked()).not.toContain("/api/proxy/api/orgs/default");
 
-    answer.mockImplementation(working);
     act(() => useOrgTeamStore.getState().retryLookup());
 
     await waitFor(() =>
