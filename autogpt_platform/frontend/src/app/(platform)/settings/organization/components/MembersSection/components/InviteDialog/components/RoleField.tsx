@@ -51,7 +51,7 @@ export function RoleField({
         onValueChange={(value) => onChange(value as OrgRole)}
         options={ORG_ROLE_OPTIONS}
         renderItem={(option) => (
-          <span className="flex flex-col">
+          <span className="flex max-w-[min(29rem,calc(100vw-7rem))] flex-col">
             <span>{option.label}</span>
             <Text
               as="span"

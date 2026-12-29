@@ -1,7 +1,7 @@
 import {
   Alert02Icon,
   Cancel01Icon,
-  LockIcon,
+  SquareLock02Icon,
   Mail01Icon,
   Tick02Icon,
   UserCheck01Icon,
@@ -45,7 +45,7 @@ const LOOKS: Record<AddressKind, Look> = {
   member: { icon: UserCheck01Icon, iconTone: "muted", answerTone: "muted" },
   invited: { icon: Mail01Icon, iconTone: "muted", answerTone: "muted" },
   "owner-only": {
-    icon: LockIcon,
+    icon: SquareLock02Icon,
     iconTone: "muted",
     answerTone: "muted",
     isLong: true,

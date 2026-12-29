@@ -13,9 +13,10 @@ import {
 } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { firstName, joinNames, personName } from "../../helpers";
+import { firstName, joinNames, memberRowId, personName } from "../../helpers";
 import { seatCount } from "../../plan";
 import { Outcomes } from "../Outcomes";
+import { ReturnFocusTo } from "../ReturnFocusTo";
 import { removalOutcomes, seatsFreed } from "./helpers";
 import { useRemoveMemberDialog } from "./useRemoveMemberDialog";
 
@@ -63,6 +64,7 @@ export function RemoveMemberDialog({
       }}
     >
       <Dialog.Content>
+        <ReturnFocusTo elementId={memberRowId(member)} />
         {teamsToHandOver.length > 0 ? (
           <OnlyTeamAdmin name={name} teams={teamsToHandOver} />
         ) : (

@@ -41,12 +41,12 @@ export function useRemoveMemberDialog({ org, member, onRemoved }: Args) {
     } catch (error) {
       const reason =
         error instanceof Error ? error.message : "Please try again.";
+      setRefusal(reason);
+      setIsRemoving(false);
       if (ONLY_TEAM_ADMIN.test(reason))
         setTeamsToHandOver(
           await findTeamsOnlyTheyAdmin(org.id, member.user_id),
         );
-      setRefusal(reason);
-      setIsRemoving(false);
       return;
     }
     toast({ title: `Removed ${personName(member)}`, variant: "success" });

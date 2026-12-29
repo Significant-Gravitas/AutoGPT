@@ -48,7 +48,7 @@ function endText(invitation: InvitationResponse) {
     : `${days} days left, until ${day}`;
 }
 
-function isPlanGone(plan: OrgPlanResponse | undefined) {
+export function isPlanGone(plan: OrgPlanResponse | undefined) {
   return ["ended", "canceled", "none"].includes(plan?.state ?? "");
 }
 

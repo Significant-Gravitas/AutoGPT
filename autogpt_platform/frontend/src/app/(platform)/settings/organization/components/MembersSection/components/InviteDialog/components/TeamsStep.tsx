@@ -1,4 +1,4 @@
-import { LockIcon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { SquareLock02Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -43,7 +43,11 @@ export function TeamsStep({ teams, chosenIds, onToggle, onDone }: Props) {
                     </Text>
                     {team.join_policy === "OPEN" ? null : (
                       <>
-                        <Icon icon={LockIcon} size={14} tone="secondary" />
+                        <Icon
+                          icon={SquareLock02Icon}
+                          size={14}
+                          tone="secondary"
+                        />
                         <span className="sr-only">Private</span>
                       </>
                     )}

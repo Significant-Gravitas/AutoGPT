@@ -21,6 +21,7 @@ import { SidePanel } from "../SidePanel";
 import {
   canSendAgain,
   invitationFacts,
+  isPlanGone,
   sendAgainLine,
   sentLine,
 } from "./helpers";
@@ -58,6 +59,7 @@ export function InvitationPanel({
   // An invitation that gives a role is the owner's to manage.
   const canManage = isOwner || flagsToRole(invitation) === "member";
   const line = sendAgainLine(invitation, plan);
+  const isPressing = (isOver || endsSoon(invitation)) && !isPlanGone(plan);
   const isBusy = panel.isSending || panel.isTakingBack;
 
   if (sent)
@@ -124,7 +126,7 @@ export function InvitationPanel({
           <div className="flex flex-col items-center gap-4">
             <Button
               className="w-full"
-              variant={isOver || endsSoon(invitation) ? "primary" : "secondary"}
+              variant={isPressing ? "primary" : "secondary"}
               leadingIcon={MailSend01Icon}
               loading={panel.isSending}
               disabled={isBusy || !canSendAgain(invitation, plan)}

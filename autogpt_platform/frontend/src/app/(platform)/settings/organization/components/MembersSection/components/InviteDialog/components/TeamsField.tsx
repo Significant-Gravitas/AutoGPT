@@ -1,6 +1,6 @@
 import {
   ArrowRight01Icon,
-  LockIcon,
+  SquareLock02Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 
@@ -105,7 +105,7 @@ function TeamPill({ team, isChosen, onToggle, disabled }: PillProps) {
       {isChosen ? <Icon icon={Tick02Icon} size={14} /> : null}
       {isPrivate ? (
         <>
-          <Icon icon={LockIcon} size={14} tone="secondary" />
+          <Icon icon={SquareLock02Icon} size={14} tone="secondary" />
           <span className="sr-only">Private</span>
         </>
       ) : null}
