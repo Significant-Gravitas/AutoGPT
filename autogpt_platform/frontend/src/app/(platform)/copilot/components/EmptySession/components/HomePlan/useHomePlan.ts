@@ -22,6 +22,10 @@ interface Args {
   needsPlan: boolean;
 }
 
+function isPlanInEffect(state: string | null | undefined) {
+  return state === "active" || state === "grace";
+}
+
 // What Home says of the organization's plan. "ended" is for everyone. "missing"
 // is for those who can ask AutoGPT for one: whoever can't, and a plan that was
 // canceled, keep the usage notice.
@@ -39,6 +43,7 @@ export function useHomePlan({ organizationId, needsPlan }: Args) {
       refetchInterval: msUntilPlanStatusChanges(null),
     },
   });
+  const isInEffect = isPlanInEffect(plan.data?.state);
   const isMissing = mayBeMissing && plan.data?.state === "none";
   const kind: PlanNoticeKind | null = isEnded
     ? "ended"
@@ -80,7 +85,7 @@ export function useHomePlan({ organizationId, needsPlan }: Args) {
         })
         .catch(() => null);
       const state = response && okData(response)?.state;
-      if (state !== "active" && state !== "grace") return;
+      if (!isPlanInEffect(state)) return;
       toast({ ...getReturnCopy(was, orgName), variant: "success" });
     }
   }, [kind, status, queryClient]);
@@ -103,8 +108,9 @@ export function useHomePlan({ organizationId, needsPlan }: Args) {
   return {
     status,
     notice: status && kind ? { kind, status } : null,
-    // Which of the two notices to show isn't known yet.
-    isLoading: mayBeMissing && plan.isLoading,
+    // Which of the two notices to show isn't known yet, or the plan is back
+    // and only the usage has yet to say so.
+    isUnsettled: mayBeMissing && (plan.isLoading || isInEffect),
     checkAgain,
   };
 }

@@ -44,7 +44,7 @@ export function PlanCard({ kind, status, onCheckAgain }: Props) {
       <div className="flex flex-wrap items-center gap-2">
         <BillingLink
           organizationId={status.org_id}
-          href={PLAN_EMAIL_PATH}
+          href={status.can_renew ? PLAN_EMAIL_PATH : undefined}
           variant="primary"
           size="small"
         >

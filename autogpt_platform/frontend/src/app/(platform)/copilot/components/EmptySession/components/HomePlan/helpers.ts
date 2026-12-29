@@ -1,5 +1,8 @@
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
-import { formatComingPlanDay, formatPlanDay } from "@/services/org-team/plan-status";
+import {
+  formatComingPlanDay,
+  formatPlanDay,
+} from "@/services/org-team/plan-status";
 import { Key, storage } from "@/services/storage/local-storage";
 
 /** Why Home's message box is off: the plan has ended, or there never was one. */
