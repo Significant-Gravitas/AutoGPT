@@ -56,8 +56,8 @@ from .recall_render import (
 from .recall_stamp import stamp_recalls_in_scope
 from .scope import MemoryScope
 from .scope_resolution import resolve_memory_scope
-from .usage import using_billing_scope
 from .tiers import MemoryTier, TierTarget, merge_tiered, resolve_warm_targets
+from .usage import using_billing_scope
 
 logger = logging.getLogger(__name__)
 

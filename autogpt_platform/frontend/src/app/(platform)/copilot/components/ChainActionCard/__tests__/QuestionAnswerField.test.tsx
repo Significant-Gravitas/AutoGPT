@@ -1,6 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { QuestionAnswerField } from "../QuestionAnswerField";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function renderField(value = "ねこ") {
   const onSubmit = vi.fn();
@@ -42,5 +46,16 @@ describe("QuestionAnswerField Enter handling", () => {
     fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
 
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("advances on a phone's Return though its keyboard has turned Shift on", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+    );
+    const { textarea, onSubmit } = renderField("Mostly cats. ");
+
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 });

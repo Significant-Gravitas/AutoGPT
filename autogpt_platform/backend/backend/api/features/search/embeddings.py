@@ -30,7 +30,7 @@ from backend.api.features.search.rate_limit import (
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.db_accessors import credit_db
 from backend.data.redis_client import get_redis_async
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_embedding_client
 from backend.util.json import dumps, loads
 from backend.util.settings import Settings
 
@@ -121,9 +121,10 @@ async def generate_embedding(text: str) -> list[float]:
 
     Raises exceptions on failure - caller should handle.
     """
-    client = get_openai_client()
+    client = get_embedding_client()
     if not client:
-        # ``get_openai_client`` already honors ``CHAT_USE_LOCAL`` first, so
+        # ``get_embedding_client`` prefers STORE_EMBEDDING_BASE_URL, then
+        # ``get_openai_client`` (which honors ``CHAT_USE_LOCAL`` first), so
         # reaching None here means *no* embedding backend is configured at
         # all. Hybrid search wraps this in try/except and degrades to
         # lexical-only — the raise is still useful so direct callers
@@ -132,6 +133,7 @@ async def generate_embedding(text: str) -> list[float]:
         raise RuntimeError(
             "No embedding-capable LLM client configured. Set ONE of: "
             "OPENAI_INTERNAL_API_KEY, OPEN_ROUTER_API_KEY, or "
+            "STORE_EMBEDDING_BASE_URL (a dedicated embeddings endpoint), or "
             "CHAT_USE_LOCAL=true with a CHAT_BASE_URL that exposes "
             "/v1/embeddings (vLLM / LiteLLM proxy / Azure OpenAI / "
             "Ollama with an embedding model pulled). Override the model "
@@ -141,7 +143,8 @@ async def generate_embedding(text: str) -> list[float]:
 
     # Truncate text to token limit using tiktoken
     # Character-based truncation is insufficient because token ratios vary by content type
-    encoder = _get_encoder()
+    # On a worker thread: the first use in a process may download the encoding.
+    encoder = await asyncio.to_thread(_get_encoder)
     tokens = encoder.encode(text)
     original_token_count = len(tokens)
     if original_token_count > EMBEDDING_MAX_TOKENS:

@@ -25,6 +25,7 @@ from collections.abc import Collection, Sequence
 
 from pydantic import BaseModel
 
+from backend.copilot.company_context import COMPANY_CONTEXT_TAG
 from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.service import (
     ENV_CONTEXT_TAG,
@@ -52,6 +53,8 @@ _PRIORITY = (
     ENV_CONTEXT_TAG,
     # Who the user is; the summary paraphrases it at best.
     USER_CONTEXT_TAG,
+    # What the company says about itself: nothing lists it again.
+    COMPANY_CONTEXT_TAG,
     # What the model matches requests against before acting; shortened by
     # whole entries rather than dropped.
     SKILLS_CONTEXT_TAG,
@@ -59,6 +62,8 @@ _PRIORITY = (
     "expert_workflows",
     # The only place an expert hears about its own machine.
     "expert_computer",
+    # What a routine's last run found, which nothing else says.
+    "last_result",
     # Standing work the expert offers; `tool:list_routines` lists it again.
     "routines",
     # The roster; `tool:list_team` lists it again.

@@ -8,6 +8,7 @@ from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EpisodicNode
 
 from backend.copilot.graphiti.client import get_graphiti_client
+from backend.copilot.graphiti.health import is_rejected_key, user_failure_message
 from backend.copilot.graphiti.lifecycle import (
     active_shared_search_filter,
     filter_active_shared_edges,
@@ -20,7 +21,6 @@ from backend.copilot.graphiti.recall_render import episode_scope, render, render
 from backend.copilot.graphiti.recall_stamp import record_recall
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.graphiti.scope_resolution import resolve_memory_scope
-from backend.copilot.graphiti.usage import using_billing_scope
 from backend.copilot.graphiti.tiers import (
     MemoryTier,
     TierError,
@@ -28,6 +28,7 @@ from backend.copilot.graphiti.tiers import (
     merge_tiered,
     resolve_search_targets,
 )
+from backend.copilot.graphiti.usage import using_billing_scope
 from backend.copilot.model import ChatSession
 from backend.data.tenancy import ResourceAccess
 from backend.util.background import spawn_background_task
@@ -124,7 +125,7 @@ class MemorySearchTool(BaseTool):
                 message="Authentication required to search memories.",
                 session_id=session.session_id,
             )
-        if session.is_multiplayer:
+        if not session.has_private_memory:
             return ErrorResponse(
                 message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
@@ -193,9 +194,14 @@ class MemorySearchTool(BaseTool):
         shared_edges: list[tuple[str | None, list[EntityEdge]]] = []
         shared_eps: list[tuple[str | None, list[str]]] = []
         any_ok = False
+        last_error: BaseException | None = None
+        rejected_key: BaseException | None = None
 
         for target, res in zip(targets, results):
             if isinstance(res, BaseException):
+                last_error = res
+                if rejected_key is None and is_rejected_key(res):
+                    rejected_key = res
                 logger.warning(
                     "Memory search tier %s failed for user %s",
                     target.group_id[:20],
@@ -215,7 +221,7 @@ class MemorySearchTool(BaseTool):
 
         if not any_ok:
             return ErrorResponse(
-                message="Memory search is temporarily unavailable.",
+                message=user_failure_message(rejected_key or last_error),
                 session_id=session.session_id,
             )
 

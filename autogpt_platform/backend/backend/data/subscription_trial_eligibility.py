@@ -50,7 +50,9 @@ async def _unfinished_subscriptions(
         stripe.checkout.Session.list_async, customer=trial.customer_id, limit=100
     )
     async for session in stripe_list_items(sessions):
-        if session.status != "expired" or not _owned_checkout(
+        # A completed Checkout of a trial still unused is one whose prepaid card
+        # was refused: any other uses the trial up.
+        if session.status == "open" or not _owned_checkout(
             trial, session, previous=True
         ):
             continue

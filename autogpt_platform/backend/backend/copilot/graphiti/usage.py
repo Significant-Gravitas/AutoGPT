@@ -23,12 +23,12 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from graphiti_core.embedder import OpenAIEmbedder
 from graphiti_core.llm_client.token_tracker import TokenUsageTracker
+from pydantic import BaseModel
 
 from backend.copilot.price_card import compute_cost_usd, price_for
 from backend.copilot.token_tracking import persist_and_record_usage
@@ -42,8 +42,7 @@ from backend.data.platform_cost import MICRODOLLARS_PER_USD, usd_to_microdollars
 from backend.util.background import spawn_background_task
 from backend.util.clients import OPENROUTER_BASE_URL
 
-if TYPE_CHECKING:
-    from .scope import MemoryScope
+from .scope import MemoryScope
 
 logger = logging.getLogger(__name__)
 
@@ -193,8 +192,7 @@ def usage_from_response(
     return input_tokens, output_tokens, cached, reported_cost, tier
 
 
-@dataclass
-class _HeldEmbedding:
+class _HeldEmbedding(BaseModel):
     """Embedding usage held below one microdollar for one payer."""
 
     scope: MemoryScope
@@ -369,7 +367,9 @@ class MemoryUsageSink:
         key = (scope.owner_user_id, scope.expert_id, cost_context)
         held = self._held.get(key)
         if held is None:
-            held = self._held[key] = _HeldEmbedding(scope, cost_context)
+            held = self._held[key] = _HeldEmbedding(
+                scope=scope, cost_context=cost_context
+            )
         held.tokens += tokens
         held.cost += cost
         held.model = model

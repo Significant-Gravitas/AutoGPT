@@ -4,6 +4,7 @@ an install would accept it."""
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from backend.api.features.store.skill_catalog_checkout import (
     catalog_overridden,
 )
 from backend.api.features.store.skill_catalog_fixture import (
+    drop_hashes,
     expert_yaml,
     skill_md,
     write_catalog,
@@ -167,7 +169,127 @@ def test_a_manifest_that_disagrees_with_the_catalog_fails(tmp_path: Path):
         load_release(tmp_path)
 
 
-def test_only_schema_two_is_accepted(tmp_path: Path):
+def test_the_bundled_catalog_loads_the_same_without_hashes(tmp_path: Path):
+    root = tmp_path / "catalog"
+    shutil.copytree(BUNDLED_CATALOG, root)
+    hashed = load_release(BUNDLED_CATALOG)
+
+    unhashed = load_release(drop_hashes(root))
+
+    manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
+    assert manifest["executable_files"] == [
+        "partner-co-marketing/tools/clis/crossbeam.js",
+        "partner-co-marketing/tools/clis/partnerstack.js",
+    ]
+    assert unhashed.model_dump(exclude={"manifest_sha256"}) == hashed.model_dump(
+        exclude={"manifest_sha256"}
+    )
+
+
+def test_without_hashes_the_list_decides_what_is_executable(tmp_path: Path):
+    write_catalog(
+        tmp_path,
+        {"demo": {"listed.py": "print(1)\n", "unlisted.py": "print(2)\n"}},
+        executable={"demo/listed.py"},
+    )
+    (tmp_path / "skills/demo/listed.py").chmod(0o644)
+    (tmp_path / "skills/demo/unlisted.py").chmod(0o755)
+
+    release = load_release(drop_hashes(tmp_path))
+
+    assert [(f.relative_path, f.is_executable) for f in release.packages[0].files] == [
+        ("listed.py", True),
+        ("unlisted.py", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("executable_files", "message"),
+    [(None, "'executable_files' is missing"), (["demo/gone.py"], "demo/gone.py")],
+)
+def test_without_hashes_a_wrong_executable_list_fails(
+    tmp_path: Path, executable_files: list[str] | None, message: str
+):
+    drop_hashes(write_catalog(tmp_path, {"demo": {}}))
+    manifest = json.loads((tmp_path / "release.json").read_text(encoding="utf-8"))
+    del manifest["executable_files"]
+    if executable_files is not None:
+        manifest["executable_files"] = executable_files
+    (tmp_path / "release.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(CatalogError, match=message):
+        load_release(tmp_path)
+
+
+def test_without_hashes_a_catalog_with_no_experts_folder_loads(tmp_path: Path):
+    drop_hashes(write_catalog(tmp_path, {"demo": {}}))
+    (tmp_path / "experts").rmdir()
+
+    assert load_release(tmp_path).experts == []
+
+
+def test_without_hashes_the_manifest_fingerprint_covers_the_files(tmp_path: Path):
+    drop_hashes(write_catalog(tmp_path, {"demo": {"run.py": "print(1)\n"}}))
+    before = load_release(tmp_path).manifest_sha256
+    (tmp_path / "skills/demo/run.py").write_text("print(2)\n", encoding="utf-8")
+
+    assert load_release(tmp_path).manifest_sha256 != before
+
+
+def test_without_hashes_a_linked_package_folder_fails_unread(tmp_path: Path):
+    root = tmp_path / "catalog"
+    root.mkdir()
+    drop_hashes(write_catalog(root, {"demo": {}}))
+    outside = tmp_path / "outside"
+    (root / "skills/demo").rename(outside)
+    (outside / "inner").symlink_to(outside / "SKILL.md")
+    (root / "skills/demo").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(CatalogError, match="skills/demo/ is missing"):
+        load_release(root)
+
+
+def test_without_hashes_a_linked_skills_folder_fails(tmp_path: Path):
+    root = tmp_path / "catalog"
+    root.mkdir()
+    drop_hashes(write_catalog(root, {"demo": {}}))
+    outside = tmp_path / "skills"
+    (root / "skills").rename(outside)
+    (root / "skills").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(CatalogError, match="skills/ is missing"):
+        load_release(root)
+
+
+def test_without_hashes_a_linked_expert_file_fails_unread(tmp_path: Path):
+    root = tmp_path / "catalog"
+    root.mkdir()
+    write_catalog(root, {"demo": {}}, experts={"max": expert_yaml("max", ["demo"])})
+    drop_hashes(root)
+    outside = tmp_path / "max.yml"
+    outside.write_text("key: [unclosed\n", encoding="utf-8")
+    (root / "experts/max.yml").unlink()
+    (root / "experts/max.yml").symlink_to(outside)
+
+    with pytest.raises(CatalogError, match="experts/max.yml is missing"):
+        load_release(root)
+
+
+def test_without_hashes_a_linked_experts_folder_fails_unread(tmp_path: Path):
+    root = tmp_path / "catalog"
+    root.mkdir()
+    drop_hashes(write_catalog(root, {"demo": {}}))
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "stray.yml").write_text("key: [unclosed\n", encoding="utf-8")
+    (root / "experts").rmdir()
+    (root / "experts").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(CatalogError, match="experts/ is missing"):
+        load_release(root)
+
+
+def test_an_unknown_schema_is_refused(tmp_path: Path):
     write_catalog(tmp_path, {"demo": {}})
     manifest = json.loads((tmp_path / "release.json").read_text(encoding="utf-8"))
     manifest["schema_version"] = 1

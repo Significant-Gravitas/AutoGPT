@@ -1,8 +1,7 @@
-# pyright: reportMissingImports=false
 import pytest
-from battleship import Battleship
 
 from .abstract_class import ShipPlacement, Turn
+from .battleship import Battleship
 
 
 @pytest.fixture
