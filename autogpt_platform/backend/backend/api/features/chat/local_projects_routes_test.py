@@ -589,3 +589,18 @@ async def test_settings_routes_follow_the_rollout_flag(
         await executor_routes.list_local_projects("user-1")
 
     assert refused.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_one_folder_saved_under_two_spellings_starts_the_chat_with_it_once(
+    world: _World,
+):
+    world.add_project(folders=["/work/api", "/work/web", "/work/web/"])
+
+    session = await world.start()
+
+    assert _roots(session) == ["/work/api", "/work/web"]
+    target = session.metadata.execution_target
+    assert isinstance(target, LocalExecutionTargetMetadata)
+    assert target.project is not None
+    assert target.project.missing_folders == []

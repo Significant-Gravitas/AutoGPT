@@ -353,6 +353,8 @@ async def find_project_folders(
             result = None
         if result is None:
             missing.append(folder.path)
-        else:
+        # Two saved spellings can be one folder, which a chat holds once. Both
+        # then carry the computer's own path for it.
+        elif all(result.path != other.path for other in found):
             found.append(result)
     return found, missing
