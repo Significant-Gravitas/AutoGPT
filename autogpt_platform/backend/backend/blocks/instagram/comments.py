@@ -100,9 +100,9 @@ class InstagramGetMediaCommentsBlock(Block):
             description="The ID of each one in turn, for Send Instagram Private Reply"
         )
         has_more: bool = SchemaField(
-            description="True when older comments may match too. Raise limit, up to "
-            f"{MAX_COMMENTS:,}; comments older than the {MAX_COMMENTS:,} newest "
-            "can't be reached"
+            description="True when older comments may match too. A higher limit gives "
+            "these same comments again with the older ones, so don't act on them "
+            f"twice. The {MAX_COMMENTS:,} newest can be reached"
         )
 
     def __init__(self):

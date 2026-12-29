@@ -44,7 +44,7 @@ Your account's own comments are left out unless you ask for them, so that a pinn
 | comments | Matching comments, newest first; replies under a comment are not included | List[InstagramComment] |
 | comment | Each matching comment in turn | InstagramComment |
 | comment_id | The ID of each one in turn, for Send Instagram Private Reply | str |
-| has_more | True when older comments may match too. Raise limit, up to 1,000; comments older than the 1,000 newest can't be reached | bool |
+| has_more | True when older comments may match too. A higher limit gives these same comments again with the older ones, so don't act on them twice. The 1,000 newest can be reached | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
