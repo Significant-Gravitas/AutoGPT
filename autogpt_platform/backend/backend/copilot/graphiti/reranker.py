@@ -89,6 +89,9 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
             if not reported:
                 await self._record_rerank(model, e.responses)
             cause = e.__cause__ or e
+            if isinstance(cause, asyncio.CancelledError):
+                # A caller's deadline, not a failure: the caller reports it.
+                raise cause
             if isinstance(cause, openai.RateLimitError):
                 raise RateLimitError from cause
             logger.error(f"Error in generating LLM response: {cause}")

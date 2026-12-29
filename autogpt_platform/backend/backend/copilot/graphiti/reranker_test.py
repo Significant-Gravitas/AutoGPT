@@ -339,3 +339,29 @@ async def test_a_scoring_error_does_not_report_the_pass_twice():
         await reranker.rank("query", ["passage"])
 
     sink.report.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_pass_is_metered_without_an_error_log(caplog):
+    response = _logprob_response("True", -0.1)
+    response.usage = SimpleNamespace(prompt_tokens=4, completion_tokens=1)
+
+    async def fake_create(**kwargs):
+        if "first" in kwargs["messages"][1]["content"]:
+            return response
+        await asyncio.Event().wait()
+
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=fake_create)
+    reranker = CompatOpenAIRerankerClient(
+        config=LLMConfig(api_key="k", model="gpt-4.1-mini"), client=client
+    )
+    sink = MagicMock()
+    reranker.usage_sink = sink
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(reranker.rank("query", ["first", "second"]), 0.1)
+
+    sink.report.assert_called_once()
+    assert sink.report.call_args.kwargs["input_tokens"] == 4
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
