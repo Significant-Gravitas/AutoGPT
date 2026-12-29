@@ -3,9 +3,9 @@
 import {
   BubbleChatIcon,
   Calendar03Icon,
-  Clock01Icon,
   FlowConnectionIcon,
   Folder01Icon,
+  Link01Icon,
   PlayCircleIcon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
@@ -163,11 +163,15 @@ function removalOutcomes(name: string, ownerForReader: string): Outcome[] {
     },
     {
       icon: Calendar03Icon,
-      title: "Schedules on a team's workflows",
+      title: `${name}'s schedules, triggers and templates`,
       ...deleted,
     },
-    { icon: Clock01Icon, title: `Schedules only ${name} uses`, ...deleted },
     { icon: UserMultiple02Icon, title: `${name}'s own experts`, ...deleted },
+    {
+      icon: Link01Icon,
+      title: `Accounts ${name} connected for themselves`,
+      ...deleted,
+    },
     {
       icon: FlowConnectionIcon,
       title: "Workflows other people here use",

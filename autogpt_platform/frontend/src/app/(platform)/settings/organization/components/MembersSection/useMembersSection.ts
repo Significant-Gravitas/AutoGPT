@@ -22,7 +22,7 @@ import {
   splitInvitations,
 } from "./helpers";
 import { planMailHref } from "./mail";
-import { invitedFromSeats } from "./plan";
+import { invitedFromSeats, isPlanStopped } from "./plan";
 
 const SEARCH_ABOVE = 20;
 
@@ -74,9 +74,15 @@ export function useMembersSection({
   // Asking again after a failure keeps the page as it is.
   const hasInvitationsFailed =
     !invitationsQuery.data && invitationsQuery.errorUpdateCount > 0;
+  const isLoadingInvitations =
+    invitationsQuery.isLoading && !hasInvitationsFailed;
   const plan = planQuery.data;
   const teams = teamsQuery.data ?? [];
   const invitations = splitInvitations(invitationsQuery.data ?? []);
+  const invitedCount =
+    invitationsQuery.data || isLoadingInvitations
+      ? invitations.waiting.length
+      : invitedFromSeats(plan, members.length);
   const peopleCount =
     members.length + invitations.waiting.length + invitations.expired.length;
   const isSearching = search.trim() !== "";
@@ -106,25 +112,28 @@ export function useMembersSection({
     plan,
     isPlanLoading: planQuery.isLoading,
     teams,
-    isLoading: invitationsQuery.isLoading && !hasInvitationsFailed,
+    isLoadingInvitations,
     hasInvitationsFailed,
     isRetryingInvitations: invitationsQuery.isFetching,
     refetchInvitations: invitationsQuery.refetch,
-    invitedCount: invitationsQuery.data
-      ? invitations.waiting.length
-      : invitedFromSeats(plan, members.length),
+    invitedCount,
     nextToEnd: invitations.waiting.at(0),
     waiting,
     expired,
     shownMembers,
     hasInvitationGroups:
-      hasInvitationsFailed || waiting.length > 0 || expired.length > 0,
-    isNobodyFound: waiting.length + expired.length + shownMembers.length === 0,
+      isLoadingInvitations ||
+      hasInvitationsFailed ||
+      waiting.length > 0 ||
+      expired.length > 0,
+    isNobodyFound:
+      !isLoadingInvitations &&
+      waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,
     whomToAsk: hasAdmins ? `${ownerName} or an admin` : ownerName,
     askOwnerHref:
-      plan && owner && currentMember && isPlainMember
+      plan && isPlanStopped(plan) && owner && currentMember && isPlainMember
         ? planMailHref({
             plan,
             orgName: org.name,

@@ -853,6 +853,37 @@ describe("OrganizationSettingsPage", () => {
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 
+  it("follows a link to another tab while the page is open", async () => {
+    mockOrg();
+    mockSearchParams.current = new URLSearchParams({ tab: "teams" });
+    const { rerender } = render(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-teams-section")).toBeDefined();
+
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    rerender(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+    expect(screen.queryByTestId("org-teams-section")).toBeNull();
+  });
+
+  it("opens a clicked tab, and still follows a link after it", async () => {
+    mockOrg();
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    const { rerender } = render(<OrganizationSettingsPage />);
+    await screen.findByTestId("org-members-section");
+
+    await goToTab("Teams");
+    expect(await screen.findByTestId("org-teams-section")).toBeDefined();
+    expect(window.location.search).toBe("?tab=teams");
+
+    // The address now names the clicked tab, so the same link is a change.
+    mockSearchParams.current = new URLSearchParams(window.location.search);
+    rerender(<OrganizationSettingsPage />);
+    expect(screen.getByTestId("org-teams-section")).toBeDefined();
+    mockSearchParams.current = new URLSearchParams({ tab: "members" });
+    rerender(<OrganizationSettingsPage />);
+    expect(await screen.findByTestId("org-members-section")).toBeDefined();
+  });
+
   it("opens the Teams tab a ?tab=teams link names", async () => {
     mockOrg();
     mockSearchParams.current = new URLSearchParams({ tab: "teams" });

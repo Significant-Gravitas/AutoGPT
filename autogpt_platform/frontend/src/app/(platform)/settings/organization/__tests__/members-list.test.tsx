@@ -86,9 +86,16 @@ const LAPSED = invitation("books@acme.test", "2026-12-21T16:00:00Z", {
   is_billing_manager: true,
 });
 
-async function openMembers() {
+async function openMembers({ waitForInvitations = true } = {}) {
   render(<OrganizationSettingsPage />);
-  return within(await screen.findByTestId("org-members-section"));
+  const section = within(await screen.findByTestId("org-members-section"));
+  if (waitForInvitations)
+    await waitFor(() =>
+      expect(
+        section.queryByRole("status", { name: "Loading invitations" }),
+      ).toBeNull(),
+    );
+  return section;
 }
 
 type Section = Awaited<ReturnType<typeof openMembers>>;
@@ -201,6 +208,22 @@ describe("The members list", () => {
     );
     expect(rowsOf(section, "Invited")).toHaveLength(8);
     expect(section.queryByRole("button", { name: /^Show all/ })).toBeNull();
+  });
+
+  it("holds back all but five expired invitations too", async () => {
+    mockOrg({
+      orgInvitations: Array.from({ length: 7 }, (_, index) =>
+        invitation(`p${index}@acme.test`, "2026-12-20T16:00:00Z"),
+      ),
+    });
+    const section = await openMembers();
+
+    await section.findByText("p0@acme.test");
+    expect(rowsOf(section, "Expired")).toHaveLength(5);
+    await userEvent.click(
+      section.getByRole("button", { name: "Show all 7 invitations" }),
+    );
+    expect(rowsOf(section, "Expired")).toHaveLength(7);
   });
 
   it("searches names and addresses once there are more than twenty people", async () => {
@@ -414,12 +437,29 @@ describe("A plan that stopped", () => {
         .getByRole("link", { name: "Ask Olivia to renew" })
         .getAttribute("href") ?? "",
     );
-    expect(mail.pathname).toBe("jane%40acme.test");
+    expect(mail.pathname).toBe("jane@acme.test");
     expect(mail.searchParams.get("subject")).toBe(
       "Acme Inc's plan on AutoGPT ended on Dec 20",
     );
     expect(mail.searchParams.get("body")).toBe(
       "Hi Olivia,\r\n\r\nAcme Inc's plan on AutoGPT ended on Dec 20, so our workflows and chats are read-only. Could you renew it? The button is in Settings, under Billing.\r\n\r\nThanks,\r\nBob",
+    );
+  });
+
+  it("that was canceled: a member asks the owner about a new one", async () => {
+    mockOrg({
+      members: membersViewedAs(PLAIN_MEMBER),
+      plan: { ...ENDED, state: "canceled", ends_at: null, can_renew: false },
+    });
+    const section = await openMembers();
+
+    const ask = await section.findByRole("link", { name: "Ask Olivia" });
+    const mail = new URL(ask.getAttribute("href") ?? "");
+    expect(mail.searchParams.get("subject")).toBe(
+      "Acme Inc has no plan on AutoGPT right now",
+    );
+    expect(mail.searchParams.get("body")).toBe(
+      "Hi Olivia,\r\n\r\nAcme Inc has no plan on AutoGPT right now, so chats and workflows can't start. Could you ask AutoGPT for one? The button is in Settings, under Billing.\r\n\r\nThanks,\r\nBob",
     );
   });
 
@@ -516,6 +556,31 @@ describe("When something doesn't load", () => {
     await userEvent.click(section.getByRole("button", { name: "Try again" }));
     expect(await section.findByText("leo@acme.test")).toBeDefined();
     expect(section.queryByText("Couldn't load invitations.")).toBeNull();
+  });
+
+  it("shows the members while the invitations are on their way", async () => {
+    let arrive = () => {};
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    mockOrg({ plan: { ...TEAM_PLAN, seats_in_use: 3 } });
+    server.use(
+      getGetV2ListPendingInvitationsMockHandler(async () => {
+        await arrived;
+        return [LEO];
+      }),
+    );
+    const section = await openMembers({ waitForInvitations: false });
+
+    expect(
+      section.getByRole("status", { name: "Loading invitations" }),
+    ).toBeDefined();
+    expect(rowsOf(section, "Members")).toHaveLength(2);
+    expect(section.getByRole("heading", { name: "2 members" })).toBeDefined();
+    arrive();
+    expect(
+      await section.findByRole("heading", { name: "2 members, 1 invited" }),
+    ).toBeDefined();
+    expect(rowsOf(section, "Invited")).toHaveLength(1);
+    expect(section.queryByRole("status")).toBeNull();
   });
 
   it("shows grey rows until the people arrive", async () => {

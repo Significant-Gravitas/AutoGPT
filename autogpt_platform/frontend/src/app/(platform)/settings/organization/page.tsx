@@ -52,6 +52,7 @@ function OrganizationSettingsPageContent() {
       <div className="py-6">
         <ErrorCard
           responseError={{ message: errorMessage }}
+          reportMessage="Failed to load organization"
           context="organization settings"
           onRetry={() => {
             refetchOrg();

@@ -13,7 +13,7 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { personName } from "../../helpers";
-import { refreshPeople } from "../../refreshPeople";
+import { refreshPeople } from "../../../../refreshPeople";
 
 interface Args {
   org: OrgResponse;

@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { firstName } from "../../../helpers";
+import { mailAddressHref } from "../../../mail";
 import { whatTheyDo } from "../helpers";
 
 interface Props {
@@ -32,7 +33,7 @@ export function ContactPerson({ orgName, member, viewer }: Props) {
       <div className="flex flex-col gap-2">
         <Button
           as="NextLink"
-          href={`mailto:${encodeURIComponent(member.email)}`}
+          href={mailAddressHref(member.email)}
           leadingIcon={Mail01Icon}
           className="w-full"
         >

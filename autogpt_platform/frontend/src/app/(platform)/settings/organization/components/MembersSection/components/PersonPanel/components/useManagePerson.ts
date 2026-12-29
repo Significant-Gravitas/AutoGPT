@@ -18,7 +18,7 @@ import {
   type OrgRole,
 } from "../../../../OrgRoleSelect/roleAccess";
 import { firstName, personName } from "../../../helpers";
-import { refreshPeople } from "../../../refreshPeople";
+import { refreshPeople } from "../../../../../refreshPeople";
 
 interface Args {
   orgId: string;

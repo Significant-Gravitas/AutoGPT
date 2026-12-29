@@ -270,9 +270,9 @@ describe("Removing someone", () => {
       "Bob's chatsDeleted",
       "Bob's filesDeleted",
       "Bob's runs and their resultsDeleted",
-      "Schedules on a team's workflowsDeleted",
-      "Schedules only Bob usesDeleted",
+      "Bob's schedules, triggers and templatesDeleted",
       "Bob's own expertsDeleted",
+      "Accounts Bob connected for themselvesDeleted",
       "Workflows other people here useHanded to you or a teammateKept",
     ]);
     expect(
@@ -463,7 +463,7 @@ describe("Everyone else opens a person", () => {
       expect(panel.getByText(text)).toBeDefined();
       expect(
         panel.getByRole("link", { name: `Email ${name}` }).getAttribute("href"),
-      ).toMatch(/^mailto:[a-z]+%40acme\.test$/);
+      ).toMatch(/^mailto:[a-z]+@acme\.test$/);
       expect(panel.queryByRole("radio")).toBeNull();
       expect(panel.queryByRole("button", { name: /^Remove/ })).toBeNull();
     },
