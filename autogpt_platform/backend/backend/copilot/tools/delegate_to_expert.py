@@ -169,9 +169,7 @@ class DelegateToExpertTool(BaseTool):
                 },
                 "background": {
                     "type": "boolean",
-                    "description": (
-                        "Only if the user asks."
-                    ),
+                    "description": ("Only if the user asks."),
                     "default": False,
                     "title": "Run in background",
                 },
