@@ -1,8 +1,7 @@
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import SecretStr
 
-from backend.data.model import CredentialsMetaInput
 from backend.sdk import (
     APIKeyCredentials,
     Block,
@@ -11,15 +10,13 @@ from backend.sdk import (
     BlockSchemaInput,
     BlockSchemaOutput,
     CredentialsField,
+    CredentialsMetaInput,
     SchemaField,
 )
 
 from ._api import ContextDevAuth, ContextDevClient
 
-ContextDevCredentialsInput = CredentialsMetaInput[
-    Literal["contextdev"],
-    Literal["api_key"],
-]
+ContextDevCredentialsInput = CredentialsMetaInput
 
 TEST_CREDENTIALS = APIKeyCredentials(
     id="00000000-0000-0000-0000-000000000001",

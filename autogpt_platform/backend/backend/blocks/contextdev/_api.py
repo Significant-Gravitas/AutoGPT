@@ -1,7 +1,8 @@
 import re
-from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
+
+from pydantic import BaseModel, Field
 
 from backend.sdk import APIKeyCredentials, Requests
 
@@ -22,13 +23,12 @@ def sanitize_upstream_text(text: str | None) -> str:
     return _CONTROL_CHARS_RE.sub("", text).strip()
 
 
-@dataclass
-class ContextDevResult:
+class ContextDevResult(BaseModel):
     url: str
     title: str
     description: str = ""
     published_at: str | None = None
-    highlights: list[str] = field(default_factory=list)
+    highlights: list[str] = Field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -43,14 +43,12 @@ class ContextDevResult:
         return data
 
 
-@dataclass
-class ContextDevSearchResponse:
+class ContextDevSearchResponse(BaseModel):
     results: list[ContextDevResult]
     request_id: str | None = None
 
 
-@dataclass
-class ContextDevScrapeResponse:
+class ContextDevScrapeResponse(BaseModel):
     url: str
     markdown: str
     request_id: str | None = None

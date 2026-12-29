@@ -98,13 +98,15 @@ async def test_search_api_key_with_domains():
 
         outputs = await _collect(
             block,
-            ContextDevSearchBlock.Input(
-                auth=ContextDevAuth.API_KEY,
-                credentials=TEST_CREDENTIALS_INPUT,
-                query="context.dev",
-                max_results=25,
-                include_domains=["docs.context.dev"],
-                exclude_domains=["spam.example"],
+            ContextDevSearchBlock.Input.model_validate(
+                {
+                    "auth": ContextDevAuth.API_KEY,
+                    "credentials": TEST_CREDENTIALS_INPUT,
+                    "query": "context.dev",
+                    "max_results": 25,
+                    "include_domains": ["docs.context.dev"],
+                    "exclude_domains": ["spam.example"],
+                }
             ),
             credentials=TEST_CREDENTIALS,
         )
