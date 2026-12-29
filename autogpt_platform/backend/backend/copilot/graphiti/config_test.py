@@ -460,6 +460,39 @@ class TestAnthropicProvider:
                 llm_provider="anthropic", **{field: "claude-haiku-4-5-latest"}
             )
 
+    @pytest.mark.parametrize(
+        "spelling, api_id",
+        [
+            ("anthropic/claude-haiku-4-5", "claude-haiku-4-5"),
+            ("claude-haiku-4.5", "claude-haiku-4-5"),
+            ("anthropic/claude-haiku-5.5", "claude-haiku-5-5"),
+            ("openrouter/anthropic/claude-haiku-4.5:nitro", "claude-haiku-4-5"),
+        ],
+    )
+    def test_a_pinned_model_is_sent_as_its_anthropic_id(
+        self, spelling: str, api_id: str
+    ) -> None:
+        cfg = GraphitiConfig(
+            llm_provider="anthropic", llm_model=spelling, reranker_model=spelling
+        )
+        assert cfg.llm_model == api_id
+        assert cfg.reranker_model == api_id
+
+    @pytest.mark.parametrize("field", ["llm_model", "reranker_model"])
+    @pytest.mark.parametrize(
+        "model", ["claude-sonnet-5-6", "anthropic/claude-opus-5.5"]
+    )
+    def test_a_model_that_refuses_forced_tool_use_is_rejected(
+        self, field: str, model: str
+    ) -> None:
+        with pytest.raises(ValueError, match="forced tool use"):
+            GraphitiConfig(llm_provider="anthropic", **{field: model})
+
+    @pytest.mark.parametrize("field", ["llm_model", "reranker_model"])
+    def test_a_priced_model_of_another_provider_is_rejected(self, field: str) -> None:
+        with pytest.raises(ValueError, match="not a Claude model"):
+            GraphitiConfig(llm_provider="anthropic", **{field: "gpt-6-sol"})
+
     def test_provider_is_read_from_the_environment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

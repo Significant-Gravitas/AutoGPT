@@ -100,6 +100,8 @@ class TestRank:
         kwargs = create.call_args.kwargs
         assert kwargs["model"] == "claude-haiku-4-5"
         assert kwargs["tool_choice"] == {"type": "tool", "name": "score_passages"}
+        # Claude 4.7 and later answer any other temperature than 1 with a 400.
+        assert "temperature" not in kwargs
         assert "who pays?" in kwargs["messages"][0]["content"]
         assert "<PASSAGE index=1>\nSarah pays" in kwargs["messages"][0]["content"]
 

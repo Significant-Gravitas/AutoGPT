@@ -15,6 +15,10 @@ from pydantic_settings import (
 
 from backend.copilot.price_card import price_for
 from backend.util.clients import OPENROUTER_BASE_URL
+from backend.util.llm.providers import (
+    anthropic_accepts_forced_tool_choice,
+    anthropic_api_model_id,
+)
 
 from .models import DEFAULT_LLM_MODEL, bare_model, is_retired_model
 
@@ -54,6 +58,20 @@ _LOCAL_RERANKER_MODEL = _LOCAL_LLM_MODEL
 # automatically; everyone else needs to ``ollama pull nomic-embed-text``
 # before graphiti ingest starts working — covered in copilot-local-llm.md.
 _LOCAL_EMBEDDER_MODEL = "nomic-embed-text"
+
+
+def _why_memory_cannot_run_on(model: str) -> str | None:
+    """Why the memory LLM cannot be *model* on Anthropic's API, or None."""
+    if not model.startswith("claude-"):
+        return "is not a Claude model"
+    # An unpriced call is charged to nobody, so memory would run at the
+    # platform's expense.
+    if price_for(model) is None:
+        return "has no USD price in the model catalog, so it could not be billed"
+    # Extraction and reranking both force their tool call.
+    if not anthropic_accepts_forced_tool_choice(model):
+        return "does not accept the forced tool use memory relies on"
+    return None
 
 
 class GraphitiConfig(BaseSettings):
@@ -432,27 +450,31 @@ class GraphitiConfig(BaseSettings):
     def _apply_anthropic_graphiti_models(self) -> "GraphitiConfig":
         """Under ``llm_provider="anthropic"``, a model still at the OpenAI
         default (or a retired one, already replaced by it) becomes the Claude
-        default; a model the operator pinned passes through. Runs before the
-        local-transport rewrite, which then finds no cloud default to change."""
+        default; a model the operator pinned is renamed to its Anthropic API
+        id, and one memory cannot run on is refused at startup rather than on
+        every call. Runs before the local-transport rewrite, which then finds
+        no cloud default to change."""
         if self.llm_provider != "anthropic":
             return self
-        # The OpenRouter spellings (``openai/gpt-6-luna``, ``gpt-6-luna:nitro``)
-        # are the same default.
-        if bare_model(self.llm_model) == _DEFAULT_LLM_MODEL:
-            object.__setattr__(self, "llm_model", _ANTHROPIC_LLM_MODEL)
-        if bare_model(self.reranker_model) == _DEFAULT_RERANKER_MODEL:
-            object.__setattr__(self, "reranker_model", _ANTHROPIC_RERANKER_MODEL)
-        # A model the catalog cannot price would be metered as unknown cost and
-        # charged to nobody, so memory would run at the platform's expense.
-        for field in ("llm_model", "reranker_model"):
-            model = getattr(self, field)
-            if price_for(bare_model(model)) is None:
+        for field, claude_default in (
+            ("llm_model", _ANTHROPIC_LLM_MODEL),
+            ("reranker_model", _ANTHROPIC_RERANKER_MODEL),
+        ):
+            pinned = getattr(self, field)
+            # The OpenRouter spellings (``openai/gpt-6-luna``,
+            # ``gpt-6-luna:nitro``) are the same default.
+            model = (
+                claude_default
+                if bare_model(pinned) == _DEFAULT_LLM_MODEL
+                else anthropic_api_model_id(pinned)
+            )
+            problem = _why_memory_cannot_run_on(model)
+            if problem:
                 raise ValueError(
-                    f"GRAPHITI_{field.upper()}={model!r} has no USD price in "
-                    "the model catalog, so memory calls on it could not be "
-                    "billed. Pin a priced Claude model, e.g. "
-                    f"{_ANTHROPIC_LLM_MODEL!r}."
+                    f"GRAPHITI_{field.upper()}={pinned!r} {problem}. Pin a "
+                    f"model such as {_ANTHROPIC_LLM_MODEL!r}."
                 )
+            object.__setattr__(self, field, model)
         return self
 
     @model_validator(mode="after")

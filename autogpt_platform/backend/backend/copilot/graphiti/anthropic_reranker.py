@@ -126,7 +126,6 @@ class AnthropicRerankerClient(CrossEncoderClient):
         result = await self.client.messages.create(
             model=self.config.model or "claude-haiku-4-5",
             max_tokens=64 + 24 * len(passages),
-            temperature=0,
             system=_SYSTEM,
             messages=[
                 {
