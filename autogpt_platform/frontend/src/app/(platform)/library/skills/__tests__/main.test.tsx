@@ -1,6 +1,7 @@
 import {
   getDeleteCopilotSkillMockHandler,
   getDeleteCopilotSkillMockHandler422,
+  getListCopilotSharedFilesMockHandler,
   getListCopilotSkillsMockHandler,
   getReadCopilotSkillMockHandler,
   getReadCopilotSkillMockHandler404,
@@ -173,6 +174,8 @@ describe("SkillsPage", () => {
     };
     server.use(
       getListCopilotSkillsMockHandler([makeSkill({ name: "oauth_flow" })]),
+      // `/skills/:name` also matches `/skills/_shared`, so answer that first.
+      getListCopilotSharedFilesMockHandler([]),
       getReadCopilotSkillMockHandler(detail),
     );
 
@@ -193,6 +196,8 @@ describe("SkillsPage", () => {
   test("View dialog renders the package as a tree of directories and sized files", async () => {
     server.use(
       getListCopilotSkillsMockHandler([makeSkill({ name: "oauth_flow" })]),
+      // `/skills/:name` also matches `/skills/_shared`, so answer that first.
+      getListCopilotSharedFilesMockHandler([]),
       getReadCopilotSkillMockHandler(makePackageDetail()),
     );
 
@@ -255,6 +260,8 @@ describe("SkillsPage", () => {
       };
       server.use(
         getListCopilotSkillsMockHandler([makeSkill({ name: "oauth_flow" })]),
+        // `/skills/:name` also matches `/skills/_shared`, so answer that first.
+        getListCopilotSharedFilesMockHandler([]),
         getReadCopilotSkillMockHandler(detail),
       );
 
@@ -290,6 +297,8 @@ describe("SkillsPage", () => {
     try {
       server.use(
         getListCopilotSkillsMockHandler([makeSkill({ name: "oauth_flow" })]),
+        // `/skills/:name` also matches `/skills/_shared`, so answer that first.
+        getListCopilotSharedFilesMockHandler([]),
         getReadCopilotSkillMockHandler(makePackageDetail()),
         // The generated handler hardcodes application/json, which would send
         // the archive through the mutator's text path — mock the zip itself.
