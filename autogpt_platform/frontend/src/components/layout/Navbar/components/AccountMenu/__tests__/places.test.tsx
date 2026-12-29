@@ -352,6 +352,24 @@ test("the way to settings stays when the role and the plan can't be read", async
   expect(within(card()).queryByText(/^You're/)).toBeNull();
 });
 
+test("an ended plan turns inviting off even when the plan itself can't be read", async () => {
+  server.use(
+    http.get("*/api/orgs/:id/plan", () =>
+      HttpResponse.json({ detail: "down" }, { status: 500 }),
+    ),
+  );
+  planStandsAt({ state: "ended", ends_at: new Date("2026-12-21T00:00:00Z") });
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  expect(await within(card()).findByText("Needs a plan")).toBeDefined();
+  expect(
+    within(card())
+      .getByRole("button", { name: "Invite people" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+});
+
 test("in their own place the card is the person, and every organization is one press away", async () => {
   inPlaces(OWN, [OWN, ACME, NORTHWIND]);
   await openMenu();

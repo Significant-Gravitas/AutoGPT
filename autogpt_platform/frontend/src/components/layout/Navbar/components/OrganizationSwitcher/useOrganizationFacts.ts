@@ -31,7 +31,7 @@ export function useOrganizationFacts(org: Org) {
     planLine: planLine(plan, org.memberCount, endsSoonAt),
     isPlanLoading: isPlanLoading || isStatusLoading,
     canInvite,
-    isInviteOff: canInvite && needsPlanToInvite(plan),
+    isInviteOff: canInvite && needsPlanToInvite(plan, status),
     canManageBilling:
       !canInvite && isBillingEnabled && Boolean(member?.is_billing_manager),
   };
