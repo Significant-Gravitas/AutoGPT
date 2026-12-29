@@ -13,6 +13,8 @@ import {
 } from "../GenericTool/helpers";
 import { capabilityTargetRow, capabilityTargetToolName } from "./capabilityRow";
 import { type ChainCategory, getCatalogLabel } from "./toolCatalog";
+import type { ToolDisplayContext } from "./toolCatalog.shared";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { HeldRowInfo } from "./heldRow";
 import { heldAskText, heldToolName } from "./heldRow";
 import { asObject, integrationIconSrc } from "./resultHelpers";
@@ -227,10 +229,7 @@ function narrationText(part: MessagePart): string | null {
 /** Chats saved before the engines named a dispatched tool after itself store
  *  `run_capability(id: "tool:<name>")`; those rows are labelled as the tool
  *  that ran. A `connect` call only checks sign-in, so it keeps its own. */
-function getRowCatalogLabel(
-  row: ChainRow,
-  context: { displayName: unknown; output: unknown },
-) {
+function getRowCatalogLabel(row: ChainRow, context: ToolDisplayContext) {
   const target = capabilityTargetRow(row);
   const viaDispatch =
     target.tool && target !== row && asObject(target.input)?.connect !== true
@@ -242,7 +241,11 @@ function getRowCatalogLabel(
   );
 }
 
-export function toChainRow(part: MessagePart, index: number): ChainRow | null {
+export function toChainRow(
+  part: MessagePart,
+  index: number,
+  labels?: ExpertsLabels,
+): ChainRow | null {
   const narration = narrationText(part);
   if (narration !== null) {
     return {
@@ -300,7 +303,7 @@ export function toChainRow(part: MessagePart, index: number): ChainRow | null {
 
     const catalogLabel = getRowCatalogLabel(
       { key: tool.toolCallId, category: "other", text: "", state, ...data },
-      { displayName: tool.title, output: tool.output },
+      { displayName: tool.title, output: tool.output, labels },
     );
     if (catalogLabel) {
       const { fullText, ...label } = catalogLabel;

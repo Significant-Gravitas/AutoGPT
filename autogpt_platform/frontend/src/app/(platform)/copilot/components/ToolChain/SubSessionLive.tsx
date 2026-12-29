@@ -25,6 +25,10 @@ import { RowIcon } from "./RowIcon";
 import { SwapText } from "./SwapText";
 import { getCatalogLabel } from "./toolCatalog";
 import {
+  type ExpertsLabels,
+  useExpertsLabels,
+} from "@/services/experts/experts-label";
+import {
   getBackgroundOutcome,
   isSessionLive,
   isSessionPending,
@@ -74,6 +78,7 @@ export function SubSessionLive({
     active,
     background,
   );
+  const labels = useExpertsLabels();
   if (!active) return null;
 
   const turn = session ? collectCurrentTurn(session) : null;
@@ -84,7 +89,7 @@ export function SubSessionLive({
 
   const isLive = !!session && isSessionLive(session) && !isPaused && !isError;
   const rows = recent.map((step, i) =>
-    toMiniRow(step, i, isLive && i === recent.length - 1),
+    toMiniRow(step, i, isLive && i === recent.length - 1, labels),
   );
 
   return (
@@ -255,11 +260,17 @@ function collectCurrentTurn(session: SessionDetailResponse) {
 
 /** Dress a polled tool call as a ChainRow so the delegate's steps reuse the
  *  main chain's icons and labels instead of raw tool names. */
-function toMiniRow(step: LiveStep, index: number, running: boolean): ChainRow {
+function toMiniRow(
+  step: LiveStep,
+  index: number,
+  running: boolean,
+  labels: ExpertsLabels,
+): ChainRow {
   const state = running ? "running" : "done";
   const catalog = getCatalogLabel(step.name, step.input, state, {
     displayName: step.displayName,
     output: step.output,
+    labels,
   });
   const category = catalog?.category ?? getToolCategory(step.name);
   const text =

@@ -1,3 +1,4 @@
+import { getExpertsLabels } from "@/services/experts/experts-label";
 import { isEmptyResult } from "./resultHelpers";
 import { AGENT_TOOL_CATALOG } from "./toolCatalog.agent";
 import { PLATFORM_TOOL_CATALOG } from "./toolCatalog.platform";
@@ -5,6 +6,7 @@ import type {
   ChainCategory,
   ToolDisplayContext,
   ToolInput,
+  ToolLabel,
   ToolMeta,
 } from "./toolCatalog.shared";
 
@@ -56,13 +58,20 @@ function catalogText(
   const suffix = subject ? ` ${subject}` : "";
   const emptyResult =
     state === "done" && !!meta.empty && isEmptyResult(context.output);
+  const running = labelText(meta.running, context);
+  const done = labelText(meta.done, context);
   const text =
     state === "running"
-      ? `${meta.running}${suffix}…`
+      ? `${running}${suffix}…`
       : state === "error"
-        ? `Failed while ${meta.running.charAt(0).toLowerCase()}${meta.running.slice(1)}${suffix}`
+        ? `Failed while ${running.charAt(0).toLowerCase()}${running.slice(1)}${suffix}`
         : emptyResult
-          ? `${meta.done}${suffix} – ${meta.empty}`
-          : `${meta.done}${suffix}`;
+          ? `${done}${suffix} – ${meta.empty}`
+          : `${done}${suffix}`;
   return { text, emptyResult };
+}
+
+function labelText(label: ToolLabel, { labels }: ToolDisplayContext) {
+  if (typeof label === "string") return label;
+  return label(labels ?? getExpertsLabels(false));
 }

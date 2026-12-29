@@ -44,6 +44,7 @@ import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContex
 import { ChainRowView, rowHasContent } from "./ChainRowView";
 import { useNoteRunningSteps } from "./StepClock";
 import { applyHeldOutcome } from "./heldRow";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { useHeldAnswersStore } from "../ApprovalQueue/heldAnswersStore";
 import {
   type ChainRow,
@@ -269,6 +270,7 @@ export function ToolChain({
   );
 
   useCredentialFailureCounters({ entries: registrations });
+  const labels = useExpertsLabels();
 
   // Kept as a memo: the compiler folds this into the scope of everything
   // rendered below the early return, so without it the rows would be rebuilt
@@ -278,9 +280,11 @@ export function ToolChain({
     () =>
       markSupersededSubSessionRows(
         parts
-          .map((part, i) => toChainRow(part, i))
+          .map((part, i) => toChainRow(part, i, labels))
           .filter((row): row is ChainRow => row !== null)
-          .map((row) => applyHeldOutcome(row, heldOutcomes, heldAnswers))
+          .map((row) =>
+            applyHeldOutcome(row, heldOutcomes, heldAnswers, labels),
+          )
           // Unanswered clarifying questions and setup cards render their work
           // in the card below the chain — their rows are lifted out of view.
           .map((row) =>
@@ -291,7 +295,7 @@ export function ToolChain({
                 : row,
           ),
       ),
-    [parts, pendingQuestions, heldOutcomes, heldAnswers],
+    [parts, pendingQuestions, heldOutcomes, heldAnswers, labels],
   );
   useNoteRunningSteps(rows);
   if (rows.length === 0) return null;

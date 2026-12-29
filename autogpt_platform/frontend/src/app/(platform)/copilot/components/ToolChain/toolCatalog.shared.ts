@@ -1,3 +1,4 @@
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 import { type ToolCategory, truncate } from "../GenericTool/helpers";
 
 export type ChainCategory =
@@ -29,12 +30,17 @@ export interface ToolDisplayContext {
   output?: unknown;
   /** Cap on a quoted subject; Infinity keeps the whole value for the hover. */
   subjectLimit?: number;
+  /** What a person's experts are called; their team when left out. */
+  labels?: ExpertsLabels;
 }
+
+/** A label, or one that names the person's experts. */
+export type ToolLabel = string | ((labels: ExpertsLabels) => string);
 
 export interface ToolMeta {
   category: ChainCategory;
-  running: string;
-  done: string;
+  running: ToolLabel;
+  done: ToolLabel;
   /** Appended to the done label when a lookup finds nothing ("none yet"). */
   empty?: string;
   subject?: (input: ToolInput, context: ToolDisplayContext) => string | null;

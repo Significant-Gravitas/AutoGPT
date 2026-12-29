@@ -19,7 +19,7 @@ import {
 import { useArtifactsFolders } from "./useArtifactsFolders";
 import { useArtifactsPage } from "./useArtifactsPage";
 import { duration, ease } from "@/components/styles/motion";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 
 const SECTION_VARIANTS: Variants = {
   hidden: { opacity: 0, y: 8, filter: "blur(8px)" },
@@ -41,7 +41,7 @@ const MAIN_CLASS_NAME =
 
 export default function ArtifactsPage() {
   const reduceMotion = useReducedMotion();
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   const {
     folders,
     isLoading: isFoldersLoading,
@@ -188,6 +188,7 @@ export default function ArtifactsPage() {
                   name: expertsById.get(expertFilter)?.name ?? null,
                 }
               : null,
+            labels: words,
           })}
           compactEmpty={hasFolders}
           hasMore={hasMore}
