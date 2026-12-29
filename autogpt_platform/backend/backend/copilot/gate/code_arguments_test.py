@@ -12,7 +12,7 @@ from backend.blocks.code_executor import ExecuteCodeStepBlock
 from backend.blocks.heygen.avatar_video import CreateHeyGenAvatarVideoBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.copilot.gate import check_action
-from backend.copilot.gate.code_arguments import names_of_code
+from backend.copilot.gate.code_arguments import code_and_others
 from backend.copilot.gate.declined_harness_test import playing
 from backend.copilot.gate.plain_words_harness_test import (
     WORDS,
@@ -190,9 +190,9 @@ async def test_a_query_of_many_empty_lines_takes_no_time():
     inputs = {f"q{n}": {"query": empty} for n in range(20)}
     started = time.thread_time()
 
-    names_of_code({"input": {"arguments": inputs}}, _OUTSIDE)
+    code, _ = code_and_others({"input": {"arguments": inputs}}, _OUTSIDE)
 
-    assert time.thread_time() - started < 2
+    assert code == [] and time.thread_time() - started < 2
 
 
 async def test_what_stands_under_a_secrets_name_is_shown_to_no_model():
