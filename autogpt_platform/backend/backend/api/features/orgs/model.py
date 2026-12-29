@@ -411,6 +411,13 @@ class InvitationCreateResponse(InvitationResponse):
 class InvitationAcceptResponse(BaseModel):
     orgId: str
     message: str
+    invited_by: str | None = Field(
+        default=None,
+        description=(
+            "Who sent the invitation, as the list of one's invitations names "
+            "them. None once their account is gone."
+        ),
+    )
 
 
 InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]

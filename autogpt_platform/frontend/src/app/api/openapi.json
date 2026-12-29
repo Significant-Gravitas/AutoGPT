@@ -37450,7 +37450,12 @@
       "InvitationAcceptResponse": {
         "properties": {
           "orgId": { "type": "string", "title": "Orgid" },
-          "message": { "type": "string", "title": "Message" }
+          "message": { "type": "string", "title": "Message" },
+          "invited_by": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By",
+            "description": "Who sent the invitation, as the list of one's invitations names them. None once their account is gone."
+          }
         },
         "type": "object",
         "required": ["orgId", "message"],

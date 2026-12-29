@@ -547,6 +547,9 @@ async def join_from_invitation(
             "sent_to_another_address",
         )
 
+    # Before the join, so that failing to read it can't fail one that is done.
+    sender = await prisma.user.find_unique(where={"id": invitation.invitedByUserId})
+
     accepted_at = datetime.now(timezone.utc)
     already_member = False
     async with transaction() as tx:
@@ -728,7 +731,9 @@ async def join_from_invitation(
             409, "This user is already a member", "already_a_member"
         )
     return InvitationAcceptResponse(
-        orgId=invitation.orgId, message="Invitation accepted"
+        orgId=invitation.orgId,
+        message="Invitation accepted",
+        invited_by=sender_label(sender) if sender is not None else None,
     )
 
 

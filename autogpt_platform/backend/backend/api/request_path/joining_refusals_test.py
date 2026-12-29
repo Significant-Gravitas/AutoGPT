@@ -385,6 +385,34 @@ async def test_the_list_of_ones_invitations_names_who_sent_each(
         assert theirs.json() == []
 
 
+@pytest.mark.parametrize("door", ["link", "id"])
+@pytest.mark.parametrize("sender", ["named", "nameless", "gone"])
+async def test_having_joined_one_is_told_who_invited_them(
+    api: httpx.AsyncClient, invited: Invited, sender: str, door: str
+) -> None:
+    owner = invited.owner.user_id
+    if sender == "named":
+        await prisma.user.update(where={"id": owner}, data={"name": "Nicole Owner"})
+    invitation = await invited.invitation(
+        **({"invitedByUserId": "gone"} if sender == "gone" else {})
+    )
+
+    joined = await _answer(api, invited.newcomer, invitation, door, "accept")
+
+    assert (joined.status_code, joined.json()) == (
+        200,
+        {
+            "orgId": invited.org_id,
+            "message": "Invitation accepted",
+            "invited_by": {
+                "named": "Nicole Owner",
+                "nameless": f"{owner}@example.com",
+                "gone": None,
+            }[sender],
+        },
+    )
+
+
 async def test_every_code_is_met_somewhere_here() -> None:
     """A new one comes with the refusal it stands for."""
     met = {code for _, _, code, _ in REFUSALS.values()} | {
