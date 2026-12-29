@@ -30,11 +30,7 @@ from .db import (
 )
 from .invitation_email import invitation_join_url, send_invitation_email
 from .invitation_limits import check_invitation_rate
-from .invitation_refusal import (
-    REFUSED,
-    InvitationRefusal,
-    InvitationRefusedError,
-)
+from .invitation_refusal import InvitationRefusedError, refused_with
 from .model import (
     CreateInvitationRequest,
     InvitationAcceptResponse,
@@ -401,6 +397,7 @@ async def revoke_invitation(
         400: {"description": "Invitation was already accepted or revoked"},
         403: {"description": "Not a member of this organization"},
         404: {"description": "Invitation not found in this organization"},
+        **refused_with(409),
     },
 )
 async def resend_invitation(
@@ -506,10 +503,7 @@ async def _surviving_team_ids(
     summary="Accept invitation",
     tags=["invitations"],
     dependencies=[Security(requires_user)],
-    responses={
-        status: {"model": InvitationRefusal, "description": REFUSED}
-        for status in (400, 403, 409)
-    },
+    responses=refused_with(400, 403, 409),
 )
 async def accept_invitation(
     token: str,
@@ -772,6 +766,7 @@ async def _inviter_may_grant_billing(
     tags=["invitations"],
     dependencies=[Security(requires_user)],
     status_code=204,
+    responses=refused_with(400, 403, 409),
 )
 @org_rollout_cleanup
 async def decline_invitation(

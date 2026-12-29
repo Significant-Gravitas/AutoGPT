@@ -14,11 +14,7 @@ from backend.data.db import prisma
 from backend.data.proven_email import has_proven_email
 from backend.util.exceptions import NotFoundError
 
-from .invitation_refusal import (
-    REFUSED,
-    InvitationRefusal,
-    InvitationRefusedError,
-)
+from .invitation_refusal import InvitationRefusedError, refused_with
 from .invitation_routes import (
     decline_loaded_invitation,
     invitation_expired,
@@ -53,7 +49,7 @@ EMAIL_NOT_PROVEN = (
     summary="Get invitation details",
     dependencies=[Security(requires_user)],
     responses={
-        403: {"description": "The organization isn't taking new members"},
+        **refused_with(403),
         404: {"description": "No invitation has this token"},
     },
 )
@@ -124,10 +120,7 @@ async def get_invitation_details(
     summary="Accept invitation by id",
     dependencies=[Security(requires_user)],
     responses={
-        **{
-            status: {"model": InvitationRefusal, "description": REFUSED}
-            for status in (400, 403, 409)
-        },
+        **refused_with(400, 403, 409),
         404: {"description": "No invitation with this id was sent to this account"},
     },
 )
@@ -146,7 +139,7 @@ async def accept_invitation_by_id(
     dependencies=[Security(requires_user)],
     status_code=204,
     responses={
-        403: {"description": "The account hasn't proved its email is its own"},
+        **refused_with(400, 403, 409),
         404: {"description": "No invitation with this id was sent to this account"},
     },
 )

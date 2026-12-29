@@ -13363,14 +13363,35 @@
         ],
         "responses": {
           "204": { "description": "Successful Response" },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "403": {
-            "description": "The account hasn't proved its email is its own"
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "404": {
             "description": "No invitation with this id was sent to this account"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13490,8 +13511,32 @@
         ],
         "responses": {
           "204": { "description": "Successful Response" },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13533,7 +13578,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
-          "403": { "description": "The organization isn't taking new members" },
+          "403": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "404": { "description": "No invitation has this token" },
           "422": {
             "description": "Validation Error",
@@ -17902,6 +17954,14 @@
           },
           "403": { "description": "Not a member of this organization" },
           "404": { "description": "Invitation not found in this organization" },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {

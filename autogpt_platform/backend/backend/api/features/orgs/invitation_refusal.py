@@ -1,7 +1,7 @@
 """Why an answer to an invitation is refused, as a code beside the sentence, so
 that a page can say it in words of its own."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -46,4 +46,9 @@ class InvitationRefusedError(CodedHTTPException):
         super().__init__(status_code, detail=detail, code=code)
 
 
-REFUSED = "Refused, with why"
+def refused_with(*statuses: int) -> dict[int | str, dict[str, Any]]:
+    """The `responses` of a route that refuses with a code."""
+    return {
+        status: {"model": InvitationRefusal, "description": "Refused, with why"}
+        for status in statuses
+    }
