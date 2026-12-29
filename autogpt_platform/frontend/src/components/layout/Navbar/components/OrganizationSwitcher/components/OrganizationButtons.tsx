@@ -23,14 +23,17 @@ export function OrganizationButtons({ facts, children }: Props) {
   const hasOneButton = !isRoleLoading && !canInvite && !canManageBilling;
 
   return (
-    <div className="grid grid-cols-2 items-center gap-2">
+    <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(8.25rem,1fr)] items-center gap-2">
       <Button
         as="NextLink"
         href="/settings/organization?tab=members"
         variant="secondary"
         size="small"
         leadingIcon={Settings01Icon}
-        className={cn("min-w-0", (hasOneButton || isInviteOff) && "col-span-2")}
+        className={cn(
+          "min-w-0 [&>svg]:shrink-0",
+          (hasOneButton || isInviteOff) && "col-span-2",
+        )}
       >
         {children}
       </Button>

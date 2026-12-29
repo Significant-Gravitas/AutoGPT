@@ -123,10 +123,17 @@ function card() {
   return screen.getByTestId("account-menu-place");
 }
 
+// As a person reads them: a space that doesn't break is a space.
+function words(elements: HTMLElement[]) {
+  return elements.map((element) => element.textContent?.replace(/\s/g, " "));
+}
+
 function rows() {
-  return within(screen.getByRole("group", { name: "Switch to" }))
-    .getAllByRole("button")
-    .map((row) => row.textContent);
+  return words(
+    within(screen.getByRole("group", { name: "Switch to" })).getAllByRole(
+      "button",
+    ),
+  );
 }
 
 beforeEach(() => {
@@ -179,9 +186,7 @@ test("an owner sees their organization first, then where else they can go, then 
     expect.stringMatching(/NicholasPersonal · just you$/),
     "Create organization",
   ]);
-  expect(
-    within(menu).getByText("Nicholas · nicholas@acme.com"),
-  ).toBeDefined();
+  expect(within(menu).getByText("Nicholas · nicholas@acme.com")).toBeDefined();
   for (const name of ["Profile", "Settings", "Billing"]) {
     expect(within(menu).getByRole("link", { name })).toBeDefined();
   }
@@ -235,11 +240,7 @@ test.each([
 
     expect(await within(card()).findByText(says)).toBeDefined();
     expect(await within(card()).findByText(line)).toBeDefined();
-    expect(
-      within(card())
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toEqual(links);
+    expect(words(within(card()).getAllByRole("link"))).toEqual(links);
   },
 );
 
@@ -308,11 +309,9 @@ test("the way to settings stays when the role and the plan can't be read", async
 
   expect(await within(card()).findByText("12 members")).toBeDefined();
   await waitFor(() =>
-    expect(
-      within(card())
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toEqual(["Acme settings"]),
+    expect(words(within(card()).getAllByRole("link"))).toEqual([
+      "Acme settings",
+    ]),
   );
   expect(within(card()).queryByText(/^You're/)).toBeNull();
 });

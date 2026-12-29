@@ -21,8 +21,9 @@ export function roleOf(member: OrgMemberResponse) {
   return "a member";
 }
 
+// The number stays on its word's line.
 export function membersText(count: number) {
-  return count === 1 ? "1 member" : `${count} members`;
+  return count === 1 ? "1\u00a0member" : `${count}\u00a0members`;
 }
 
 /** The plan and who fills it: its seats for those the server tells of them,

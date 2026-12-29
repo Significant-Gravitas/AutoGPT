@@ -74,6 +74,7 @@ export function AccountMenu({
         side={side}
         align={align}
         sideOffset={8}
+        collisionPadding={{ top: 16 }}
         variant="menu"
         className={cn(
           isAlone

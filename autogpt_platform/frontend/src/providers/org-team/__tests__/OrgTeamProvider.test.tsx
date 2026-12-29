@@ -87,14 +87,21 @@ const PERSONAL_DEFAULT_API = {
   },
 };
 
-const PERSONAL_ORG = normalizeOrg({
-  ...PERSONAL_ORG_API,
-  created_at: new Date(PERSONAL_ORG_API.created_at),
-});
-const COMPANY_ORG = normalizeOrg({
-  ...COMPANY_ORG_API,
-  created_at: new Date(COMPANY_ORG_API.created_at),
-});
+// The provider's own fetch leaves times as strings.
+const PERSONAL_ORG = {
+  ...normalizeOrg({
+    ...PERSONAL_ORG_API,
+    created_at: new Date(PERSONAL_ORG_API.created_at),
+  }),
+  createdAt: PERSONAL_ORG_API.created_at,
+};
+const COMPANY_ORG = {
+  ...normalizeOrg({
+    ...COMPANY_ORG_API,
+    created_at: new Date(COMPANY_ORG_API.created_at),
+  }),
+  createdAt: COMPANY_ORG_API.created_at,
+};
 
 function mockLoggedIn() {
   useAuthMock.mockReturnValue({
