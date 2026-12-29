@@ -1,3 +1,4 @@
+import math
 from typing import Any, List, Literal, Optional
 
 import pytest
@@ -5,6 +6,7 @@ from pydantic import BaseModel
 
 from backend.util.type import (
     MAX_JSON_VALUES,
+    ConversionError,
     _value_satisfies_type,
     coerce_inputs_to_schema,
     convert,
@@ -60,6 +62,161 @@ def test_coerce_inputs_to_schema_preserves_big_integer_strings():
 )
 def test_non_integer_numeric_strings_keep_float_conversion(value: str, expected: int):
     assert convert(value, int) == expected
+
+
+@pytest.mark.parametrize("value", ["abc", "12x", "1,200", "48 pallets", "", "   "])
+@pytest.mark.parametrize("target", [int, float])
+def test_malformed_numeric_string_raises(value: str, target: type):
+    with pytest.raises(ConversionError):
+        convert(value, target)
+
+
+def test_nan_string_raises_for_int():
+    with pytest.raises(ConversionError):
+        convert("nan", int)
+
+
+def test_inf_string_raises_for_int():
+    with pytest.raises(ConversionError):
+        convert("inf", int)
+
+
+@pytest.mark.parametrize("target", [int | str, Optional[int]])
+def test_union_keeps_an_overflowing_numeric_string(target):
+    assert convert("inf", target) == "inf"
+
+
+def test_overflow_of_a_non_string_still_raises():
+    with pytest.raises(ConversionError):
+        convert(float("inf"), int)
+
+
+def test_non_finite_string_to_float_is_unchanged():
+    assert math.isnan(convert("nan", float))
+    assert convert("inf", float) == math.inf
+    assert convert("-inf", float) == -math.inf
+
+
+@pytest.mark.parametrize("target", [int, list[int]])
+def test_the_error_and_its_causes_quote_little_of_a_long_value(target):
+    text = "secret " * 1000
+    value = text if target is int else [text]
+
+    with pytest.raises(ConversionError) as raised:
+        convert(value, target)
+
+    error: BaseException | None = raised.value
+    while error is not None:
+        assert len(str(error)) < 200
+        # What a traceback shows next.
+        error = error.__cause__ or (
+            None if error.__suppress_context__ else error.__context__
+        )
+
+
+@pytest.mark.parametrize(
+    ("value", "target", "expected"),
+    [("abc", bool, False), ("", bool, False), (True, int, 1), (True, float, 1.0)],
+)
+def test_bool_conversion_is_unchanged(value, target, expected):
+    assert convert(value, target) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "target", "expected"),
+    [
+        ("1e3", int, 1000),
+        ("1E3", float, 1000.0),
+        ("3.7", int, 3),
+        ("-3.7", int, -3),
+        (" 42 ", int, 42),
+        ("0", int, 0),
+        ("0.0", float, 0.0),
+        (5.5, int, 5),
+        (True, float, 1.0),
+        ([1, 2, 3], int, 3),
+        ({"a": 1}, float, 1.0),
+        ([], int, 0),
+    ],
+)
+def test_valid_numeric_conversions_are_unchanged(value, target, expected):
+    result = convert(value, target)
+    assert result == expected
+    assert type(result) is target
+
+
+@pytest.mark.parametrize(
+    "target", [int | str, Optional[int], int | float | str, float | int]
+)
+def test_union_keeps_a_malformed_numeric_string(target):
+    assert convert("abc", target) == "abc"
+    assert convert("", target) == ""
+
+
+def test_union_still_converts_a_numeric_string():
+    assert convert("42", int | str) == 42
+
+
+@pytest.mark.parametrize(
+    ("target", "value"),
+    [
+        (list[int], ["abc"]),
+        (list[int], ["1", "x"]),
+        (dict[str, int], {"a": "abc"}),
+        (tuple[int, ...], ("abc",)),
+    ],
+)
+def test_malformed_numeric_element_raises(target, value):
+    with pytest.raises(ConversionError):
+        convert(value, target)
+
+
+class NumericInputs(BaseModel):
+    count: int
+    ratio: float
+    label: str = ""
+    either: int | str = 0
+    maybe: Optional[int] = None
+
+
+@pytest.mark.parametrize("bad", ["abc", "", "  "])
+def test_coerce_inputs_raises_for_malformed_numbers_and_names_the_field(bad: str):
+    data: dict[str, Any] = {"count": bad, "ratio": "soon"}
+
+    with pytest.raises(ConversionError, match="`count`"):
+        coerce_inputs_to_schema(data, NumericInputs)
+
+    assert data == {"count": bad, "ratio": "soon"}
+
+
+def test_coerce_inputs_still_coerces_the_other_fields_before_raising():
+    data: dict[str, Any] = {"count": "abc", "ratio": "2.5", "label": 7}
+
+    with pytest.raises(ConversionError, match="`count`"):
+        coerce_inputs_to_schema(data, NumericInputs)
+
+    assert data["ratio"] == 2.5
+    assert data["label"] == "7"
+
+
+def test_coerce_inputs_leaves_a_malformed_string_in_a_union_field():
+    data: dict[str, Any] = {"count": "5", "ratio": 1, "either": "abc", "maybe": "xyz"}
+
+    coerce_inputs_to_schema(data, NumericInputs)
+
+    assert data["count"] == 5
+    assert data["either"] == "abc"
+    assert data["maybe"] == "xyz"
+
+
+def test_coerce_inputs_keeps_valid_lenient_numbers():
+    data: dict[str, Any] = {"count": "1e3", "ratio": [1, 2, 3], "maybe": "4.9"}
+
+    coerce_inputs_to_schema(data, NumericInputs)
+
+    assert data["count"] == 1000
+    assert data["ratio"] == 3.0
+    assert data["maybe"] == 4
 
 
 def test_type_conversion():

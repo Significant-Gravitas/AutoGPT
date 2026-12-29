@@ -210,6 +210,10 @@ describe("useChatSession execution target", () => {
             kind: "local",
             machine_id: "machine-1",
             allowed_root: "C:\\Users\\Ada\\Projects",
+            // A chat from before folders reads as a list of one.
+            folders: [
+              { folder_id: "f0", allowed_root: "C:\\Users\\Ada\\Projects" },
+            ],
           });
         },
         { timeout: 10_000 },
@@ -229,15 +233,17 @@ describe("useChatSession execution target", () => {
       }),
     );
 
-    const session = renderChatSession({
-      kind: "local",
+    const chosen = {
+      kind: "local" as const,
       machineID: "machine-1",
       machineLabel: "Workstation",
       connectionID: "stale-connection",
       browseID: "browse-1",
       directoryRef: "directory-1",
       displayPath: "C:\\Projects",
-    });
+    };
+    useCopilotUIStore.setState({ newChatExecutionTarget: chosen });
+    const session = renderChatSession(chosen);
     await act(async () => {
       await expect(session.result.current.createSession()).rejects.toThrow(
         /computer or folder changed/i,

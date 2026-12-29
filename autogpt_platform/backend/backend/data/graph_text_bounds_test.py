@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 
 from backend.data import graph as graph_db
 from backend.data.graph import (
@@ -257,3 +258,26 @@ async def test_a_stored_invalid_schedule_does_not_block_a_fork_or_copy(
     with pytest.raises(_ReachedTheFirstQuery):
         await copy_with("graph-1", 1, "user-1", organization_id="org-1")
     assert source.recommended_schedule_cron is None
+
+
+@pytest.mark.parametrize("field_name", ["name", "description"])
+def test_metadata_with_a_nul_is_refused_by_the_model(field_name: str):
+    """Postgres cannot store NUL in a text column, so a name or description
+    carrying one is a validation error (422 at the route), not a database
+    failure (500). No stored row can carry one, so unlike the length bound
+    this check is safe on the model itself."""
+    with pytest.raises(ValidationError, match="contains an invisible character"):
+        _graph(**{field_name: "night\x00shift"})
+
+
+def test_a_sub_graph_metadata_with_a_nul_is_refused_too():
+    sub = {"name": "sub\x00graph", "description": "", "nodes": [], "links": []}
+
+    with pytest.raises(ValidationError, match="contains an invisible character"):
+        _graph(sub_graphs=[sub])
+
+
+def test_other_control_characters_are_kept():
+    graph = _graph(name="bell\x07 esc\x1b[31m tab\t")
+
+    assert graph.name == "bell\x07 esc\x1b[31m tab\t"

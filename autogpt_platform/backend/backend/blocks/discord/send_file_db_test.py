@@ -321,6 +321,7 @@ def local_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Asy
         ),
         patch("backend.util.workspace.scan_content_safe", AsyncMock()),
         patch("backend.util.file.scan_content_safe", AsyncMock()) as scan,
+        patch("backend.blocks.discord.bot_blocks.scan_content_safe", AsyncMock()),
     ):
         yield scan
 

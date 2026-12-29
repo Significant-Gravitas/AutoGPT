@@ -200,20 +200,27 @@ async def test_deleting_an_sdk_default_credential_is_not_found(
     deleter.assert_not_awaited()
 
 
+@pytest.mark.parametrize("team", [None, "team-1"])
 async def test_deleting_an_ordinary_credential_still_works(
-    mocker: pytest_mock.MockFixture,
+    mocker: pytest_mock.MockFixture, team: str | None
 ) -> None:
-    """The guards above must not have closed the endpoint's actual job."""
+    """The guards above must not have closed the endpoint's actual job. A key
+    limited to a team says so, and stops no trigger elsewhere."""
     from .integrations.credentials import delete_credential
 
     credential = _credential("mine-1")
     deleter = _mock_creds_store(mocker, credential)
 
-    await delete_credential(credential_id="mine-1", auth=_tenant())
+    auth = _tenant().model_copy(update={"team_id_restriction": team})
+    await delete_credential(credential_id="mine-1", auth=auth)
 
     # The internal route's deletion: webhooks torn down first, OAuth revoked.
     deleter.assert_awaited_once_with(
-        USER_ID, credential, ProviderName(credential.provider), force=False
+        USER_ID,
+        credential,
+        ProviderName(credential.provider),
+        force=False,
+        only_team=team,
     )
 
 

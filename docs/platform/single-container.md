@@ -1142,16 +1142,10 @@ Before an upgrade:
 1. Record the running image reference and image ID.
 2. Pull or build the new image while the old appliance remains available.
 3. If the new image adds the database migration
-   `20261222120300_tenancy_keys_validate` and your volume, on the
-   organizations release or later, doesn't have it yet, run the new image's
-   read-only data check against the appliance that is still running. It
-   changes nothing. A volume from before the organizations release can't hold
-   what the check looks for, so skip it there; if you aren't sure, run it: on
-   such a volume it stops at its first query with
-   `ERROR: column ... does not exist`, which means the same.
-   `ERROR: relation ... does not exist` is different: the check found no
-   platform tables in that database, so don't skip it for that. Replace
-   `NEW_IMAGE` with the new image reference:
+   `20261222120300_tenancy_keys_validate` and your volume doesn't have it yet,
+   run the new image's read-only data check against the appliance that is
+   still running. It changes nothing. Replace `NEW_IMAGE` with the new image
+   reference:
 
    ```bash
    docker run --rm --entrypoint cat NEW_IMAGE \
@@ -1159,6 +1153,15 @@ Before an upgrade:
      | docker exec -i -u postgres autogpt /usr/lib/postgresql/15/bin/psql \
        --host=/run/postgresql --dbname=postgres --set=ON_ERROR_STOP=1
    ```
+
+   Its first `env` line names the schema it read, the one that holds Prisma's
+   `_prisma_migrations` table: `tables read with search_path platform, public`
+   in the appliance. The check reads tables that
+   `autogpt-platform-beta-v0.12.7` added, so on an older volume it stops at
+   its first query with `ERROR: column ... does not exist`, and it can't read
+   that volume's data. Upgrade such a volume to
+   `significantgravitas/autogpt:v0.12.12` first, following these steps, then
+   follow them again for the new image, check included.
 
    Every line whose description starts with `must be 0:` has to be 0. If one
    isn't, stop here and keep the version you have; see

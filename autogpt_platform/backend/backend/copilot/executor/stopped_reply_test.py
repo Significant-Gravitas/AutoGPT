@@ -248,18 +248,27 @@ async def test_a_reply_is_not_marked_below_a_message_whose_send_failed(
     assert store.rows == after.messages
 
 
-async def test_a_reply_stopped_after_it_read_a_follow_up_is_marked(monkeypatch):
-    """The turn saves the follow-ups it reads as rows of its own session."""
+@pytest.mark.parametrize("read_it", [True, False])
+async def test_a_reply_stopped_at_a_follow_up_is_marked_if_it_read_it(
+    read_it, monkeypatch
+):
+    """The turn adds the follow-ups it reads to the list it shares with the
+    executor, and their save gives them their sequence there. The saved chat is
+    another copy."""
     chat = ChatSession.new("user-1", dry_run=False)
     chat.messages = _rows(_user("hello"))
     reply = stopped_reply.StoppedReply(chat, "turn-1")
-    chat.messages = _rows(_user("hello"), _user("and Friday"))
-    store = _ChatStore(chat, monkeypatch)
+    saved = chat.model_copy(deep=True)
+    saved.messages = _rows(_user("hello"), _user("and Friday"))
+    if read_it:
+        engines = chat.model_copy()
+        engines.messages.append(saved.messages[-1].model_copy())
+    store = _ChatStore(saved, monkeypatch)
     store.may_save.set()
 
     await reply.save_marker()
 
-    assert is_stopped_marker(store.rows[-1])
+    assert is_stopped_marker(store.rows[-1]) is read_it
 
 
 async def test_the_marker_is_saved_as_the_person_the_reply_acts_for(monkeypatch):

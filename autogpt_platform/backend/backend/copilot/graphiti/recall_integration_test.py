@@ -305,7 +305,7 @@ async def test_the_forgotten_fact_cypher_and_python_agree(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_forgetting_in_a_scope_without_a_graph_creates_none(
-    falkordb_available,
+    patient_connects,
 ) -> None:
     scope = MemoryScope.for_user(f"test-{uuid.uuid4().hex[:16]}")
 

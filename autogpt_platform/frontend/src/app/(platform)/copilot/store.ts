@@ -126,6 +126,17 @@ export interface ContextPanelExpert {
   name: string;
 }
 
+/** A folder picked after the first one. Each is picked in a browse of its
+ *  own, since the folder picker starts a new browse every time it opens. */
+export interface ExtraFolder {
+  browseID: string;
+  directoryRef: string;
+  displayPath: string;
+}
+
+/** The most folders one chat can use, the first included. */
+export const MAX_CHAT_FOLDERS = 4;
+
 export type NewChatExecutionTarget =
   | { kind: "cloud" }
   | {
@@ -136,6 +147,7 @@ export type NewChatExecutionTarget =
       browseID: string | null;
       directoryRef: string | null;
       displayPath: string | null;
+      extraFolders?: ExtraFolder[];
     };
 
 const isClient = typeof window !== "undefined";
@@ -343,6 +355,16 @@ interface CopilotUIState {
   isDryRun: boolean;
   setIsDryRun: (enabled: boolean) => void;
 
+  /** The chat begun last in this tab. Here, as the chat's host is mounted anew
+   *  once its chat has an id. */
+  chatBegunHere: string | null;
+  setChatBegunHere: (sessionId: string) => void;
+
+  /** The open chat, once it is known to be no run of a routine. What stands
+   *  beside the chat's host asks (`useMayBeRoutineRun`). */
+  chatThatIsNoRun: string | null;
+  setChatThatIsNoRun: (sessionId: string | null) => void;
+
   newChatExecutionTarget: NewChatExecutionTarget;
   setNewChatExecutionTarget: (target: NewChatExecutionTarget) => void;
   resetNewChatExecutionTarget: () => void;
@@ -397,6 +419,12 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   sentMessageCount: 0,
   notifyMessageSent: () =>
     set((state) => ({ sentMessageCount: state.sentMessageCount + 1 })),
+
+  chatBegunHere: null,
+  setChatBegunHere: (sessionId) => set({ chatBegunHere: sessionId }),
+
+  chatThatIsNoRun: null,
+  setChatThatIsNoRun: (sessionId) => set({ chatThatIsNoRun: sessionId }),
 
   adoptedExpertThreads: new Set<string>(),
   markExpertThreadAdopted: (expertId) =>
