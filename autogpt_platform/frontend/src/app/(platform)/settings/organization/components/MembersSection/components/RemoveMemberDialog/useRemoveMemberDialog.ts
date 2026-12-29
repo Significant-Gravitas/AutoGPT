@@ -15,6 +15,10 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { personName } from "../../helpers";
 import { refreshPeople } from "../../../../refreshPeople";
 
+// How the server refuses to remove a team's only admin. It doesn't name the
+// team; any other refusal is shown as it is.
+const ONLY_TEAM_ADMIN = /last admin/i;
+
 interface Args {
   org: OrgResponse;
   member: OrgMemberResponse;
@@ -35,8 +39,13 @@ export function useRemoveMemberDialog({ org, member, onRemoved }: Args) {
     try {
       await removeMember({ orgId: org.id, uid: member.user_id });
     } catch (error) {
-      setTeamsToHandOver(await findTeamsOnlyTheyAdmin(org.id, member.user_id));
-      setRefusal(error instanceof Error ? error.message : "Please try again.");
+      const reason =
+        error instanceof Error ? error.message : "Please try again.";
+      if (ONLY_TEAM_ADMIN.test(reason))
+        setTeamsToHandOver(
+          await findTeamsOnlyTheyAdmin(org.id, member.user_id),
+        );
+      setRefusal(reason);
       setIsRemoving(false);
       return;
     }
@@ -48,7 +57,6 @@ export function useRemoveMemberDialog({ org, member, onRemoved }: Args) {
   return { isRemoving, refusal, teamsToHandOver, handleRemove };
 }
 
-// The server refuses to remove a team's only admin without naming the team.
 // General is left out: its admins are the organization's.
 async function findTeamsOnlyTheyAdmin(orgId: string, userId: string) {
   try {
