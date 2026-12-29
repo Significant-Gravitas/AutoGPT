@@ -526,7 +526,6 @@ def test_dial_messages_calls_and_purchases_are_irreversible():
         "request_location",
         "place_call",
         "purchase_number",
-        "remove_group_participants",
         "delete_webhook",
     ):
         assert tool in effects.irreversible
@@ -1228,12 +1227,27 @@ monid_list_resources monid_list_runs monid_list_workspaces monid_promo_codes
 monid_redeem_promo_code monid_release_resource monid_run monid_stop_run monid_topup
 """.split()
 
+# From https://getdial.ai/mcp's tools/list after sign-in on 2026-12-29. Dial texts and
+# calls real people and buys phone numbers.
+DIAL_PUBLISHED_TOOLS = """
+add_group_participants add_policy_entries create_group create_policy create_webhook
+delete_policy delete_webhook demote_group_participants get_account_status get_call
+get_location get_policy get_webhook get_webhook_secret list_calls list_contacts
+list_group_participants list_groups list_locations list_messages list_numbers
+list_policies list_webhooks lookup_number ping_webhook place_call
+promote_group_participants purchase_number remove_group_participants
+remove_policy_entries reply_to_message request_location send_message
+set_number_properties start_typing stop_call stop_typing update_message update_policy
+update_webhook wait_for_event
+""".split()
+
 
 @pytest.mark.parametrize(
     "name, published",
     [
         ("mcp_monid", MONID_PUBLISHED_TOOLS),
         ("mcp_deel", DEEL_PUBLISHED_TOOLS),
+        ("mcp_dial", DIAL_PUBLISHED_TOOLS),
         ("mcp_tax1099", TAX1099_PUBLISHED_TOOLS),
         ("mcp_godaddy", GODADDY_PUBLISHED_TOOLS),
         ("mcp_loop_returns", LOOP_RETURNS_PUBLISHED_TOOLS),
