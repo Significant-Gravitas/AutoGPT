@@ -1661,8 +1661,8 @@ class GoogleSheetsFindBlock(Block):
         start_col = 0
         start_row = 0
 
-        if cell_range and ":" in cell_range:
-            start_cell = cell_range.split(":")[0]
+        if cell_range:
+            start_cell = cell_range.partition(":")[0]
             # Parse A1 notation (e.g., "B3" -> col=1, row=2)
             col_part = ""
             row_part = ""
@@ -1673,7 +1673,7 @@ class GoogleSheetsFindBlock(Block):
                     row_part += char
 
             if col_part:
-                start_col = ord(col_part.upper()) - ord("A")
+                start_col = _column_letter_to_index(col_part)
             if row_part:
                 start_row = int(row_part) - 1
 
@@ -1699,7 +1699,7 @@ class GoogleSheetsFindBlock(Block):
                     # Calculate actual spreadsheet position
                     actual_row = start_row + row_idx + 1
                     actual_col = start_col + col_idx + 1
-                    col_letter = chr(ord("A") + start_col + col_idx)
+                    col_letter = _index_to_column_letter(actual_col - 1)
                     address = f"{col_letter}{actual_row}"
 
                     location = {

@@ -142,6 +142,30 @@ def test_find_quotes_the_sheet_name(search_range: str, sent: str) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("search_range", "row", "expected"),
+    [
+        ("Orders!D7", ["paid"], (7, 4, "D7")),
+        ("Orders!D7:D7", ["paid"], (7, 4, "D7")),
+        ("Orders!AA7:AB7", ["", "paid"], (7, 28, "AB7")),
+        ("Orders!Z7:AA7", ["", "paid"], (7, 27, "AA7")),
+    ],
+)
+def test_find_returns_absolute_coordinates(
+    search_range: str, row: list[str], expected: tuple[int, int, str]
+) -> None:
+    service = _service_with_sheet("Orders")
+    get = service.spreadsheets.return_value.values.return_value.get
+    get.return_value.execute.return_value = {"values": [row]}
+
+    result = GoogleSheetsFindBlock()._find_text(
+        service, "id", "paid", -1, False, False, True, search_range
+    )
+
+    (match,) = result["locations"]
+    assert (match["row"], match["column"], match["address"]) == expected
+
+
 def test_find_places_a_match_on_a_sheet_whose_title_looks_like_a_range() -> None:
     service = _service_with_sheet("Q1!C5:D7")
 
