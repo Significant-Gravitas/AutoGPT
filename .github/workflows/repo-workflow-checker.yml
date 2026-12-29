@@ -9,6 +9,11 @@ permissions:
   checks: read
   contents: read
 
+env:
+  # A git download that stalls for a minute fails, so actions/checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   status-check:
     name: Check PR Status

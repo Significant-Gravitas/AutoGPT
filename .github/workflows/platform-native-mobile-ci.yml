@@ -35,6 +35,11 @@ concurrency:
   group: native-mobile-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # A git download that stalls for a minute fails, so actions/checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   server-journeys:
     name: native server journeys

@@ -21,6 +21,11 @@ concurrency:
   group: ${{ format('catalog-ci-{0}', github.head_ref && format('{0}-{1}', github.event_name, github.event.pull_request.number) || github.sha) }}
   cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') }}
 
+env:
+  # A git download that stalls for a minute fails, so actions/checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   # The catalog's own checks: every skill and expert file the way the platform
   # will read it, and the release manifest against every byte and file mode.
