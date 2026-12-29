@@ -1,15 +1,18 @@
+import { startOfMonth } from "date-fns";
 import { parseAsString, useQueryState } from "nuqs";
+
+import { useNowMinute } from "@/hooks/useNowMinute";
 
 import { useOrgPeople } from "../../useOrgPeople";
 import { useOrgPlan } from "../../useOrgPlan";
-import { useOrgTeams } from "../../useOrgTeams";
+import { useOrgSpend } from "../../useOrgSpend";
 import { firstName } from "../PlanContact/message";
 import type { BillingSide } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
   const people = useOrgPeople();
-  const { teams } = useOrgTeams();
+  const month = useOrgSpend({ from: startOfMonth(useNowMinute()) });
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
@@ -30,7 +33,8 @@ export function useOrgBilling() {
     // Whether the viewer looks after the plan, which decides the page's shape.
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,
-    managesTeams: teams.some((team) => team.is_team_admin),
+    // The server's word: a team's own billing manager sees its spend too.
+    managesTeams: month.data?.view === "teams",
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
     // The old address of the charges.

@@ -1,11 +1,9 @@
 import { useState } from "react";
 
-import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
-
 import { useOrgTeams } from "../../../../useOrgTeams";
 import { useSpendDays } from "../../../../useSpendDays";
 import { useSpendOfDays } from "../../../../useSpendOfDays";
-import { sumOf, teamKey, wholeTeams } from "./spend-scope";
+import { managedTeamNames, teamKey, wholeTeams } from "./spend-scope";
 import { spendLine } from "./spend-words";
 
 export interface OpenedRow {
@@ -16,7 +14,7 @@ export interface OpenedRow {
 export function useSpendCard(orgName: string) {
   const spendDays = useSpendDays(orgName);
   const { teams: orgTeams, describeTeam } = useOrgTeams();
-  const usage = useSpendOfDays({ spendDays, countOf: centsOfWholeTeams });
+  const usage = useSpendOfDays({ spendDays, rowsOf: wholeTeams });
   // Kept while the panel closes, so its words stay on the way out.
   const [opened, setOpened] = useState<OpenedRow | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
@@ -34,10 +32,7 @@ export function useSpendCard(orgName: string) {
     teams,
     cents,
     describeTeam,
-    // Of a person who manages teams: those teams, used this month or not.
-    managedNames: orgTeams
-      .filter((team) => team.is_team_admin)
-      .map((team) => team.name),
+    managedNames: managedTeamNames(orgTeams, teams),
     seesEveryTeam: usage.spend ? usage.spend.view !== "teams" : null,
     line:
       usage.isLoading || usage.cents === null
@@ -54,8 +49,4 @@ export function useSpendCard(orgName: string) {
     open,
     closePanel: () => setIsPanelOpen(false),
   };
-}
-
-function centsOfWholeTeams(spend: OrgSpend) {
-  return sumOf(wholeTeams(spend));
 }

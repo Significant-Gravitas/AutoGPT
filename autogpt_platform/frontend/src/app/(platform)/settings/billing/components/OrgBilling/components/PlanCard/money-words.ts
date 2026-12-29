@@ -36,9 +36,10 @@ export function balanceLine({ balanceCents, pace, plan, now }: BalanceArgs) {
 }
 
 // Null where the most went on the organization's own work, which has no
-// team's name to say it with.
+// team's name to say it with, and where refunds took back all that was used.
 export function mostUsedLine({ teams, total_spent: total }: OrgSpend) {
-  if (total <= 0 || teams.length === 0) return "Nothing yet";
+  if (teams.length === 0) return "Nothing yet";
+  if (total <= 0) return null;
   const [top] = teams;
   if (!top.team_id) return null;
   const name = top.team_name ?? "A deleted team";
