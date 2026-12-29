@@ -1308,10 +1308,7 @@ class ShimDaemon:
     async def _wait_to_reconnect(self, delay: float) -> bool:
         """Wait `delay` before the next connect. A pause or a resume ends
         the wait, and is said by the answer: a computer that was resumed
-        connects now, not when a delay from before the pause runs out. One
-        that came while the session before this wait was still closing
-        counts as well: it is forgotten when the next session starts
-        (_run), not here."""
+        connects now, not when a delay from before the pause runs out."""
         if self._local_state is None:
             await asyncio.sleep(delay)
             return False
@@ -1394,8 +1391,9 @@ class ShimDaemon:
                     if self._stop_asked:
                         break
                     continue
-                # From here on a pause or a resume is news for the wait
-                # that follows this session (_wait_to_reconnect).
+                # From here on a pause or a resume is news about this
+                # session, and about the wait that follows it
+                # (_wait_to_reconnect).
                 self._pause_changed.clear()
                 try:
                     await self._session()
@@ -1436,18 +1434,17 @@ class ShimDaemon:
                         break
                     if not self._running:
                         break
-                    if self._paused:
-                        # Closed to pause, which is no failed connect.
+                    if self._pause_changed.is_set():
+                        # Closed to pause, which is no failed connect, also
+                        # when the resume came before it had closed: the
+                        # next connect is made at once.
+                        attempt = 0
                         continue
                     if self._session_was_stable():
                         # The drop ended a working session, not a run of failed
                         # connects, so reconnect promptly.
                         attempt = 0
-                    if not self._pause_changed.is_set():
-                        # Not after a resume that came while this session was
-                        # closing: the next connect is made at once, and "can't
-                        # reach AutoGPT" is not what is happening.
-                        self._report(CONNECTING, why="retrying")
+                    self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
                     if (
                         not self._connection_opened
@@ -1465,17 +1462,14 @@ class ShimDaemon:
                 else:
                     if not self._running or self._disable_reconnect:
                         break
-                    if self._paused:
+                    if self._pause_changed.is_set():
+                        attempt = 0
                         continue
                     # A clean close (1000, 1001) counts as any other: one right
                     # after HELLO_ACK is a failed connect, and the delay grows.
                     if self._session_was_stable():
                         attempt = 0
-                    if not self._pause_changed.is_set():
-                        # Not after a resume that came while this session was
-                        # closing: the next connect is made at once, and "can't
-                        # reach AutoGPT" is not what is happening.
-                        self._report(CONNECTING, why="retrying")
+                    self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
                     logger.warning(
                         "Connection closed cleanly. Reconnecting in %.1fs (attempt %d)",
