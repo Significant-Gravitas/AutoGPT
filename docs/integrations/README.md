@@ -111,6 +111,17 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Airtable Webhook Trigger](block-integrations/airtable/triggers.md#airtable-webhook-trigger) | Starts a flow whenever Airtable emits a webhook event |
 | [Baas Bot Delete Recording](block-integrations/baas/bots.md#baas-bot-delete-recording) | Permanently delete a meeting's recorded data |
 | [Baas Bot Fetch Meeting Data](block-integrations/baas/bots.md#baas-bot-fetch-meeting-data) | Retrieve recorded meeting data |
+| [CallRail Call Summary](block-integrations/callrail/call_summary.md#callrail-call-summary) | Count a period's calls by marketing source, campaign, keyword or another group: answered, missed, first-time callers, average length and good leads |
+| [CallRail Find Calls](block-integrations/callrail/calls.md#callrail-find-calls) | Find the calls a business got or made in a period, by company, tracker, marketing source or whether anyone answered |
+| [CallRail Find Companies](block-integrations/callrail/companies.md#callrail-find-companies) | Find the companies in a CallRail account |
+| [CallRail Find Form Submissions](block-integrations/callrail/forms.md#callrail-find-form-submissions) | Find the website forms people sent in a period, with their answers, marketing source, lead status and value |
+| [CallRail Find Trackers](block-integrations/callrail/companies.md#callrail-find-trackers) | Find a CallRail account's trackers: the phone numbers shown in each ad, listing or website, and the phone they ring |
+| [CallRail Get Call](block-integrations/callrail/calls.md#callrail-get-call) | Get one CallRail call: who called, what marketing brought them, how it was scored, and optionally its transcript and a link to the recording |
+| [Clover Find Items](block-integrations/clover/items.md#clover-find-items) | Find the items a Clover business sells, with price and how many are in stock, or only those running low |
+| [Clover Find Orders](block-integrations/clover/orders.md#clover-find-orders) | Find a Clover business's orders for a day or a range of days, with line items, payments, tips, refunds and totals |
+| [Clover Get Business](block-integrations/clover/business.md#clover-get-business) | Get the connected Clover business's name, time zone and currency, e |
+| [Clover Sales Summary](block-integrations/clover/sales.md#clover-sales-summary) | Add up a Clover business's sales for a day or a range of days: payments taken, tax, tips, refunds and net, in its own time zone and currency |
+| [Clover Set Item Stock](block-integrations/clover/items.md#clover-set-item-stock) | Set how many of a Clover item are in stock, replacing the count it had |
 | [Create Dictionary](block-integrations/data.md#create-dictionary) | Creates a dictionary with the specified key-value pairs |
 | [Create List](block-integrations/data.md#create-list) | Creates a list with the specified values |
 | [Data For Seo Keyword Suggestions](block-integrations/dataforseo/keyword_suggestions.md#data-for-seo-keyword-suggestions) | Get keyword suggestions from DataForSEO Labs Google API |
@@ -219,6 +230,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Retrieve Information](block-integrations/data.md#retrieve-information) | Reads back a key-value pair previously saved by PersistInformationBlock |
 | [SQL Query](block-integrations/data.md#sql-query) | Execute a SQL query |
 | [Screenshot Web Page](block-integrations/data.md#screenshot-web-page) | Takes a screenshot of a specified website using ScreenshotOne API |
+| [ShipStation Buy Label](block-integrations/shipstation/buy_label.md#shipstation-buy-label) | Buy the shipping label for a shipment in ShipStation |
+| [ShipStation Compare Rates](block-integrations/shipstation/rates.md#shipstation-compare-rates) | Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size |
+| [ShipStation Estimate Rates](block-integrations/shipstation/rates.md#shipstation-estimate-rates) | Estimate what carriers charge to send a parcel today, from its weight, size and postal codes |
+| [ShipStation List Fulfillments](block-integrations/shipstation/fulfillments.md#shipstation-list-fulfillments) | List the orders marked as shipped in ShipStation on some days, with status and tracking number |
+| [ShipStation List Inventory](block-integrations/shipstation/inventory.md#shipstation-list-inventory) | List how many of each product are on hand, promised to orders and available, for products whose stock is kept in ShipStation |
+| [ShipStation List Labels](block-integrations/shipstation/labels.md#shipstation-list-labels) | List the shipping labels bought in ShipStation on some days, with cost, tracking number and where the package is |
+| [ShipStation List Shipments](block-integrations/shipstation/shipments.md#shipstation-list-shipments) | List the shipments (orders) that came into ShipStation on some days, with their status, items and destination |
+| [ShipStation Track Package](block-integrations/shipstation/tracking.md#shipstation-track-package) | See where a package is and when it should arrive, by tracking number or label |
+| [ShipStation Void Label](block-integrations/shipstation/void_label.md#shipstation-void-label) | Void a ShipStation label that won't be used |
 | [Square Create Invoice](block-integrations/square/create_invoice.md#square-create-invoice) | Draft a Square invoice for a customer from saved items or your own lines |
 | [Square Find Invoices](block-integrations/square/invoices.md#square-find-invoices) | Find a Square location's invoices that are drafts, unpaid, overdue or paid, for everyone or one customer, with what is still owed |
 | [Square Find Items](block-integrations/square/items.md#square-find-items) | Find the products and services in a Square catalog, with the price and ID of each variation, such as a size |
@@ -256,7 +276,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Countdown Timer](block-integrations/text.md#countdown-timer) | This block triggers after a specified duration |
 | [Extract Text Information](block-integrations/text.md#extract-text-information) | This block extracts the text from the given text using the pattern (regex) |
 | [Fill Text Template](block-integrations/text.md#fill-text-template) | This block formats the given texts using the format template |
-| [Get Current Date](block-integrations/text.md#get-current-date) | This block outputs the current date with an optional offset |
+| [Get Current Date](block-integrations/text.md#get-current-date) | This block outputs the current date, as it is now, with an optional offset |
 | [Get Current Date And Time](block-integrations/text.md#get-current-date-and-time) | This block outputs the current date and time |
 | [Get Current Time](block-integrations/text.md#get-current-time) | This block outputs the current time |
 | [Match Text Pattern](block-integrations/text.md#match-text-pattern) | Matches text against a regex pattern and forwards data to positive or negative output based on the match |
@@ -752,6 +772,13 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Asana Move Task To Section](block-integrations/asana/projects.md#asana-move-task-to-section) | Move an Asana task to another section of its project, such as another column of a board |
 | [Asana Search Tasks](block-integrations/asana/task_lists.md#asana-search-tasks) | Search an Asana workspace's tasks by text, assignee, project or section |
 | [Asana Update Task](block-integrations/asana/tasks.md#asana-update-task) | Update an Asana task's title, description, assignee or due date, leaving the fields you leave blank as they are |
+| [Deputy Create Shift](block-integrations/deputy/create_shift.md#deputy-create-shift) | Add a shift to a Deputy schedule as an unpublished draft |
+| [Deputy List Employees](block-integrations/deputy/employees.md#deputy-list-employees) | List the employees in Deputy with their IDs and main location |
+| [Deputy List Leave Requests](block-integrations/deputy/leave.md#deputy-list-leave-requests) | List the leave requests in Deputy that touch any of some days, with their dates and status |
+| [Deputy List Locations](block-integrations/deputy/locations.md#deputy-list-locations) | List the locations in Deputy and the areas in each, whose IDs the other Deputy blocks take |
+| [Deputy List Shifts](block-integrations/deputy/shifts.md#deputy-list-shifts) | List the shifts in Deputy that start on some days, open and draft ones included, by location or person |
+| [Deputy List Timesheets](block-integrations/deputy/timesheets.md#deputy-list-timesheets) | List the timesheets in Deputy that start on some days, with hours and whether they are approved, by location or person |
+| [Deputy Publish Shifts](block-integrations/deputy/publish_shifts.md#deputy-publish-shifts) | Publish draft shifts in Deputy, as they are there at that moment: staff can see them from then on, open ones can be claimed, and Deputy notifies people the way you choose |
 | [Google Calendar Create Event](block-integrations/google/calendar.md#google-calendar-create-event) | This block creates a new event in Google Calendar with customizable parameters |
 | [Notion Append To Page](block-integrations/notion/append_to_page.md#notion-append-to-page) | Add content to the end of an existing Notion page |
 | [Notion Create Page](block-integrations/notion/create_page.md#notion-create-page) | Create a new page in Notion |
@@ -835,9 +862,21 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | Block Name | Description |
 |------------|-------------|
 | [Add Lead To Campaign](block-integrations/smartlead/campaign.md#add-lead-to-campaign) | Add a lead to a campaign in SmartLead |
+| [CallRail Mark Call As Spam](block-integrations/callrail/call_updates.md#callrail-mark-call-as-spam) | Mark a CallRail call as spam |
+| [CallRail Update Call](block-integrations/callrail/call_updates.md#callrail-update-call) | Add a note or tags to a CallRail call, or set its lead status or value |
+| [Clover Create Customer](block-integrations/clover/customers.md#clover-create-customer) | Add a customer to Clover |
+| [Clover Find Customers](block-integrations/clover/customers.md#clover-find-customers) | Find a Clover business's customers by name, email or phone, or list them all |
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
+| [Housecall Pro Create Customer](block-integrations/housecall_pro/customers.md#housecall-pro-create-customer) | Add a customer to Housecall Pro, with a service address |
+| [Housecall Pro Create Job](block-integrations/housecall_pro/jobs.md#housecall-pro-create-job) | Create a job in Housecall Pro for a customer and address that are already there |
+| [Housecall Pro Create Lead](block-integrations/housecall_pro/leads.md#housecall-pro-create-lead) | Add a lead to Housecall Pro for a customer who is already there, for the office to follow up |
+| [Housecall Pro Find Customers](block-integrations/housecall_pro/customers.md#housecall-pro-find-customers) | Find Housecall Pro customers by name, email, phone number or address, most recently added first |
+| [Housecall Pro List Estimates](block-integrations/housecall_pro/estimates.md#housecall-pro-list-estimates) | List Housecall Pro estimates for a period, a customer or a status, with each option's price and whether it was approved |
+| [Housecall Pro List Invoices](block-integrations/housecall_pro/invoices.md#housecall-pro-list-invoices) | List Housecall Pro invoices by status, customer or date, most recently created first, with the total and what is still owed on each |
+| [Housecall Pro List Jobs](block-integrations/housecall_pro/jobs.md#housecall-pro-list-jobs) | List Housecall Pro jobs for a period, a customer or a status, with schedule, address, crew, total and what is still owed |
+| [Housecall Pro Reschedule Job](block-integrations/housecall_pro/jobs.md#housecall-pro-reschedule-job) | Move a Housecall Pro job to a new time, or put an unscheduled one on the schedule |
 | [Hub Spot Associate Deal](block-integrations/hubspot/deal.md#hub-spot-associate-deal) | Associates a HubSpot deal with a contact or a company |
 | [Hub Spot Company](block-integrations/hubspot/company.md#hub-spot-company) | Manages HubSpot companies - create, update, and retrieve company information |
 | [Hub Spot Contact](block-integrations/hubspot/contact.md#hub-spot-contact) | Manages HubSpot contacts - create, update, and retrieve contact information |
@@ -848,7 +887,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Jobber Create Client](block-integrations/jobber/clients.md#jobber-create-client) | Add a client to Jobber, with their service address as a property |
 | [Jobber Create Property](block-integrations/jobber/clients.md#jobber-create-property) | Add a service address (property) to an existing Jobber client |
 | [Jobber Create Request](block-integrations/jobber/work.md#jobber-create-request) | Open a service request in Jobber for the team to review |
-| [Jobber List Client Invoices](block-integrations/jobber/work.md#jobber-list-client-invoices) | List a Jobber client's invoices, most recently issued first, with status, due date and what is still owed on each: to answer billing questions or plan a reminder |
+| [Jobber List Client Invoices](block-integrations/jobber/work.md#jobber-list-client-invoices) | List a Jobber client's invoices, most recently created first, with status, due date and what is still owed on each: to answer billing questions or plan a reminder |
 | [Jobber List Client Jobs](block-integrations/jobber/work.md#jobber-list-client-jobs) | List a Jobber client's jobs, newest first, with status, schedule and total: to answer 'when are you coming?' |
 | [Jobber List Client Properties](block-integrations/jobber/clients.md#jobber-list-client-properties) | List a Jobber client's service addresses (properties), to pick the one a request or job is for |
 | [Jobber Search Clients](block-integrations/jobber/clients.md#jobber-search-clients) | Find Jobber clients by name, email, phone or address, to see whether a caller is already a client before adding them |

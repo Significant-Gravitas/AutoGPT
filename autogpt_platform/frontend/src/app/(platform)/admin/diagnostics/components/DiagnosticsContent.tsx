@@ -27,6 +27,7 @@ export function DiagnosticsContent() {
     scheduleData,
     memoryHealth,
     isLoadingMemory,
+    isCheckingMemory,
     isMemoryError,
     isLoading,
     isError,
@@ -90,6 +91,7 @@ export function DiagnosticsContent() {
       <MemoryHealthCard
         health={memoryHealth}
         isLoading={isLoadingMemory}
+        isChecking={isCheckingMemory}
         isError={isMemoryError}
       />
 

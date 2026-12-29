@@ -272,6 +272,7 @@ class TestHireAndHandOffInOneApproval:
                 "delegated_by_expert_id": None,
                 "delegated_by_session_id": session.session_id,
                 "origin": "interactive",
+                "for_workflow": False,
                 "inherited_autopilot_mode": env.created[0]["inherited_autopilot_mode"],
             }
         ]

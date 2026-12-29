@@ -143,16 +143,24 @@ async def executed(
 
 
 async def run_tool(
-    account: Account, server: Server, session: ChatSession, name: str
+    account: Account,
+    server: Server,
+    session: ChatSession,
+    name: str,
+    arguments: dict[str, Any] | None = None,
 ) -> ToolResponseBase:
+    before = server.calls
     ran = await RunCapabilityTool()._execute(
-        account.user_id, session, id=server.url, input={"tool": name, "arguments": {}}
+        account.user_id,
+        session,
+        id=server.url,
+        input={"tool": name, "arguments": arguments or {}},
     )
     if not isinstance(ran, ReviewRequiredResponse):
         return ran
     # Outside the catalog a name that reads as a change waits for the person;
     # this is what their Approve stores.
-    assert server.calls == [], "a call waiting for review reached the server"
+    assert server.calls == before, "a call waiting for review reached the server"
     await review_db().process_all_reviews_for_execution(
         user_id=account.user_id,
         review_decisions={ran.review_id: (ReviewStatus.APPROVED, None, None)},
