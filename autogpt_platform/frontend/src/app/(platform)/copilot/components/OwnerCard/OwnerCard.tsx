@@ -180,7 +180,7 @@ function OpenCard({ className, onHide, ...card }: OpenCardProps) {
         {hasOtherTeams ? null : (
           <Button
             as="NextLink"
-            href="/settings/organization?tab=teams"
+            href="/teams?new=1"
             variant="link-quiet"
             size="inline"
             tone="secondary"
