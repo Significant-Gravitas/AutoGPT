@@ -122,7 +122,7 @@ Skills can use files kept once in a shared folder, one folder for your own skill
 - It lists files under `shared:` in its frontmatter and reads them from `_shared/` inside its own folder.
 - Its instructions name them as `../_shared/<path>`, as skills kept side by side on disk do. It gets the whole shared folder beside it, with nothing to list.
 
-A file a skill lists or names cannot be deleted while the skill uses it. A file that only another shared file uses is not protected.
+A file a skill lists or names, itself or through a folder above it, cannot be deleted while the skill uses it. A file that only another shared file uses is not protected.
 
 | Limit | Value |
 |---|---|

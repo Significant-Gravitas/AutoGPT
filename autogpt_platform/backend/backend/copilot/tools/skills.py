@@ -5200,8 +5200,8 @@ class SharedFileInUseError(Exception):
 
     def __init__(self, path: str, skills: list[str]) -> None:
         super().__init__(
-            f"'{path}' is used by {', '.join(skills)}; remove it from their "
-            "'shared' list first"
+            f"'{path}' is used by {', '.join(skills)}; remove the references to "
+            "it from those skills first"
         )
         self.path = path
         self.skills = skills
@@ -5318,6 +5318,18 @@ async def _shared_usage(
     return {ref: sorted(set(slugs)) for ref, slugs in usage.items()}
 
 
+def _skills_using(usage: Mapping[str, list[str]], path: str) -> list[str]:
+    """The skills using the file at *path*, by naming it or a folder above it."""
+    return sorted(
+        {
+            slug
+            for ref, slugs in usage.items()
+            if path == ref or path.startswith(f"{ref}/")
+            for slug in slugs
+        }
+    )
+
+
 async def _shared_registry(
     user_id: str,
     expert_id: str | None,
@@ -5379,7 +5391,7 @@ async def list_shared_files(
             path=f.path[len(prefix) :],
             size_bytes=f.size_bytes,
             is_executable=f.is_executable,
-            used_by=usage.get(f.path[len(prefix) :], []),
+            used_by=_skills_using(usage, f.path[len(prefix) :]),
         )
         for f in listed
         if f.path.startswith(prefix)
@@ -5513,7 +5525,9 @@ async def store_shared_file(
         path=path,
         size_bytes=getattr(row, "size_bytes", None) or len(content),
         is_executable=is_executable,
-        used_by=(await _shared_usage(manager, expert_id, strict=False)).get(path, []),
+        used_by=_skills_using(
+            await _shared_usage(manager, expert_id, strict=False), path
+        ),
     )
 
 
@@ -5615,7 +5629,7 @@ async def delete_shared_file(
         info = await manager.get_file_info_by_path(f"{shared_folder(expert_id)}/{path}")
         if info is None:
             raise SkillNotFoundError(f"Shared file '{path}' not found")
-        users = (await _shared_usage(manager, expert_id)).get(path, [])
+        users = _skills_using(await _shared_usage(manager, expert_id), path)
         if users:
             raise SharedFileInUseError(path, users)
         await manager.delete_file(info.id)

@@ -1,4 +1,4 @@
-"""Marketplace submission refuses a skill that still lists shared files."""
+"""Marketplace submission refuses a skill that uses shared files."""
 
 from unittest.mock import AsyncMock
 
@@ -14,14 +14,17 @@ from backend.util.exceptions import PreconditionFailed
 from . import skill_submission_db
 
 
+@pytest.mark.parametrize(
+    "body, extra",
+    [
+        ("Follow _shared/style.md", {"shared": ["style.md"]}),
+        ("Follow ../_shared/style.md", {}),
+        ("Run the scripts in ../_shared/", {}),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_skill_that_lists_shared_files_cannot_be_published(mocker):
-    skill = ParsedSkill(
-        name="alpha",
-        description="d",
-        body="Follow _shared/style.md",
-        extra={"shared": ["style.md"]},
-    )
+async def test_a_skill_that_uses_shared_files_cannot_be_published(mocker, body, extra):
+    skill = ParsedSkill(name="alpha", description="d", body=body, extra=extra)
     mocker.patch.object(
         skill_submission_db,
         "read_user_skill_package",

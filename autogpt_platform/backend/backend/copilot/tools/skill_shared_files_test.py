@@ -814,6 +814,22 @@ async def test_a_sibling_mention_puts_the_whole_folder_beside_the_skills(
 
 
 @pytest.mark.asyncio
+async def test_files_under_a_named_folder_count_as_used(world, fake_learning_store):
+    manager, _ = world
+    await skills.store_shared_file(USER, "scripts/run.sh", b"echo hi")
+    await skills.store_shared_file(USER, "scripts-old/run.sh", b"echo old")
+    await _sibling_skill("alpha", "Run what is in ../_shared/scripts/ first")
+
+    used_by = {f.path: f.used_by for f in await skills.list_shared_files(USER)}
+    assert used_by == {"scripts/run.sh": ["alpha"], "scripts-old/run.sh": []}
+    with pytest.raises(skills.SharedFileInUseError) as blocked:
+        await skills.delete_shared_file(USER, "scripts/run.sh")
+    assert blocked.value.skills == ["alpha"]
+    assert "/skills/_shared/scripts/run.sh" in manager.files
+    assert await skills.delete_shared_file(USER, "scripts-old/run.sh")
+
+
+@pytest.mark.asyncio
 async def test_a_removed_shared_file_leaves_the_folder_on_the_next_load(
     world, fake_learning_store
 ):
