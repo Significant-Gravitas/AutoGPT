@@ -101,6 +101,7 @@ interface OpenArgs {
   people?: OrgMemberResponse[];
   spend?: OrgSpend;
   search?: string;
+  madeAt?: Date;
   // Answers of the test's own, in place before the page first asks.
   handlers?: RequestHandler[];
 }
@@ -115,6 +116,7 @@ export function openOrgBilling({
   people = PEOPLE,
   spend = NO_SPEND,
   search = "",
+  madeAt = new Date("2026-03-03T00:00:00Z"),
   handlers = [],
 }: OpenArgs) {
   useAuthStore.setState({
@@ -139,7 +141,7 @@ export function openOrgBilling({
       description: null,
       is_personal: false,
       member_count: people.length,
-      created_at: new Date("2026-03-03T00:00:00Z"),
+      created_at: madeAt,
     }),
     http.get("*/api/credits", () =>
       viewer.is_owner || viewer.is_billing_manager

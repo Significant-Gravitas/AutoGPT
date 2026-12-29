@@ -174,6 +174,26 @@ describe("Emailing AutoGPT about an organization's plan", () => {
     );
   });
 
+  it("works the pace out over the days a new organization has had", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: {
+        view: "org",
+        total_spent: 4_000,
+        transaction_count: 2,
+        teams: [],
+      },
+      madeAt: new Date("2026-12-22T09:00:00Z"),
+      search: "?email=credits",
+    });
+    await screen.findByRole("dialog");
+
+    await waitFor(() =>
+      expect(sentEmail().body).toContain("use about $20 a day"),
+    );
+  });
+
   it("stops offering credits once the server refuses the balance", async () => {
     openOrgBilling({
       viewer: PRIYA,
