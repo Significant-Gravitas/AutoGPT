@@ -19,6 +19,7 @@ import { useOnboardingIntroCard } from "../OnboardingIntroCard/useOnboardingIntr
 import { SuggestedTasksBlock } from "../SuggestedTasks/SuggestedTasksBlock";
 import { useCollapsedSuggestions } from "../SuggestedTasks/useCollapsedSuggestions";
 import { useSuggestedTasks } from "../SuggestedTasks/useSuggestedTasks";
+import { OwnerCard } from "../OwnerCard/OwnerCard";
 import { ChatOwnerLine } from "./components/ChatOwnerLine";
 import { EmptyHero } from "./components/EmptyHero";
 import { ExecutionTargetPicker } from "./components/ExecutionTargetPicker/ExecutionTargetPicker";
@@ -252,6 +253,15 @@ export function EmptySession({
               isInOrganization={teamChip.organization !== null}
               isExpert={Boolean(selectedExpert)}
               expertRole={selectedExpert?.role}
+            />
+          )}
+
+          {!intro.isAwaitingGreeting && (
+            <OwnerCard
+              className={cn(
+                "mb-4",
+                intro.isVisible ? "max-w-[48rem]" : "mx-auto max-w-[42rem]",
+              )}
             />
           )}
 
