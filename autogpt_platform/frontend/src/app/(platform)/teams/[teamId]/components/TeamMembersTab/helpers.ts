@@ -10,6 +10,7 @@ export const SEARCH_FROM = 11;
 export const ROWS_SHOWN = 20;
 export const GENERAL_ROWS_SHOWN = 5;
 
+const MINUTE = 60_000;
 const DAY = 86_400_000;
 
 /** You first, then the team admins, then by name. */
@@ -32,7 +33,14 @@ interface MemberLine {
   teamName: string;
   // The organization's name, on its owner's line.
   ownerOf: string | null;
+  // The team was made in the last minutes.
+  isNewTeam: boolean;
   now: number;
+}
+
+/** Whether a team was made just now, by a clock that ticks once a minute. */
+export function isJustMade(createdAt: Date, now: number) {
+  return now - new Date(createdAt).getTime() < 2 * MINUTE;
 }
 
 /** The grey line under a member's name. */
@@ -41,8 +49,14 @@ export function describeMember({
   isYou,
   teamName,
   ownerOf,
+  isNewTeam,
   now,
 }: MemberLine) {
+  if (isNewTeam) {
+    return isYou && member.is_admin
+      ? "Team admin · made it just now"
+      : "Added just now";
+  }
   const day = formatDay(member.joined_at, now);
   if (isYou) {
     return `${member.is_admin ? "Team admin" : "Member"} · in ${teamName} since ${day}`;
