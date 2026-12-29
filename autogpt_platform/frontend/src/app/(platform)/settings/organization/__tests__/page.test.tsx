@@ -172,7 +172,7 @@ describe("OrganizationSettingsPage", () => {
     render(<OrganizationSettingsPage />);
 
     await goToTab("Members");
-    expect(await screen.findByText("Members (2)")).toBeDefined();
+    expect(await screen.findByText("2 members")).toBeDefined();
     expect(screen.getAllByTestId("org-member-row")).toHaveLength(2);
     expect(screen.getByText("Bob")).toBeDefined();
     expect(screen.queryByTestId("org-invitations-section")).toBeNull();
@@ -509,7 +509,7 @@ describe("OrganizationSettingsPage", () => {
     render(<OrganizationSettingsPage />);
 
     expect(
-      await screen.findByText(/Failed to load organization/i),
+      await screen.findByText("We couldn't load Acme Inc's settings."),
     ).toBeDefined();
     expect(screen.queryByTestId("org-members-section")).toBeNull();
   });

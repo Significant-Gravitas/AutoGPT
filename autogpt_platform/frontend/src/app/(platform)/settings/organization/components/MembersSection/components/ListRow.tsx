@@ -31,7 +31,7 @@ export function ListRow({
   end,
 }: Props) {
   return (
-    <div className="grid w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 py-2 text-left lg:grid-cols-[2rem_minmax(0,1fr)_10.25rem_8.25rem_5rem]">
+    <div className="grid w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 py-2 text-left lg:grid-cols-[2rem_minmax(0,1fr)_13.25rem_8.75rem_4.5rem]">
       <span className="row-span-2">{picture}</span>
       <Text
         as="span"

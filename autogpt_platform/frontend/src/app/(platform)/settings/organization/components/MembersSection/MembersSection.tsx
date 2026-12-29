@@ -105,7 +105,8 @@ export function MembersSection({
         waiting={list.waiting}
         expired={list.expired}
         teams={list.teams}
-        isError={list.isInvitationsError}
+        hasFailed={list.hasInvitationsFailed}
+        isRetrying={list.isRetryingInvitations}
         onRetry={() => void list.refetchInvitations()}
         showAll={list.isSearching}
       />

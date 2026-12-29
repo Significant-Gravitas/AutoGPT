@@ -19,7 +19,8 @@ interface Props {
   waiting: InvitationResponse[];
   expired: InvitationResponse[];
   teams: TeamResponse[];
-  isError: boolean;
+  hasFailed: boolean;
+  isRetrying: boolean;
   onRetry: () => void;
   // A search looks through every invitation, so none is held back.
   showAll: boolean;
@@ -29,14 +30,15 @@ export function InvitationGroups({
   waiting,
   expired,
   teams,
-  isError,
+  hasFailed,
+  isRetrying,
   onRetry,
   showAll,
 }: Props) {
   const [isExpanded, setIsExpanded] = useState(false);
   const shown = isExpanded || showAll ? waiting : waiting.slice(0, FIRST_SHOWN);
 
-  if (isError)
+  if (hasFailed)
     return (
       <div className="flex flex-col gap-1">
         <GroupHeading title="Invited" />
@@ -45,7 +47,12 @@ export function InvitationGroups({
           <Text variant="body" tone="secondary" className="flex-1">
             Couldn&apos;t load invitations.
           </Text>
-          <Button variant="link" size="inline" onClick={onRetry}>
+          <Button
+            variant="link"
+            size="inline"
+            loading={isRetrying}
+            onClick={onRetry}
+          >
             Try again
           </Button>
         </div>

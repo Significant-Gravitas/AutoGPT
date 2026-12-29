@@ -71,6 +71,9 @@ export function useMembersSection({
     },
   });
 
+  // Asking again after a failure keeps the page as it is.
+  const hasInvitationsFailed =
+    !invitationsQuery.data && invitationsQuery.errorUpdateCount > 0;
   const plan = planQuery.data;
   const teams = teamsQuery.data ?? [];
   const invitations = splitInvitations(invitationsQuery.data ?? []);
@@ -103,8 +106,9 @@ export function useMembersSection({
     plan,
     isPlanLoading: planQuery.isLoading,
     teams,
-    isLoading: invitationsQuery.isLoading,
-    isInvitationsError: invitationsQuery.isError,
+    isLoading: invitationsQuery.isLoading && !hasInvitationsFailed,
+    hasInvitationsFailed,
+    isRetryingInvitations: invitationsQuery.isFetching,
     refetchInvitations: invitationsQuery.refetch,
     invitedCount: invitationsQuery.data
       ? invitations.waiting.length
@@ -114,7 +118,7 @@ export function useMembersSection({
     expired,
     shownMembers,
     hasInvitationGroups:
-      invitationsQuery.isError || waiting.length > 0 || expired.length > 0,
+      hasInvitationsFailed || waiting.length > 0 || expired.length > 0,
     isNobodyFound: waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,

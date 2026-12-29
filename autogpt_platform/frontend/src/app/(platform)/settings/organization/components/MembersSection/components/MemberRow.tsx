@@ -53,7 +53,6 @@ export function MemberRow({
               value={pendingRole ?? role}
               onChange={onRoleChange}
               disabled={isUpdatingRole}
-              selectClassName="w-36"
             />
           ) : (
             <span
