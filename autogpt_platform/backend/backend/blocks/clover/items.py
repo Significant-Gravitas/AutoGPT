@@ -112,11 +112,11 @@ class CloverFindItemsBlock(Block):
             fetch,
             data.page_size,
             data.offset,
-            wanted if words or data.low_stock_only else None,
+            wanted if words else None,
             BATCH_SIZE,
         )
         return Page(
-            records=[item.shown(currency) for item in found.records],
+            records=[item.shown(currency) for item in found.records if wanted(item)],
             next_offset=found.next_offset,
         )
 

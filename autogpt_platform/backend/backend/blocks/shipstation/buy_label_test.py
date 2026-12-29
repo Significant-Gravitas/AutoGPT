@@ -137,7 +137,9 @@ async def test_two_runs_at_once_buy_one_label(fake):
 
 async def test_a_label_voided_just_after_it_was_bought_says_how_long_to_wait(fake):
     await buy()
-    with pytest.raises(BlockExecutionError, match="just voided.*2 minutes.*30 after"):
+    with pytest.raises(
+        BlockExecutionError, match="just voided.*2 minutes.*30 minutes after"
+    ):
         await buy()
 
 

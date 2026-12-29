@@ -164,6 +164,7 @@ class CloverSalesSummaryBlock(Block):
         payments: list[PaymentRecord] = []
         refunds: list[RefundRecord] = []
         credits: list[CreditRecord] = []
+        # One iterator, so that all the lists share the limit.
         pages = iter(range(MAX_SUMMARY_PAGES))
         for part in period.requests():
             payments += await every(
