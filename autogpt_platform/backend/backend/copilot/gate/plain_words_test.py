@@ -29,6 +29,7 @@ from backend.copilot.gate.plain_words_harness_test import (
     refuses,
     reply,
 )
+from backend.copilot.token_tracking import persist_and_record_usage
 from backend.util.llm.prompt_refusal_test import (
     openai_sdk_error,
     openrouter_error_body,
@@ -44,6 +45,18 @@ def _block(shown: str, label: str) -> str:
 
 async def _never_answers() -> None:
     await asyncio.Event().wait()
+
+
+class _LateReply:
+    """One that comes when the test says so."""
+
+    def __init__(self) -> None:
+        self.asked, self.now = asyncio.Event(), asyncio.Event()
+
+    async def comes(self) -> Any:
+        self.asked.set()
+        await self.now.wait()
+        return reply(SAID)
 
 
 async def _stops_in_the_middle() -> Any:
@@ -188,7 +201,7 @@ async def test_a_command_on_the_persons_own_computer_has_none_yet():
     assert card["subject"]["name"] == "Run a command on your computer"
 
 
-async def test_what_each_reply_costs_is_logged_for_the_platform_to_pay(cost_log):
+async def test_what_each_reply_costs_is_logged(cost_log):
     chat = ExplainedChat()
     chat.written[SONNET] = refuses
 
@@ -203,8 +216,78 @@ async def test_what_each_reply_costs_is_logged_for_the_platform_to_pay(cost_log)
             "user-1",
             "session-1",
         )
-        # The person's plan and credits are left alone.
-        assert (row["charge_plan"], row["session"]) == (False, None)
+        assert row["session"] is None
+
+
+async def test_what_a_card_costs_counts_as_the_persons_use(mocker):
+    """The platform takes on no provider's charge for a person's run."""
+    mocker.patch(
+        f"{_GATE}.plain_words.persist_and_record_usage", persist_and_record_usage
+    )
+    tracking = "backend.copilot.token_tracking"
+    logged = mocker.patch(f"{tracking}._schedule_cost_log")
+    used = mocker.patch(f"{tracking}.record_cost_usage", AsyncMock())
+    chat = ExplainedChat()
+    chat.written[SONNET] = refuses
+
+    await _card(chat)
+
+    # Two replies, at 0.4 cents each.
+    counted = [call.kwargs for call in used.await_args_list]
+    assert [row["cost_microdollars"] for row in counted] == [4_000, 4_000]
+    assert {row["user_id"] for row in counted} == {"user-1"}
+    assert logged.call_count == 2
+
+
+async def test_in_a_teams_chat_it_counts_for_the_team(cost_log):
+    chat = ExplainedChat()
+    with playing(chat):
+        session = chat.session().model_copy(update={"organization_id": "org-1"})
+        await summarized({"command": DELETE}, None, None, "user-1", session)
+
+    assert [call.kwargs["org_id"] for call in cost_log.await_args_list] == ["org-1"]
+
+
+async def test_a_reply_too_late_for_the_card_is_paid_for_all_the_same(cost_log, mocker):
+    """The provider writes the whole of it, so a turn on credits waits for its cost."""
+    turn_waits_for = mocker.patch(f"{_GATE}.plain_words.wait_for_cost")
+    chat, late = ExplainedChat(), _LateReply()
+    chat.written[SONNET] = late.comes
+    with patch.object(plain_words, "TIMEOUT_S", 0.05):
+        card = await _card(chat)
+    assert (card["plain_words_missing"], cost_log.await_count) == ("timeout", 0)
+    [asked] = [
+        call.kwargs["timeout_seconds"]
+        for call in chat.sonnet_says.await_args_list
+        if call.kwargs["messages"][0]["content"] == plain_words.PROMPT
+    ]
+    assert asked > plain_words.SECOND_LOOK_S
+
+    late.now.set()
+    [call] = turn_waits_for.call_args_list
+    await asyncio.wait_for(call.args[0], 20)
+
+    assert [row.kwargs["cost_usd"] for row in cost_log.await_args_list] == [0.004]
+
+
+async def test_so_is_one_that_a_stopped_turn_no_longer_waits_for(cost_log, mocker):
+    turn_waits_for = mocker.patch(f"{_GATE}.plain_words.wait_for_cost")
+    chat, late = ExplainedChat(), _LateReply()
+    chat.written = {SONNET: "", HAIKU: late.comes}
+    opening = asyncio.create_task(_card(chat))
+    await asyncio.wait_for(late.asked.wait(), 20)
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    assert cost_log.await_count == 1
+
+    late.now.set()
+    await asyncio.wait_for(turn_waits_for.call_args.args[0], 20)
+
+    assert ["haiku" in row.kwargs["model"] for row in cost_log.await_args_list] == [
+        False,
+        True,
+    ]
 
 
 @pytest.mark.parametrize("fault", [OSError("no database"), ValueError("no cost")])

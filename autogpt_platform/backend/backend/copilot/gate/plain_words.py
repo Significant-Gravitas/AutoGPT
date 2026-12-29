@@ -24,6 +24,7 @@ from openai import APITimeoutError
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.config import ChatConfig
+from backend.copilot.credit_billing import wait_for_cost
 from backend.copilot.model import ChatSession
 from backend.copilot.sharing.redaction import _redact_secret_keys
 from backend.copilot.token_tracking import persist_and_record_usage
@@ -38,12 +39,17 @@ from .subject import Subject
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
+# The calls under way. A task that nothing refers to can be dropped before it is done.
+_under_way: set[asyncio.Task[Any]] = set()
 
 PROMPT = (Path(__file__).parent / "plain_words_prompt.txt").read_text(encoding="utf-8")
 # A card waits this long for them, and opens without them past that.
 TIMEOUT_S = 5.0
 # What Sonnet refuses can be scrambled, and takes longer to make out.
 SECOND_LOOK_S = 8.0
+# A reply that comes after that is paid for all the same, so it is waited for in the
+# background: less long than a turn on credits waits for its last costs.
+_PAID_FOR_S = 40.0
 _EFFORT = "low"
 _MAX_TOKENS = 2_000
 # Of code that is longer, or read only in part, a summary would tell of a part.
@@ -137,16 +143,13 @@ async def _asked(prompt: str, user_id: str, session: ChatSession) -> Summary:
 async def _said_by(
     model: str, *, prompt: str, timeout_s: float, user_id: str, session: ChatSession
 ) -> Summary:
+    call = asyncio.create_task(_paid_reply(model, prompt, user_id, session))
+    _under_way.add(call)
+    call.add_done_callback(_under_way.discard)
+    wait_for_cost(call)
     try:
         async with asyncio.timeout(timeout_s):
-            reply = await ask_claude(
-                PROMPT,
-                prompt,
-                model=model,
-                effort=_EFFORT,
-                max_tokens=_MAX_TOKENS,
-                timeout_s=timeout_s,
-            )
+            reply = await asyncio.shield(call)
     except (TimeoutError, APITimeoutError):
         return Summary(missing="timeout")
     except Exception as error:
@@ -154,7 +157,6 @@ async def _said_by(
             return Summary(missing="refused")
         logger.warning("A card opens without plain words", exc_info=True)
         return Summary(missing="failed")
-    await _log_cost(model, reply, user_id, session)
     choice = reply.choices[0] if reply.choices else None
     if choice is None or choice.finish_reason == "content_filter":
         return Summary(missing="refused" if choice else "failed")
@@ -164,9 +166,25 @@ async def _said_by(
     return _read(choice.message.content or "", prompt)
 
 
+async def _paid_reply(
+    model: str, prompt: str, user_id: str, session: ChatSession
+) -> Any:
+    """Its cost is on record once this is done. No card that stops waiting ends it: the
+    provider writes, and bills, the whole of a reply that is not streamed."""
+    reply = await ask_claude(
+        PROMPT,
+        prompt,
+        model=model,
+        effort=_EFFORT,
+        max_tokens=_MAX_TOKENS,
+        timeout_s=_PAID_FOR_S,
+    )
+    await _log_cost(model, reply, user_id, session)
+    return reply
+
+
 async def _log_cost(model: str, reply: Any, user_id: str, session: ChatSession) -> None:
-    """On the platform's own account: the card is ours to explain, so it counts toward no
-    plan of the person's."""
+    """As the person's own use, or their team's, like that of the rest of their run."""
     try:
         usage = usage_of(reply)
         await persist_and_record_usage(
@@ -180,7 +198,7 @@ async def _log_cost(model: str, reply: Any, user_id: str, session: ChatSession) 
             provider=config.aux_provider_label,
             chat_session_id_override=session.session_id,
             expert_id=session.expert_id,
-            charge_plan=False,
+            org_id=session.organization_id,
         )
     except Exception:
         logger.warning("The cost of a card's plain words is not logged", exc_info=True)
