@@ -511,9 +511,9 @@ def _canonical_url(url: str) -> tuple[URL, str]:
         parsed.scheme,
         (ascii_hostname if parsed.port is None else f"{ascii_hostname}:{parsed.port}"),
         quote(parsed.path, safe="/%:@"),
-        parsed.params,
-        parsed.query,
-        parsed.fragment,
+        quote(parsed.params, safe="!$&'()*+,;=:@/%"),
+        quote(parsed.query, safe="!$&'()*+,;=:@/?%"),
+        quote(parsed.fragment, safe="!$&'()*+,;=:@/?%"),
     )
     return parsed, ascii_hostname
 
