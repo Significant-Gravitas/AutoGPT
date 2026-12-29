@@ -162,6 +162,70 @@ describe("SkillsPage", () => {
     });
   });
 
+  test("deleting a skill refreshes which skills use each shared file", async () => {
+    let usedBy = ["oauth_flow"];
+    server.use(
+      getListCopilotSkillsMockHandler([makeSkill({ name: "oauth_flow" })]),
+      getListCopilotSharedFilesMockHandler(() => [
+        {
+          path: "style.md",
+          size_bytes: 12,
+          is_executable: false,
+          used_by: usedBy,
+        },
+      ]),
+      getDeleteCopilotSkillMockHandler(),
+    );
+
+    render(<SkillsPage />);
+
+    expect(await screen.findByText(/Used by oauth_flow/)).toBeDefined();
+    usedBy = [];
+    fireEvent.click(await screen.findByTestId("skill-delete-button"));
+    fireEvent.click(await screen.findByTestId("skill-confirm-delete"));
+
+    await vi.waitFor(() => {
+      expect(screen.queryByText(/Used by oauth_flow/)).toBeNull();
+    });
+  });
+
+  test("uploading a skill refreshes which skills use each shared file", async () => {
+    let usedBy: string[] = [];
+    server.use(
+      getListCopilotSkillsMockHandler([]),
+      getListCopilotSharedFilesMockHandler(() => [
+        {
+          path: "style.md",
+          size_bytes: 12,
+          is_executable: false,
+          used_by: usedBy,
+        },
+      ]),
+      getUploadCopilotSkillMockHandler201({
+        name: "uploaded_skill",
+        description: "An uploaded recipe.",
+        triggers: [],
+      }),
+    );
+
+    render(<SkillsPage />);
+
+    await screen.findByText("style.md");
+    usedBy = ["uploaded_skill"];
+    const file = new File(
+      [
+        "---\nname: uploaded_skill\ndescription: An uploaded recipe.\n---\n\n# Body\n",
+      ],
+      "uploaded_skill.md",
+      { type: "text/markdown" },
+    );
+    fireEvent.change(screen.getByTestId("skill-upload-input"), {
+      target: { files: [file] },
+    });
+
+    expect(await screen.findByText(/Used by uploaded_skill/)).toBeDefined();
+  });
+
   test("View dialog opens, fetches the detail, and renders the body", async () => {
     const detail: CopilotSkillDetail = {
       name: "oauth_flow",

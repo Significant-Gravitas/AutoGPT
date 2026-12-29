@@ -117,6 +117,7 @@ from backend.data.workspace_scope import (
 )
 from backend.executor.cluster_lock import AsyncClusterLock
 from backend.integrations.credential_scope import acting_team_expert
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import ConflictError
 from backend.util.settings import Config
 from backend.util.workspace import SkillPackageFile, WorkspaceManager
@@ -604,8 +605,20 @@ def uses_shared_folder(body: str) -> bool:
 
 def _sibling_mentions(body: str) -> list[str]:
     """The paths a body names under ``../_shared/``, files and folders alike."""
-    found = (m.rstrip("./") for m in _SIBLING_SHARED_RE.findall(body))
+    found = (_normalize_mention(m) for m in _SIBLING_SHARED_RE.findall(body))
     return list(dict.fromkeys(m for m in found if m))
+
+
+def _normalize_mention(mention: str) -> str | None:
+    """*mention* as a stored path, or ``None`` when it names no file or folder
+    inside the shared folder."""
+    head, _, last = mention.strip("/").rpartition("/")
+    if last.strip("."):  # a name, so trailing dots end the sentence
+        last = last.rstrip(".")
+    path = posixpath.normpath(posixpath.join(head, last))
+    if path in (".", "..") or path.startswith("../"):
+        return None
+    return path
 
 
 def used_shared(skill: ParsedSkill) -> tuple[str, ...]:
@@ -3475,9 +3488,7 @@ async def _copy_shared_files(
         elif await manager.read_file(target.path) != await manager.read_file(
             source.path
         ):
-            raise SkillPackageError(
-                f"the expert already has a different shared file '{relative}'"
-            )
+            raise _different_shared_file(relative)
     for relative, source in missing:
         await store_shared_file(
             user_id,
@@ -3486,7 +3497,14 @@ async def _copy_shared_files(
             is_executable=source.is_executable,
             expert_id=expert_id,
             organization_id=organization_id,
+            # An upload can land after the check above; this one is ordered
+            # with it, so it cannot overwrite what that upload stored.
+            keep_existing=True,
         )
+
+
+def _different_shared_file(path: str) -> SkillPackageError:
+    return SkillPackageError(f"the expert already has a different shared file '{path}'")
 
 
 async def _read_package_files(
@@ -5325,7 +5343,12 @@ async def _keeping_lease(lock: AsyncClusterLock) -> AsyncIterator[None]:
     one lease, and another writer must not get in part way through."""
 
     async def renew() -> None:
-        while await lock.refresh():
+        while True:
+            held = await lock.refresh()
+            # On Python 3.11 a Redis command can drop the cancel that ends this.
+            raise_a_dropped_cancel()
+            if not held:
+                return
             await asyncio.sleep(_SKILL_WRITE_LOCK_TTL_SECONDS / 3)
 
     task = asyncio.create_task(renew())
@@ -5373,9 +5396,14 @@ async def store_shared_file(
     expert_id: str | None = None,
     scope: WorkspaceScope | None = None,
     organization_id: str | None = None,
+    keep_existing: bool = False,
 ) -> SharedFile:
     """Create or replace one shared file; every skill that lists it sees the new
     content on its next load.
+
+    With *keep_existing* nothing is replaced: a file already there with the same
+    content is left alone, and one with other content raises
+    :class:`SkillPackageError`.
 
     Raises :class:`SkillPackageError` for a bad path or a size or count over the
     limits (``over_limit`` for the latter), ``ValueError`` when the content
@@ -5419,6 +5447,14 @@ async def store_shared_file(
             )
             full = f"{folder}/{path}"
             replacing = next((f for f in existing if f.path == full), None)
+            if replacing is not None and keep_existing:
+                if await manager.read_file(full) != content:
+                    raise _different_shared_file(path)
+                return SharedFile(
+                    path=path,
+                    size_bytes=replacing.size_bytes,
+                    is_executable=replacing.is_executable,
+                )
             if replacing is None and len(existing) >= MAX_SHARED_FILES:
                 raise SkillPackageError(
                     f"the shared files are full ({MAX_SHARED_FILES} files); delete "
@@ -5454,7 +5490,7 @@ async def store_shared_file(
                 filename=posixpath.basename(path),
                 path=full,
                 mime_type=None,
-                overwrite=True,
+                overwrite=not keep_existing,
                 metadata={_META_EXECUTABLE: True} if is_executable else None,
             )
             await _rollback_shared_overflow(

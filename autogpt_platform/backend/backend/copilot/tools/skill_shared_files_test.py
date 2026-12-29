@@ -4,6 +4,7 @@ owner's skills point at with ``shared:`` instead of each carrying their own."""
 import asyncio
 import hashlib
 import os
+from contextlib import suppress
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -514,15 +515,22 @@ async def test_a_failed_shared_load_does_not_leave_a_stale_manifest(
     "previous, held", [(None, True), (b"old", False)], ids=["unreadable", "lease-lost"]
 )
 @pytest.mark.asyncio
-async def test_a_replacement_that_cannot_be_restored_is_kept(world, previous, held):
+async def test_a_replacement_that_cannot_be_restored_is_kept(
+    world, monkeypatch, previous, held
+):
     manager, _ = world
+    monkeypatch.setattr(skills, "MAX_SHARED_FILES", 0)
+    logger = MagicMock()
+    monkeypatch.setattr(skills, "logger", logger)
     manager.files["/skills/_shared/a.md"] = b"new"
     manager.metadata["/skills/_shared/a.md"] = {}
+
+    lock = _lease(held)
 
     await skills._rollback_shared_overflow(
         manager,
         None,
-        _lease(held),
+        lock,
         full="/skills/_shared/a.md",
         created=False,
         previous=previous,
@@ -530,6 +538,8 @@ async def test_a_replacement_that_cannot_be_restored_is_kept(world, previous, he
     )
 
     assert manager.files["/skills/_shared/a.md"] == b"new"
+    logger.warning.assert_called_once()
+    assert lock.refresh.await_count == (0 if previous is None else 1)
 
 
 @pytest.mark.asyncio
@@ -559,15 +569,46 @@ async def test_a_store_tells_the_rollback_what_it_wrote(
 @pytest.mark.asyncio
 async def test_the_write_lease_is_renewed_while_the_write_runs(monkeypatch):
     monkeypatch.setattr(skills, "_SKILL_WRITE_LOCK_TTL_SECONDS", 0.003)
+    renewed_twice = asyncio.Event()
+
+    async def refresh() -> bool:
+        if lock.refresh.await_count > 1:
+            renewed_twice.set()
+        return True
+
     lock = _lease()
+    lock.refresh.side_effect = refresh
 
     async with skills._keeping_lease(lock):
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(renewed_twice.wait(), timeout=10)
     renewals = lock.refresh.await_count
     await asyncio.sleep(0.01)
 
-    assert renewals > 1
     assert lock.refresh.await_count == renewals
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_cancel_still_ends_the_lease_renewal(monkeypatch):
+    monkeypatch.setattr(skills, "_SKILL_WRITE_LOCK_TTL_SECONDS", 0.003)
+    refreshing = asyncio.Event()
+
+    async def swallowing_the_cancel() -> bool:
+        if not refreshing.is_set():
+            refreshing.set()
+            with suppress(asyncio.CancelledError):
+                await asyncio.Event().wait()
+        return True
+
+    lock = _lease()
+    lock.refresh.side_effect = swallowing_the_cancel
+
+    async def write() -> None:
+        async with skills._keeping_lease(lock):
+            await refreshing.wait()
+
+    await asyncio.wait_for(write(), timeout=10)
+
+    assert lock.refresh.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -689,6 +730,39 @@ async def test_copying_never_overwrites_an_experts_different_shared_file(
     assert "/experts/expert-1/skills/alpha/SKILL.md" not in manager.files
 
 
+@pytest.mark.parametrize(
+    "theirs, refused",
+    [(b"experts", True), (b"ottos", False)],
+    ids=["different", "same"],
+)
+@pytest.mark.asyncio
+async def test_an_upload_during_a_copy_is_not_overwritten(
+    world, fake_learning_store, monkeypatch, theirs, refused
+):
+    manager, _ = world
+    skills.experts_db().add_expert_skill_name = AsyncMock()
+    await skills.store_shared_file(USER, "style.md", b"ottos")
+    await _skill("alpha", ["style.md"])
+    uploaded = "/experts/expert-1/skills/_shared/style.md"
+    acquire = skills._acquire_skill_write_lock
+
+    async def after_an_upload(*args, **kwargs):
+        # Lands between the copy's conflict check and its write.
+        manager.files.setdefault(uploaded, theirs)
+        manager.metadata.setdefault(uploaded, {})
+        return await acquire(*args, **kwargs)
+
+    monkeypatch.setattr(skills, "_acquire_skill_write_lock", after_an_upload)
+
+    if refused:
+        with pytest.raises(skills.SkillPackageError, match="style.md"):
+            await skills.copy_skill_to_expert(USER, "expert-1", "alpha")
+    else:
+        await skills.copy_skill_to_expert(USER, "expert-1", "alpha")
+
+    assert manager.files[uploaded] == theirs
+
+
 async def _sibling_skill(name: str, body: str, shared: list[str] | None = None):
     """A skill written for a layout where ``_shared/`` sits beside the skills."""
     await skills.store_user_skill(
@@ -709,6 +783,9 @@ async def _sibling_skill(name: str, body: str, shared: list[str] | None = None):
         ("Everything in ../_shared/", ()),
         ("Follow _shared/a.md", ()),
         (".../_shared/a.md or x../_shared/a.md", ()),
+        ("../_shared/./a.md and ../_shared/refs//b.md", ("a.md", "refs/b.md")),
+        ("../_shared/refs/../a.md...", ("a.md",)),
+        ("../_shared/../x.md ../_shared/a/../../x.md ../_shared/./", ()),
     ],
 )
 def test_sibling_mentions_are_read_out_of_the_body(body, expected):
