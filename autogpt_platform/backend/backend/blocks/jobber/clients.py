@@ -36,6 +36,8 @@ from ._records import (
 )
 
 MAX_PAGE_SIZE = 100
+# National numbers have 9 digits in some of Jobber's countries and 10 in others.
+_NATIONAL_DIGITS = 9
 
 _TEST_CLIENT = JobberClient(
     id="Z2lkOi8vSm9iYmVyL0NsaWVudC8x",
@@ -673,13 +675,28 @@ def _same_phone(phone: str, client: _Candidate) -> bool:
 
 
 def _same_number(phone: str, other: str) -> bool:
-    if phone.startswith("+") and other.strip().startswith("+"):
-        return re.sub(r"\D", "", phone) == re.sub(r"\D", "", other)
-    return bool(_digits(phone)) and _digits(phone) == _digits(other)
+    """Whether two numbers match when one may lack its country code: the 1 of the
+    US and Canada, or one that a leading zero stands in for, as in
+    "+44 20 7946 0958" and "020 7946 0958"."""
+    given, stored = _whole_number(phone), _whole_number(other)
+    if given == stored:
+        return bool(given)
+    full, local = sorted((given, stored), key=lambda number: number.startswith("0"))
+    national = local.removeprefix("0")
+    return (
+        len(full) > len(national) >= _NATIONAL_DIGITS
+        and local.startswith("0")
+        and full.endswith(national)
+    )
+
+
+def _whole_number(phone: str) -> str:
+    digits = re.sub(r"\D", "", phone).removeprefix("00")
+    return digits[1:] if len(digits) == 11 and digits.startswith("1") else digits
 
 
 def _digits(phone: str) -> str:
-    # The last ten digits, so "+1 (555) 010-0100" matches "555-010-0100".
+    # The last ten digits, so searching for "+1 (555) 010-0100" finds "555-010-0100".
     return re.sub(r"\D", "", phone)[-10:]
 
 
