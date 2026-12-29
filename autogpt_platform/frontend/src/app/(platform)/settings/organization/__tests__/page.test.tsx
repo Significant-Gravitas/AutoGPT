@@ -16,16 +16,13 @@ import {
   getGetV2GetOrganizationDetailsMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListOrganizationMembersMockHandler401,
-  getPatchV2UpdateOrganizationMockHandler,
   getPostV2TransferOrganizationOwnershipMockHandler,
   getPostV2TransferOrganizationOwnershipMockHandler422,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
-import { http, HttpResponse } from "msw";
 
 import OrganizationSettingsPage from "../page";
 import {
-  OTHER_ORG,
   OWNER_MEMBER,
   PENDING_INVITATION_FROM_OTHER_ORG,
   PERSONAL_ORG,

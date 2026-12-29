@@ -40,8 +40,9 @@ export function OrgHeader({
           size="xlarge"
         />
         <Text
-          variant="h3"
+          variant="h4"
           as="h1"
+          leading="tight"
           className="min-w-0 flex-1 [overflow-wrap:anywhere]"
         >
           {org.name}
