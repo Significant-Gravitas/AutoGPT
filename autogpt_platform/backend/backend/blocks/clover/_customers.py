@@ -123,15 +123,20 @@ async def find_same(
             ):
                 same[customer.id] = customer
 
-    async def search(field: str, values: list[str]) -> None:
+    async def search(field: str, values: list[str]) -> bool:
+        """Whether one page held everything found."""
+        complete = True
         for value in values:
             filters = [("filter", f"{field}={value}")]
-            note(await list_customers(api, 0, BATCH_SIZE, filters))
+            batch = await list_customers(api, 0, BATCH_SIZE, filters)
+            note(batch)
+            complete = complete and len(batch) < BATCH_SIZE
+        return complete
 
     if email and phone:
-        await search("emailAddress", _spellings_of_email(email))
+        complete = await search("emailAddress", _spellings_of_email(email))
         both = _with_both(list(same.values()), email, phone, api.country_codes)
-        if len(both) == 1:
+        if complete and len(both) == 1:
             return both[0], True
 
     offset = 0

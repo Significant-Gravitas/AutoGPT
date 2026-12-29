@@ -149,6 +149,22 @@ async def test_a_customer_clover_finds_by_email_with_the_same_phone_ends_the_sea
     assert clover.filters(LIST) == [["emailAddress=sam@example.com"]]
 
 
+async def test_an_email_too_many_share_is_not_settled_by_the_first_page(clover):
+    """A shop can type one placeholder email for everybody."""
+    others = [customer(f"OTHER-{n}", SAM_EMAIL) for n in range(2)]
+    everyone = [SAM, *others, customer("TWIN", SAM_EMAIL, SAM_PHONE)]
+    clover.on_list(LIST, *everyone)
+    clover.on_search(LIST, "emailAddress=sam@example.com", *everyone)
+
+    with (
+        patch.object(_customers, "BATCH_SIZE", 2),
+        pytest.raises(Exception, match="2 customers with this email or phone"),
+    ):
+        await add_sam()
+
+    assert clover.sent(CREATE) == []
+
+
 async def test_an_email_alone_is_still_compared_with_everyone(clover):
     """Clover's search could miss the same email in another spelling."""
     twin = customer("TWIN", "SAM@EXAMPLE.COM")
