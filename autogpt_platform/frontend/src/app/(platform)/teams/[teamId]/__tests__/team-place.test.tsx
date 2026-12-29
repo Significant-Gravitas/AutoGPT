@@ -11,9 +11,7 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import {
   getGetV2GetWorkspaceDetailsMockHandler,
-  getGetV2ListWorkspaceMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
-  getPostV2LeaveWorkspaceMockHandler,
   getPostV2RecordWorkspaceUseMockHandler,
   getPostV2SelfJoinOpenWorkspaceMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -22,8 +20,6 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
-import { syncMemberTeams } from "@/services/org-team/member-teams";
-import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   render,
   screen,
