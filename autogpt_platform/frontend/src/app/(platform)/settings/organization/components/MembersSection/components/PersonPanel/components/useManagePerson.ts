@@ -30,37 +30,45 @@ export function useManagePerson({ orgId, member, onRoleSaved }: Args) {
   const queryClient = useQueryClient();
   const role = flagsToRole(member);
   const [chosen, setChosen] = useState<OrgRole>(role);
-  const { mutateAsync: updateRole, isPending: isSaving } =
-    usePatchV2UpdateMemberRole();
-
-  async function handleSave() {
-    try {
-      await updateRole({
-        orgId,
-        uid: member.user_id,
-        data: roleToFlags(chosen),
-      });
-    } catch (error) {
-      toast({
-        title: `Couldn't change ${firstName(member)}'s role`,
-        description:
-          error instanceof Error ? error.message : "Please try again.",
-        variant: "destructive",
-      });
-      return;
-    }
-    await showSavedRole();
-    toast({
-      title: `${personName(member)} is now ${getRole(chosen).withArticle}`,
-      variant: "success",
+  const name = personName(member);
+  // These run even if the panel was closed meanwhile.
+  const { mutate: updateRole, isPending: isSaving } =
+    usePatchV2UpdateMemberRole({
+      mutation: {
+        onSuccess: async (_, { data }) => {
+          const saved = flagsToRole({
+            is_admin: Boolean(data.is_admin),
+            is_billing_manager: Boolean(data.is_billing_manager),
+          });
+          await showSavedRole(saved);
+          toast({
+            title: `${name} is now ${getRole(saved).withArticle}`,
+            variant: "success",
+          });
+          void refreshPeople(queryClient, orgId);
+        },
+        onError: (error) => {
+          toast({
+            title: `Couldn't change ${firstName(member)}'s role`,
+            description:
+              error instanceof Error ? error.message : "Please try again.",
+            variant: "destructive",
+          });
+        },
+      },
     });
-    onRoleSaved();
-    void refreshPeople(queryClient, orgId);
+
+  function handleSave() {
+    updateRole(
+      { orgId, uid: member.user_id, data: roleToFlags(chosen) },
+      // Only while this panel is still open: another person's may be by now.
+      { onSuccess: onRoleSaved },
+    );
   }
 
   // Puts the saved role in the list the page reads, so the row keeps it while
   // the list is read again.
-  async function showSavedRole() {
+  async function showSavedRole(saved: OrgRole) {
     const queryKey = getGetV2ListOrganizationMembersQueryKey(orgId);
     await queryClient.cancelQueries({ queryKey });
     queryClient.setQueryData<getV2ListOrganizationMembersResponse>(
@@ -71,7 +79,7 @@ export function useManagePerson({ orgId, member, onRoleSaved }: Args) {
               ...list,
               data: list.data.map((row) =>
                 row.user_id === member.user_id
-                  ? { ...row, ...roleToFlags(chosen) }
+                  ? { ...row, ...roleToFlags(saved) }
                   : row,
               ),
             }
