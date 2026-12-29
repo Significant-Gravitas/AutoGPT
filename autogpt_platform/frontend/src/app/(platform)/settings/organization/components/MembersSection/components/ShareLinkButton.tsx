@@ -5,11 +5,7 @@ import { Copy01Icon, Share03Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/atoms/Button/Button";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
-import {
-  copyLink,
-  shareLink,
-  type SentInvitation,
-} from "../invitationLink";
+import { copyLink, shareLink, type SentInvitation } from "../invitationLink";
 
 interface Props {
   sent: SentInvitation;
@@ -32,7 +28,9 @@ export function ShareLinkButton({
       variant={variant}
       size={size}
       leadingIcon={canShare ? Share03Icon : Copy01Icon}
-      onClick={() => (canShare ? shareLink(sent, orgName) : copyLink(sent.link))}
+      onClick={() =>
+        canShare ? shareLink(sent, orgName) : copyLink(sent.link)
+      }
     >
       {canShare ? "Share link" : "Copy link"}
     </Button>

@@ -2,6 +2,7 @@
 
 import { UserAdd01Icon } from "@hugeicons/core-free-icons";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -12,6 +13,8 @@ import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 import { AloneCard } from "./components/AloneCard";
 import { GroupHeading } from "./components/GroupHeading";
 import { InvitationGroups } from "./components/InvitationGroups";
+import { InvitationPanel } from "./components/InvitationPanel/InvitationPanel";
+import { InviteDialog } from "./components/InviteDialog/InviteDialog";
 import { MemberRow } from "./components/MemberRow";
 import { MembersLine } from "./components/MembersLine";
 import { PlanAction } from "./components/PlanAction";
@@ -28,7 +31,6 @@ interface Props {
   currentMember: OrgMemberResponse | null;
   isAdmin: boolean;
   isOwner: boolean;
-  onInvite: () => void;
 }
 
 export function MembersSection({
@@ -37,10 +39,11 @@ export function MembersSection({
   currentMember,
   isAdmin,
   isOwner,
-  onInvite,
 }: Props) {
   const list = useMembersSection({ org, members, currentMember, isAdmin });
   const panel = useOpened<string>();
+  const invitationPanel = useOpened<InvitationResponse>();
+  const inviting = useOpened<true>();
   const removal = useOpened<OrgMemberResponse>();
   const openedMember = members.find((member) => member.user_id === panel.item);
   const { plan } = list;
@@ -79,7 +82,7 @@ export function MembersSection({
               size="small"
               leadingIcon={UserAdd01Icon}
               disabled={!canInviteNow}
-              onClick={onInvite}
+              onClick={() => inviting.open(true)}
             >
               Invite
             </Button>
@@ -113,6 +116,7 @@ export function MembersSection({
         isRetrying={list.isRetryingInvitations}
         onRetry={() => void list.refetchInvitations()}
         showAll={list.isSearching}
+        onOpen={invitationPanel.open}
       />
 
       {list.shownMembers.length > 0 ? (
@@ -146,10 +150,37 @@ export function MembersSection({
       {isAlone && isAdmin && canInviteNow ? (
         <AloneCard
           countsSeats={plan?.state !== "not_required"}
-          onInvite={onInvite}
+          onInvite={() => inviting.open(true)}
         />
       ) : null}
 
+      {inviting.item ? (
+        <InviteDialog
+          key={`invite-${inviting.key}`}
+          org={org}
+          members={members}
+          invitations={list.invitations}
+          teams={list.teams}
+          plan={plan}
+          isOwner={isOwner}
+          ownerName={list.ownerName}
+          isOpen={inviting.isOpen}
+          onClose={inviting.close}
+        />
+      ) : null}
+      {invitationPanel.item ? (
+        <InvitationPanel
+          key={`invitation-${invitationPanel.key}`}
+          org={org}
+          invitation={invitationPanel.item}
+          teams={list.teams}
+          plan={plan}
+          isOwner={isOwner}
+          ownerName={list.ownerName}
+          isOpen={invitationPanel.isOpen}
+          onClose={invitationPanel.close}
+        />
+      ) : null}
       {openedMember && currentMember ? (
         <PersonPanel
           key={`person-${panel.key}`}

@@ -13,9 +13,9 @@ import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  picture: ReactNode;
+  picture?: ReactNode;
   title: string;
-  detail: string;
+  detail?: string;
   children: ReactNode;
 }
 
@@ -41,14 +41,16 @@ export function SidePanel({
               <Text variant="h5" as="span" className="break-words">
                 {title}
               </Text>
-              <Text
-                variant="small"
-                as="span"
-                tone="muted"
-                className="break-all"
-              >
-                {detail}
-              </Text>
+              {detail ? (
+                <Text
+                  variant="small"
+                  as="span"
+                  tone="muted"
+                  className="break-all"
+                >
+                  {detail}
+                </Text>
+              ) : null}
             </span>
           </span>
         }
@@ -74,11 +76,13 @@ export function SidePanel({
                 {title}
               </Text>
             </SheetTitle>
-            <SheetDescription asChild>
-              <Text variant="small" tone="muted" className="break-all">
-                {detail}
-              </Text>
-            </SheetDescription>
+            {detail ? (
+              <SheetDescription asChild>
+                <Text variant="small" tone="muted" className="break-all">
+                  {detail}
+                </Text>
+              </SheetDescription>
+            ) : null}
           </div>
         </div>
         {content}

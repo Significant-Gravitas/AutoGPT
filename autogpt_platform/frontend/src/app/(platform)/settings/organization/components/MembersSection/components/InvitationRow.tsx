@@ -10,13 +10,15 @@ import { ListRow } from "./ListRow";
 interface Props {
   invitation: InvitationResponse;
   teams: TeamResponse[];
+  onOpen: () => void;
 }
 
-export function InvitationRow({ invitation, teams }: Props) {
+export function InvitationRow({ invitation, teams, onOpen }: Props) {
   const isOver = isExpired(invitation);
   return (
     <li data-testid="org-invitation-row">
       <ListRow
+        onOpen={onOpen}
         picture={<EnvelopeCircle />}
         title={invitation.email}
         titleTone={isOver ? "muted" : "secondary"}

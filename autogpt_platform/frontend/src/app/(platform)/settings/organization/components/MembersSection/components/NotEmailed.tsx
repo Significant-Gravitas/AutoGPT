@@ -4,10 +4,7 @@ import {
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 
-import {
-  Alert,
-  AlertDescription,
-} from "@/components/molecules/Alert/Alert";
+import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 
 import type { SentInvitation } from "../invitationLink";
 import { Facts } from "./Facts";

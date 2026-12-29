@@ -2,11 +2,7 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
-import {
-  flagsToRole,
-  roleLabel,
-  type OrgRole,
-} from "../../roleAccess";
+import { flagsToRole, roleLabel, type OrgRole } from "../../roleAccess";
 
 export function personName(member: OrgMemberResponse) {
   return member.name?.trim() || member.email;

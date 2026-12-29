@@ -28,6 +28,7 @@ export interface OrgRoleDefinition {
   // In a sentence: "Keep as billing manager", "is now a billing manager".
   name: string;
   withArticle: string;
+  plural: string;
   description: string;
   flags: OrgRoleFlags;
 }
@@ -38,6 +39,7 @@ export const ORG_ROLES: OrgRoleDefinition[] = [
     label: "Member",
     name: "member",
     withArticle: "a member",
+    plural: "members",
     description:
       "Chats, workflows and files in their teams. Can't manage people, teams or billing.",
     flags: { is_admin: false, is_billing_manager: false },
@@ -47,6 +49,7 @@ export const ORG_ROLES: OrgRoleDefinition[] = [
     label: "Billing manager",
     name: "billing manager",
     withArticle: "a billing manager",
+    plural: "billing managers",
     description:
       "A member who also sees the plan, seats, credits and all spend. Can't manage people or teams.",
     flags: { is_admin: false, is_billing_manager: true },
@@ -56,6 +59,7 @@ export const ORG_ROLES: OrgRoleDefinition[] = [
     label: "Admin",
     name: "admin",
     withArticle: "an admin",
+    plural: "admins",
     description:
       "A member who also invites people, removes members and manages every team. Can't change roles or see credits.",
     flags: { is_admin: true, is_billing_manager: false },
@@ -65,6 +69,7 @@ export const ORG_ROLES: OrgRoleDefinition[] = [
     label: "Admin & billing",
     name: "admin and billing manager",
     withArticle: "an admin and billing manager",
+    plural: "admins and billing managers",
     description: "An admin who also sees credits. Can't change roles.",
     flags: { is_admin: true, is_billing_manager: true },
   },
