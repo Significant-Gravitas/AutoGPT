@@ -462,7 +462,6 @@ test("switching a schedule's key saves the new key with the schedule, which then
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({
     name: SCHEDULE_NAME,
-    cron: SCHEDULE_CRON,
     credentials: { [FIRECRAWL.name]: usedBy(NEW_KEY) },
   });
   await waitFor(() =>
@@ -488,7 +487,7 @@ test("saving without touching the keys sends none", async () => {
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("a deleted key shows as missing with nothing picked in its place, and saving another key fixes the schedule", async () => {
@@ -521,7 +520,6 @@ test("a deleted key shows as missing with nothing picked in its place, and savin
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({
     name: SCHEDULE_NAME,
-    cron: SCHEDULE_CRON,
     credentials: { [FIRECRAWL.name]: usedBy(NEW_KEY) },
   });
   expect(
@@ -540,7 +538,7 @@ test("renaming a schedule whose key was deleted leaves its keys alone", async ()
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("a key that the page didn't list but the server still has isn't taken for deleted", async () => {
@@ -564,7 +562,7 @@ test("a key that the page didn't list but the server still has isn't taken for d
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
   // The page's read and the dialog's: the key that read found joined the
   // page's list without another read
   expect(credentialReads()).toBe(2);
@@ -602,7 +600,6 @@ test("a key change goes out with an optional field's deleted key left off", asyn
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({
     name: SCHEDULE_NAME,
-    cron: SCHEDULE_CRON,
     credentials: { [TAVILY.name]: usedBy(OTHER_TAVILY_KEY) },
   });
 });
@@ -704,7 +701,7 @@ test("renaming a schedule on the platform's key, for steps that refuse it, sends
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("the key a picker moved to by itself is saved once the user takes it", async () => {
@@ -725,7 +722,6 @@ test("the key a picker moved to by itself is saved once the user takes it", asyn
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({
     name: SCHEDULE_NAME,
-    cron: SCHEDULE_CRON,
     credentials: { [EXA.name]: usedBy(MY_EXA_KEY) },
   });
 });
@@ -748,7 +744,7 @@ test("renaming a schedule on a platform key the user's list doesn't have sends n
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("the dialog shows the key fields of the version the schedule runs, not the library's", async () => {
@@ -791,7 +787,7 @@ test("when the schedule's version can't be read, the dialog says so and a rename
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("a key deleted while the dialog is open goes by its own name, not as the platform's key", async () => {
@@ -822,7 +818,7 @@ test("a key deleted while the dialog is open goes by its own name, not as the pl
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("when the user's saved keys can't be read, the dialog says so and a rename still saves", async () => {
@@ -844,7 +840,7 @@ test("when the user's saved keys can't be read, the dialog says so and a rename 
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("Try again reads the user's saved keys again, and the schedule's key shows", async () => {
@@ -897,7 +893,7 @@ test("reopening the dialog starts its keys again from the schedule", async () =>
   await save(reopened);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("a schedule that runs for an expert keeps its keys: the dialog says why and offers none", async () => {
@@ -916,7 +912,7 @@ test("a schedule that runs for an expert keeps its keys: the dialog says why and
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("when the dialog can't read the user's keys again, it changes none, and a rename keeps them all", async () => {
@@ -947,7 +943,7 @@ test("when the dialog can't read the user's keys again, it changes none, and a r
   await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  expect(patchBodies[0]).toEqual({ name: RENAMED });
 });
 
 test("Try again reads the user's keys again after the dialog's own read failed", async () => {

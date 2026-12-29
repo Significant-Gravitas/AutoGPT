@@ -905,6 +905,31 @@ async def test_a_run_is_named_and_linked_by_the_nearest_entry(
     assert await named() == (own, own, [own])
 
 
+async def test_an_entry_without_a_name_is_named_by_the_version_it_keeps(
+    scene: Scene,
+) -> None:
+    """An entry saved with no name of its own, as the builder saves one, takes its
+    graph version's name, so a rename in a newer version shows. A name of its own
+    still wins."""
+    await prisma.agentgraph.update_many(
+        where={"id": scene.graph_id, "version": 2}, data={"name": "Weekly digest"}
+    )
+    place = (scene.org_id, scene.team_id)
+
+    async def named() -> list[str]:
+        refs = await library_db.get_library_agent_refs_by_graph_ids(
+            scene.ann.user_id, [scene.graph_id], *place
+        )
+        return [ref.name for ref in refs]
+
+    await _add(scene, "ann", version=1)
+    assert await named() == ["Weekly brief"]
+    newer = await _add(scene, "ann", version=2)
+    assert await named() == ["Weekly digest"]
+    await prisma.libraryagent.update(where={"id": newer}, data={"name": "Ann's brief"})
+    assert await named() == ["Ann's brief"]
+
+
 async def test_a_teammates_setting_is_neither_shown_nor_changed(
     api: httpx.AsyncClient, accounts: Accounts, scene: Scene
 ) -> None:
