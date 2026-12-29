@@ -25,9 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from typing import NamedTuple
 
 import stripe
 from prisma.enums import CreditTransactionType
@@ -79,13 +79,12 @@ class DisputeRule(str, Enum):
     WAIT = "wait"
 
 
-@dataclass
-class UnactivatedTopUp:
+class UnactivatedTopUp(NamedTuple):
     """A succeeded top-up payment and its transaction, still inactive.
 
-    A plain dataclass: a pydantic model would read ``stripe.PaymentIntent`` as
-    the class is built, which loads the Stripe SDK in every process that
-    imports this module."""
+    Not a pydantic model: that would read ``stripe.PaymentIntent`` as the class
+    is built, which loads the Stripe SDK in every process that imports this
+    module."""
 
     payment_intent: stripe.PaymentIntent
     transaction: CreditTransaction

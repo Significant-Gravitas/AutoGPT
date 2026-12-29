@@ -66,10 +66,11 @@ class _ConfiguringLoader(importlib.abc.Loader):
         return create(spec)
 
     def exec_module(self, module: ModuleType) -> None:
+        global _pending_configuration
         self.inner.exec_module(module)
-        configuration = _pending_configuration
-        if configuration is None:
-            configuration = _configuration()
+        configuration = _pending_configuration or _configuration()
+        # Once per load: a fresh import may set a key of its own right after.
+        _pending_configuration = None
         _configure(module, configuration)
 
     def __getattr__(self, name: str) -> Any:
@@ -107,6 +108,14 @@ def defer_stripe() -> None:
     _install_finder()
 
 
+def loaded_stripe() -> ModuleType | None:
+    """The SDK if it is loaded all the way, without loading or waiting for it."""
+    module = sys.modules.get("stripe")
+    if isinstance(module, _DeferredStripe) or _is_initializing(module):
+        return None
+    return module
+
+
 def _install_finder() -> None:
     global _finder_installed
     if _finder_installed:
@@ -126,8 +135,7 @@ def _stripe_spec(path: Any) -> importlib.machinery.ModuleSpec | None:
     return spec
 
 
-def _stripe_is_initializing() -> bool:
-    module = sys.modules.get("stripe")
+def _is_initializing(module: ModuleType | None) -> bool:
     spec = getattr(module, "__spec__", None)
     return bool(getattr(spec, "_initializing", False))
 
@@ -136,7 +144,7 @@ def _should_load_for(fullname: str) -> bool:
     if _sdk is not None or threading.get_ident() == _loader_thread:
         return False
     # The SDK's own import of its submodules must reach the file loader.
-    if _stripe_is_initializing():
+    if _is_initializing(sys.modules.get("stripe")):
         return False
     return isinstance(sys.modules.get("stripe"), _DeferredStripe)
 

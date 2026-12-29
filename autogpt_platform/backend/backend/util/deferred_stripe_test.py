@@ -9,7 +9,8 @@ import backend
 
 BACKEND_ROOT = Path(backend.__file__).resolve().parents[1]
 FAKE_STRIPE = "http://fake-stripe.invalid"
-LOADED = "'stripe._stripe_client' in sys.modules"
+# The SDK loads its classes lazily, so no submodule tells whether it has loaded.
+LOADED = "type(sys.modules['stripe']).__name__ != '_DeferredStripe'"
 
 
 def run_in_fresh_process(code: str, api_key: str = "sk_test_fake") -> None:
@@ -194,4 +195,55 @@ def test_a_submodule_import_racing_the_first_use_does_not_hang():
         "assert not errors, errors\n"
         "assert stripe.api_key == 'sk_test_fake'\n"
         f"assert stripe.api_base == {FAKE_STRIPE!r}\n"
+    )
+
+
+def test_encoding_values_does_not_load_the_sdk():
+    run_in_fresh_process(
+        "import sys\n"
+        "from backend.util.json import to_dict\n"
+        "assert to_dict({'a': 1}) == {'a': 1}\n"
+        f"assert not {LOADED}\n"
+    )
+
+
+def test_encoding_values_while_the_sdk_is_loading_does_not_fail():
+    run_in_fresh_process(
+        "import sys, threading\n"
+        "import backend, stripe\n"
+        "import backend.util.deferred_stripe as deferred\n"
+        "from backend.util.json import to_dict\n"
+        "started = threading.Event()\n"
+        "release = threading.Event()\n"
+        "real_exec = deferred._ConfiguringLoader.exec_module\n"
+        "def paused(loader, module):\n"
+        "    started.set()\n"
+        "    release.wait()\n"
+        "    real_exec(loader, module)\n"
+        "deferred._ConfiguringLoader.exec_module = paused\n"
+        "loading = threading.Thread(target=lambda: stripe.Customer)\n"
+        "loading.start()\n"
+        "try:\n"
+        "    assert started.wait(30)\n"
+        "    assert to_dict({'a': 1}) == {'a': 1}\n"
+        "finally:\n"
+        "    release.set()\n"
+        "loading.join(30)\n"
+        "payment = stripe.PaymentIntent.construct_from({'id': 'pi_1'}, 'sk_test_x')\n"
+        "assert to_dict(payment) == {'id': 'pi_1'}\n"
+    )
+
+
+def test_the_first_use_configures_the_sdk_only_once():
+    run_in_fresh_process(
+        "import backend, stripe\n"
+        "import backend.util.deferred_stripe as deferred\n"
+        "calls = []\n"
+        "real_configure = deferred._configure\n"
+        "def counted(sdk, configuration):\n"
+        "    calls.append(configuration)\n"
+        "    real_configure(sdk, configuration)\n"
+        "deferred._configure = counted\n"
+        "stripe.Customer\n"
+        "assert len(calls) == 1, len(calls)\n"
     )
