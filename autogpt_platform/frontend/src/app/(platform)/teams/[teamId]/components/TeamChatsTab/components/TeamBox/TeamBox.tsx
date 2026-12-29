@@ -2,7 +2,6 @@
 
 import {
   PlusSignIcon,
-  Settings01Icon,
   SquareLock01Icon,
   UserMultipleIcon,
   WorkflowIcon,
@@ -32,7 +31,6 @@ interface Props {
   orgName: string;
   team: TeamResponse;
   onOpenTab: (tab: TeamTab) => void;
-  onEdit: () => void;
   onAddPeople: () => void;
 }
 
@@ -42,7 +40,6 @@ export function TeamBox({
   orgName,
   team,
   onOpenTab,
-  onEdit,
   onAddPeople,
 }: Props) {
   const router = useRouter();
@@ -76,20 +73,6 @@ export function TeamBox({
         title={title}
         detail={sharing}
         onTint
-        action={
-          mayChange ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              tone="secondary"
-              leadingIcon={Settings01Icon}
-              className="shrink-0"
-              onClick={onEdit}
-            >
-              Edit
-            </Button>
-          ) : null
-        }
       />
       {team.join_policy === "OPEN" ? null : (
         <div className="flex items-center gap-2 px-1 text-foreground-secondary">

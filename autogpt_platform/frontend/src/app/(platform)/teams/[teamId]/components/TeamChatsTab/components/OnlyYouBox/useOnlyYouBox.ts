@@ -27,6 +27,8 @@ export function useOnlyYouBox({ orgID, teamID }: Args) {
   const { experts: ownExperts } = useOwnExpertsHere({ orgID, teamID });
   const experts = useExpertMap({ organizationId: orgID, teamId: null });
 
+  const hasMoreToShow = !showsAll && chats.chats.length > CHATS_SHOWN;
+
   function expertOf(session: SessionSummaryResponse) {
     if (!session.expert_id) return null;
     // Undefined until the experts load.
@@ -44,9 +46,9 @@ export function useOnlyYouBox({ orgID, teamID }: Args) {
     expertOf,
     chats: showsAll ? chats.chats : chats.chats.slice(0, CHATS_SHOWN),
     total: chats.total,
-    hasMoreToShow: !showsAll && chats.chats.length > CHATS_SHOWN,
+    hasMoreToShow,
     // Past what one request returns, the sidebar has the rest.
-    hasOlder: showsAll && chats.total > chats.chats.length,
+    hasOlder: !hasMoreToShow && chats.hasOlder,
     showAll: () => setShowsAll(true),
     files,
     isLoading: chats.isLoading || files.isLoading,

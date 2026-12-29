@@ -10,12 +10,16 @@ import {
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { getTeamFilesHref } from "../../helpers";
 import type { Fate } from "./FateList";
 
 /**
- * Every line of the two dialogs that say what goes when somebody leaves a team
- * or is removed from it. Both follow one removal on the server
- * (`member_removal.py`), so a line added to one belongs in the other.
+ * Everything that goes, and what the team keeps, when somebody leaves a team
+ * or is removed from it. Neither can be undone, so both lists name all that
+ * the server deletes, which is the same for both (`member_removal.py`,
+ * `org_segment.py`): a line added to one belongs in the other. Group chats the
+ * person started go too, for everyone in them: they get a line here once
+ * customers have them.
  */
 
 const KEPT = "They stay with the team";
@@ -24,6 +28,7 @@ const KEPT = "They stay with the team";
 export type CountedFate = Pick<Fate, "text" | "mark">;
 
 interface Leaving {
+  teamID: string;
   // The team as a sentence names it.
   teamName: string;
   chats: CountedFate;
@@ -32,6 +37,7 @@ interface Leaving {
 }
 
 export function fatesOfLeaving({
+  teamID,
   teamName,
   chats,
   files,
@@ -42,14 +48,23 @@ export function fatesOfLeaving({
     {
       icon: Folder01Icon,
       ...files,
-      detail: files.mark ? <SeeFilesFirst /> : undefined,
+      detail: files.mark ? (
+        <Link
+          href={getTeamFilesHref(teamID)}
+          variant="secondary"
+          tone="secondary"
+        >
+          <Text as="span" variant="small" tone="inherit">
+            See them first, to keep a copy
+          </Text>
+        </Link>
+      ) : undefined,
     },
     {
       icon: Clock01Icon,
-      text: `Schedules on ${teamName}'s workflows`,
+      text: "Your schedules, triggers and templates here",
       mark: "Deleted",
     },
-    { icon: Clock01Icon, text: "Schedules only you use", mark: "Deleted" },
     { icon: PlayCircleIcon, text: "Your runs here", mark: "Deleted" },
     { icon: UserStar01Icon, ...experts },
     {
@@ -74,12 +89,7 @@ export function fatesOfRemoval({ teamName, first }: Removal): Fate[] {
     { icon: Folder01Icon, text: `${first}'s files here`, mark: "Deleted" },
     {
       icon: Clock01Icon,
-      text: `Schedules on ${teamName}'s workflows`,
-      mark: "Deleted",
-    },
-    {
-      icon: Clock01Icon,
-      text: `Schedules only ${first} uses`,
+      text: `${first}'s schedules, triggers and templates here`,
       mark: "Deleted",
     },
     { icon: PlayCircleIcon, text: `${first}'s runs here`, mark: "Deleted" },
@@ -95,14 +105,4 @@ export function fatesOfRemoval({ teamName, first }: Removal): Fate[] {
       detail: KEPT,
     },
   ];
-}
-
-function SeeFilesFirst() {
-  return (
-    <Link href="/artifacts" variant="secondary" tone="secondary">
-      <Text as="span" variant="small" tone="inherit">
-        See them first, to keep a copy
-      </Text>
-    </Link>
-  );
 }

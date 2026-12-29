@@ -41,7 +41,15 @@ export function LeaveQuestion({
       {isLoading ? (
         <Skeleton className="h-96 w-full" />
       ) : (
-        <FateList fates={fatesOfLeaving({ teamName, chats, files, experts })} />
+        <FateList
+          fates={fatesOfLeaving({
+            teamID: team.id,
+            teamName,
+            chats,
+            files,
+            experts,
+          })}
+        />
       )}
       <Text variant="small" tone="muted">
         {teamAtStart(team.name)}{" "}

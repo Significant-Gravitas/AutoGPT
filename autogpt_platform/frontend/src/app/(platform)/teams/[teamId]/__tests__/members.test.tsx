@@ -329,6 +329,28 @@ describe("Adding people", () => {
   it("counts someone who got in meanwhile as added", async () => {
     await openMembers();
     server.use(
+      http.post(MEMBERS_PATH, () => {
+        members = [...members, teamMember(PRIYA)];
+        return HttpResponse.json(
+          { detail: "already a member" },
+          { status: 409 },
+        );
+      }),
+    );
+    const dialog = await openAddPeople();
+
+    await userEvent.click(
+      await dialog.findByRole("checkbox", { name: "Priya Shah" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Add 1 person" }));
+
+    expect(await screen.findByText("Added Priya")).toBeDefined();
+  });
+
+  it("doesn't count someone who is being removed as added", async () => {
+    await openMembers();
+    // The server refuses them as a member, and lists them as none.
+    server.use(
       http.post(MEMBERS_PATH, () =>
         HttpResponse.json({ detail: "already a member" }, { status: 409 }),
       ),
@@ -340,7 +362,7 @@ describe("Adding people", () => {
     );
     await userEvent.click(dialog.getByRole("button", { name: "Add 1 person" }));
 
-    expect(await screen.findByText("Added Priya")).toBeDefined();
+    expect(await dialog.findByText("Priya couldn't be added.")).toBeDefined();
   });
 
   it("finds a person, or says an invitation comes first", async () => {
@@ -431,8 +453,7 @@ describe("One member", () => {
     ).toEqual([
       "Lee's chats hereDeleted",
       "Lee's files hereDeleted",
-      "Schedules on Design's workflowsDeleted",
-      "Schedules only Lee usesDeleted",
+      "Lee's schedules, triggers and templates hereDeleted",
       "Lee's runs hereDeleted",
       "Lee's own experts hereDeleted",
       "Workflows Lee made in DesignThey stay with the teamKept",

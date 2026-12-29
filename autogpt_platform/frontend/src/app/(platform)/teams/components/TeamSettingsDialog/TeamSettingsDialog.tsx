@@ -10,6 +10,8 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
   MAX_TEAM_NAME_LENGTH,
   MAX_TEAM_PURPOSE_LENGTH,
+  NO_PLACEHOLDER,
+  generalPurpose,
   isLongTeamName,
   teamInSentence,
 } from "../../helpers";
@@ -100,7 +102,7 @@ export function TeamSettingsDialog({ orgID, orgName, team, onClose }: Props) {
               disabled={team.is_default}
               hint={team.is_default ? `${team.name} keeps its name.` : null}
               error={nameError ?? undefined}
-              wrapperClassName={nameError ? "!mb-3" : "!mb-0"}
+              wrapperClassName={nameError ? "!mb-5" : "!mb-0"}
             />
             {isPurposeHidden ? (
               <Text variant="small" tone="secondary">
@@ -110,6 +112,9 @@ export function TeamSettingsDialog({ orgID, orgName, team, onClose }: Props) {
               <Input
                 id="team-settings-purpose"
                 label="What is it for?"
+                placeholder={
+                  team.is_default ? generalPurpose(orgName) : NO_PLACEHOLDER
+                }
                 size="small"
                 textSize="body-lg"
                 value={values.purpose}

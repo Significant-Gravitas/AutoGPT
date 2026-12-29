@@ -118,7 +118,7 @@ describe("Leaving a team", () => {
     });
     expect(
       await screen.findByText(
-        "Deletes what is in this box, and your runs and schedules here.",
+        "Deletes what is in this box, and more. You'll see the list first.",
       ),
     ).toBeDefined();
 
@@ -129,8 +129,7 @@ describe("Leaving a team", () => {
     expect(await lines(dialog)).toEqual([
       "3 chats, with Otto and 1 otherDeleted",
       "2 files you made or added hereSee them first, to keep a copyDeleted",
-      "Schedules on Design's workflowsDeleted",
-      "Schedules only you useDeleted",
+      "Your schedules, triggers and templates hereDeleted",
       "Your runs hereDeleted",
       "Alex, your own expert hereDeleted",
       "Workflows you made in DesignThey stay with the teamKept",
@@ -139,7 +138,7 @@ describe("Leaving a team", () => {
       dialog
         .getByRole("link", { name: "See them first, to keep a copy" })
         .getAttribute("href"),
-    ).toBe("/artifacts");
+    ).toBe("/artifacts?teamId=team-design");
     expect(
       dialog.getByText(
         "Design is open, so you can join again. What's deleted doesn't come back.",
@@ -170,8 +169,7 @@ describe("Leaving a team", () => {
     expect(await lines(dialog)).toEqual([
       "No chats here",
       "No files here",
-      "Schedules on Design's workflowsDeleted",
-      "Schedules only you useDeleted",
+      "Your schedules, triggers and templates hereDeleted",
       "Your runs hereDeleted",
       "No experts of your own here",
       "Workflows you made in DesignThey stay with the teamKept",
@@ -198,7 +196,7 @@ describe("Leaving a team", () => {
     );
 
     const dialog = await openLeave();
-    const [chats, files, , , , experts] = await lines(dialog);
+    const [chats, files, , , experts] = await lines(dialog);
     expect(chats).toBe("Your chats hereDeleted");
     expect(files).toContain("100 or more files you made or added here");
     expect(experts).toBe("Your own experts hereDeleted");
@@ -235,7 +233,7 @@ describe("Leaving a team", () => {
       dialog.getByRole("heading", { name: "Leave this team?" }),
     ).toBeDefined();
     expect(await lines(dialog)).toContain(
-      "Schedules on this team's workflowsDeleted",
+      "Workflows you made in this teamThey stay with the teamKept",
     );
     expect(dialog.getByText(/^This team is open/)).toBeDefined();
     expect(
