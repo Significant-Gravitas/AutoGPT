@@ -1,4 +1,5 @@
 import {
+  getDeleteV2RemoveMemberFromOrganizationMockHandler,
   getGetV2GetOrganizationPlanMockHandler401,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
@@ -224,6 +225,34 @@ describe("The members list", () => {
       section.getByRole("button", { name: "Clear search" }),
     );
     expect(rowsOf(section, "Members")).toHaveLength(21);
+  });
+
+  it("keeps the search while it holds text, though fewer people are left", async () => {
+    let members = [OWNER_MEMBER, ...people(20)];
+    mockOrg();
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler(() => members),
+      getDeleteV2RemoveMemberFromOrganizationMockHandler(() => {
+        members = members.slice(0, 20);
+      }),
+    );
+    const section = await openMembers();
+    await userEvent.type(section.getByRole("searchbox"), "person 19");
+    await userEvent.click(
+      section.getByRole("button", { name: "Remove Person 19" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove member" }),
+    );
+
+    expect(
+      await section.findByRole("heading", { name: "20 members" }),
+    ).toBeDefined();
+    await userEvent.click(
+      section.getByRole("button", { name: "Clear search" }),
+    );
+    expect(rowsOf(section, "Members")).toHaveLength(20);
+    expect(section.queryByRole("searchbox")).toBeNull();
   });
 
   it("has no search for a small organization", async () => {

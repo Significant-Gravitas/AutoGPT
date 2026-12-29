@@ -133,7 +133,7 @@ export function useMembersSection({
             senderName: personName(currentMember),
           })
         : null,
-    hasSearch: peopleCount > SEARCH_ABOVE,
+    hasSearch: peopleCount > SEARCH_ABOVE || search !== "",
     isSearching,
     search,
     setSearch,
