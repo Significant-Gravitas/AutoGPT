@@ -136,6 +136,7 @@ from backend.integrations.oauth import (
     HANDLERS_BY_NAME,
 )
 from backend.integrations.oauth.device_base import BaseDeviceAuthHandler
+from backend.integrations.oauth.github import from_another_github_app
 from backend.integrations.oauth.microsoft_identity import (
     MICROSOFT_PROVIDERS,
     MicrosoftIdentity,
@@ -144,7 +145,10 @@ from backend.integrations.oauth.microsoft_identity import (
 )
 from backend.integrations.oauth.microsoft_recovery import MicrosoftAuthError
 from backend.integrations.oauth.microsoft_tokens import browser_sign_in_available
-from backend.integrations.oauth.refresh_failure import without_reconnect_required
+from backend.integrations.oauth.refresh_failure import (
+    reconnect_required,
+    without_reconnect_required,
+)
 from backend.integrations.oauth.server_scoped import (
     SERVER_METADATA_KEY,
     ServerScopedOAuthHandler,
@@ -2368,6 +2372,10 @@ async def _merge_or_create_credential(
     401/403s on the missing scopes ("Otto keeps picking the old
     creds" symptom).  On a narrowing re-auth we keep the existing
     credential intact and persist the new one alongside it instead.
+
+    A GitHub App token is also kept alongside a connection that came from
+    anywhere else (see `from_another_github_app`): matching scope lists don't
+    show that it reaches the same repositories.
     """
     if credential_id:
         existing = await creds_manager.store.get_creds_by_id(user_id, credential_id)
@@ -2381,7 +2389,14 @@ async def _merge_or_create_credential(
             and not existing.is_managed
             and not is_system_credential(existing.id)
             and provider_matches(existing.provider, credentials.provider)
-            and not set(credentials.scopes).issuperset(set(existing.scopes))
+            and (
+                not set(credentials.scopes).issuperset(set(existing.scopes))
+                # A dead connection reaches nothing, so there is nothing to lose.
+                or (
+                    from_another_github_app(credentials, existing)
+                    and not reconnect_required(existing)
+                )
+            )
         ):
             # Another Microsoft account is never a re-auth of this one, even
             # when it was granted less.
@@ -2412,6 +2427,7 @@ async def _merge_or_create_credential(
             and not c.is_managed
             and not is_system_credential(c.id)
             and _same_account(c, credentials)
+            and not from_another_github_app(credentials, c)
         ),
         None,
     )

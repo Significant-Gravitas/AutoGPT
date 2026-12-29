@@ -15,6 +15,7 @@ from backend.api.credential_scope import credential_user_id
 from backend.api.features.integrations.github import install_url, router
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
+from backend.integrations.oauth.github import GITHUB_CLIENT_ID_KEY
 from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.util.request import HTTPClientError
 
@@ -42,16 +43,20 @@ def setup_app_auth(mock_jwt_user):
 def app_slug():
     with patch(_SETTINGS) as settings:
         settings.return_value.secrets.github_app_slug = "my-autogpt"
+        settings.return_value.secrets.github_client_id = "Iv1.mine"
         yield
 
 
-def _github(token: str = "ghu_secret") -> OAuth2Credentials:
+def _github(
+    token: str = "ghu_secret", client_id: str | None = "Iv1.mine"
+) -> OAuth2Credentials:
     return OAuth2Credentials(
         id="cred-1",
         provider="github",
         title="GitHub",
         access_token=SecretStr(token),
         scopes=["repo"],
+        metadata={GITHUB_CLIENT_ID_KEY: client_id} if client_id else {},
     )
 
 
@@ -142,6 +147,18 @@ def test_other_tokens_have_no_installs_and_never_call_github(token):
     assert resp.status_code == 200
     assert resp.json()["is_app_connection"] is False
     assert resp.json()["installations"] == []
+    r.return_value.get.assert_not_awaited()
+
+
+@pytest.mark.parametrize("client_id", ["Iv1.old", None])
+def test_another_apps_connection_is_never_offered_this_apps_install_page(client_id):
+    """Installing this app would change nothing that connection can reach."""
+    with patch(_CREDS) as creds, patch(_REQUESTS, _requests(_answer(200, {}))) as r:
+        creds.get = AsyncMock(return_value=_github(client_id=client_id))
+        resp = client.get(URL)
+
+    assert resp.status_code == 409
+    assert "Connect GitHub again" in resp.json()["detail"]
     r.return_value.get.assert_not_awaited()
 
 

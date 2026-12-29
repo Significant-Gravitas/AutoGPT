@@ -20,7 +20,10 @@ from backend.blocks.wordpress._oauth import WordPressOAuthHandler
 from backend.data.model import OAuth2Credentials
 from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.integrations.oauth.base import parse_granted_scopes
-from backend.integrations.oauth.github import GitHubOAuthHandler
+from backend.integrations.oauth.github import (
+    GITHUB_CLIENT_ID_KEY,
+    GitHubOAuthHandler,
+)
 from backend.integrations.oauth.reddit import RedditOAuthHandler
 from backend.integrations.oauth.todoist import TodoistOAuthHandler
 from backend.integrations.oauth.twitter import TwitterOAuthHandler
@@ -395,7 +398,8 @@ async def test_github_app_sign_in_is_refused_when_it_can_serve_no_requested_scop
 
 
 @pytest.mark.asyncio
-async def test_github_app_sign_in_with_no_requested_scope_is_kept():
+async def test_github_app_sign_in_from_settings_records_what_the_app_serves():
+    """Settings asks for no scopes, and the token reaches the same either way."""
     with mock_requests(
         "backend.integrations.oauth.github",
         post=[{"access_token": "ghu_x", "scope": ""}],
@@ -405,4 +409,29 @@ async def test_github_app_sign_in_with_no_requested_scope_is_kept():
             "code", [], None
         )
 
-    assert credentials.scopes == []
+    assert credentials.scopes == [
+        "public_repo",
+        "read:user",
+        "repo",
+        "repo:status",
+        "user:email",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_github_sign_in_and_refresh_keep_the_issuing_client():
+    handler = GitHubOAuthHandler(*CLIENT)
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[
+            {"access_token": "ghu_x", "refresh_token": "ghr_x", "scope": ""},
+            {"access_token": "ghu_y", "refresh_token": "ghr_y", "scope": ""},
+        ],
+        get=[{"login": "alice"}, {"login": "alice"}],
+    ):
+        signed_in = await handler.exchange_code_for_tokens("code", ["repo"], None)
+        signed_in.metadata["kept"] = True
+        refreshed = await handler._refresh_tokens(signed_in)
+
+    assert signed_in.metadata[GITHUB_CLIENT_ID_KEY] == CLIENT[0]
+    assert refreshed.metadata == {GITHUB_CLIENT_ID_KEY: CLIENT[0], "kept": True}

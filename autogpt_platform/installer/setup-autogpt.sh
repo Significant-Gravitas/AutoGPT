@@ -18,11 +18,12 @@
 #                          but still writes the CHAT_USE_LOCAL .env entries.
 #                          Example: --ollama-host=http://gpu-rig.lab:11434
 #   --github-client-id=ID  Sign users in to GitHub with your GitHub App, so an
-#   --github-client-secret=SECRET   Expert can reach only the repos each user
+#   --github-client-secret-file=PATH   Expert can reach only the repos each user
 #   --github-app-slug=SLUG installs it on, with no personal access token.
 #                          Give all three, or none to be asked (when run in a
-#                          terminal). SLUG is the app's URL name:
-#                          github.com/apps/SLUG
+#                          terminal). PATH holds the client secret, so it stays
+#                          out of the process list and shell history. SLUG is
+#                          the app's URL name: github.com/apps/SLUG
 # ------------------------------------------------------------------------------
 
 # --- Global Variables ---
@@ -42,7 +43,7 @@ WITH_OLLAMA=false
 OLLAMA_MODEL="hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
 OLLAMA_HOST_URL=""
 GITHUB_CLIENT_ID_ARG=""
-GITHUB_CLIENT_SECRET_ARG=""
+GITHUB_CLIENT_SECRET_FILE_ARG=""
 GITHUB_APP_SLUG_ARG=""
 
 # OS-family detection — Linux and macOS install Ollama very differently
@@ -64,9 +65,9 @@ for arg in "$@"; do
         --ollama-model=*)     OLLAMA_MODEL="${arg#*=}"; WITH_OLLAMA=true ;;
         --ollama-host=*)      OLLAMA_HOST_URL="${arg#*=}"; WITH_OLLAMA=true ;;
         --github-client-id=*)     GITHUB_CLIENT_ID_ARG="${arg#*=}" ;;
-        --github-client-secret=*) GITHUB_CLIENT_SECRET_ARG="${arg#*=}" ;;
+        --github-client-secret-file=*) GITHUB_CLIENT_SECRET_FILE_ARG="${arg#*=}" ;;
         --github-app-slug=*)      GITHUB_APP_SLUG_ARG="${arg#*=}" ;;
-        -h|--help)            sed -n '4,25p' "$0"; exit 0 ;;
+        -h|--help)            sed -n '4,26p' "$0"; exit 0 ;;
         *) echo "Unknown flag: $arg" >&2; exit 2 ;;
     esac
 done
@@ -471,11 +472,19 @@ configure_github_app() {
     # repos to install it on. The sign-in is that user's alone, so it can reach
     # only what they can, and only on repos the app is installed on.
     local env_file="$REPO_DIR/autogpt_platform/backend/.env"
-    local client_id="$GITHUB_CLIENT_ID_ARG" client_secret="$GITHUB_CLIENT_SECRET_ARG" slug="$GITHUB_APP_SLUG_ARG"
+    local client_id="$GITHUB_CLIENT_ID_ARG" client_secret="" slug="$GITHUB_APP_SLUG_ARG"
 
     if [ -n "$(get_env_value "$env_file" GITHUB_CLIENT_ID)" ]; then
         print_color "GREEN" "✓ GitHub sign-in already set up (left as it is)"
         return 0
+    fi
+
+    local secret_file="$GITHUB_CLIENT_SECRET_FILE_ARG"
+    if [ -n "$secret_file" ]; then
+        [ -r "$secret_file" ] || handle_error "Cannot read the client secret file: $secret_file"
+        # `read` fails on a last line with no newline, but still fills the variable.
+        IFS= read -r client_secret <"$secret_file" || true
+        client_secret="${client_secret%$'\r'}"
     fi
 
     if [ -z "$client_id$client_secret$slug" ]; then
@@ -489,7 +498,7 @@ configure_github_app() {
         read -r -p "Set it up now? [y/N] " answer
         case "$answer" in
             [yY]*) ;;
-            *) print_color "YELLOW" "Skipped. Re-run with --github-client-id, --github-client-secret and --github-app-slug to add it later."; return 0 ;;
+            *) print_color "YELLOW" "Skipped. Re-run with --github-client-id, --github-client-secret-file and --github-app-slug to add it later."; return 0 ;;
         esac
         echo
         echo "1. Create a GitHub App: https://github.com/settings/apps/new"

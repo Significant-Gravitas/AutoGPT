@@ -28,7 +28,10 @@ from backend.copilot.tools.credential_gaps import (
     find_credential_gap,
 )
 from backend.data.model import CredentialsFieldInfo, CredentialsType, OAuth2Credentials
-from backend.integrations.oauth.github import GitHubOAuthHandler
+from backend.integrations.oauth.github import (
+    GITHUB_CLIENT_ID_KEY,
+    GitHubOAuthHandler,
+)
 from backend.integrations.oauth.refresh_failure import (
     RECONNECT_REQUIRED_KEY,
     reconnect_required,
@@ -384,3 +387,80 @@ async def test_githubs_revoke_ends_one_token_and_not_the_grant():
     asked = requests.delete.await_args.kwargs
     assert asked["url"] == "https://api.github.com/applications/client-id/token"
     assert asked["json"] == {"access_token": "at"}
+
+
+def app_token(
+    *,
+    cred_id: str = "gh-new",
+    app: str | None = "app-1",
+    scopes: list[str] | None = None,
+) -> OAuth2Credentials:
+    """A GitHub App sign-in (`ghu_`), which reaches only its app's installs."""
+    return github(
+        ["repo"] if scopes is None else scopes,
+        cred_id=cred_id,
+        metadata={GITHUB_CLIENT_ID_KEY: app} if app else {},
+    ).model_copy(update={"access_token": SecretStr(f"ghu_{cred_id}")})
+
+
+async def sign_in(
+    *existing: OAuth2Credentials, credential_id: str | None = None
+) -> tuple[OAuth2Credentials, FakeCredsManager]:
+    manager = FakeCredsManager(list(existing))
+    with patch.object(router_module, "creds_manager", manager), patch.object(
+        router_module, "_revoke_replaced_later"
+    ):
+        stored = await _merge_or_create_credential(
+            "user-1", ProviderName.GITHUB, app_token(), credential_id
+        )
+    return stored, manager
+
+
+@pytest.mark.parametrize("credential_id", [None, "gh-1"])
+@pytest.mark.parametrize(
+    "existing",
+    [github(["repo"]), app_token(cred_id="gh-1", app="app-2")],
+    ids=["oauth-app", "another-github-app"],
+)
+async def test_an_app_sign_in_never_takes_over_another_apps_connection(
+    existing: OAuth2Credentials, credential_id: str | None
+):
+    """Same scopes, but it may reach none of the repos the old token does."""
+    stored, manager = await sign_in(existing, credential_id=credential_id)
+
+    assert stored.id == "gh-new"
+    assert manager.creds["gh-1"] == existing
+
+
+@pytest.mark.parametrize("credential_id", [None, "gh-1"])
+@pytest.mark.parametrize(
+    "existing",
+    [app_token(cred_id="gh-1"), app_token(cred_id="gh-1", app=None, scopes=[])],
+    ids=["same-app", "saved-with-no-scopes-or-app"],
+)
+async def test_an_app_sign_in_replaces_a_connection_it_takes_nothing_from(
+    existing: OAuth2Credentials, credential_id: str | None
+):
+    stored, manager = await sign_in(existing, credential_id=credential_id)
+
+    assert stored.id == "gh-1"
+    assert list(manager.creds) == ["gh-1"]
+
+
+async def test_reconnecting_a_dead_connection_replaces_it_across_apps():
+    dead = github(
+        ["repo"],
+        metadata={RECONNECT_REQUIRED_KEY: {"error_code": "bad_refresh_token"}},
+    )
+
+    stored, _ = await sign_in(dead, credential_id="gh-1")
+
+    assert stored.id == "gh-1"
+    assert reconnect_required(stored) is None
+
+
+async def test_a_second_app_sign_in_finds_its_own_connection_past_the_old_one():
+    stored, manager = await sign_in(github(["repo"]), app_token(cred_id="gh-2"))
+
+    assert stored.id == "gh-2"
+    assert sorted(manager.creds) == ["gh-1", "gh-2"]

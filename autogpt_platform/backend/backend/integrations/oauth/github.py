@@ -2,12 +2,38 @@ from time import time
 from typing import ClassVar, Optional
 from urllib.parse import urlencode
 
-from backend.data.model import OAuth2Credentials
+from backend.data.model import Credentials, OAuth2Credentials
 from backend.integrations.providers import ProviderName, provider_key
 from backend.util.request import Requests
 
 from .base import BaseOAuthHandler, parse_granted_scopes
 from .refresh_failure import OAuthTokenRequestError
+
+# Metadata key for the client ID of the app a stored sign-in came from.
+GITHUB_CLIENT_ID_KEY = "github_client_id"
+# GitHub App user tokens start with this; OAuth App and personal tokens do not.
+_APP_TOKEN_PREFIX = "ghu_"
+
+
+def is_github_app_token(credentials: Credentials) -> bool:
+    return isinstance(credentials, OAuth2Credentials) and (
+        credentials.access_token.get_secret_value().startswith(_APP_TOKEN_PREFIX)
+    )
+
+
+def from_another_github_app(
+    new: OAuth2Credentials, existing: OAuth2Credentials
+) -> bool:
+    """True when *new* is a GitHub App sign-in and *existing* did not come from
+    the same app. It reaches only that app's installs, so equal scope lists
+    don't show that it covers *existing*."""
+    if not is_github_app_token(new):
+        return False
+    issuer = existing.metadata.get(GITHUB_CLIENT_ID_KEY)
+    if issuer is None and is_github_app_token(existing) and not existing.scopes:
+        # Saved before the issuer was recorded, and offered to no block.
+        return False
+    return issuer != new.metadata.get(GITHUB_CLIENT_ID_KEY)
 
 
 class GitHubOAuthHandler(BaseOAuthHandler):
@@ -153,6 +179,10 @@ class GitHubOAuthHandler(BaseOAuthHandler):
                 if (expires_in := token_data.get("refresh_token_expires_in", None))
                 else None
             ),
+            metadata={
+                **(current_credentials.metadata if current_credentials else {}),
+                GITHUB_CLIENT_ID_KEY: self.client_id,
+            },
         )
         if current_credentials:
             new_credentials.id = current_credentials.id
@@ -178,15 +208,19 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         what it can reach is set by the app's permissions and by the repos the
         app is installed on. Recording only the requested scopes the app can
         serve keeps a credential from being offered to a block it cannot run.
-        An OAuth App token reports its real scopes, which are kept.
+        A sign-in that asks for none (from Settings) reaches just as much, so
+        it records all the app serves. An OAuth App token reports its real
+        scopes, which are kept.
         """
-        if GitHubOAuthHandler._is_app_token(token_data):
-            return [
-                scope
-                for scope in (requested_scopes or [])
-                if scope in GitHubOAuthHandler._APP_TOKEN_SCOPES
-            ]
-        return []
+        if not GitHubOAuthHandler._is_app_token(token_data):
+            return []
+        return [
+            scope
+            for scope in (
+                requested_scopes or sorted(GitHubOAuthHandler._APP_TOKEN_SCOPES)
+            )
+            if scope in GitHubOAuthHandler._APP_TOKEN_SCOPES
+        ]
 
     @staticmethod
     def _app_serves_none_of(
@@ -202,7 +236,7 @@ class GitHubOAuthHandler(BaseOAuthHandler):
 
     @staticmethod
     def _is_app_token(token_data: dict) -> bool:
-        return str(token_data.get("access_token", "")).startswith("ghu_")
+        return str(token_data.get("access_token", "")).startswith(_APP_TOKEN_PREFIX)
 
     async def _request_username(self, access_token: str) -> str | None:
         url = "https://api.github.com/user"

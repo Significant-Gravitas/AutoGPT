@@ -304,13 +304,17 @@ connection.
 2. On the app's page, generate a **client secret**.
 3. Run `./setup-autogpt.sh`. In a terminal it asks whether to set up GitHub,
    then for the client ID, the client secret and the app's URL name (the
-   `<slug>` in `github.com/apps/<slug>`). To skip the questions:
+   `<slug>` in `github.com/apps/<slug>`). To skip the questions, put the client
+   secret in a file only you can read and pass its path, so the secret stays
+   out of the process list and your shell history:
 
    ```bash
+   (umask 077 && cat > github-client-secret)   # paste, then Ctrl-D
    ./setup-autogpt.sh \
      --github-client-id=Iv1.abc123 \
-     --github-client-secret=... \
+     --github-client-secret-file=github-client-secret \
      --github-app-slug=my-autogpt
+   rm github-client-secret
    ```
 
    This writes `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and

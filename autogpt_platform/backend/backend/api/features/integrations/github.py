@@ -14,6 +14,10 @@ from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import Credentials, OAuth2Credentials, is_sdk_default
 from backend.integrations.credentials_store import provider_matches
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.oauth.github import (
+    GITHUB_CLIENT_ID_KEY,
+    is_github_app_token,
+)
 from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.util.request import HTTPClientError, HTTPServerError, Requests
 from backend.util.settings import Settings
@@ -24,8 +28,6 @@ router = APIRouter()
 creds_manager = IntegrationCredentialsManager()
 
 _INSTALLATIONS_URL = "https://api.github.com/user/installations"
-# GitHub App user tokens start with this; OAuth App and personal tokens do not.
-_APP_TOKEN_PREFIX = "ghu_"
 _UNREACHABLE = (HTTPServerError, aiohttp.ClientError, TimeoutError)
 _PAGE_SIZE = 100
 # A user is never installed on this many accounts; the cap only stops a loop
@@ -33,6 +35,7 @@ _PAGE_SIZE = 100
 _MAX_PAGES = 10
 _RECONNECT = "GitHub didn't accept this connection. Reconnect GitHub and try again."
 _THROTTLED = "GitHub is limiting requests right now. Try again in a minute."
+_OTHER_APP = "Connect GitHub again to choose this connection's repositories."
 
 
 def _throttled(response) -> bool:
@@ -87,11 +90,16 @@ async def list_github_installations(
             install_url=None, is_app_connection=False, installations=[]
         )
     credential = await _github_credential(user_id, cred_id)
-    if not _is_app_token(credential):
+    if not is_github_app_token(credential):
         return GithubInstallationsResponse(
             install_url=url, is_app_connection=False, installations=[]
         )
     assert isinstance(credential, OAuth2Credentials)
+    # The install page is the configured app's; installing it would change
+    # nothing that a token from another app can reach.
+    issuer = credential.metadata.get(GITHUB_CLIENT_ID_KEY)
+    if issuer != Settings().secrets.github_client_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_OTHER_APP)
     headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {credential.access_token.get_secret_value()}",
@@ -141,12 +149,6 @@ async def list_github_installations(
             for item in items
             if item.get("id") is not None
         ],
-    )
-
-
-def _is_app_token(credential: Credentials) -> bool:
-    return isinstance(credential, OAuth2Credentials) and (
-        credential.access_token.get_secret_value().startswith(_APP_TOKEN_PREFIX)
     )
 
 

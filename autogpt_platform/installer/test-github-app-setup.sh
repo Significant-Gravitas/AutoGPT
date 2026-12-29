@@ -34,7 +34,13 @@ new_repo() {
 	ENV_FILE="${REPO_DIR}/autogpt_platform/backend/.env"
 	printf 'A=1\nGITHUB_CLIENT_ID=\nGITHUB_CLIENT_SECRET=\nGITHUB_APP_SLUG=\nB=2\n' >"${ENV_FILE}"
 	# Exported because configure_github_app, loaded through eval above, reads them.
-	export GITHUB_CLIENT_ID_ARG="" GITHUB_CLIENT_SECRET_ARG="" GITHUB_APP_SLUG_ARG=""
+	export GITHUB_CLIENT_ID_ARG="" GITHUB_CLIENT_SECRET_FILE_ARG="" GITHUB_APP_SLUG_ARG=""
+}
+
+# The secret is only ever passed as a file, never on the command line.
+secret_file() {
+	printf '%s\n' "$1" >"${work}/secret-$1"
+	printf '%s' "${work}/secret-$1"
 }
 
 # set_env_value replaces a blank line in place and leaves the rest alone.
@@ -101,16 +107,49 @@ check "awk programs use no hex escapes" 0 "$(grep -c '\\x[0-9a-fA-F][0-9a-fA-F]'
 # Flags wire all three settings in.
 new_repo flags
 GITHUB_CLIENT_ID_ARG="Iv1.abc"
-GITHUB_CLIENT_SECRET_ARG="s3cret"
+GITHUB_CLIENT_SECRET_FILE_ARG="$(secret_file s3cret)"
 GITHUB_APP_SLUG_ARG="my-autogpt"
 configure_github_app </dev/null >/dev/null
 check "flags set the client id" 'Iv1.abc' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_ID)"
 check "flags set the client secret" 's3cret' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_SECRET)"
 check "flags set the app slug" 'my-autogpt' "$(get_env_value "${ENV_FILE}" GITHUB_APP_SLUG)"
 
+check "no flag takes the secret itself" 0 "$(grep -c -e '--github-client-secret=' "${script}")"
+
+# A secret file without a trailing newline, or saved on Windows, reads the same.
+new_repo crlf
+GITHUB_CLIENT_ID_ARG="Iv1.abc"
+GITHUB_APP_SLUG_ARG="my-autogpt"
+printf 'w1nd\r\n' >"${work}/secret-crlf"
+GITHUB_CLIENT_SECRET_FILE_ARG="${work}/secret-crlf"
+configure_github_app </dev/null >/dev/null
+check "a CRLF secret file is read" 'w1nd' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_SECRET)"
+
+new_repo nonewline
+GITHUB_CLIENT_ID_ARG="Iv1.abc"
+GITHUB_APP_SLUG_ARG="my-autogpt"
+printf 'bare' >"${work}/secret-bare"
+GITHUB_CLIENT_SECRET_FILE_ARG="${work}/secret-bare"
+configure_github_app </dev/null >/dev/null
+check "an unterminated secret file is read" 'bare' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_SECRET)"
+
+new_repo missingfile
+GITHUB_CLIENT_ID_ARG="Iv1.abc"
+GITHUB_APP_SLUG_ARG="my-autogpt"
+GITHUB_CLIENT_SECRET_FILE_ARG="${work}/nope"
+before="$(cat "${ENV_FILE}")"
+if (configure_github_app </dev/null >/dev/null 2>&1); then rc=0; else rc=1; fi
+check "an unreadable secret file is reported" 1 "${rc}"
+check "and writes nothing" "${before}" "$(cat "${ENV_FILE}")"
+
 # A re-run never overwrites what is already there.
+new_repo rerun
+GITHUB_CLIENT_ID_ARG="Iv1.abc"
+GITHUB_CLIENT_SECRET_FILE_ARG="$(secret_file s3cret)"
+GITHUB_APP_SLUG_ARG="my-autogpt"
+configure_github_app </dev/null >/dev/null
 GITHUB_CLIENT_ID_ARG="other"
-GITHUB_CLIENT_SECRET_ARG="other"
+GITHUB_CLIENT_SECRET_FILE_ARG="$(secret_file other)"
 GITHUB_APP_SLUG_ARG="other"
 configure_github_app </dev/null >/dev/null
 check "an existing setup is left alone" 'Iv1.abc' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_ID)"
@@ -119,7 +158,7 @@ check "an existing setup is left alone" 'Iv1.abc' "$(get_env_value "${ENV_FILE}"
 new_repo emptyquotes
 printf "GITHUB_CLIENT_ID=''\n" >"${ENV_FILE}"
 GITHUB_CLIENT_ID_ARG="Iv1.abc"
-GITHUB_CLIENT_SECRET_ARG="s3cret"
+GITHUB_CLIENT_SECRET_FILE_ARG="$(secret_file s3cret)"
 GITHUB_APP_SLUG_ARG="my-autogpt"
 configure_github_app </dev/null >/dev/null
 check "empty quotes are filled in" 'Iv1.abc' "$(get_env_value "${ENV_FILE}" GITHUB_CLIENT_ID)"
@@ -127,7 +166,7 @@ check "empty quotes are filled in" 'Iv1.abc' "$(get_env_value "${ENV_FILE}" GITH
 # If the last of the three cannot be written, none of them is.
 new_repo atomic
 GITHUB_CLIENT_ID_ARG="Iv1.abc"
-GITHUB_CLIENT_SECRET_ARG="s3cret"
+GITHUB_CLIENT_SECRET_FILE_ARG="$(secret_file s3cret)"
 GITHUB_APP_SLUG_ARG='bad$slug'
 before="$(cat "${ENV_FILE}")"
 if (configure_github_app </dev/null >/dev/null 2>&1); then rc=0; else rc=1; fi
@@ -144,7 +183,7 @@ check "no terminal and no flags writes nothing" "${before}" "$(cat "${ENV_FILE}"
 # Two of the three is not enough to sign anyone in.
 new_repo partial
 GITHUB_CLIENT_ID_ARG="Iv1.abc"
-GITHUB_CLIENT_SECRET_ARG="s3cret"
+GITHUB_CLIENT_SECRET_FILE_ARG="$(secret_file s3cret)"
 before="$(cat "${ENV_FILE}")"
 configure_github_app </dev/null >/dev/null
 check "a partial set writes nothing" "${before}" "$(cat "${ENV_FILE}")"
