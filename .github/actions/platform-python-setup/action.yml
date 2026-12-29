@@ -45,7 +45,23 @@ runs:
         # uv drops a connection that is silent for 30 s, and tries again. Its default
         # of 3 retries can be over in 5 s, though; 8 of them last more than a minute.
         UV_HTTP_RETRIES: "8"
+        ATTEMPT_SECONDS: "150"
       run: |
-        uv sync --locked
+        # An install takes less than a minute. Now and then one never ends, last seen
+        # in the download of moviepy from GitHub. uv's own time limit doesn't see that
+        # if a few bytes still arrive, so stop it and start again. What it has already
+        # downloaded stays in its cache.
+        for attempt in 1 2 3; do
+          status=0
+          timeout --kill-after=10 "$ATTEMPT_SECONDS" uv sync --locked || status=$?
+          # 124 and 137 are from timeout. Another failure would only happen again.
+          if [[ "$status" != 124 && "$status" != 137 ]]; then
+            break
+          fi
+          echo "::warning title=Python install stuck::Stopped uv sync after ${ATTEMPT_SECONDS} s (attempt ${attempt} of 3)."
+        done
+        if [[ "$status" != 0 ]]; then
+          exit "$status"
+        fi
         # Every later `uv run` uses these packages as they are.
         echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"
