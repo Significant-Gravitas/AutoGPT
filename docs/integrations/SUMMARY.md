@@ -209,6 +209,7 @@
 * [Sam Gov Entities](block-integrations/sam_gov/entities.md)
 * [Sam Gov Opportunities](block-integrations/sam_gov/opportunities.md)
 * [Search](block-integrations/search.md)
+* [SearchApi Search](block-integrations/searchapi/search.md)
 * [Slack Blocks](block-integrations/slack/blocks.md)
 * [Slant3D Filament](block-integrations/slant3d/filament.md)
 * [Slant3D Order](block-integrations/slant3d/order.md)
