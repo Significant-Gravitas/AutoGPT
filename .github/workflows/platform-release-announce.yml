@@ -117,6 +117,7 @@ jobs:
     name: Post, edit or remove the release's message
     runs-on: ubuntu-latest
     # A held first post waits up to an hour for the team (runbook).
+    # Keep it under 2 hours: after 2, the Reddit app stops waiting for a ping record's status (runbook, "What must stay stable").
     timeout-minutes: 90
     permissions:
       contents: read
