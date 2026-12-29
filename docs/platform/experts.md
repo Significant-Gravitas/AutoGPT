@@ -26,7 +26,7 @@ An Expert remembers what you've told it in earlier chats, so you don't have to r
 
 ## When an Expert needs you
 
-In a chat, an Expert asks before it sends, posts, deletes or pays for something. Its routines usually go ahead without asking, so if you want to check something before it goes out, tell the routine to write a draft.
+In a chat, an Expert should ask before it sends, posts, deletes or pays for something. Its routines usually go ahead without asking. To be sure you see something before it goes out, ask for a draft.
 
 What's waiting for you appears in **Needs you** on **Home**:
 
@@ -98,5 +98,5 @@ Click **Create an Expert** on the Team page. Otto asks for its area of work, job
 
 Both are on the Expert's **Settings** tab.
 
-- **Reset** returns a hired Expert to how it was the day you hired it. It erases what the Expert remembers, its computer, your edits to its Soul, and its routines: the ones it came with return, switched off. An Expert you created keeps its Soul. Your chats with it are removed. Its skills, workflows and their schedules, connections, budget, run history and your files stay. A reset can't be undone.
+- **Reset** returns a hired Expert to how it was the day you hired it. It erases what the Expert remembers, its computer, your edits to its Soul, and its routines: the ones it came with return, switched off. An Expert you created keeps its Soul and its routines, so switch off any routine you don't want to keep. Your chats with it are removed. Its skills, workflows and their schedules, connections, budget, run history and your files stay. A reset can't be undone.
 - **Fire** takes the Expert off your team. It's also in the **⋮** menu on the Expert's card. Its schedules, triggers and routines pause, its workflows stay in your Library, and its chats stay readable. To bring back an Expert you hired, hire it again from the Marketplace, and everything that firing paused starts again. An Expert you created can't be brought back.
