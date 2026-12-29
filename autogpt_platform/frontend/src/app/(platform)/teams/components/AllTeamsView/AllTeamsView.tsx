@@ -19,6 +19,7 @@ import { OnlyGeneral } from "../OnlyGeneral/OnlyGeneral";
 import { TeamGroup } from "../TeamGroup/TeamGroup";
 import { TeamRowMenu } from "../TeamRowMenu/TeamRowMenu";
 import { TeamSettingsDialog } from "../TeamSettingsDialog/TeamSettingsDialog";
+import { TeamsMovedNote } from "../TeamsMovedNote/TeamsMovedNote";
 import { useAllTeamsView } from "./useAllTeamsView";
 
 interface Props {
@@ -82,6 +83,7 @@ export function AllTeamsView({ orgID, orgName }: Props) {
         <Text variant="small" tone="muted" className="mx-1">
           All teams
         </Text>
+        <TeamsMovedNote canMakeTeams={isOrgAdmin} />
         <AllTeamsHead
           orgName={orgName}
           avatarUrl={avatarUrl}
