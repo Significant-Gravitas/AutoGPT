@@ -233,7 +233,8 @@ export function coveredCount(covered: string[]) {
 }
 
 // What the meter says beside its dots: what is left while the interview
-// runs, and how much was covered once it is over.
+// runs, and how much was covered once it is over. It never says what comes
+// next: Otto picks that.
 export function meterCopy(covered: string[], isOver: boolean) {
   const left = METER_TOPICS.filter(([topic]) => !covered.includes(topic)).map(
     ([, name]) => name,
@@ -241,7 +242,7 @@ export function meterCopy(covered: string[], isOver: boolean) {
   if (left.length === 0) return "All five covered";
   if (isOver) return `${METER_TOPICS.length - left.length} of 5 covered`;
   if (left.length <= 2) return `${left.length} to go: ${left.join(", ")}`;
-  return `${left.length} to go, next: ${left[0]}`;
+  return `${left.length} to go`;
 }
 
 // --- An ending already settled --------------------------------------------

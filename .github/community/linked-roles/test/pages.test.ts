@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleRequest } from "../src/index";
-import { errorPage, escapeHtml } from "../src/pages";
+import { errorPage, escapeHtml, linkedPage, type LinkedView } from "../src/pages";
 import { get, insertLink, makeWorld, ORIGIN, resetDb, seedTiers, type World } from "./helpers";
 
 let world: World;
@@ -95,5 +95,63 @@ describe("pages", () => {
     expect(escapeHtml(`<img src=x onerror="alert('x')">&`)).toBe(
       "&lt;img src=x onerror=&quot;alert(&#39;x&#39;)&quot;&gt;&amp;",
     );
+  });
+
+  it("loads its fonts and logo from this origin only", async () => {
+    const response = await get(world, "/");
+    const html = await response.text();
+    const csp = response.headers.get("Content-Security-Policy") ?? "";
+
+    expect(csp).toContain("font-src 'self'");
+    expect(csp).toContain("img-src 'self'");
+    expect(html).toContain("url(/fonts/geist-latin-400-normal.woff2)");
+    expect(html).toContain('<img src="/logo.png"');
+    expect(html).not.toMatch(/fonts\.googleapis|fonts\.gstatic|https?:\/\/[^"'\s]+\.(woff2|png|css)/);
+  });
+});
+
+describe("the result page's badge guide", () => {
+  function view(overrides: Partial<LinkedView> = {}): LinkedView {
+    return {
+      entry: "link",
+      login: "someone",
+      opened: 3,
+      merged: 1,
+      tierName: "PR Merged",
+      tierRefused: false,
+      extrasGiven: [],
+      badgeWritten: true,
+      apply: "applied",
+      join: "already_member",
+      ...overrides,
+    };
+  }
+
+  it("ends with the Linked Roles steps and a button into the server", async () => {
+    const html = await linkedPage(world.env, view(), "c=1").text();
+
+    expect(html).toContain("<h2>Add the GitHub Linked badge</h2>");
+    expect(html).toContain(
+      "Open the server, click the server name at the top left, choose Linked Roles, pick GitHub Linked and press Finish.",
+    );
+    expect(html).toContain(
+      `<a class="button" href="https://discord.com/channels/${world.env.DISCORD_GUILD_ID}">Open the AutoGPT server</a>`,
+    );
+    expect(html.indexOf("Add the GitHub Linked badge")).toBeGreaterThan(html.indexOf("is already on your account"));
+  });
+
+  it("sends someone who isn't in the server to the invite instead", async () => {
+    const html = await linkedPage(world.env, view({ join: "guild_limit", apply: "not_member" }), "c=1").text();
+
+    expect(html).toContain(`<a class="button" href="${world.env.INVITE_URL}">Join the AutoGPT server</a>`);
+    expect(html).not.toContain("Open the AutoGPT server");
+  });
+
+  it("leaves the guide out when the badge wasn't saved, or when the link started in Discord", async () => {
+    for (const overrides of [{ badgeWritten: false }, { entry: "linked_role" as const, join: "not_attempted" as const }]) {
+      const html = await linkedPage(world.env, view(overrides), "c=1").text();
+
+      expect(html).not.toContain("<h2>Add the GitHub Linked badge</h2>");
+    }
   });
 });

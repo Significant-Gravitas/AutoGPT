@@ -51,6 +51,7 @@ def _graph(
 def store(mocker: MockerFixture) -> MagicMock:
     store = MagicMock()
     store.get_all_creds = AsyncMock(return_value=[exa_credentials, USER_OWNED])
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,

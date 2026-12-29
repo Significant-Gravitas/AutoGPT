@@ -17,6 +17,7 @@ export function useExpertDocuments(
     expert_id: expertId ?? undefined,
     origin: "generated" as const,
     limit: 200,
+    include_team_files: true,
   };
   const query = useListWorkspaceFiles(params, {
     query: {

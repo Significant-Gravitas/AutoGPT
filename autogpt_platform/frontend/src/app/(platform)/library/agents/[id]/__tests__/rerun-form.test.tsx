@@ -169,7 +169,6 @@ const TOPIC_INPUTS = {
 };
 
 interface VersionFlags {
-  has_sensitive_action?: boolean;
   has_human_in_the_loop?: boolean;
 }
 
@@ -193,7 +192,6 @@ function graphAt(
     credentials_input_schema: credentialsSchema(fields),
     has_external_trigger: false,
     has_human_in_the_loop: flags.has_human_in_the_loop ?? false,
-    has_sensitive_action: flags.has_sensitive_action ?? false,
     trigger_setup_info: null,
   };
 }
@@ -297,11 +295,9 @@ function setup({
         credentials_input_schema: credentialsSchema(libraryFields),
         has_external_trigger: false,
         trigger_setup_info: null,
-        has_sensitive_action: libraryFlags.has_sensitive_action ?? false,
         has_human_in_the_loop: libraryFlags.has_human_in_the_loop ?? false,
         settings: {
           human_in_the_loop_safe_mode: true,
-          sensitive_action_safe_mode: true,
         },
         recommended_schedule_cron: null,
       }),
@@ -488,11 +484,11 @@ describe("three bugs", () => {
   });
 
   test("a task that ran an earlier version gets that version's safety checks before it starts", async () => {
-    // The task's version takes sensitive actions; the current one doesn't
+    // The task's version has a human-in-the-loop step; the current one doesn't
     const { runRequests } = setup({
       libraryVersion: 2,
-      runVersionFlags: { has_sensitive_action: true },
-      libraryFlags: { has_sensitive_action: false },
+      runVersionFlags: { has_human_in_the_loop: true },
+      libraryFlags: { has_human_in_the_loop: false },
     });
     await waitForRunView();
 

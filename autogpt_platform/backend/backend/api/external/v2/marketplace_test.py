@@ -1,6 +1,7 @@
 """The v2 marketplace routes: searches, library adds and media uploads."""
 
 import io
+from contextlib import asynccontextmanager
 from typing import Optional
 from unittest.mock import AsyncMock, Mock
 
@@ -15,6 +16,7 @@ from prisma.enums import APIKeyPermission, SubmissionStatus
 from backend.api.features.library.exceptions import (
     LibraryAgentInAnotherOrganizationError,
 )
+from backend.api.features.store import db as store_db
 from backend.api.features.store.submission_deletion_test_helpers import (
     mock_submission_deletion,
 )
@@ -186,6 +188,23 @@ async def test_oversized_media_is_refused_without_being_read_whole(
     assert body.bytes_read <= (0 if declared_size else _LIMIT + 64 * 1024)
     scan.assert_not_awaited()
     store.assert_not_awaited()
+
+
+def _grant_live_graph_writes(mocker: pytest_mock.MockFixture) -> None:
+    """The deletion runs under the graph's live access barrier and a row lock,
+    in a transaction; grant all three."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    @asynccontextmanager
+    async def transaction():
+        yield Mock()
+
+    mocker.patch.object(store_db, "live_agent_graph_access_barrier", allowed)
+    mocker.patch.object(store_db, "transaction", transaction)
+    mocker.patch.object(store_db, "_lock_store_row", AsyncMock(return_value=True))
 
 
 class _CountingBody(io.BytesIO):

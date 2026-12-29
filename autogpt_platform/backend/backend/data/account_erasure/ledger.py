@@ -23,6 +23,10 @@ LEDGER_KEYS = [
     "block",
     # Grants: the admin who gave them.
     "admin_id",
+    # Top-ups: the attempt a charge was made for, a random id, and whether
+    # that top-up charged nothing.
+    "top_up_attempt_id",
+    "top_up_not_charged",
     # Stripe: the payment, refund, dispute or invoice, and its amounts.
     "id",
     "object",

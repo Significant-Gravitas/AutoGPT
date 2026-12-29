@@ -124,6 +124,22 @@ export const WithTable: Story = {
   ),
 };
 
+export const WithHeadings: Story = {
+  render: () => (
+    <AssistantMessage>
+      {[
+        "# Quarterly review\n\n",
+        "Running text sits at the reply's own size, so the headings below read as section breaks.\n\n",
+        "## Revenue\n\nUp 12% on the quarter, led by renewals.\n\n",
+        "### By region\n\nEurope grew fastest.\n\n",
+        "#### Notes\n\nFigures exclude one-off credits.\n\n",
+        "##### Method\n\nBooked revenue, not billed.\n\n",
+        "###### Source\n\nFinance export, week 13.",
+      ].join("")}
+    </AssistantMessage>
+  ),
+};
+
 export const Conversation: Story = {
   render: () => (
     <div className="flex flex-col gap-4">

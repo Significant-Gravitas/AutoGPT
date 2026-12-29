@@ -1,7 +1,18 @@
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
+import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import type { ToolUIPart } from "ai";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 const capture = vi.hoisted(() => vi.fn());
 vi.mock("posthog-js", () => ({ default: { capture } }));
@@ -419,6 +430,11 @@ describe("contextual tips — the first second chat", () => {
     rerender(<Page />);
 
     expect(await screen.findByText("You have two chats now")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Each chat keeps its own work. Switch between them here.",
+      ),
+    ).toBeDefined();
   });
 
   it("says nothing to someone who already has several chats", async () => {
@@ -476,6 +492,36 @@ describe("contextual tips — showing one", () => {
       ),
     ).toBeDefined();
   });
+
+  it.each([
+    [
+      "off",
+      false,
+      "Approve this expert and they join your team to take it from here. Team shows who owns what.",
+    ],
+    [
+      "on",
+      true,
+      "Approve this expert and they take it from here. The Experts page shows who owns what.",
+    ],
+  ])(
+    "calls the experts link what the sidebar calls it, with organizations %s",
+    async (_state, organizations, body) => {
+      // Flags are read once the session is known.
+      act(() => useAuthStore.setState({ isUserLoading: false }));
+      onTestFinished(() => useAuthStore.setState({ isUserLoading: true }));
+      server.use(
+        getGetFeatureFlagsMockHandler({
+          flags: { [Flag.SHOW_ORG_SETTINGS]: organizations },
+          configured: true,
+        }),
+      );
+      render(<Page />);
+      act(() => requestTip("first-expert"));
+
+      expect(await screen.findByText(body)).toBeDefined();
+    },
+  );
 
   it("never shows a tip this user already has on another device", async () => {
     onboarding.current.state = { completedSteps: ["CHATS_TIP"] };

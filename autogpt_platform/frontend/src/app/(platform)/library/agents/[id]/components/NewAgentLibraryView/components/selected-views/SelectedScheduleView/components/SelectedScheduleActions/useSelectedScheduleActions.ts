@@ -8,11 +8,16 @@ import { useDeleteV1DeleteExecutionSchedule } from "@/app/api/__generated__/endp
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { getBuilderHref } from "@/app/(platform)/build/helpers/builderHref";
+import { getBuilderHref } from "@/services/org-team/builder";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { refetchSchedulesAfterDelete } from "../../../../../helpers";
 
 interface UseSelectedScheduleActionsProps {
@@ -33,6 +38,10 @@ export function useSelectedScheduleActions({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const organizationId = schedule?.organization_id ?? agent.organization_id;
+  const teamId = schedule?.team_id ?? agent.team_id;
+  // Run now runs in the schedule's organization, so its plan decides.
+  const { readOnlyReason } = useOrgPlanStatus(organizationId ?? null);
 
   const deleteMutation = useDeleteV1DeleteExecutionSchedule({
     mutation: {
@@ -46,6 +55,8 @@ export function useSelectedScheduleActions({
         await refetchSchedulesAfterDelete({
           queryClient,
           graphID: agent.graph_id,
+          organizationId: agent.organization_id ?? null,
+          teamId: agent.team_id ?? null,
           deletedScheduleID,
         });
 
@@ -62,10 +73,13 @@ export function useSelectedScheduleActions({
           variant: "destructive",
         }),
     },
+    request: getTenantRequestInit(organizationId, teamId),
   });
 
   const { mutateAsync: executeAgent, isPending: isRunning } =
-    usePostV1ExecuteGraphAgent();
+    usePostV1ExecuteGraphAgent({
+      request: getTenantRequestInit(organizationId, teamId),
+    });
 
   function handleDelete() {
     if (!scheduleId) return;
@@ -97,7 +111,11 @@ export function useSelectedScheduleActions({
       const newRunID = okData(res)?.id;
 
       await queryClient.invalidateQueries({
-        queryKey: getGetV1ListGraphExecutionsQueryKey(agent.graph_id),
+        queryKey: getTeamScopedQueryKey(
+          getGetV1ListGraphExecutionsQueryKey(agent.graph_id),
+          organizationId,
+          teamId,
+        ),
       });
 
       if (newRunID && onSelectRun) {
@@ -115,7 +133,12 @@ export function useSelectedScheduleActions({
     }
   }
 
-  const openInBuilderHref = getBuilderHref(agent.graph_id);
+  const openInBuilderHref = getBuilderHref({
+    graphId: agent.graph_id,
+
+    organizationId: organizationId ?? null,
+    teamId: teamId ?? null,
+  });
 
   return {
     openInBuilderHref,
@@ -125,5 +148,6 @@ export function useSelectedScheduleActions({
     isDeleting: deleteMutation.isPending,
     handleRunNow,
     isRunning,
+    runNowBlockedReason: readOnlyReason,
   };
 }

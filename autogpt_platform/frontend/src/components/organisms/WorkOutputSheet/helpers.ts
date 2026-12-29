@@ -1,3 +1,4 @@
+import { getLibraryAgentHref } from "@/services/org-team/builder";
 import { neutralizeCsvFormula } from "@/lib/csv";
 
 export type OutputType = "table" | "doc" | "image" | "unknown";
@@ -152,10 +153,15 @@ export function downloadCsv(filename: string, csv: string): void {
 export function buildRunLink(
   libraryAgentId: string | null | undefined,
   executionId: string,
+  organizationId: string | null = null,
+  teamId: string | null = null,
 ): string | null {
   if (!libraryAgentId) return null;
-  return (
-    `/library/agents/${encodeURIComponent(libraryAgentId)}` +
-    `?activeTab=runs&activeItem=${encodeURIComponent(executionId)}`
+  return getLibraryAgentHref(
+    libraryAgentId,
+    organizationId,
+    teamId,
+    executionId,
+    "runs",
   );
 }

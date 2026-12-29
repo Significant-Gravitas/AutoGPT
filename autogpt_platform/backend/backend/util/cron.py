@@ -3,7 +3,7 @@ day-of-week renumbering it needs to fire on the days Unix cron means."""
 
 import logging
 from collections.abc import Callable
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 
 from apscheduler.triggers.cron import CronTrigger
 
@@ -28,6 +28,24 @@ def validate_cron(cron: str, timezone: str | tzinfo) -> CronTrigger:
     )
     check_cron_fires(trigger, cron)
     return trigger
+
+
+def next_run(
+    crons: list[str],
+    run_at: datetime | None,
+    timezone: str,
+    *,
+    after: datetime | None = None,
+) -> datetime | None:
+    """When a routine with these times runs next: the first of them after *after*,
+    now without it. None for one that runs a single time, when that has passed."""
+    after = after or datetime.now(UTC)
+    if run_at is not None:
+        return run_at if run_at > after else None
+    times = [
+        validate_cron(cron, timezone).get_next_fire_time(None, after) for cron in crons
+    ]
+    return min((at.astimezone(UTC) for at in times if at is not None), default=None)
 
 
 def normalize_recommended_schedule(cron: str | None) -> str | None:

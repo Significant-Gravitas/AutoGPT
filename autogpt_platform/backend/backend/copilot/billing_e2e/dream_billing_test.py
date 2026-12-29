@@ -38,6 +38,8 @@ def _context(model: str) -> InferenceContext:
     [
         ("anthropic/claude-sonnet-5-5", 5605),
         ("anthropic/claude-opus-5-5", 11210),
+        ("anthropic/claude-sonnet-5-6", 5605),
+        ("anthropic/claude-opus-5-6", 11210),
         ("anthropic/claude-haiku-4-5", 2953),
         ("anthropic/claude-haiku-5-5", 295),
         ("anthropic/claude-sonnet-5", 5906),
@@ -65,7 +67,9 @@ async def test_native_dream_http_usage_reaches_ledger(
     sent = dream_provider.requests[0]
     assert "facts" in sent["tools"][0]["input_schema"]["properties"]
     assert sent["model"] == model.removeprefix("anthropic/")
-    if model.endswith(("sonnet-5-5", "opus-5-5", "fable-5-1")):
+    if model.endswith(
+        ("sonnet-5-5", "opus-5-5", "sonnet-5-6", "opus-5-6", "fable-5-1")
+    ):
         assert sent["tool_choice"]["type"] == "auto"
     assert [(s.user_id, s.microdollars, s.skip_daily) for s in ledger.spend] == [
         ("dream-owner", expected_microdollars, True)

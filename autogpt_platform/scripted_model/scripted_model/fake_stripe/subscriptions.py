@@ -44,8 +44,8 @@ class Subscriptions:
 
     def start(
         self, session: StripeObject, card: StripeObject
-    ) -> tuple[StripeObject, StripeObject, StripeObject]:
-        """The subscription paying ``session`` starts, its first invoice and the
+    ) -> tuple[StripeObject, StripeObject, tuple[StripeObject, ...]]:
+        """The subscription paying ``session`` starts, its first invoice and its
         payment. None is stored yet: the checkout stores them as it completes,
         so only the payer who closes the session starts one."""
         prices = [
@@ -57,9 +57,9 @@ class Subscriptions:
         subscription = resources.subscription(
             session, prices, card["id"], start, period_end(start, interval)
         )
-        invoice, payment = self._invoice(subscription, "subscription_create", start)
+        invoice, payments = self._invoice(subscription, "subscription_create", start)
         subscription["latest_invoice"] = invoice["id"]
-        return subscription, invoice, payment
+        return subscription, invoice, payments
 
     def announce_start(
         self, session: StripeObject, subscription: StripeObject, invoice: StripeObject
@@ -177,12 +177,9 @@ class Subscriptions:
             _require_active(subscription)
             if not subscription["cancel_at_period_end"]:
                 raise ApiError(409, "It was renewed while ending; end it again.")
-            subscription.update(
-                status="canceled",
-                cancel_at=moment,
-                current_period_end=moment,
-                ended_at=moment,
-            )
+            subscription.update(status="canceled", cancel_at=moment, ended_at=moment)
+            start, _ = resources.period(subscription)
+            resources.set_period(subscription, start, moment)
 
         ended, events = self._update(
             subscription_id,
@@ -197,14 +194,9 @@ class Subscriptions:
         moment = now()
         interval = current["items"]["data"][0]["price"]["recurring"]["interval"]
         renewed = copy.deepcopy(current)
-        renewed.update(
-            current_period_start=moment, current_period_end=period_end(moment, interval)
-        )
-        invoice, payment = self._invoice(renewed, "subscription_cycle", moment)
-        previous = {
-            key: current[key]
-            for key in ("current_period_end", "current_period_start", "latest_invoice")
-        }
+        resources.set_period(renewed, moment, period_end(moment, interval))
+        invoice, payments = self._invoice(renewed, "subscription_cycle", moment)
+        previous = {key: current[key] for key in ("items", "latest_invoice")}
 
         def change(subscription: StripeObject) -> None:
             _require_active(subscription)
@@ -213,11 +205,8 @@ class Subscriptions:
                     409, "It was set to cancel while renewing; end it again."
                 )
             self.number_invoice(invoice)
-            subscription.update(
-                current_period_start=renewed["current_period_start"],
-                current_period_end=renewed["current_period_end"],
-                latest_invoice=invoice["id"],
-            )
+            subscription["latest_invoice"] = invoice["id"]
+            resources.set_period(subscription, *resources.period(renewed))
 
         def announce(updated: StripeObject) -> list[str]:
             return [
@@ -231,7 +220,7 @@ class Subscriptions:
             ]
 
         updated, events = self._update(
-            current["id"], change, also_add=(invoice, payment), announce=announce
+            current["id"], change, also_add=(invoice, *payments), announce=announce
         )
         return public(updated), self._delivered(events)
 
@@ -245,7 +234,7 @@ class Subscriptions:
 
     def _invoice(
         self, subscription: StripeObject, billing_reason: str, created: int
-    ) -> tuple[StripeObject, StripeObject]:
+    ) -> tuple[StripeObject, tuple[StripeObject, StripeObject]]:
         describe = {
             item["price"]["id"]: catalog.product_name(self._store, item["price"])
             for item in subscription["items"]["data"]
@@ -330,7 +319,7 @@ def _cancel_at_period_end(
         previous[key] = copy.deepcopy(subscription[key])
     if cancels:
         subscription.update(
-            cancel_at=subscription["current_period_end"],
+            cancel_at=resources.period(subscription)[1],
             cancel_at_period_end=True,
             canceled_at=now(),
             cancellation_details={

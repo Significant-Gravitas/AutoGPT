@@ -68,6 +68,10 @@ const GRAPH_ID = "graph-1";
 // The page holds the version it loaded. A save in the builder since then made
 // a newer one, so a link carrying this version would open the old workflow.
 const LOADED_VERSION = 3;
+// The workflow and its runs are in one organization, and each builder link
+// names it, so the builder opens the workflow there.
+const SCOPE = { organization_id: "org-1", team_id: null };
+const BUILDER_SCOPE = "organizationId=org-1&teamId=__org_home__";
 
 function serveAgentPage({
   withRun = false,
@@ -77,6 +81,7 @@ function serveAgentPage({
   withSchedule?: boolean;
 }) {
   const run = {
+    ...SCOPE,
     id: "run-1",
     graph_id: GRAPH_ID,
     graph_version: LOADED_VERSION,
@@ -89,6 +94,7 @@ function serveAgentPage({
   server.use(
     getGetV2GetLibraryAgentMockHandler(
       getGetV2GetLibraryAgentResponseMock({
+        ...SCOPE,
         id: "library-agent",
         graph_id: GRAPH_ID,
         graph_version: LOADED_VERSION,
@@ -163,7 +169,9 @@ test("Edit workflow on a workflow with no tasks opens its active version in the 
   );
 
   const link = await screen.findByRole("link", { name: "Edit workflow" });
-  expect(link.getAttribute("href")).toBe(`/build?flowID=${GRAPH_ID}`);
+  expect(link.getAttribute("href")).toBe(
+    `/build?flowID=${GRAPH_ID}&${BUILDER_SCOPE}`,
+  );
 });
 
 test("Edit workflow from a task's menu opens the workflow's active version in the builder", async () => {
@@ -183,7 +191,7 @@ test("Edit workflow from a task's menu opens the workflow's active version in th
     name: "View task details",
   });
   expect(taskLink.getAttribute("href")).toBe(
-    `/build?flowID=${GRAPH_ID}&flowVersion=${LOADED_VERSION}&flowExecutionID=run-1`,
+    `/build?flowID=${GRAPH_ID}&flowVersion=${LOADED_VERSION}&flowExecutionID=run-1&${BUILDER_SCOPE}`,
   );
 
   const taskActions = taskLink.parentElement as HTMLElement;
@@ -192,7 +200,9 @@ test("Edit workflow from a task's menu opens the workflow's active version in th
   );
 
   const link = await screen.findByRole("menuitem", { name: "Edit workflow" });
-  expect(link.getAttribute("href")).toBe(`/build?flowID=${GRAPH_ID}`);
+  expect(link.getAttribute("href")).toBe(
+    `/build?flowID=${GRAPH_ID}&${BUILDER_SCOPE}`,
+  );
 });
 
 test("the scheduled task's builder link opens the workflow's active version", async () => {
@@ -210,7 +220,9 @@ test("the scheduled task's builder link opens the workflow's active version", as
   const link = await screen.findByRole("link", {
     name: "View scheduled task details",
   });
-  expect(link.getAttribute("href")).toBe(`/build?flowID=${GRAPH_ID}`);
+  expect(link.getAttribute("href")).toBe(
+    `/build?flowID=${GRAPH_ID}&${BUILDER_SCOPE}`,
+  );
 });
 
 test("Open in builder in a failed run's error opens the workflow's active version", async () => {
@@ -252,5 +264,7 @@ test("Open in builder in a failed run's error opens the workflow's active versio
   };
   render(<>{description}</>);
   const link = screen.getByRole("link", { name: "Open in builder" });
-  expect(link.getAttribute("href")).toBe(`/build?flowID=${GRAPH_ID}`);
+  expect(link.getAttribute("href")).toBe(
+    `/build?flowID=${GRAPH_ID}&${BUILDER_SCOPE}`,
+  );
 });

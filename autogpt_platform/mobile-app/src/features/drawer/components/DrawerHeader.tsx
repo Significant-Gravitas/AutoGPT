@@ -28,7 +28,12 @@ export function DrawerHeader({
     return (
       <View style={[styles.header, styles.searching]}>
         <View style={styles.field}>
-          <DrawerSearchField value={query} onChangeText={onChangeQuery} autoFocus />
+          <DrawerSearchField
+            value={query}
+            onChangeText={onChangeQuery}
+            placeholder="Search"
+            autoFocus
+          />
         </View>
         <Pressable
           accessibilityRole="button"
@@ -49,7 +54,7 @@ export function DrawerHeader({
       </Text>
       <IconButton
         icon={Search01Icon}
-        label="Search chats"
+        label="Search"
         onPress={onOpenSearch}
         variant="menu"
       />
