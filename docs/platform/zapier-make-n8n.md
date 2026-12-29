@@ -11,14 +11,14 @@ Zapier, Make and n8n can start any AutoGPT workflow that begins with a webhook t
 
 ## 1. Get a workflow with a webhook URL
 
-The workflow starts with a **Generic Webhook Trigger** block. The block's **payload** output holds the JSON that each request sends, and the rest of the workflow reads from it.
+The workflow starts with a **Generic Webhook Trigger** block. The block's **Payload** output holds the JSON that each request sends, and the rest of the workflow reads from it.
 
-**Ask Otto.** Describe the workflow and ask for the trigger in the same message. For example: "Build a workflow that starts from a webhook. Each request sends a sales lead as JSON with a name and a company. The workflow writes a one-sentence summary of the lead and returns it as its output. Then set up the webhook trigger and give me the URL so I can paste it into Zapier." Otto builds the workflow, sets up its trigger and replies with the webhook URL.
+**Ask Otto.** Describe the workflow and ask for the trigger in the same message. For example: "Build a workflow that starts from a webhook. Each request sends a sales lead as JSON with a name and a company. The workflow writes a one-sentence summary of the lead and returns it as its output. Then set up the webhook trigger and give me the URL so I can paste it into Zapier." Otto builds the workflow, sets up its trigger and shows the webhook URL, with a button to copy it.
 
 **Or set it up yourself:**
 
-1. In the [Agent Builder](agent-builder-guide.md), add the **Generic Webhook Trigger** block, connect its **payload** output to the next block, and save.
-2. In your Library, open the workflow, click **New workflow task**, fill in anything it asks for, and click **Set up Trigger**. The trigger's panel shows the **Webhook URL** with a copy button.
+1. In the [Agent Builder](agent-builder-guide.md), add the **Generic Webhook Trigger** block, connect its **Payload** output to the next block, and save.
+2. In your Library, open the workflow and click **Setup your task** (**New workflow task** if the workflow already has activity). Fill in anything it asks for, and click **Set up Trigger**. The trigger's panel shows the **Webhook URL** with a copy button.
 
 The URL looks like `https://backend.agpt.co/api/integrations/generic_webhook/webhooks/<id>/ingress`. Anyone who has it can start the workflow, so keep it private, or add a secret token (see below). A workflow that starts from a webhook runs when a request arrives; you can't start it by hand.
 
@@ -54,7 +54,7 @@ The webhook answers a successful request with status 200, and the run appears un
 
 ## Protect the webhook with a secret token
 
-The Generic Webhook Trigger has an optional **Secret token** setting. Set it when you set up the trigger, in the Library or by giving Otto the token. AutoGPT then accepts only requests that carry the same value in an `X-Webhook-Secret` header, and answers any other request with status 403.
+The Generic Webhook Trigger has an optional **Secret token** setting. Set it when you set up the trigger in the Library. AutoGPT then accepts only requests that carry the same value in an `X-Webhook-Secret` header, and answers any other request with status 403.
 
 - **Zapier:** under **Headers**, add `X-Webhook-Secret` with your token.
 - **Make:** under **Headers**, add a header named `X-Webhook-Secret` with your token.

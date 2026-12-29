@@ -18,7 +18,7 @@ Scheduling lets you run an agent automatically on a recurring basis with pre-con
 ### Setting Up a Schedule
 
 1. Go to your [Agent Library](agent-library.md) and open the agent you want to schedule
-2. Click **New workflow task** (the same button used for manual runs)
+2. Click **New workflow task** (the same button used for manual runs), or **Setup your task** if the workflow has no activity yet
 3. Fill in all the input fields with the values you want the agent to use
 4. At the bottom of the input form, you'll see two buttons: **Start Task** and **Schedule Task**
 5. Click **Schedule Task**
@@ -42,7 +42,7 @@ The schedule configuration screen allows you to set:
 After creating a schedule, you can view and manage it on your agent's detail page:
 
 - Open the agent from your library
-- Select the **Scheduled** tab on the left-hand side
+- Select the **Scheduled** tab
 - The tab shows the count of active schedules (e.g., `Scheduled 1`)
 
 ## Triggers (Webhook-Based Execution)
@@ -65,7 +65,7 @@ Unlike standard input blocks, **trigger blocks** are a special type of input blo
 #### Step 2: Configure the Trigger in Your Library
 
 1. Go to your [Agent Library](agent-library.md) and open the agent
-2. Click **New workflow task**
+2. Click **New workflow task**, or **Setup your task** if the workflow has no activity yet
 3. Enter the trigger name and description and complete any required inputs or credentials
 4. Click **Set up Trigger**
 
