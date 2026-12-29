@@ -42,12 +42,14 @@ from claude_agent_sdk import (
     ResultError,
     ResultMessage,
     StreamEvent,
+    SystemMessage,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
+    UserMessage,
 )
-from claude_agent_sdk.types import SystemPromptPreset
+from claude_agent_sdk.types import RateLimitEvent, SystemPromptPreset
 from pydantic import BaseModel
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
@@ -320,6 +322,7 @@ from ..transcript import (
 from ..transcript_builder import TranscriptBuilder, TranscriptSnapshot
 from .cli_version import require_verbatim_prompts_cli
 from .compaction import (
+    CompactionResult,
     CompactionStats,
     CompactionTracker,
     filter_compaction_messages,
@@ -479,6 +482,25 @@ async def _measure_sdk_compaction(
     return True, compacted, stats
 
 
+def _emit_compaction_events(
+    events: Sequence[StreamBaseResponse], state: "_RetryState"
+) -> list[StreamBaseResponse]:
+    """Close any open adapter blocks before yielding compaction events."""
+    if not events:
+        return []
+    out: list[StreamBaseResponse] = []
+    # Compaction events end with StreamFinishStep; open blocks must
+    # close before it (see ``SDKResponseAdapter.end_open_blocks``).
+    state.adapter.end_open_blocks(out)
+    # Compaction events bypass the adapter, so sync step state
+    # when a StreamFinishStep is present — otherwise the adapter
+    # will skip StreamStartStep on the next AssistantMessage.
+    if any(isinstance(ev, StreamFinishStep) for ev in events):
+        state.adapter.step_open = False
+    out.extend(events)
+    return out
+
+
 async def _consume_sdk_until_done(
     client: ClaudeSDKClient,
     ctx: "_StreamContext",
@@ -553,6 +575,10 @@ async def _consume_sdk_until_done(
                 _append_error_marker(
                     ctx.session, loop_state.stream_error_msg, retryable=True
                 )
+                for ev in _emit_compaction_events(
+                    ctx.compaction.abort_sdk_compaction(), state
+                ):
+                    yield ev
                 yield StreamError(
                     errorText=loop_state.stream_error_msg,
                     code=loop_state.stream_error_code,
@@ -838,23 +864,32 @@ async def _consume_sdk_until_done(
 
             _record_result_usage(sdk_msg, state, ctx.log_prefix)
 
-        # Emit compaction end if SDK finished compacting.
-        # Sync TranscriptBuilder with the CLI's active context.
-        measured, compacted, end_stats = await _measure_sdk_compaction(ctx, state)
-        compact_result = await ctx.compaction.emit_end_if_ready(ctx.session, end_stats)
-        if compact_result.events:
-            # Compaction events end with StreamFinishStep; open blocks must
-            # close before it (see ``SDKResponseAdapter.end_open_blocks``).
-            pre_close: list[StreamBaseResponse] = []
-            state.adapter.end_open_blocks(pre_close)
-            # Compaction events bypass the adapter, so sync step state
-            # when a StreamFinishStep is present — otherwise the adapter
-            # will skip StreamStartStep on the next AssistantMessage.
-            if any(isinstance(ev, StreamFinishStep) for ev in compact_result.events):
-                state.adapter.step_open = False
-            for r in pre_close:
-                yield r
-        for ev in compact_result.events:
+        # Settle SDK-internal compaction once the CLI signals completion via
+        # ``compact_boundary``.  Other ``SystemMessage`` events (such as
+        # ``status`` when compaction begins), trailing partial ``StreamEvent``
+        # frames, and ``RateLimitEvent`` retries keep the cycle open.  So does a
+        # ``UserMessage``: the CLI compacts right after a tool result, which can
+        # still be queued when the hook fires.  The model answering without a
+        # boundary means compaction did not succeed, and retires the row
+        # without persisting a summary.
+        measured = False
+        compacted: list[dict] | None = None
+        if isinstance(sdk_msg, SystemMessage):
+            if sdk_msg.subtype == "compact_boundary":
+                measured, compacted, end_stats = await _measure_sdk_compaction(
+                    ctx, state
+                )
+                compact_result = await ctx.compaction.emit_end_if_ready(
+                    ctx.session, end_stats
+                )
+            else:
+                compact_result = CompactionResult()
+        elif isinstance(sdk_msg, (StreamEvent, RateLimitEvent, UserMessage)):
+            compact_result = CompactionResult()
+        else:
+            abort_events = ctx.compaction.abort_sdk_compaction()
+            compact_result = CompactionResult(events=abort_events)
+        for ev in _emit_compaction_events(compact_result.events, state):
             yield ev
         entries_replaced = False
         if compact_result.just_ended:
@@ -1041,7 +1076,7 @@ async def _consume_sdk_until_done(
         if not isinstance(sdk_msg, StreamEvent):
             loop_state.msgs_since_flush += 1
         now = time.monotonic()
-        if not _intermediate_flush_blocked(acc, state.adapter) and (
+        if not _intermediate_flush_blocked(acc, state.adapter, ctx.compaction) and (
             loop_state.msgs_since_flush >= _FLUSH_MESSAGE_THRESHOLD
             or (now - loop_state.last_flush_time) >= _FLUSH_INTERVAL_SECONDS
         ):
@@ -1125,7 +1160,9 @@ _FLUSH_MESSAGE_THRESHOLD = 10
 
 
 def _intermediate_flush_blocked(
-    acc: "_StreamAccumulator", adapter: SDKResponseAdapter
+    acc: "_StreamAccumulator",
+    adapter: SDKResponseAdapter,
+    compaction: CompactionTracker | None = None,
 ) -> bool:
     """Whether the periodic mid-turn session flush must be held off.
 
@@ -1144,6 +1181,9 @@ def _intermediate_flush_blocked(
       row without ``tool_calls``; the later attach could never reach the DB,
       orphaning the ``tool`` result (no call row → the tool card vanishes on
       reload).
+    - ``has_open_compaction`` — a synthetic SDK compaction row is open on the
+      stream but has neither persisted nor retired, so a checkpoint here would
+      make a resuming client miss the opening call's identity.
     - ``has_open_block`` — text/reasoning is still streaming, so the row would
       be locked at a truncated length.
 
@@ -1158,7 +1198,13 @@ def _intermediate_flush_blocked(
     has_unsealed_assistant = (
         acc.has_appended_assistant and not acc.accumulated_tool_calls
     )
-    return has_pending_tools or has_unsealed_assistant or _has_open_block(adapter)
+    has_open_compaction = compaction is not None and compaction.has_open_row
+    return (
+        has_pending_tools
+        or has_unsealed_assistant
+        or has_open_compaction
+        or _has_open_block(adapter)
+    )
 
 
 def _has_open_block(adapter: SDKResponseAdapter) -> bool:

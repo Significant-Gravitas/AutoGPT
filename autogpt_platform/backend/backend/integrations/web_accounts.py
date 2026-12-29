@@ -148,6 +148,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "github",
         "google",
         "gusto",
+        "housecall_pro",
         "hubspot",
         "jobber",
         "linear",
