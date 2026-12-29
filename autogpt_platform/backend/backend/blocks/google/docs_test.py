@@ -40,6 +40,8 @@ async def test_a_block_with_no_document_selected_yields_only_that_error(block_cl
         ("A{{📊}}B", "{{📊}}", True, [(2, 8)]),
         ("İ={{sum}}", "{{SUM}}", False, [(3, 10)]),
         ("İ i", "i", False, [(3, 4)]),
+        ("aaa", "aa", True, [(1, 3)]),
+        ("aaaa", "aa", True, [(1, 3), (3, 5)]),
         ("📊{{sum}}📊{{SUM}}", "{{SUM}}", False, [(3, 10), (12, 19)]),
         ("📊{{sum}}📊{{SUM}}", "{{SUM}}", True, [(12, 19)]),
     ],

@@ -2271,7 +2271,9 @@ class GoogleDocsReplaceContentWithMarkdownBlock(Block):
                                 end = pos + len(search_text)
                                 if pos in indices and end in indices:
                                     positions.append((indices[pos], indices[end]))
-                                pos = text_to_search.find(search_text, pos + 1)
+                                    pos = text_to_search.find(search_text, end)
+                                else:
+                                    pos = text_to_search.find(search_text, pos + 1)
 
                 elif "table" in element:
                     # Search within table cells
