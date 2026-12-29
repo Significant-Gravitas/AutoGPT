@@ -53,7 +53,7 @@ from pydantic.fields import Field
 from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
-from backend.data.expert_access import owner_access_where
+from backend.data.expert_access import owner_access_where, team_expert_at_work_where
 from backend.data.expert_run_output import reconstruct_run_outputs
 from backend.data.expert_spend import SpendReceipt
 from backend.data.keyed_writes import created_once, inserted_once
@@ -160,6 +160,12 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
+    # The chat whose files a team's expert may open and add to in the run. It
+    # opens no others: they are the files of the person the run is for.
+    files_session_id: Optional[str] = None
+    # Which of its connections the run may use, where a run of a team expert's
+    # routine started it. None for all it was given.
+    only_connections: Optional[list[str]] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -211,7 +217,8 @@ NodesInputMasks = Mapping[str, NodeInputMask]
 VALID_STATUS_TRANSITIONS = {
     ExecutionStatus.QUEUED: [
         ExecutionStatus.INCOMPLETE,
-        ExecutionStatus.TERMINATED,  # For resuming halted execution
+        # A step's only: `_write_graph_execution_stats` leaves it out for a run.
+        ExecutionStatus.TERMINATED,
         ExecutionStatus.REVIEW,  # For resuming after review
     ],
     ExecutionStatus.RUNNING: [
@@ -356,6 +363,13 @@ class GraphExecutionMeta(BaseDbModel):
             )
 
     stats: Stats | None
+
+    def stats_to_write(self) -> GraphExecutionStats:
+        """The run's stats for a write that replaces them. `Stats` alone doesn't know
+        that it was a dry run, which only this keeps."""
+        stats = self.stats.to_db() if self.stats else GraphExecutionStats()
+        stats.is_dry_run = self.is_dry_run
+        return stats
 
     @staticmethod
     def from_db(_graph_exec: AgentGraphExecution):
@@ -676,6 +690,7 @@ async def get_graph_executions(
     personal_only: bool = False,
     expert_id: Optional[str] = None,
     deleted: bool = False,
+    trigger_ref: Optional[str] = None,
 ) -> list[GraphExecutionMeta]:
     """
     Get graph executions with optional filters and ordering.
@@ -692,10 +707,13 @@ async def get_graph_executions(
             runs other members shared with the user's team or organization
         deleted: List the executions deleted from history instead of the
             visible ones
+        trigger_ref: Only those started by it, such as a chat
     """
     where_filter: AgentGraphExecutionWhereInput = {
         "isDeleted": deleted,
     }
+    if trigger_ref is not None:
+        where_filter["triggerRef"] = trigger_ref
     if graph_exec_id:
         where_filter["id"] = graph_exec_id
     elif execution_ids:
@@ -1410,8 +1428,17 @@ async def _create_graph_execution_locked(
         expert = await Expert.prisma().find_first(
             where={
                 "id": expert_id,
-                **owner_access_where(user_id),
                 "isArchived": False,
+                # Their own, or one of a team they are in, whose run is in that
+                # team.
+                "OR": [
+                    owner_access_where(user_id),
+                    {
+                        **team_expert_at_work_where(user_id),
+                        "organizationId": organization_id,
+                        "teamId": team_id,
+                    },
+                ],
             }
         )
         if expert is None:
@@ -1761,6 +1788,39 @@ async def update_graph_execution_stats(
     return GraphExecution.from_db(graph_exec)
 
 
+async def end_waiting_run(run: GraphExecution, error: str) -> GraphExecution | None:
+    """End a run that waits for an answer, and its steps with it, or neither. Its other
+    stats stay. None, with nothing written, when it doesn't wait any more.
+
+    ⚠️ No `user_id` check: *run* must come from a read that made one."""
+    stats = run.stats_to_write()
+    stats.error = error
+    terminated = ExecutionStatus.TERMINATED
+    async with transaction() as tx:
+        ended = await AgentGraphExecution.prisma(tx).update_many(
+            where={"id": run.id, "executionStatus": ExecutionStatus.REVIEW},
+            data={
+                "executionStatus": terminated,
+                "endedAt": datetime.now(tz=timezone.utc),
+                "stats": SafeJson(stats.model_dump()),
+            },
+        )
+        if not ended:
+            return None
+        await AgentNodeExecution.prisma(tx).update_many(
+            where={
+                "agentGraphExecutionId": run.id,
+                "executionStatus": {"in": VALID_STATUS_TRANSITIONS[terminated]},
+            },
+            data=_get_update_status_data(terminated),
+        )
+    # As for every other run that ends (`_write_graph_execution_stats`).
+    await score_completed_run(run.id)
+    return await get_graph_execution(
+        user_id=run.user_id, execution_id=run.id, include_node_executions=False
+    )
+
+
 async def update_graph_execution_status(
     graph_exec_id: str, status: ExecutionStatus
 ) -> bool:
@@ -1831,7 +1891,14 @@ async def _write_graph_execution_stats(
     where_clause: AgentGraphExecutionWhereInput = {"id": graph_exec_id}
 
     if status:
-        if allowed_from := VALID_STATUS_TRANSITIONS.get(status, []):
+        allowed_from = VALID_STATUS_TRANSITIONS.get(status, [])
+        if status == ExecutionStatus.QUEUED:
+            # Somebody stopped it, so an answer that comes in meanwhile, or the
+            # check for answered runs, doesn't start it again. Its steps may be.
+            allowed_from = [
+                each for each in allowed_from if each != ExecutionStatus.TERMINATED
+            ]
+        if allowed_from:
             # Add OR clause to check if current status is one of the allowed source statuses
             where_clause["AND"] = [
                 {"id": graph_exec_id},

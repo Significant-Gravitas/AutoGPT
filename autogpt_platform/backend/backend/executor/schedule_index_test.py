@@ -68,6 +68,25 @@ def test_insert_if_missing_retries_when_a_delete_commits_before_the_reread():
     assert index.candidate_job_ids(graph_id="graph-1") == ["j1"]
 
 
+def test_insert_if_missing_is_done_when_another_create_wins_both_times():
+    index = _index()
+    conflict = IntegrityError(None, None, sqlite3.IntegrityError("concurrent insert"))
+    writes = iter([lambda: None, lambda: index.upsert(_entry("j1", graph_id="theirs"))])
+    begin = index._engine.begin
+
+    def losing_the_race():
+        with patch.object(index._engine, "begin", begin):
+            next(writes)()
+        raise conflict
+
+    with patch.object(index._engine, "begin", side_effect=losing_the_race) as write:
+        index.insert_if_missing(_entry("j1", graph_id="ours"))
+
+    assert write.call_count == 2
+    assert index.candidate_job_ids(graph_id="theirs") == ["j1"]
+    assert index.candidate_job_ids(graph_id="ours") == []
+
+
 def test_insert_if_missing_reraises_when_no_row_exists_after_retry():
     index = _index()
     conflict = IntegrityError(None, None, sqlite3.IntegrityError("constraint failed"))

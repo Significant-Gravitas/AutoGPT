@@ -386,6 +386,14 @@ describe("links", () => {
     );
   });
 
+  it("leave out a footer too long for the post, and say so", () => {
+    const rendered = render(TAG, NOTES, { repository: REPOSITORY, footer: "x".repeat(BODY_LIMIT) });
+    expect(rendered.body.length).toBeLessThanOrEqual(BODY_LIMIT);
+    expect(rendered.body).not.toContain("xxx");
+    expect(rendered.highlights).toContain("Faster sign-up");
+    expect(rendered.removed).toContain("the footer: too long for the post");
+  });
+
   it("are checked in linear time on a long line that looks like a definition", () => {
     const started = Date.now();
     // Nothing in either line is a definition, so every way of reading it fails.
