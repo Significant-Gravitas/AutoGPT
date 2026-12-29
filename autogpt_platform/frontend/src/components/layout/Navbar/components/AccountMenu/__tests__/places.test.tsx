@@ -456,12 +456,35 @@ test("says when the organizations couldn't load, and asks again", async () => {
   await openMenu();
 
   expect(screen.getByText("Couldn't load your organizations.")).toBeDefined();
+  expect(within(card()).getByText("Personal · just you")).toBeDefined();
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
 
   expect(useOrgTeamStore.getState().lookupRetries).toBe(retries + 1);
   expect(
     screen.getByRole("status", { name: "Loading your organizations" }),
   ).toBeDefined();
+});
+
+test("doesn't place somebody in their own account while requests name an organization the list couldn't", async () => {
+  inPlaces(null, []);
+  useOrgTeamStore.setState({ activeOrgID: ACME.id });
+  await openMenu();
+
+  expect(screen.getByText("Couldn't load your organizations.")).toBeDefined();
+  expect(within(card()).getByText("Nicholas")).toBeDefined();
+  expect(within(card()).queryByText("Personal · just you")).toBeNull();
+});
+
+test("lists somebody else's personal organization the person belongs to", async () => {
+  const theirs = { ...OWN, id: "org-theirs", name: "Priya's organization" };
+  inPlaces(ACME, [theirs, OWN, ACME]);
+  useOrgTeamStore.setState({ personalOrgID: OWN.id });
+  await openMenu();
+
+  expect(rows().slice(0, 2)).toEqual([
+    "PPriya's organization1 member",
+    expect.stringMatching(/NicholasPersonal · just you$/),
+  ]);
 });
 
 test("someone in no organization keeps today's menu", async () => {

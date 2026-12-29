@@ -19,7 +19,7 @@ interface Props {
 
 /** The top of the menu: where the person is, then where else they can go. */
 export function AccountMenuPlaces({ person, onSwitch }: Props) {
-  const { active, organizations, listState } = useOrganizationPlaces();
+  const { active, organizations, isActiveKnown } = useOrganizationPlaces();
   const isInOrganization = active !== null && !active.isPersonal;
 
   return (
@@ -34,11 +34,7 @@ export function AccountMenuPlaces({ person, onSwitch }: Props) {
           )}
         />
       ) : (
-        <OwnCard
-          person={person}
-          orgID={active?.id}
-          isKnown={active !== null || listState === "failed"}
-        />
+        <OwnCard person={person} orgID={active?.id} isKnown={isActiveKnown} />
       )}
       <div className="mx-1 my-1 h-px bg-surface-active" />
       <SwitchToList person={person} onSwitch={onSwitch} />
@@ -105,7 +101,8 @@ function OrganizationCard({ org, letters }: OrganizationCardProps) {
 interface OwnCardProps {
   person: Person;
   orgID: string | undefined;
-  /** This is where the person is, not a guess while their places load. */
+  /** This is where the person is: neither still loading, nor an organization
+   *  the list, which failed, can't name. */
   isKnown: boolean;
 }
 
