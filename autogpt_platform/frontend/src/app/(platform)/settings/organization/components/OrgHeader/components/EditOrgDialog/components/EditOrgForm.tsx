@@ -86,7 +86,7 @@ export function EditOrgForm({ orgName, edit }: Props) {
           disabled={isSaving}
           onClick={edit.handleClose}
         >
-          Cancel
+          {edit.isDirty ? "Cancel" : "Close"}
         </Button>
       </div>
     </Form>

@@ -33,20 +33,23 @@ export function OrgHeader({
 
   return (
     <header className="flex flex-col gap-2" data-testid="org-header">
-      <div className="flex items-center gap-3">
-        <OrgTile
-          name={org.name}
-          avatarUrl={resolveOrgAvatarUrl(org.avatar_url ?? null)}
-          size="xlarge"
-        />
-        <Text
-          variant="h4"
-          as="h1"
-          leading="tight"
-          className="min-w-0 flex-1 [overflow-wrap:anywhere]"
-        >
-          {org.name}
-        </Text>
+      {/* On a phone, "Edit" goes under a name that needs the whole width. */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex max-w-full min-w-0 items-center gap-3">
+          <OrgTile
+            name={org.name}
+            avatarUrl={resolveOrgAvatarUrl(org.avatar_url ?? null)}
+            size="xlarge"
+          />
+          <Text
+            variant="h4"
+            as="h1"
+            leading="tight"
+            className="min-w-0 [overflow-wrap:anywhere]"
+          >
+            {org.name}
+          </Text>
+        </div>
         {isAdmin ? (
           <Button
             variant="secondary"
