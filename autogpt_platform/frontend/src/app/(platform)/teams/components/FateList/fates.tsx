@@ -1,7 +1,7 @@
 import {
   Chatting01Icon,
-  Clock01Icon,
   Folder01Icon,
+  Key01Icon,
   PlayCircleIcon,
   UserStar01Icon,
   WorkflowIcon,
@@ -10,48 +10,76 @@ import {
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { getTeamFilesHref } from "../../helpers";
 import type { Fate } from "./FateList";
 
 /**
- * Every line of the two dialogs that say what goes when somebody leaves a team
- * or is removed from it. Both follow one removal on the server
- * (`member_removal.py`), so a line added to one belongs in the other.
+ * Everything that goes, and what the team keeps, when somebody leaves a team
+ * or is removed from it. Neither can be undone, so both lists name all that
+ * the server deletes, which is the same for both (`member_removal.py`,
+ * `org_segment.py`, and `finalize_team_member_removal` for the API keys): a line added to one belongs in the other. Group chats the
+ * person started go too, for everyone in them: they get a line here once
+ * customers have them.
  */
 
 const KEPT = "They stay with the team";
+const KEYS_STOP = "Anything built on them stops working.";
 
 /** What was counted of the person's own, or that there is none of it. */
 export type CountedFate = Pick<Fate, "text" | "mark">;
 
 interface Leaving {
+  teamID: string;
   // The team as a sentence names it.
   teamName: string;
   chats: CountedFate;
   files: CountedFate;
   experts: CountedFate;
+  // False only when the person is known to have none for this team.
+  mayHaveKeys: boolean;
 }
 
 export function fatesOfLeaving({
+  teamID,
   teamName,
   chats,
   files,
   experts,
+  mayHaveKeys,
 }: Leaving): Fate[] {
   return [
     { icon: Chatting01Icon, ...chats },
     {
       icon: Folder01Icon,
       ...files,
-      detail: files.mark ? <SeeFilesFirst /> : undefined,
+      detail: files.mark ? (
+        <Link
+          href={getTeamFilesHref(teamID)}
+          variant="secondary"
+          tone="secondary"
+        >
+          <Text as="span" variant="small" tone="inherit">
+            See them first, to keep a copy
+          </Text>
+        </Link>
+      ) : undefined,
     },
     {
-      icon: Clock01Icon,
-      text: `Schedules on ${teamName}'s workflows`,
+      icon: PlayCircleIcon,
+      text: "Your runs, schedules, triggers and templates here",
       mark: "Deleted",
     },
-    { icon: Clock01Icon, text: "Schedules only you use", mark: "Deleted" },
-    { icon: PlayCircleIcon, text: "Your runs here", mark: "Deleted" },
     { icon: UserStar01Icon, ...experts },
+    ...(mayHaveKeys
+      ? [
+          {
+            icon: Key01Icon,
+            text: `API keys you made for ${teamName}`,
+            mark: "Deleted" as const,
+            detail: KEYS_STOP,
+          },
+        ]
+      : []),
     {
       icon: WorkflowIcon,
       text: `Workflows you made in ${teamName}`,
@@ -70,23 +98,26 @@ interface Removal {
 /** Nobody is told how much of each a teammate has, so nothing is counted. */
 export function fatesOfRemoval({ teamName, first }: Removal): Fate[] {
   return [
-    { icon: Chatting01Icon, text: `${first}'s chats here`, mark: "Deleted" },
-    { icon: Folder01Icon, text: `${first}'s files here`, mark: "Deleted" },
     {
-      icon: Clock01Icon,
-      text: `Schedules on ${teamName}'s workflows`,
+      icon: Chatting01Icon,
+      text: `${first}'s chats and files here`,
       mark: "Deleted",
     },
     {
-      icon: Clock01Icon,
-      text: `Schedules only ${first} uses`,
+      icon: PlayCircleIcon,
+      text: `${first}'s runs, schedules, triggers and templates here`,
       mark: "Deleted",
     },
-    { icon: PlayCircleIcon, text: `${first}'s runs here`, mark: "Deleted" },
     {
       icon: UserStar01Icon,
       text: `${first}'s own experts here`,
       mark: "Deleted",
+    },
+    {
+      icon: Key01Icon,
+      text: `API keys ${first} made for ${teamName}`,
+      mark: "Deleted",
+      detail: KEYS_STOP,
     },
     {
       icon: WorkflowIcon,
@@ -95,14 +126,4 @@ export function fatesOfRemoval({ teamName, first }: Removal): Fate[] {
       detail: KEPT,
     },
   ];
-}
-
-function SeeFilesFirst() {
-  return (
-    <Link href="/artifacts" variant="secondary" tone="secondary">
-      <Text as="span" variant="small" tone="inherit">
-        See them first, to keep a copy
-      </Text>
-    </Link>
-  );
 }

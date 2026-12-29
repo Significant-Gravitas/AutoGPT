@@ -11,7 +11,6 @@ interface Props {
   orgName: string;
   team: TeamResponse;
   onOpenTab: (tab: TeamTab) => void;
-  onEdit: () => void;
   onAddPeople: () => void;
   onLeave: () => void;
 }
@@ -22,7 +21,6 @@ export function TeamChatsTab({
   orgName,
   team,
   onOpenTab,
-  onEdit,
   onAddPeople,
   onLeave,
 }: Props) {
@@ -39,7 +37,6 @@ export function TeamChatsTab({
         orgName={orgName}
         team={team}
         onOpenTab={onOpenTab}
-        onEdit={onEdit}
         onAddPeople={onAddPeople}
       />
     </div>

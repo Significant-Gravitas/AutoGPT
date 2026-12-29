@@ -1,7 +1,9 @@
 "use client";
 
 import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
+import { useGetV1ListUserApiKeys } from "@/app/api/__generated__/endpoints/api-keys/api-keys";
 import { usePostV2LeaveWorkspace } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { okData } from "@/app/api/helpers";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -31,6 +33,7 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
   const chats = useTeamChats(place);
   const files = useTeamFileCount(place);
   const own = useOwnExpertsHere(place);
+  const keys = useGetV1ListUserApiKeys({ query: { select: okData } });
   const { expertsById, hasExpertsLoaded } = useExpertMap({
     organizationId: orgID,
     teamId: null,
@@ -90,8 +93,17 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
             true,
           )
         : line("No experts of your own here", false),
+    mayHaveKeys:
+      !keys.data ||
+      keys.data.some(
+        (key) => key.team_id_restriction === team.id && key.status === "ACTIVE",
+      ),
     isLoading:
-      chats.isLoading || files.isLoading || own.isLoading || !hasExpertsLoaded,
+      keys.isLoading ||
+      chats.isLoading ||
+      files.isLoading ||
+      own.isLoading ||
+      !hasExpertsLoaded,
     isLeaving,
     leave,
   };

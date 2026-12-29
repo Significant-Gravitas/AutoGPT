@@ -11,7 +11,7 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { isLongTeamName } from "../../../../../helpers";
+import { getTeamFilesHref, isLongTeamName } from "../../../../../helpers";
 import { RowsSkeleton } from "../../../TeamPlaceSkeleton";
 import { BoxHeading } from "../BoxHeading";
 import { ChatRow } from "../ChatRow";
@@ -76,7 +76,7 @@ export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
       {isLoading ? (
         <RowsSkeleton />
       ) : isEmpty ? (
-        hasFailed ? null : (
+        hasFailed || hasOlder ? null : (
           <Text variant="small" tone="secondary">
             Nothing here yet. Start a chat and it shows up in this box.
           </Text>
@@ -114,7 +114,7 @@ export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
           ) : null}
           {files.count ? (
             <li>
-              <Link href="/artifacts" className={ROW_CLASS}>
+              <Link href={getTeamFilesHref(team.id)} className={ROW_CLASS}>
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-separator text-foreground-secondary">
                   <Icon icon={Folder01Icon} size={16} />
                 </span>

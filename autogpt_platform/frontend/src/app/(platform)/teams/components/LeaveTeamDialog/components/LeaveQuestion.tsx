@@ -29,7 +29,7 @@ export function LeaveQuestion({
   onBusy,
   onLeft,
 }: Props) {
-  const { chats, files, experts, isLoading, isLeaving, leave } =
+  const { chats, files, experts, mayHaveKeys, isLoading, isLeaving, leave } =
     useLeaveQuestion({ orgID, team, onBusy, onLeft });
   const teamName = teamInSentence(team.name);
 
@@ -41,7 +41,16 @@ export function LeaveQuestion({
       {isLoading ? (
         <Skeleton className="h-96 w-full" />
       ) : (
-        <FateList fates={fatesOfLeaving({ teamName, chats, files, experts })} />
+        <FateList
+          fates={fatesOfLeaving({
+            teamID: team.id,
+            teamName,
+            chats,
+            files,
+            experts,
+            mayHaveKeys,
+          })}
+        />
       )}
       <Text variant="small" tone="muted">
         {teamAtStart(team.name)}{" "}

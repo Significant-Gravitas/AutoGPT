@@ -24,6 +24,7 @@ import {
   LEE,
   NADIA,
   NICHOLAS,
+  apiKey,
   chat,
   expert,
   file,
@@ -115,10 +116,11 @@ describe("Leaving a team", () => {
         chat({ id: "c" }),
       ],
       files: [file("logo.png"), file("notes.txt")],
+      keys: [apiKey({ team_id_restriction: DESIGN.id })],
     });
     expect(
       await screen.findByText(
-        "Deletes what is in this box, and your runs and schedules here.",
+        "Deletes what is in this box, and more. You'll see the list first.",
       ),
     ).toBeDefined();
 
@@ -129,17 +131,16 @@ describe("Leaving a team", () => {
     expect(await lines(dialog)).toEqual([
       "3 chats, with Otto and 1 otherDeleted",
       "2 files you made or added hereSee them first, to keep a copyDeleted",
-      "Schedules on Design's workflowsDeleted",
-      "Schedules only you useDeleted",
-      "Your runs hereDeleted",
+      "Your runs, schedules, triggers and templates hereDeleted",
       "Alex, your own expert hereDeleted",
+      "API keys you made for DesignAnything built on them stops working.Deleted",
       "Workflows you made in DesignThey stay with the teamKept",
     ]);
     expect(
       dialog
         .getByRole("link", { name: "See them first, to keep a copy" })
         .getAttribute("href"),
-    ).toBe("/artifacts");
+    ).toBe("/artifacts?teamId=team-design");
     expect(
       dialog.getByText(
         "Design is open, so you can join again. What's deleted doesn't come back.",
@@ -163,6 +164,19 @@ describe("Leaving a team", () => {
     expect(await screen.findByText("You're not in Design")).toBeDefined();
   });
 
+  it("doesn't name keys that go on working", async () => {
+    openPage({
+      keys: [
+        apiKey({ team_id_restriction: null }),
+        apiKey({ team_id_restriction: DESIGN.id, status: "REVOKED" }),
+      ],
+    });
+
+    const dialog = await openLeave();
+    expect(await lines(dialog)).toHaveLength(5);
+    expect(dialog.queryByText(/API keys/)).toBeNull();
+  });
+
   it("says what there is none of, and who lets you back into a private team", async () => {
     openPage({ team: { ...DESIGN, join_policy: "PRIVATE" } });
 
@@ -170,9 +184,7 @@ describe("Leaving a team", () => {
     expect(await lines(dialog)).toEqual([
       "No chats here",
       "No files here",
-      "Schedules on Design's workflowsDeleted",
-      "Schedules only you useDeleted",
-      "Your runs hereDeleted",
+      "Your runs, schedules, triggers and templates hereDeleted",
       "No experts of your own here",
       "Workflows you made in DesignThey stay with the teamKept",
     ]);
@@ -195,13 +207,15 @@ describe("Leaving a team", () => {
     server.use(
       http.get("/api/proxy/api/chat/sessions", broken),
       http.get("/api/proxy/api/experts", broken),
+      http.get("/api/proxy/api/api-keys", broken),
     );
 
     const dialog = await openLeave();
-    const [chats, files, , , , experts] = await lines(dialog);
+    const [chats, files, , experts, keys] = await lines(dialog);
     expect(chats).toBe("Your chats hereDeleted");
     expect(files).toContain("100 or more files you made or added here");
     expect(experts).toBe("Your own experts hereDeleted");
+    expect(keys).toContain("API keys you made for Design");
   });
 
   it("stays open when leaving fails", async () => {
@@ -235,7 +249,7 @@ describe("Leaving a team", () => {
       dialog.getByRole("heading", { name: "Leave this team?" }),
     ).toBeDefined();
     expect(await lines(dialog)).toContain(
-      "Schedules on this team's workflowsDeleted",
+      "Workflows you made in this teamThey stay with the teamKept",
     );
     expect(dialog.getByText(/^This team is open/)).toBeDefined();
     expect(

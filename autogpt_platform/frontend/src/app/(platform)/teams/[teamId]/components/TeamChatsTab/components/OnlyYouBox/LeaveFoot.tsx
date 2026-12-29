@@ -67,7 +67,7 @@ export function LeaveFoot({ orgID, orgName, team, onLeave }: Props) {
         {isLongTeamName(team.name) ? "Leave this team" : `Leave ${team.name}`}
       </Button>
       <Text variant="small" tone="muted">
-        Deletes what is in this box, and your runs and schedules here.
+        Deletes what is in this box, and more. You&apos;ll see the list first.
       </Text>
     </div>
   );

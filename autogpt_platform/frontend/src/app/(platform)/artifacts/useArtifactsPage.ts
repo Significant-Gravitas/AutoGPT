@@ -7,7 +7,8 @@ import { isHiddenWorkspaceFile } from "@/lib/workspace-files";
 import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
 import { ancestorsOf } from "./components/WorkspaceFolders/folderTree";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { EVERY_TEAM, FILES_TEAM_PARAM, useFilesScope } from "./useFilesScope";
 
 export type OriginFilter = "all" | "uploaded" | "generated";
 export type ArtifactsView = "list" | "grid";
@@ -39,9 +40,12 @@ export function useArtifactsPage({
   const [expertFilter, setExpertFilter] = useState<string | null>(null);
   const [view, setView] = useState<ArtifactsView>("list");
 
-  const organizationId = useOrgTeamStore((state) => state.activeOrgID);
-  const teamId = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const {
+    organizationId,
+    teamId,
+    team,
+    isReady: isTenantReady,
+  } = useFilesScope();
   const isLeaving = useOrgTeamStore((state) => state.leavingPath !== null);
 
   // The open folder lives in the URL so a reload, a shared link and the back
@@ -150,6 +154,13 @@ export function useArtifactsPage({
     originFilter,
     setOriginFilter,
     selectedFolderId,
+    team,
+    showEveryTeam: () => {
+      const params = new URLSearchParams(currentSearch);
+      params.set(FILES_TEAM_PARAM, EVERY_TEAM);
+      params.delete(FOLDER_PARAM);
+      router.replace(`${pathname}?${params.toString()}`);
+    },
     // Entering a folder is a step forward, so the back button leaves it;
     // leaving replaces, so back does not drop you straight back inside.
     openFolder: (folderId: string) =>
