@@ -257,12 +257,48 @@ describe("TeamPicker", () => {
 
     // Settled, the screen keeps its team as it does before any switch: a
     // later write to storage (another tab, say) doesn't change it.
+    // Written directly, as another tab does: `setLastUsedTeam` would tell the
+    // forms of this one.
     window.localStorage.setItem(
       "create-surface-teams",
       JSON.stringify({ "org-2:copilot": "team-d" }),
     );
     rerender(<Harness />);
     expect(currentValue()).toBe("team-c");
+  });
+});
+
+describe("a team picked in another tab", () => {
+  function pickInAnotherTab(teamId: string) {
+    window.localStorage.setItem(
+      "create-surface-teams",
+      JSON.stringify({ "org-1:copilot": teamId }),
+    );
+  }
+
+  it("can be picked here too", async () => {
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([TEAM_A, TEAM_B]);
+    render(<Harness />);
+    pickInAnotherTab("team-b");
+    expect(currentValue()).toBe("team-a");
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Team" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
+
+    await waitFor(() => expect(currentValue()).toBe("team-b"));
+  });
+
+  it("stays remembered when the team shown here goes away", async () => {
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([TEAM_A, TEAM_B]);
+    render(<Harness />);
+    pickInAnotherTab("team-b");
+
+    act(() => useOrgTeamStore.getState().setTeams([TEAM_B]));
+
+    await waitFor(() => expect(currentValue()).toBe("org-home"));
+    expect(getLastUsedTeam("org-1")).toBe("team-b");
   });
 });
 

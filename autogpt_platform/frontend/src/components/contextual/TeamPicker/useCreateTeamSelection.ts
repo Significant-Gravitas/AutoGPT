@@ -67,19 +67,21 @@ export function useCreateTeamSelection(
 
   useEffect(
     () =>
-      onTeamRemembered((remembered) => {
-        if (remembered.memory === memory) setSelection(remembered);
+      onTeamRemembered(({ orgId: pickedIn, teamId: picked, memory: kind }) => {
+        if (kind !== memory || pickedIn !== activeOrgID) return;
+        setSelection({ orgId: pickedIn, teamId: picked });
       }),
-    [memory],
+    [memory, activeOrgID],
   );
 
   // A stale remembered team is cleared from storage, so a remount doesn't
-  // restore it.
+  // restore it: by the first of the page's forms, and not once another tab
+  // has picked a team since.
   useEffect(() => {
-    if (picksTeam && isStale && activeOrgID) {
-      setLastUsedTeam(activeOrgID, null, memory);
-    }
-  }, [picksTeam, isStale, activeOrgID, memory]);
+    if (!picksTeam || !isStale || !activeOrgID) return;
+    if (getLastUsedTeam(activeOrgID, memory) !== chosenTeamId) return;
+    setLastUsedTeam(activeOrgID, null, memory);
+  }, [picksTeam, isStale, activeOrgID, chosenTeamId, memory]);
 
   // After an organization switch, settle on the new organization's
   // remembered team once its teams have loaded, so storage isn't read again
