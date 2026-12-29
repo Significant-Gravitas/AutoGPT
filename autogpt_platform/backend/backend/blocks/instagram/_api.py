@@ -47,12 +47,12 @@ _MEDIA_FIELDS = (
 _COMMENT_FIELDS = "id,text,username,from,timestamp,like_count"
 
 
-class _Reply(BaseModel):
-    # Validation errors would otherwise quote people's comments.
+class ApiModel(BaseModel):
+    # Validation errors would otherwise quote people's comments, or tokens.
     model_config = ConfigDict(hide_input_in_errors=True)
 
 
-class InstagramMedia(_Reply):
+class InstagramMedia(ApiModel):
     id: str
     caption: str = ""
     media_type: str = Field(
@@ -69,7 +69,7 @@ class InstagramMedia(_Reply):
     )
 
 
-class InstagramComment(_Reply):
+class InstagramComment(ApiModel):
     id: str
     text: str = ""
     username: str = Field(
@@ -85,12 +85,12 @@ class InstagramComment(_Reply):
     like_count: int | None = None
 
 
-class SentMessage(_Reply):
+class SentMessage(ApiModel):
     recipient_id: str
     message_id: str
 
 
-class _CreatedComment(_Reply):
+class _CreatedComment(ApiModel):
     id: str
 
 
@@ -102,17 +102,17 @@ class Listing(BaseModel, Generic[Model]):
     has_more: bool
 
 
-class _Cursors(_Reply):
+class _Cursors(ApiModel):
     after: str | None = None
 
 
-class _Paging(_Reply):
+class _Paging(ApiModel):
     cursors: _Cursors = Field(default_factory=_Cursors)
     # Only says that another page exists: the URL itself carries the token.
     next: str | None = None
 
 
-class _Page(_Reply, Generic[Model]):
+class _Page(ApiModel, Generic[Model]):
     data: list[Model]
     paging: _Paging = Field(default_factory=_Paging)
 
@@ -134,6 +134,13 @@ class InstagramClient:
             "Accept": "application/json",
         }
 
+    def wrote(self, comment: InstagramComment) -> bool:
+        """Whether the account wrote it. A handle can pass to somebody else, so it
+        only decides when Instagram leaves the author's ID out."""
+        if comment.author_id:
+            return comment.author_id == self.account_id
+        return bool(self.username) and comment.username == self.username
+
     async def list_media(
         self, limit: int, keep: Callable[[InstagramMedia], bool]
     ) -> Listing[InstagramMedia]:
@@ -152,8 +159,11 @@ class InstagramClient:
         keep: Callable[[InstagramComment], bool],
         posted_after: datetime | None = None,
     ) -> Listing[InstagramComment]:
-        """The post's top-level comments, newest first, without the replies
-        under them."""
+        """The post's top-level comments, without the replies under them.
+        Instagram lists them newest first, so a whole page older than
+        `posted_after` ends the search:
+        https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments
+        """
         return await self._scan(
             _Page[InstagramComment],
             f"{instagram_id(media_id, 'media_id')}/comments",
@@ -208,10 +218,10 @@ class InstagramClient:
             if len(found) >= limit:
                 more = len(found) > limit or cursor is not None
                 return Listing(records=found[:limit], has_more=more)
-            past_the_newest = (
+            past_cutoff = (
                 too_old is not None and page.data and all(map(too_old, page.data))
             )
-            if cursor is None or past_the_newest:
+            if cursor is None or past_cutoff:
                 return Listing(records=found, has_more=False)
             params = {**params, "after": cursor}
         return Listing(records=found, has_more=True)

@@ -20,7 +20,6 @@ from pydantic import (
     AliasChoices,
     AliasPath,
     BaseModel,
-    ConfigDict,
     Field,
     SecretStr,
     ValidationError,
@@ -31,7 +30,7 @@ from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName
 from backend.util.request import HTTPServerError, Response
 
-from ._api import GRAPH_HOST, GRAPH_URL, parse_reply, send_request
+from ._api import GRAPH_HOST, GRAPH_URL, ApiModel, parse_reply, send_request
 from ._errors import MAX_QUOTED_MESSAGE, InstagramError, raise_for_error, read_error
 
 logger = logging.getLogger(__name__)
@@ -182,12 +181,7 @@ class InstagramOAuthHandler(BaseOAuthHandler):
         return parse_reply(_LongLivedToken, response)
 
 
-class _Reply(BaseModel):
-    # A malformed reply must not copy its tokens into a validation error.
-    model_config = ConfigDict(hide_input_in_errors=True)
-
-
-class _ShortLivedToken(_Reply):
+class _ShortLivedToken(ApiModel):
     """Meta documents this reply wrapped in `data`, but also sends it bare, with
     `permissions` as a list."""
 
@@ -211,16 +205,16 @@ class _ShortLivedToken(_Reply):
         return self.permissions
 
 
-class _LongLivedToken(_Reply):
+class _LongLivedToken(ApiModel):
     access_token: SecretStr = Field(min_length=1)
     expires_in: int = Field(gt=0)
 
 
-class _Profile(_Reply):
+class _Profile(ApiModel):
     # `id` is another number, which means nothing outside this app; `user_id` is
     # the account's own, which messages are sent from and webhooks name.
     account_id: str = Field(
-        min_length=1,
+        pattern=r"^[0-9]{1,32}$",
         coerce_numbers_to_str=True,
         validation_alias=AliasChoices("user_id", AliasPath("data", 0, "user_id")),
     )

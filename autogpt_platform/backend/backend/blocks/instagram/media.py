@@ -14,7 +14,13 @@ from backend.sdk import (
     SchemaField,
 )
 
-from ._api import InstagramClient, InstagramMedia, Listing
+from ._api import (
+    MAX_SCAN_PAGES,
+    MEDIA_PAGE_SIZE,
+    InstagramClient,
+    InstagramMedia,
+    Listing,
+)
 from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -22,6 +28,9 @@ from ._config import (
     InstagramCredentialsInput,
     instagram_credentials_field,
 )
+
+# The most one run looks through.
+MAX_MEDIA = MEDIA_PAGE_SIZE * MAX_SCAN_PAGES
 
 MediaKind = Literal["all", "posts", "reels"]
 
@@ -62,7 +71,7 @@ class InstagramListMediaBlock(Block):
         )
         has_more: bool = SchemaField(
             description="True when there may be older ones. Raise limit, up to 500; "
-            "anything older than the 2,000 newest can't be reached"
+            f"anything older than the {MAX_MEDIA:,} newest can't be reached"
         )
 
     def __init__(self):

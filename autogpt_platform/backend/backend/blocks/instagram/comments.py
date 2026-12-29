@@ -15,7 +15,13 @@ from backend.sdk import (
     SchemaField,
 )
 
-from ._api import InstagramClient, InstagramComment, Listing
+from ._api import (
+    COMMENT_PAGE_SIZE,
+    MAX_SCAN_PAGES,
+    InstagramClient,
+    InstagramComment,
+    Listing,
+)
 from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -24,6 +30,9 @@ from ._config import (
     instagram_credentials_field,
 )
 from ._oauth import InstagramScope
+
+# The most one run looks through.
+MAX_COMMENTS = COMMENT_PAGE_SIZE * MAX_SCAN_PAGES
 
 # Thai, Lao, Burmese, Khmer, Japanese and Chinese put no spaces between words, and
 # Korean adds endings to them: a letter of theirs next to a keyword ends it.
@@ -75,7 +84,7 @@ class InstagramGetMediaCommentsBlock(Block):
             advanced=True,
         )
         limit: int = SchemaField(
-            description="Most comments to return", default=50, ge=1, le=1000
+            description="Most comments to return", default=50, ge=1, le=MAX_COMMENTS
         )
 
     class Output(BlockSchemaOutput):
@@ -91,7 +100,8 @@ class InstagramGetMediaCommentsBlock(Block):
         )
         has_more: bool = SchemaField(
             description="True when older comments may match too. Raise limit, up to "
-            "1,000; comments older than the 1,000 newest can't be reached"
+            f"{MAX_COMMENTS:,}; comments older than the {MAX_COMMENTS:,} newest "
+            "can't be reached"
         )
 
     def __init__(self):
@@ -134,11 +144,7 @@ class InstagramGetMediaCommentsBlock(Block):
         matches = keyword_pattern(data.keywords)
 
         def keep(comment: InstagramComment) -> bool:
-            own = (
-                comment.author_id == client.account_id
-                or comment.username == client.username
-            )
-            if own and not data.include_own_comments:
+            if not data.include_own_comments and client.wrote(comment):
                 return False
             return matches is None or bool(matches.search(folded(comment.text)))
 

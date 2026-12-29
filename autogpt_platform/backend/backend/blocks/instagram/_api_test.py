@@ -204,6 +204,27 @@ async def test_the_accounts_own_comments_are_left_out_unless_asked_for(
 
 
 @pytest.mark.parametrize(
+    "author, own",
+    [
+        ({"id": ACCOUNT_ID, "username": "newhandle"}, True),
+        ({"id": PERSON_ID, "username": "mapleflorist"}, False),
+        (None, True),
+    ],
+    ids=["renamed", "old handle, somebody else", "no ID given"],
+)
+async def test_the_accounts_id_decides_and_its_handle_only_without_one(
+    author: dict[str, str] | None, own: bool
+):
+    comment = _comment("1", "LEADS", username="mapleflorist", **{"from": author})
+    if author is None:
+        del comment["from"]
+    with fake_instagram() as instagram:
+        instagram.on(COMMENTS, _page(comment))
+        outputs = await run(InstagramGetMediaCommentsBlock(), media_id=MEDIA_ID)
+    assert _ids(outputs) == ([] if own else ["1"])
+
+
+@pytest.mark.parametrize(
     "posted_after",
     ["2026-12-20T10:05:00", "2026-12-20T10:05:00Z", "2026-12-20T05:05:00-05:00"],
 )
