@@ -276,6 +276,7 @@ async def test_what_the_sql_block_runs_is_explained_however_it_reads(query):
         "DROP TABLE orders",
         "update orders\nset shown = false",
         "UPDATE ONLY shop.orders SET shown = false",
+        'update "orders" as o set shown = false',
     ],
 )
 async def test_so_is_the_query_of_another_block_where_it_reads_as_sql(query):
