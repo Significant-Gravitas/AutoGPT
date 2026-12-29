@@ -63,6 +63,8 @@ async def test_days_are_the_shops_and_the_last_one_counts_whole(name):
             },
             "before the start",
         ),
+        ({"end_date": "9999-12-31", "time_zone": "America/Chicago"}, "too far away"),
+        ({"start_date": "0001-01-01", "time_zone": "Asia/Tokyo"}, "too far away"),
     ],
 )
 async def test_days_that_make_no_sense_ask_nothing(name, inputs, says):
@@ -168,6 +170,14 @@ async def test_a_shipment_with_nothing_filled_in_is_still_listed():
         out = await run(ShipStationListShipmentsBlock())
     assert out["shipments"][0]["shipment_id"] == "se-1"
     assert out["shipments"][0]["weight"] == ""
+
+
+async def test_a_date_that_stands_for_none_does_not_stop_the_list():
+    blank = {"shipment_id": "se-1", "created_at": "0001-01-01T00:00:00Z"}
+    with fake_shipstation() as fake:
+        fake.on("GET /shipments", page("shipments", [blank]))
+        out = await run(ShipStationListShipmentsBlock(), time_zone="America/Chicago")
+    assert out["shipments"][0]["created_at"] == ""
 
 
 async def test_shipment_filters_reach_shipstation():
