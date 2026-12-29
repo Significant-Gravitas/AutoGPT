@@ -22,7 +22,7 @@ from backend.copilot.tools.delegate_to_expert import (
     open_delegation_thread,
     run_delegated_turn,
 )
-from backend.copilot.tools.expert_thread_fixtures import (
+from backend.copilot.tools.test.expert_threads import (
     target_expert,
     thread_turn_tasks,
 )

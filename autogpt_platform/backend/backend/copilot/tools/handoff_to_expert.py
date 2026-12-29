@@ -42,7 +42,7 @@ from backend.copilot.sdk.session_waiter import (
     run_copilot_turn_via_queue,
 )
 from backend.copilot.tasks.gating import tasks_enabled
-from backend.copilot.tasks.whose import keeps_tasks
+from backend.copilot.tasks.whose import handed_over_task_keeping
 from backend.copilot.tree import SpawnRequest
 from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
@@ -212,7 +212,7 @@ class HandoffToExpertTool(BaseTool):
             ),
             # A turn that keeps no tasks hands over work that keeps none,
             # though the chat it opens is *user_id*'s (``whose.keeps_tasks``).
-            keeps_no_tasks=not keeps_tasks(session, user_id),
+            **handed_over_task_keeping(session, user_id),
         )
         outcome, result = await self._queue_task(
             user_id, session, inner.session_id, prompt, context

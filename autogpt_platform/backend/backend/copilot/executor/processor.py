@@ -595,16 +595,16 @@ def _keeps_tasks(entry: CoPilotExecutionEntry, session: "ChatSession | None") ->
 def _own_row_id(entry: CoPilotExecutionEntry, session: "ChatSession") -> str | None:
     """The saved user row *entry*'s turn answers, when the chat holds it as
     the turn starts: the route saves it, and so do a turn that waited in the
-    queue and a held call's wake (with no author, on a row saved before they
-    named their sender). Among the chat's newest user rows that no one else
-    sent, the one whose text is the turn's message; None when the engine has
-    yet to save it."""
+    queue and a held call's wake, with no author as dev saves them. Among the
+    chat's newest user rows that no one else sent (``whose.sender``), the one
+    whose text is the turn's message; None when the engine has yet to save
+    it."""
     if not entry.is_user_message or not entry.message:
         return None
     for row in reversed(session.messages):
         if row.role != "user":
             return None
-        if row.author_user_id not in (None, entry.user_id):
+        if whose.sender(row) not in (None, entry.user_id):
             continue
         if row.content == entry.message:
             return row.id

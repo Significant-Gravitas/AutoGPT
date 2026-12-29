@@ -160,7 +160,10 @@ async def test_a_2000_message_chat_builds_its_packet_from_a_bounded_read():
         asked.append(limit)
         rows = [r for r in chat if (r.sequence or 0) >= after_sequence][:limit]
         session = MagicMock(
-            spec=ChatSessionInfo, archived_at=None, user_id=user_id, is_multiplayer=False
+            spec=ChatSessionInfo,
+            archived_at=None,
+            user_id=user_id,
+            is_multiplayer=False,
         )
         return MagicMock(messages=rows, session=session)
 

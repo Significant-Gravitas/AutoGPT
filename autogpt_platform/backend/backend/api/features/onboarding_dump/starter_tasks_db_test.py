@@ -26,6 +26,7 @@ from backend.copilot.tasks import gating, keeper, starter
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+from backend.data.tenancy import tenancy_for_new_row
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -41,7 +42,9 @@ async def user_id() -> AsyncIterator[str]:
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def hired(user_id: str) -> AsyncIterator[tuple[str, str]]:
-    """``(template, hire)``: a roster template and the user's hire of it."""
+    """``(template, hire)``: a roster template and the user's hire of it, in
+    their personal organization, where a hire from Home lands."""
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     template = await PrismaExpert.prisma().create(
         data={
             "name": "Ledger",
@@ -54,6 +57,8 @@ async def hired(user_id: str) -> AsyncIterator[tuple[str, str]]:
     hire = await PrismaExpert.prisma().create(
         data={
             "ownerUserId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "name": "Ledger",
             "role": "Finance",
             "identity": "Keeps the books.",
@@ -112,8 +117,13 @@ async def _first_turn(user_id: str, chat_id: str, prompt: str) -> str:
 
 
 async def _change(user_id: str, task_ids: list[str], state: str, **extra: Any):
+    """The change, asked from the user's personal organization, where Home
+    shows the ideas."""
     update = SuggestedTasksUpdate(task_ids=task_ids, state=state, **extra)
-    return await suggested_tasks.update_suggested_tasks(user_id, update)
+    organization_id, _ = await tenancy_for_new_row(user_id, None)
+    return await suggested_tasks.update_suggested_tasks(
+        user_id, update, organization_id=organization_id
+    )
 
 
 async def test_starting_a_suggested_task_makes_one_task_its_expert_owns(

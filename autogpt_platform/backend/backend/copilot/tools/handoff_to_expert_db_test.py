@@ -12,12 +12,12 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.tasks import keeper
 from backend.copilot.tools import handoff_to_expert
-from backend.copilot.tools.expert_thread_fixtures import (
+from backend.copilot.tools.handoff_to_expert import HandoffToExpertTool
+from backend.copilot.tools.models import SubSessionStatusResponse
+from backend.copilot.tools.test.expert_threads import (
     target_expert,
     thread_turn_tasks,
 )
-from backend.copilot.tools.handoff_to_expert import HandoffToExpertTool
-from backend.copilot.tools.models import SubSessionStatusResponse
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")

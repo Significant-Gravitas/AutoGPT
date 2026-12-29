@@ -74,10 +74,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Delete a library folder",
@@ -118,9 +115,7 @@
           "folder_id": "f-archive"
         },
         "clipped": [],
-        "shown": [
-          "agent_ids"
-        ],
+        "shown": ["agent_ids"],
         "fields": [
           {
             "key": "agent_ids",
@@ -326,10 +321,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Move workflows into a library folder",
@@ -420,10 +412,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Pause a schedule",
@@ -509,10 +498,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Send a message to",
@@ -545,9 +531,7 @@
           "credential_id": "[redacted]"
         },
         "clipped": [],
-        "shown": [
-          "expert_id"
-        ],
+        "shown": ["expert_id"],
         "fields": [
           {
             "key": "expert_id",
@@ -628,10 +612,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Give an Expert an account",
@@ -722,10 +703,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Edit a workflow",
@@ -804,10 +782,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Update a preset",
@@ -886,10 +861,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Delete a preset",
@@ -968,10 +940,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Schedule a routine",
@@ -1004,10 +973,7 @@
           "store_listing_version_id": "slv-receipts"
         },
         "clipped": [],
-        "shown": [
-          "store_listing_version_id",
-          "expert_id"
-        ],
+        "shown": ["store_listing_version_id", "expert_id"],
         "fields": [
           {
             "key": "store_listing_version_id",
@@ -1099,10 +1065,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Give an Expert a workflow",
@@ -1174,10 +1137,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Take a workflow from an Expert",
@@ -1267,10 +1227,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Confirm the team change",
@@ -1303,9 +1260,7 @@
           "path": "/reports/q3-report.pdf"
         },
         "clipped": [],
-        "shown": [
-          "file_id"
-        ],
+        "shown": ["file_id"],
         "fields": [
           {
             "key": "file_id",
@@ -1376,10 +1331,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Delete a file",
@@ -1451,10 +1403,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Delete a preset",
@@ -1488,10 +1437,7 @@
           "session_id": "s-q3"
         },
         "clipped": [],
-        "shown": [
-          "delay_seconds",
-          "session_id"
-        ],
+        "shown": ["delay_seconds", "session_id"],
         "fields": [
           {
             "key": "delay_seconds",
@@ -1555,10 +1501,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Schedule a follow-up",
@@ -1591,9 +1534,7 @@
           "cron": "0 9 * * 1"
         },
         "clipped": [],
-        "shown": [
-          "cron"
-        ],
+        "shown": ["cron"],
         "fields": [
           {
             "key": "cron",
@@ -1622,10 +1563,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Schedule a follow-up",
@@ -1706,10 +1644,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Give a task to",
@@ -1744,9 +1679,7 @@
           "summary": "Finds the head of partnerships at each of the three studios, from their own sites and public profiles."
         },
         "clipped": [],
-        "shown": [
-          "summary"
-        ],
+        "shown": ["summary"],
         "fields": [
           {
             "key": "summary",
@@ -1775,10 +1708,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Start",
@@ -1813,9 +1743,7 @@
           "summary": "Writes a three-sentence intro to each person found, naming one recent project of their studio. Nothing is sent."
         },
         "clipped": [],
-        "shown": [
-          "summary"
-        ],
+        "shown": ["summary"],
         "fields": [
           {
             "key": "summary",
@@ -1844,10 +1772,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Start",
@@ -1904,10 +1829,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Start",
@@ -1938,16 +1860,11 @@
         "arguments": {
           "title": "Monday digest",
           "prompt": "Every Monday, run block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 via run_capability and post what moved in churn and trial-to-paid.",
-          "crons": [
-            "0 8 * * 1"
-          ],
+          "crons": ["0 8 * * 1"],
           "expert_id": "exp-ada"
         },
         "clipped": [],
-        "shown": [
-          "crons",
-          "expert_id"
-        ],
+        "shown": ["crons", "expert_id"],
         "fields": [
           {
             "key": "crons",
@@ -2005,10 +1922,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Schedule a routine",
@@ -2042,9 +1956,7 @@
           "delay_seconds": 7200
         },
         "clipped": [],
-        "shown": [
-          "delay_seconds"
-        ],
+        "shown": ["delay_seconds"],
         "fields": [
           {
             "key": "delay_seconds",
@@ -2073,10 +1985,7 @@
         "reason_code": "",
         "check_note": "",
         "details": [],
-        "chat_rules_allowed": [
-          "allow",
-          "judge"
-        ],
+        "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
         "headline": {
           "ask": "Schedule a routine",

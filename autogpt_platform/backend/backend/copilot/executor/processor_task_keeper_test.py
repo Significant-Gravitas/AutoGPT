@@ -350,6 +350,31 @@ async def test_a_row_another_participant_sent_is_not_the_turns_own():
 
 
 @pytest.mark.asyncio
+async def test_a_participants_queued_row_is_not_the_turns_own():
+    """A participant's turn that waited in the queue is saved with no author,
+    under their usage. Holding the same words as the creator's row, it is
+    still theirs, so the turn names the creator's row."""
+    keeper = AsyncMock()
+    session = ChatSession.new("user-1", dry_run=False)
+    session.messages = [
+        ChatMessage(id="row-1", role="assistant", content="Done."),
+        ChatMessage(id="row-2", role="user", content="hi"),
+        ChatMessage(
+            id="row-3",
+            role="user",
+            content="hi",
+            metadata={"cost_context": {"user_id": "guest-1", "trial_id": None}},
+        ),
+    ]
+
+    with _turn_runs([], keeper, [], session=session):
+        await _run(_entry())
+
+    [turn_end] = keeper.await_args.args
+    assert turn_end.own_row_id == "row-2"
+
+
+@pytest.mark.asyncio
 async def test_a_turn_whose_row_is_not_saved_names_none():
     keeper = AsyncMock()
     session = ChatSession.new("user-1", dry_run=False)

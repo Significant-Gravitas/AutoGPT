@@ -242,9 +242,9 @@ async def test_the_creators_queued_row_names_them_after_a_participants_turn(
     creator, guest
 ):
     """A turn that waited in the queue saves its row before the turn starts,
-    and names the creator as its sender. After another participant's named
-    turn, the keeper reads that row as the creator's even when the turn
-    cannot say which row it answers."""
+    with no author as dev saves it, under the creator's usage. After another
+    participant's named turn, the keeper reads that row as the creator's even
+    when the turn cannot say which row it answers."""
     chat_id = await _chat(creator)
     await keep_tasks_after_turn(_turn(creator, chat_id, ended_at=_ended(3)))
     await save_rows(
@@ -275,6 +275,47 @@ async def test_the_creators_queued_row_names_them_after_a_participants_turn(
 
     assert read is not None
     assert [row.sequence for row in read.rows] == [6, 7]
+
+
+async def test_a_participants_queued_turn_stays_theirs(
+    creator, guest, mocker: MockerFixture
+):
+    """Another participant's turn that waited in the queue is saved with no
+    author, as dev saves it, under their usage: it and the to-do list after
+    it are theirs, so the creator's next turn neither reads nor ties them."""
+    # Who may take part in the chat is the chat route's check, not this one's.
+    mocker.patch.object(turn_queue, "require_exact_chat_session_scope", AsyncMock())
+    chat_id = await _chat(creator)
+    await keep_tasks_after_turn(_turn(creator, chat_id, ended_at=_ended(3)))
+    organization_id, team_id = await tenancy_for_new_row(guest, None)
+    queued = await turn_queue.enqueue_turn(
+        user_id=guest,
+        session_id=chat_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        message="Book a caterer too",
+    )
+    assert queued is not None and queued.sequence == 4
+    await PrismaChatMessage.prisma().update(
+        where={"id": queued.id}, data={"createdAt": at(4)}
+    )
+    await save_rows(
+        chat_id,
+        [
+            *todo_call(5, "todo-2", ("Book a caterer", "in_progress")),
+            assistant_row(7, "Booking the caterer."),
+            user_row(8, "How is it going?").model_copy(
+                update={"author_user_id": creator}
+            ),
+            assistant_row(9, "Still drafting."),
+        ],
+    )
+    turn = _turn(creator, chat_id, turn_id="turn-2", started_at=at(8))
+
+    read = await keeper.read_chat(turn, watermark=3, has_task=True)
+
+    assert read is not None
+    assert [row.sequence for row in read.rows] == [8, 9]
 
 
 @pytest.mark.parametrize(

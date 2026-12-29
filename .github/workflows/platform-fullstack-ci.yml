@@ -191,6 +191,9 @@ jobs:
 
       - name: Check for TypeScript errors
         run: pnpm types
+        # The whole-project check needs about 4.5 GB, past Node's default heap.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         if: success() || (steps.generate-api-client.outcome == 'success')
 
       - name: Upload validator test report

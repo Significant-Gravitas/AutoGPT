@@ -540,6 +540,7 @@ async def test_a_stop_gives_back_the_persons_follow_ups_and_a_pick_made_on_home(
     await stream_registry.create_session(
         session_id, test_user_id, "", "", turn_id=f"running-{uuid.uuid4().hex}"
     )
+    _stub_boundaries(mocker, test_user_id)
     picked_on_home = answer_message("Which day?", "Monday")
     for message, metadata in (
         ("typed while it ran", None),
@@ -556,7 +557,6 @@ async def test_a_stop_gives_back_the_persons_follow_ups_and_a_pick_made_on_home(
             require_turn_in_flight=True,
         )
         assert queued.turn_in_flight is True
-    _stub_boundaries(mocker)
     mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_TIMEOUT_SECONDS", 0.05)
 
     async with _client() as client:

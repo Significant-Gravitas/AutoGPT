@@ -53,6 +53,7 @@ from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.response_model import StreamStatus, StreamToolOutputAvailable
 from backend.copilot.tasks.rows import SIGN_IN_TYPES
 from backend.copilot.tasks.wake_line import wake_task_title
+from backend.copilot.tasks.whose import WAKE_ROW_KEY
 from backend.copilot.tool_image import HeldImage, ToolImage, parse_held_image
 from backend.copilot.tree import HELD_IN_TREES_KEY, TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext, restore_cost_context
@@ -103,7 +104,7 @@ _Run = Callable[[], Awaitable[_Ran]]
 
 WAKE_MESSAGE = "I answered an action that was waiting for my approval."
 # Metadata on the user rows an answered card writes: the wake, and each result.
-_WAKE_KEY = "held_calls_answered"
+_WAKE_KEY = WAKE_ROW_KEY
 _RESULT_KEY = "held_call"
 _RESULT_END = "\n</held_call_result>"
 _RESEND = (
@@ -552,8 +553,6 @@ async def wake(
                                 role="user",
                                 content=message,
                                 metadata=metadata,
-                                # The user's own turn, in their own chat.
-                                author_user_id=user_id,
                             ),
                         )
                         is None

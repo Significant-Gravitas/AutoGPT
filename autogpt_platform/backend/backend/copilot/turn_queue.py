@@ -334,9 +334,6 @@ async def enqueue_turn(
                     content=message,
                     sequence=live_sequence,
                     metadata=metadata or None,
-                    # As the chat route saves a user row: in a shared chat it
-                    # says whose turn it starts.
-                    author_user_id=user_id if is_user_message else None,
                 )
             except BaseException as exc:
                 if only_if_idle:

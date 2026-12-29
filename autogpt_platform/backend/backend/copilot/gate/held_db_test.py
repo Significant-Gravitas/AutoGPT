@@ -901,11 +901,10 @@ async def test_an_answer_on_an_idle_chat_starts_its_turn(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_wake_is_saved_as_the_users_own_message(
-    setup_test_user, test_user_id, gate_on
-):
-    """A wake runs only in the user's own chat, as their turn, so its row
-    names them as its sender, as the chat route's rows do."""
+async def test_a_wake_is_saved_as_dev_saves_it(setup_test_user, test_user_id, gate_on):
+    """A wake's row names no author, as dev saves it. It runs only in the
+    user's own chat, and its turn tells the task keeper which row it answers
+    (``TurnEnd.own_row_id``), so the keeper reads it as the creator's."""
     session = await _new_session(test_user_id)
     review_id = await _hold(session, test_user_id, "wake")
     await _answer(review_id, ReviewStatus.APPROVED)
@@ -916,7 +915,7 @@ async def test_a_wake_is_saved_as_the_users_own_message(
     woken = await get_chat_session(session.session_id, test_user_id)
     assert woken is not None
     [wake_row] = [m for m in woken.messages if m.content == held.WAKE_MESSAGE]
-    assert wake_row.author_user_id == test_user_id
+    assert wake_row.author_user_id is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

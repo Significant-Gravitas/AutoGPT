@@ -263,17 +263,10 @@ async def test_a_queued_message_is_stored_as_the_engines_will_read_it(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("is_user_message", "author"),
-    [(True, "u1"), (False, None)],
-    ids=["user row", "other row"],
-)
-async def test_a_queued_message_names_who_sent_it(
-    is_user_message: bool, author: str | None
-) -> None:
-    """A queued user row is its sender's, as one the chat route saves is, so
-    in a chat others take part in it says whose turn it starts. Any other
-    row has no author."""
+@pytest.mark.parametrize("is_user_message", [True, False], ids=["user", "other"])
+async def test_a_queued_row_is_saved_as_dev_saves_it(is_user_message: bool) -> None:
+    """A queued row names no author, as dev saves it; the usage it runs under
+    names its sender, which is how the task keeper tells whose turn it is."""
     db = MagicMock()
     db.get_next_sequence = AsyncMock(return_value=1)
     db.add_chat_message = AsyncMock(return_value=_pyd_message())
@@ -291,7 +284,9 @@ async def test_a_queued_message_names_who_sent_it(
             is_user_message=is_user_message,
         )
 
-    assert db.add_chat_message.call_args.kwargs.get("author_user_id") == author
+    saved = db.add_chat_message.call_args.kwargs
+    assert "author_user_id" not in saved
+    assert saved["metadata"]["cost_context"]["user_id"] == "u1"
 
 
 @pytest.mark.asyncio

@@ -70,7 +70,7 @@ from backend.copilot.tasks.levels import (
 )
 from backend.copilot.tasks.reply_step import offer_from_reply
 from backend.copilot.tasks.start import ChatRead, open_chat_tasks, signal_task
-from backend.copilot.tasks.whose import creators_turns, keeps_tasks
+from backend.copilot.tasks.whose import creators_turns, keeps_tasks, opener
 from backend.data.db_accessors import chat_db, expert_tasks_db, review_db
 from backend.data.expert_task_cards import WaitingCard
 from backend.data.expert_task_models import ExpertTask
@@ -324,8 +324,8 @@ async def _decide(
 async def _owner_before(
     turn: TurnEnd, session: ChatSessionInfo, rows: list[ChatMessage]
 ) -> str | None:
-    """Who sent the turn a read starts in the middle of: the sender of the
-    newest user row before it that names one. Only a chat several people talk
+    """Who sent the turn a read starts in the middle of: whoever opened it at
+    the newest user row before it that says (``whose.opener``). Only a chat several people talk
     in can have another's turn there; None means the creator's."""
     if not session.is_multiplayer or not rows or rows[0].role == "user":
         return None
@@ -340,9 +340,9 @@ async def _owner_before(
         )
         if page is None or not page.messages:
             return None
-        named = [r for r in page.messages if r.role == "user" and r.author_user_id]
-        if named:
-            return named[-1].author_user_id
+        openers = [o for r in page.messages if (o := opener(r, session.user_id))]
+        if openers:
+            return openers[-1]
         if not page.has_more:
             return None
         before = page.messages[0].sequence or 0

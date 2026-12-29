@@ -29,6 +29,9 @@ from backend.copilot.tasks import gating
 from backend.util.exceptions import NotFoundError
 
 USER = "user-1"
+# The organization the request works in: Home's ideas show on the person's
+# personal one.
+ORG = "org-personal"
 NOW = datetime(2026, 11, 2, 9, 30, tzinfo=UTC)
 
 OPEN = {"title": "Chase unpaid invoices", "prompt": "Chase my invoices."}
@@ -189,13 +192,18 @@ def _given(mocker: MockerFixture, name: str) -> OneRow:
 async def _change(
     mocker: MockerFixture, name: str, *, store: OneRow | None = None, **overrides: Any
 ) -> SuggestedTasksResponse | type[Exception]:
-    """Make the case's change to *store* (a fresh copy of its rows if none)."""
+    """Make the case's change to *store* (a fresh copy of its rows if none).
+
+    An unknown row or a failed read answers with its error's type; any other
+    error is a broken call and fails the test."""
     if store is None:
         _given(mocker, name)
     update = SuggestedTasksUpdate(**{**CASES[name][1], **overrides})
     try:
-        return await suggested_tasks.update_suggested_tasks(USER, update)
-    except Exception as error:
+        return await suggested_tasks.update_suggested_tasks(
+            USER, update, organization_id=ORG
+        )
+    except (NotFoundError, RuntimeError) as error:
         return type(error)
 
 
@@ -304,6 +312,7 @@ async def test_the_owner_is_the_chats_expert_when_the_list_has_to_guess(
 
     answer = await _change(mocker, "start an owned row")
 
+    roster.assert_awaited_once_with(USER, with_metrics=False, organization_id=ORG)
     assert start.await_args is not None
     assert start.await_args.kwargs["expert_id"] is None
     assert _summary(answer) == (

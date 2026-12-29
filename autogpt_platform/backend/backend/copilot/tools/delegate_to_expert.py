@@ -57,7 +57,7 @@ from backend.copilot.sdk.session_waiter import (
 )
 from backend.copilot.tasks.early import start_given_work_soon
 from backend.copilot.tasks.gating import tasks_may_be_on
-from backend.copilot.tasks.whose import keeps_tasks
+from backend.copilot.tasks.whose import handed_over_task_keeping, keeps_tasks
 from backend.copilot.tree import TREE_KEY, SpawnRequest
 from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
@@ -637,7 +637,7 @@ async def open_delegation_thread(
         # Decided here, from the expert row already in hand, so the
         # thread cannot pick up a looser default written in between.
         inherited_autopilot_mode=child_autopilot_mode(session, target.autopilot_mode),
-        keeps_no_tasks=not keeps_tasks(session, user_id),
+        **handed_over_task_keeping(session, user_id),
     )
     return new_session.session_id
 
