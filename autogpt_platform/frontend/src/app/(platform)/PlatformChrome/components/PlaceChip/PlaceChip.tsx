@@ -31,7 +31,7 @@ export function PlaceChip() {
 function Chip({ pathname }: { pathname: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const isHomeScrolled = useIsHomeScrolled();
-  const { active, organizations } = useOrganizationPlaces();
+  const { active, organizations, isInOrganization } = useOrganizationPlaces();
   const { data: profile } = useOwnProfile();
   const pageName = getPageName(pathname, useExpertsLabels().name);
   if (!active) return null;
@@ -63,7 +63,7 @@ function Chip({ pathname }: { pathname: string }) {
           onClick={() => setIsOpen(true)}
           className="pointer-events-auto inline-flex h-9 max-w-[min(15rem,calc(100vw-9rem))] min-w-0 items-center gap-1.5 rounded-pill border border-border-base bg-surface pr-2.5 pl-1.5 shadow-md transition-colors outline-none hover:bg-surface-muted focus-visible:ring-1 focus-visible:ring-focus"
         >
-          {active.isPersonal ? (
+          {!isInOrganization ? (
             <InitialAvatar
               src={person.avatarSrc}
               name={person.name}
@@ -87,7 +87,7 @@ function Chip({ pathname }: { pathname: string }) {
             tone="body"
             className="truncate"
           >
-            {active.isPersonal ? "Personal" : active.name}
+            {isInOrganization ? active.name : "Personal"}
           </Text>
           <Icon
             icon={ArrowDown01Icon}
@@ -100,7 +100,7 @@ function Chip({ pathname }: { pathname: string }) {
       )}
       {pathname === "/teams" ? <TeamCount orgID={active.id} /> : null}
       <PlaceSheet
-        place={active}
+        organization={isInOrganization ? active : null}
         person={person}
         isOpen={isOpen}
         onOpenChange={setIsOpen}
