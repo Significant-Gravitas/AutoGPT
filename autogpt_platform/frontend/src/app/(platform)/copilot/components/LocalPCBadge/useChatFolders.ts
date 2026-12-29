@@ -8,8 +8,8 @@ import {
 import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEntry";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
-import { toast } from "@/components/molecules/Toast/use-toast";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -26,8 +26,13 @@ interface Props {
 // from the next message, so the chat's own list is refetched to show it.
 export function useChatFolders({ sessionID, machineID }: Props) {
   const queryClient = useQueryClient();
-  const { organizationId, teamId } = useCopilotTenantScope();
-  const tenantRequest = getTenantRequestInit(organizationId, teamId);
+  // The chat's own organization and team, not the nav's: the routes check
+  // them, and a chat opened from a link can belong to another scope.
+  const tenantScope = useCopilotTenantScope();
+  const requestInit = getTenantRequestInit(
+    tenantScope.organizationId,
+    tenantScope.teamId,
+  );
   const [isPickerOpen, setPickerOpen] = useState(false);
   const [isBusy, setBusy] = useState(false);
 
@@ -43,23 +48,11 @@ export function useChatFolders({ sessionID, machineID }: Props) {
       ? machinesQuery.data.data.executors
       : NO_MACHINES;
 
-  // Refetches the chat so its folder list shows the change. A refetch that
-  // fails is reported on its own: the folder change itself went through, but
-  // the list on screen may be behind it.
   function refreshSession() {
     if (!sessionID) return Promise.resolve();
-    return queryClient
-      .refetchQueries(
-        { queryKey: getGetV2GetSessionQueryKey(sessionID) },
-        { throwOnError: true },
-      )
-      .catch(() => {
-        toast({
-          variant: "destructive",
-          title: "Folder list may be out of date",
-          description: "Reload the page to refresh it.",
-        });
-      });
+    return queryClient.invalidateQueries({
+      queryKey: getGetV2GetSessionQueryKey(sessionID),
+    });
   }
 
   function addFolder(
@@ -67,9 +60,17 @@ export function useChatFolders({ sessionID, machineID }: Props) {
     browseID: string,
     directory: DirectoryEntry,
   ) {
-    if (!sessionID || machine.machine_id !== machineID)
-      return Promise.resolve();
+    if (!sessionID) return Promise.resolve();
     setPickerOpen(false);
+    if (machine.machine_id !== machineID) {
+      toast({
+        variant: "destructive",
+        title: "Could not add the folder",
+        description:
+          "That folder is on another computer. A chat's folders are all on the computer it runs on.",
+      });
+      return Promise.resolve();
+    }
     setBusy(true);
     return postV2AddLocalFolder(
       sessionID,
@@ -78,20 +79,9 @@ export function useChatFolders({ sessionID, machineID }: Props) {
         browse_id: browseID,
         directory_ref: directory.directory_ref,
       },
-      tenantRequest,
+      requestInit,
     )
-      .then((response) => {
-        if (response.status !== 200) {
-          toast({
-            variant: "destructive",
-            title: "Could not add the folder",
-            description: failureText(
-              response.status,
-              "Check that your computer is connected and try again.",
-            ),
-          });
-          return;
-        }
+      .then(() => {
         toast({
           title: "Folder added",
           description: "The expert can use it from your next message.",
@@ -111,76 +101,11 @@ export function useChatFolders({ sessionID, machineID }: Props) {
       .finally(() => setBusy(false));
   }
 
-  // The path the chat holds for a folder id right now, read after a fresh
-  // fetch; undefined when it cannot be told.
-  async function currentRoot(folderID: string) {
-    if (!sessionID) return undefined;
-    const queryKey = getGetV2GetSessionQueryKey(sessionID);
-    await queryClient.refetchQueries({ queryKey }, { throwOnError: true });
-    const cached = queryClient
-      .getQueriesData<{
-        status: number;
-        data?: {
-          metadata?: {
-            execution_target?: {
-              folders?: { folder_id: string; allowed_root: string }[];
-            };
-          };
-        };
-      }>({ queryKey })
-      .map(([, data]) => data)
-      .find((data) => data?.status === 200);
-    if (cached?.status !== 200) return undefined;
-    return cached.data?.metadata?.execution_target?.folders?.find(
-      (folder) => folder.folder_id === folderID,
-    )?.allowed_root;
-  }
-
-  // The folder is named by the path the person saw. The chat is refetched
-  // first, and if that id now holds another folder (changed from another tab)
-  // nothing is removed.
-  async function removeFolder(folderID: string, shownRoot: string) {
-    if (!sessionID) return;
+  function removeFolder(folderID: string) {
+    if (!sessionID) return Promise.resolve();
     setBusy(true);
-    try {
-      const current = await currentRoot(folderID);
-      if (current !== shownRoot) {
-        toast({
-          variant: "destructive",
-          title: "The folders changed",
-          description: "Nothing was removed. Check the list and try again.",
-        });
-        setBusy(false);
-        return;
-      }
-    } catch {
-      toast({
-        variant: "destructive",
-        title: "Could not check the folders",
-        description: "Nothing was removed. Try again in a moment.",
-      });
-      setBusy(false);
-      return;
-    }
-    return deleteV2RemoveLocalFolder(
-      sessionID,
-      folderID,
-      {
-        expected_root: shownRoot,
-      },
-      tenantRequest,
-    )
-      .then((response) => {
-        if (response.status !== 200) {
-          toast({
-            variant: "destructive",
-            title: "Could not remove the folder",
-            description: "Try again in a moment.",
-          });
-          return;
-        }
-        return refreshSession();
-      })
+    return deleteV2RemoveLocalFolder(sessionID, folderID, requestInit)
+      .then(refreshSession)
       .catch((error: unknown) => {
         toast({
           variant: "destructive",
@@ -205,19 +130,12 @@ export function useChatFolders({ sessionID, machineID }: Props) {
   };
 }
 
-// The server's own reason when it refused the request (an ApiError carries
-// the HTTP status), so "already added" or "at the limit" is not reported as a
-// connection problem. A transport failure keeps the generic advice.
+// The server's own reason when it refused the request (every answer but a
+// success is thrown, as an ApiError): the folder is in the chat already, the
+// chat is full, or the computer isn't connected. Any other failure gets the
+// advice in *fallback*.
 function refusalText(error: unknown, fallback: string) {
-  if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-    return error.message || failureText(error.status, fallback);
-  }
-  return fallback;
-}
-
-function failureText(status: number, fallback: string) {
-  if (status === 409) {
-    return "That folder is already in this chat, or the chat is at its limit of 4 folders.";
-  }
-  return fallback;
+  const isRefusal =
+    error instanceof ApiError && error.status >= 400 && error.status < 500;
+  return (isRefusal && error.message) || fallback;
 }

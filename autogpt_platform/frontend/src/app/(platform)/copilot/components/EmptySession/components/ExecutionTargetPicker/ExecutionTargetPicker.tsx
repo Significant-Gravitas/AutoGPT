@@ -51,7 +51,11 @@ export function ExecutionTargetPicker() {
   const addFolderKey = `${displayPath ?? ""}:${connectionKey}`;
   const [addingFolderFor, setAddingFolderFor] = useState<string | null>(null);
   // Add mode belongs to the primary folder it was opened for. A changed path
-  // or connection makes the stored key miss, so the next pick is a primary.
+  // or connection drops it on this render, so a later recovery of the same
+  // folder cannot bring add mode back.
+  if (addingFolderFor !== null && addingFolderFor !== addFolderKey) {
+    setAddingFolderFor(null);
+  }
   const isAddingFolder = addingFolderFor === addFolderKey && !!displayPath;
   const canAddFolder =
     isLocal && !!displayPath && extraFolders.length + 1 < MAX_CHAT_FOLDERS;
@@ -154,13 +158,12 @@ export function ExecutionTargetPicker() {
                 size="row"
                 tone="quiet"
                 leadingIcon={FolderAddIcon}
-                aria-label="Add another folder"
                 onClick={() => {
                   setAddingFolderFor(addFolderKey);
                   picker.setOpen(true);
                 }}
               >
-                <span className="shrink-0">Add folder</span>
+                <span className="shrink-0">Add a folder</span>
               </Button>
             ) : null}
           </>

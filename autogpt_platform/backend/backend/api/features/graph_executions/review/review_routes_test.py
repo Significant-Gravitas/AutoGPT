@@ -1724,7 +1724,9 @@ async def test_an_approved_chat_card_sets_the_rule_it_asked_for(
     set_scoped_rule = mocker.patch("backend.copilot.gate.chat_rules.set_scoped_rule")
     mocker.patch(
         "backend.copilot.gate.chat_rules.get_chat_session_metadata",
-        return_value=SimpleNamespace(expert_id="frankie"),
+        return_value=SimpleNamespace(
+            expert_id="frankie", metadata=SimpleNamespace(team_expert=False)
+        ),
     )
 
     response = await client.post(
@@ -1742,7 +1744,7 @@ async def test_an_approved_chat_card_sets_the_rule_it_asked_for(
     )
 
     assert response.status_code == 200
-    set_rule.assert_awaited_once_with("s1", rule_key, "allow")
+    set_rule.assert_awaited_once_with("s1", test_user_id, rule_key, "allow")
     if scope == "chat":
         set_scoped_rule.assert_not_called()
     else:

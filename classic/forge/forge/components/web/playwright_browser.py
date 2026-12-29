@@ -72,7 +72,7 @@ class BrowsingError(CommandExecutionError):
 class WebPlaywrightConfiguration(BaseModel):
     """Configuration for the Playwright-based web browsing component."""
 
-    llm_name: ModelName = OpenAIModelName.GPT3
+    llm_name: ModelName = OpenAIModelName.GPT6_LUNA
     """Name of the LLM model used to read websites"""
 
     browser_type: Literal["chromium", "firefox", "webkit"] = "chromium"
@@ -269,8 +269,7 @@ class WebPlaywrightComponent(
 
         # Wait for DOM to stabilize
         try:
-            await page.evaluate(
-                """
+            await page.evaluate("""
                 () => new Promise(resolve => {
                     let timer;
                     const observer = new MutationObserver(() => {
@@ -289,8 +288,7 @@ class WebPlaywrightComponent(
                         resolve();
                     }, 500);
                 })
-            """
-            )
+            """)
         except Exception as e:
             logger.debug(f"DOM stability check failed (non-critical): {e}")
 

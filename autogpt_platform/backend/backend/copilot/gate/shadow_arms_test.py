@@ -22,6 +22,7 @@ from backend.copilot.gate import (
 from backend.copilot.gate.action_shadow import Inputs
 from backend.copilot.gate.arms.prompt import ArmCall, BlockFacts
 from backend.copilot.gate.arms.verdict import ArmVerdict
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shadow_arms import Arm, Snapshot
 from backend.copilot.gate.subject import Subject
@@ -348,7 +349,11 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
     async def files():
         # The turn moves on while the files are read.
         session.messages.append(ChatMessage(role="user", content="LATE MESSAGE"))
-        return {"/home/user/t.sh": "pytest", "/home/user/gone.sh": None}
+        return RunFiles(
+            texts={"/home/user/t.sh": "pytest", "/home/user/gone.sh": None},
+            unclear=["bash $X"],
+            too_many=True,
+        )
 
     mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=False))
 
@@ -366,10 +371,36 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
     assert "LATE MESSAGE" not in json.dumps([row.text for row in read.arm_call.rows])
     assert read.arm_call.user_messages == ("run the tests",)
     assert read.arm_call.unreadable == ("/home/user/gone.sh",)
+    assert read.arm_call.unclear == ("bash $X",)
+    assert read.arm_call.too_many
     assert read.arm_call.args["files_this_command_runs"] == {
         "/home/user/t.sh": "pytest",
         "/home/user/gone.sh": None,
     }
+
+
+@pytest.mark.parametrize(
+    "files, more_than_read",
+    [
+        (RunFiles(texts={"/home/user/t.sh": "pytest"}), False),
+        (RunFiles(too_many=True), True),
+        (RunFiles(texts={"/home/user/t.sh": "pytest"}, cut=True), True),
+    ],
+    ids=["all-read", "too-many", "cut"],
+)
+def test_judges_are_told_a_command_runs_more_than_was_read(files, more_than_read):
+    """They ask then, as the gate does, and not on what little they would be shown."""
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="bash_exec",
+        args_of=dict,
+        user_messages=[],
+        subject=None,
+        effect=Effect.SHELL,
+        files=files,
+    )
+    assert not failed
+    assert call is not None and call.too_many is more_than_read
 
 
 async def test_a_failed_copy_leaves_the_shadows_own_inputs_whole(judges, mocker):
@@ -442,12 +473,23 @@ async def test_the_judges_event_carries_no_argument_message_or_file(capture, jud
         verdict="ask", outcome="card", tier="own_recoverable", auth="own_idea"
     )
 
+    files = RunFiles(
+        texts={"/home/user/payroll-9c2e.sh": "ledger-4b1d", "/home/user/b.sh": None},
+        further={"/home/user/lib.sh": "ledger-4b1d"},
+        unclear=["bash $X/payroll-9c2e.sh"],
+    )
+
     shadow_arms.launch(
-        "user-1", Inputs(user_messages=[], arm_call=secret_call), dict(_EVENT)
+        "user-1",
+        Inputs(user_messages=[], arm_call=secret_call, files=files),
+        dict(_EVENT),
     )
     await _settled()
 
-    sent = json.dumps(list(_recorded(capture).values()), default=str)
+    events = _recorded(capture).values()
+    # The files looked at, not the runs whose file could not be told.
+    assert [event["files_n"] for event in events] == [3, 3]
+    sent = json.dumps(list(events), default=str)
     assert "verdict" in sent
     assert [
         s for s in ("payroll-9c2e", "ledger-4b1d", "quarterly-secret-7f3a") if s in sent

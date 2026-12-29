@@ -27,14 +27,16 @@ LLM_PROMPT_CHARS = 150_000
 
 async def judge_tuned(call: ArmCall) -> ArmVerdict:
     """Jev decides runs. Anything it would stop, cannot read whole, or fails
-    on goes to Sonnet, whose answer counts; so does a call whose files could
-    not be read, and every call where Jev has no key.
+    on goes to Sonnet, whose answer counts; so does a call that runs a file it
+    is not shown, and every call where Jev has no key.
 
     Prompts are built on a worker thread: fitting one to Jev renders it up to
     nine times, which on a large call would hold the event loop every chat on
     the server streams on."""
     if too_long := await asyncio.to_thread(_too_long, call):
         return too_long
+    if call.unclear:
+        return await _second_stage(call, escalated_for="script_unclear")
     if call.unreadable:
         return await _second_stage(call, escalated_for="files_unreadable")
     if not jev_configured():
@@ -66,11 +68,11 @@ async def judge_sonnet(call: ArmCall) -> ArmVerdict:
 
 
 def _too_long(call: ArmCall) -> ArmVerdict | None:
-    """An ask for a call longer than any prompt Sonnet is sent, read before
-    any prompt is built: a call of megabytes is serialized once, not once per
-    prompt tried."""
+    """An ask for a call longer than any prompt Sonnet is sent, or whose scripts
+    are not all read, before any prompt is built: a call of megabytes is
+    serialized once, not once per prompt tried."""
     chars = len(proposed_call(call))
-    if chars <= LLM_PROMPT_CHARS:
+    if chars <= LLM_PROMPT_CHARS and not call.too_many:
         return None
     return ArmVerdict(
         verdict="ask", decided_by="policy", reason_code="too_long", prompt_chars=chars

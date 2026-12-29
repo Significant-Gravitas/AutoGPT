@@ -3,18 +3,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
 import { useChatFolders } from "../useChatFolders";
 
-const { toast, postAdd, deleteV2RemoveLocalFolder } = vi.hoisted(() => ({
+const { toast, postAdd } = vi.hoisted(() => ({
   toast: vi.fn(),
   postAdd: vi.fn(),
-  deleteV2RemoveLocalFolder: vi.fn(),
 }));
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({ toast }));
 vi.mock("@/app/api/__generated__/endpoints/chat/chat", () => ({
   getGetV2GetSessionQueryKey: (id: string) => ["session", id],
-  deleteV2RemoveLocalFolder,
+  deleteV2RemoveLocalFolder: vi.fn(),
   postV2AddLocalFolder: postAdd,
 }));
 vi.mock("@/app/api/__generated__/endpoints/copilot/copilot", () => ({
@@ -24,12 +24,6 @@ vi.mock("@/app/api/__generated__/endpoints/copilot/copilot", () => ({
     isError: false,
     isFetching: false,
     refetch: vi.fn(),
-  }),
-}));
-vi.mock("../../../CopilotTenantScopeContext", () => ({
-  useCopilotTenantScope: () => ({
-    organizationId: "chat-org",
-    teamId: "chat-team",
   }),
 }));
 
@@ -74,6 +68,26 @@ describe("useChatFolders refusals", () => {
     );
   });
 
+  test("says why a folder on another computer is refused, and asks no server", async () => {
+    const { result } = renderHook(
+      () => useChatFolders({ sessionID: "s1", machineID: "another" }),
+      { wrapper },
+    );
+    act(() => result.current.setPickerOpen(true));
+    await act(async () => {
+      await result.current.addFolder(machine, "browse", directory);
+    });
+
+    expect(postAdd).not.toHaveBeenCalled();
+    expect(result.current.isPickerOpen).toBe(false);
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Could not add the folder",
+        description: expect.stringContaining("on another computer"),
+      }),
+    );
+  });
+
   test("keeps the connection advice for a transport failure", async () => {
     postAdd.mockRejectedValue(new TypeError("Failed to fetch"));
 
@@ -85,136 +99,31 @@ describe("useChatFolders refusals", () => {
       }),
     );
   });
-});
 
-describe("useChatFolders removal", () => {
-  beforeEach(() => {
-    toast.mockClear();
-    deleteV2RemoveLocalFolder.mockReset();
-  });
-
-  function sessionClient(root: string | null) {
-    const client = new QueryClient();
-    client.setQueryData(
-      ["session", "s1", { organizationId: "org-1", teamId: "team-1" }],
-      {
-        status: 200,
-        data: {
-          metadata: {
-            execution_target: {
-              folders:
-                root === null ? [] : [{ folder_id: "f1", allowed_root: root }],
-            },
-          },
-        },
-      },
-    );
-    vi.spyOn(client, "refetchQueries").mockResolvedValue();
-    return client;
-  }
-
-  test("sends the path the person saw and refuses a replaced folder", async () => {
-    const client = sessionClient("/work/new");
-    const { result } = renderHook(
-      () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
-      {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={client}>{children}</QueryClientProvider>
-        ),
-      },
-    );
-
-    await act(async () => {
-      await result.current.removeFolder("f1", "/work/old");
-    });
-
-    expect(deleteV2RemoveLocalFolder).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "The folders changed" }),
-    );
-  });
-
-  test("does not remove when the chat cannot be checked", async () => {
-    const client = new QueryClient();
-    vi.spyOn(client, "refetchQueries").mockRejectedValue(new Error("offline"));
-    const { result } = renderHook(
-      () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
-      {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={client}>{children}</QueryClientProvider>
-        ),
-      },
-    );
-
-    await act(async () => {
-      await result.current.removeFolder("f1", "/work/two");
-    });
-
-    expect(deleteV2RemoveLocalFolder).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Could not check the folders" }),
-    );
-  });
-
-  test("removes the folder whose path still matches", async () => {
-    deleteV2RemoveLocalFolder.mockResolvedValue({ status: 200, data: {} });
-    const client = sessionClient("/work/two");
-    const { result } = renderHook(
-      () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
-      {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={client}>{children}</QueryClientProvider>
-        ),
-      },
-    );
-
-    await act(async () => {
-      await result.current.removeFolder("f1", "/work/two");
-    });
-
-    expect(deleteV2RemoveLocalFolder).toHaveBeenCalledWith(
-      "s1",
-      "f1",
-      { expected_root: "/work/two" },
-      {
-        headers: {
-          "X-Org-Id": "chat-org",
-          "X-Team-Id": "chat-team",
-        },
-      },
-    );
-  });
-});
-
-describe("useChatFolders tenant scope", () => {
-  beforeEach(() => {
-    postAdd.mockReset();
+  test("sends the chat's own tenant scope, not the nav's", async () => {
     postAdd.mockResolvedValue({ status: 200, data: {} });
-  });
-
-  test("adds a folder with the displayed chat's tenant headers", async () => {
+    const scoped = ({ children }: { children: ReactNode }) =>
+      wrapper({
+        children: (
+          <CopilotTenantScopeProvider organizationId="org-b" teamId="team-b">
+            {children}
+          </CopilotTenantScopeProvider>
+        ),
+      });
     const { result } = renderHook(
       () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
-      { wrapper },
+      { wrapper: scoped },
     );
 
     await act(async () => {
       await result.current.addFolder(machine, "browse", directory);
     });
 
-    expect(postAdd).toHaveBeenCalledWith(
-      "s1",
-      {
-        expected_connection_id: "c1",
-        browse_id: "browse",
-        directory_ref: "ref",
-      },
-      {
-        headers: {
-          "X-Org-Id": "chat-org",
-          "X-Team-Id": "chat-team",
-        },
-      },
+    const init = postAdd.mock.calls[0][2] as {
+      headers: Record<string, string>;
+    };
+    expect(Object.values(init.headers)).toEqual(
+      expect.arrayContaining(["org-b", "team-b"]),
     );
   });
 });

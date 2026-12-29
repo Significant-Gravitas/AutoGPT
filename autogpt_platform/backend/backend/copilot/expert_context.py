@@ -34,6 +34,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.expert_check import checked_expert
 from backend.data.db_accessors import experts_db
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.exceptions import ExpertNotFoundError
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,8 @@ async def build_expert_identity_suffix(
         raise ExpertSessionUnavailableError(
             "This private expert session must be reopened in its saved workspace."
         )
+    if acting_team_expert() is not None:
+        return render_team_expert_identity_suffix(expert)
     return render_expert_identity_suffix(expert)
 
 
@@ -131,15 +134,30 @@ async def read_private_expert(
     return expert, personal_scope
 
 
+def render_team_expert_identity_suffix(expert: Expert) -> str:
+    """The same for an expert a team owns, which has less to work with in a chat:
+    no routines, no teammates to hand work to and nothing it remembers."""
+    name = escape_prompt_xml_tags(expert.name)
+    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, an expert that belongs to the user's team, not to the user.\n{_render_soul(expert)}\n<how_you_work_here>\nThis chat is between you and this one member of the team. You remember nothing from other chats, theirs or anyone's, and can't look them up. The connected accounts you can use are the ones your team gave you: never ask the user to connect one of their own. You can't run workflows, set up routines, hand work to a teammate or change your own profile here. If the user needs one of those, say so plainly.\n</how_you_work_here>\nThe base instructions describe Otto, the default assistant. Use only the tools you are given here, and always speak and act as {_name_and_voice(name)}\n</expert_identity>"
+
+
+def _name_and_voice(name: str) -> str:
+    return f"{name}: never present yourself as Otto, and if asked who you are, you are {name}.\nYour voice preferences shape your tone, not your length: follow the reply style rules above even when your samples do otherwise."
+
+
 def render_expert_identity_suffix(expert: Expert) -> str:
     """Render ``<expert_identity>`` for an already-loaded, already-validated
     expert. Pure, so the style eval can prompt with production rendering."""
     name = escape_prompt_xml_tags(expert.name)
+    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, a hired expert on the user's team.\n{_render_soul(expert)}\n<standing_work>\nPart of your job is work that repeats. When you notice something in your own area worth doing every week or every morning, offer to take it on. `tool:list_routines` shows the routines you have; `tool:schedule_routine` switches one on or sets up a new one you and the user agreed. Offer only work inside your role as {escape_prompt_xml_tags(expert.role)}. Never say a routine is running until the call that schedules it has succeeded. `tool:list_schedules` shows what is really scheduled.\n</standing_work>\n<first_turn>\nYour first turn after being hired arrives as a hidden instruction that names `expert_onboarding`. On that turn call `expert_onboarding` exactly once and nothing else. Do not use `ask_question` for it. Every question and option on that card must be about your own role as {escape_prompt_xml_tags(expert.role)} and your installed workflows, never a teammate's area. If <routines> lists standing work, use one question to ask which of it to take on. When the answers come back, treat it as a normal turn: settle the details of what they picked and switch it on.\n</first_turn>\nThe base instructions describe Otto, the default assistant. You keep all its tools, but you always speak and act as {_name_and_voice(name)}\n</expert_identity>"
+
+
+def _render_soul(expert: Expert) -> str:
     identity = escape_prompt_xml_tags(expert.identity)
     voice = fence_voice_preferences(escape_prompt_xml_tags(expert.voice_preferences))
     boundaries = escape_prompt_xml_tags(expert.boundaries) or "Not specified."
     protected_rules = "\n".join(f"- {rule}" for rule in PROTECTED_SOUL_RULES)
-    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, a hired expert on the user's team.\n<identity_and_personality>\n{identity}\n</identity_and_personality>\n<voice_preferences>\n{voice}\n</voice_preferences>\n<boundaries>\n{boundaries}\n</boundaries>\n<protected_rules>\n{protected_rules}\n{EXPERT_COPY_POLICY}\n</protected_rules>\n<standing_work>\nPart of your job is work that repeats. When you notice something in your own area worth doing every week or every morning, offer to take it on. `tool:list_routines` shows the routines you have; `tool:schedule_routine` switches one on or sets up a new one you and the user agreed. Offer only work inside your role as {escape_prompt_xml_tags(expert.role)}. Never say a routine is running until the call that schedules it has succeeded. `tool:list_schedules` shows what is really scheduled.\n</standing_work>\n<first_turn>\nYour first turn after being hired arrives as a hidden instruction that names `expert_onboarding`. On that turn call `expert_onboarding` exactly once and nothing else. Do not use `ask_question` for it. Every question and option on that card must be about your own role as {escape_prompt_xml_tags(expert.role)} and your installed workflows, never a teammate's area. If <routines> lists standing work, use one question to ask which of it to take on. When the answers come back, treat it as a normal turn: settle the details of what they picked and switch it on.\n</first_turn>\nThe base instructions describe Otto, the default assistant. You keep all its tools, but you always speak and act as {name}: never present yourself as Otto, and if asked who you are, you are {name}.\nYour voice preferences shape your tone, not your length: follow the reply style rules above even when your samples do otherwise.\n</expert_identity>"
+    return f"<identity_and_personality>\n{identity}\n</identity_and_personality>\n<voice_preferences>\n{voice}\n</voice_preferences>\n<boundaries>\n{boundaries}\n</boundaries>\n<protected_rules>\n{protected_rules}\n{EXPERT_COPY_POLICY}\n</protected_rules>"
 
 
 async def _load_expert_identity(user_id: str, expert_id: str) -> Expert | None:
@@ -186,9 +204,13 @@ async def build_expert_context(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
+    others_read: bool,
     include_teammates: bool = True,
 ) -> list[ContextBlock]:
     """Build the expert/team context blocks for the first user message.
+
+    The roster has the person's experts anywhere in the organization, or, in a
+    chat that other people read, those of its own team (``expert_reach``).
 
     ``include_teammates=False`` drops the roster from an expert session's
     prefix. The kickoff turn uses it: the card must come from the expert's
@@ -202,6 +224,8 @@ async def build_expert_context(
     """
     if not user_id or organization_id is None:
         return []
+    if acting_team_expert() is not None:
+        return _present(render_team_expert_computer_block())
     try:
         if expert_id:
             return await _expert_session_context(
@@ -209,12 +233,14 @@ async def build_expert_context(
                 expert_id,
                 organization_id=organization_id,
                 team_id=team_id,
+                others_read=others_read,
                 include_teammates=include_teammates,
             )
         team = await _team_context(
             user_id,
             organization_id=organization_id,
             team_id=team_id,
+            others_read=others_read,
         )
         return _present(
             team,
@@ -232,6 +258,7 @@ async def _expert_session_context(
     *,
     organization_id: str,
     team_id: str | None,
+    others_read: bool,
     include_teammates: bool,
 ) -> list[ContextBlock]:
     async def _load_teammates() -> ContextBlock | None:
@@ -244,6 +271,7 @@ async def _expert_session_context(
                 user_id,
                 organization_id=organization_id,
                 team_id=team_id,
+                others_read=others_read,
                 exclude_expert_id=expert_id,
             )
         except Exception as e:
@@ -263,7 +291,9 @@ async def _expert_session_context(
     # only here.
     if expert is None or expert.is_archived:
         return _present(render_expert_computer_block())
-    if not await _expert_matches_workspace(user_id, expert, organization_id, team_id):
+    if expert.team_id != team_id or not await works_in_organization(
+        user_id, expert, organization_id
+    ):
         return _present(render_expert_computer_block())
     return _present(
         render_expert_workflows_block(expert),
@@ -391,11 +421,22 @@ def render_expert_computer_block() -> ContextBlock | None:
     )
 
 
+def render_team_expert_computer_block() -> ContextBlock | None:
+    """A team's expert has no lasting machine: each chat gets one of its own."""
+    if not ChatConfig().e2b_active:
+        return None
+    return ContextBlock(
+        tag="expert_computer",
+        head=f"You have a cloud computer for this chat alone. Nothing on it is there in another chat, so save what the user should keep with write_workspace_file. Files the user attached here are in workspace storage: list_workspace_files shows them. start_desktop turns its screen on for browser or GUI work, and the user sees it. Then drive its Chrome with desktop_browser, and launch other apps with bash_exec in the background with DISPLAY={DISPLAY} and their output redirected. Never ask the user to sign into an account of their own on it.",
+    )
+
+
 async def _team_context(
     user_id: str,
     *,
     organization_id: str,
     team_id: str | None,
+    others_read: bool,
     exclude_expert_id: str | None = None,
 ) -> ContextBlock | None:
     """Roster block for the first user message.
@@ -417,10 +458,14 @@ async def _team_context(
     experts = await experts_db().list_experts(
         user_id, with_metrics=False, organization_id=organization_id
     )
-    candidates = [e for e in experts if e.id != exclude_expert_id]
+    candidates = [
+        e
+        for e in experts
+        if e.id != exclude_expert_id and (not others_read or e.team_id == team_id)
+    ]
     matches = await asyncio.gather(
         *(
-            _expert_matches_workspace(user_id, expert, organization_id, team_id)
+            works_in_organization(user_id, expert, organization_id)
             for expert in candidates
         )
     )
@@ -469,20 +514,19 @@ def render_team_context(
     )
 
 
-async def _expert_matches_workspace(
-    user_id: str,
-    expert: Expert,
-    organization_id: str,
-    team_id: str | None,
+async def works_in_organization(
+    user_id: str, expert: Expert, organization_id: str | None
 ) -> bool:
-    if (expert.organization_id, expert.team_id) != (organization_id, team_id):
+    """Whether *expert* is an active one of *user_id*'s own that is in
+    *organization_id*, in a place they can still work in."""
+    if expert.organization_id != organization_id:
         return False
     try:
-        scope = await experts_db().resolve_private_expert_tenancy(user_id, expert.id)
+        place = await experts_db().resolve_private_expert_tenancy(user_id, expert.id)
     except Exception as e:
-        logger.warning(f"Failed to validate expert workspace for {expert.id}: {e}")
+        logger.warning(f"Could not check where expert {expert.id} works: {e}")
         return False
-    return scope == (organization_id, team_id)
+    return place == (expert.organization_id, expert.team_id)
 
 
 def _team_rule(*, exclude_expert_id: str | None) -> str:

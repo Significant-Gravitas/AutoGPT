@@ -25,6 +25,7 @@ from pydantic_settings import (
 )
 
 from backend.util.data import get_data_path
+from backend.util.text_limits import MAX_URL_LENGTH
 from backend.util.trusted_proxies import parse_trusted_proxies
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,47 @@ def _is_port(port: str | None) -> bool:
 
 _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
 _HOST_AND_PORT = re.compile(r"(?P<name>.*?)(?P<port>:\d*)?")
+_MUSE_CHALLENGE_TOKEN = re.compile(r"[A-Za-z0-9._~-]{8,200}")
+_HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+# A top-level domain starts with a letter, so 127.1 or 127.0.0.0x1, which a
+# browser reads as an address, can't pass for a name.
+_TOP_LEVEL_LABEL = re.compile(r"[a-z][a-z0-9-]*")
+_EXACT_URL_PATH = re.compile(r"/[A-Za-z0-9._~/-]*")
+
+
+def exact_https_url_problem(url: str) -> str | None:
+    """Why `url` can't be a URL that others are compared with for plain
+    equality, or None. It must read `https://<host><path>` exactly as rebuilt
+    from its parts: a lowercase DNS name, not an address, and a plain path
+    below the root with no dot or empty segments, so no port, user, query,
+    fragment, percent-escape or space, as client IDs and redirect URIs must
+    be."""
+    if len(url) > MAX_URL_LENGTH:
+        return f"is longer than {MAX_URL_LENGTH} characters"
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return "isn't a URL"
+    labels = host.split(".")
+    segments = parts.path.split("/")
+    if (
+        url != f"https://{host}{parts.path}"
+        or not _EXACT_URL_PATH.fullmatch(parts.path)
+        or parts.path == "/"
+        or "." in segments
+        or ".." in segments
+        or "" in segments[1:-1]
+        or len(labels) < 2
+        or len(host) > 253
+        or not all(_HOST_LABEL.fullmatch(label) for label in labels)
+        or not _TOP_LEVEL_LABEL.fullmatch(labels[-1])
+    ):
+        return (
+            "must be https://, a lowercase host name and a plain path below "
+            "the root, as clients send it"
+        )
+    return None
 
 
 def host_authority(host: str) -> str:
@@ -523,7 +565,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=[],
         description=(
             "Outside services this stack does not use, so the account erasure "
-            "may skip their step: a JSON list of any of buckets, falkordb, "
+            "may skip their step: a JSON list of any of buckets, e2b, falkordb, "
             'posthog, mailerlite, stripe, e.g. \'["posthog", "mailerlite"]\'. '
             "A step skipped for a service not listed stops the erasure before "
             "the account's rows go, and the request stays open."
@@ -603,6 +645,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             "LiteLLM proxy, Ollama with an embedding model pulled, Azure "
             "OpenAI, ...) can swap models without code changes. Model MUST "
             "emit 1536-dim vectors to match the hardcoded pgvector column."
+        ),
+    )
+    store_embedding_base_url: str = Field(
+        default="",
+        description=(
+            "OpenAI-compatible /v1 endpoint for the unified content embeddings "
+            "service. Empty (default) keeps today's routing: the chat endpoint "
+            "under CHAT_USE_LOCAL=true, otherwise OpenAI or OpenRouter. Set it "
+            "to send embeddings to their own server on any transport, e.g. when "
+            "the chat server cannot serve /v1/embeddings."
         ),
     )
     # Documented in docs/platform/rate-limits.md: update it with any change here.
@@ -873,6 +925,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
     )
 
+    muse_challenge_tokens: List[str] = Field(
+        default=[],
+        description="Tokens Meta's Muse developer portal issued to check that we "
+        "run this MCP server, as a JSON list; the MCP host answers each at "
+        "/.well-known/muse-challenge/<token>.",
+    )
+
     quickbooks_use_sandbox: bool = Field(
         default=False,
         description="Connect QuickBooks Online sandbox companies, which an Intuit "
@@ -917,6 +976,27 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "clients, not the shared one.",
     )
 
+    oauth_verified_client_ids: List[str] = Field(
+        default=[
+            "https://antigravity.google/oauth/client-metadata.json",
+            "https://muse.ai/oauth/client.json",
+        ],
+        description="Exact Client ID Metadata Document URLs the consent page "
+        "marks as verified, as a JSON list, for clients whose whole host "
+        "shouldn't be vouched for. They count against limits as a verified "
+        "host's clients do.",
+    )
+
+    oauth_verified_callback_clients: Dict[str, List[str]] = Field(
+        default={
+            "Google Antigravity": ["https://antigravity.google.com/oauth/callback"]
+        },
+        description="Verified clients that register themselves, as a JSON map "
+        "from the name the consent page shows to their exact callbacks. A "
+        "registration whose redirect URIs are all one entry's is marked "
+        "verified under that name and counts against limits of its own.",
+    )
+
     oauth_blocked_client_hosts: List[str] = Field(
         default=[],
         description="Hosts an OAuth client may not send users to, each with its "
@@ -957,6 +1037,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "egresses through (see backend.util.e2b_network). Empty leaves egress "
         "direct. Do not set it before the proxy exists: E2B fails closed, so a "
         "box pointed at nothing has no egress at all.",
+    )
+    e2b_egress_proxy_per_user: bool = Field(
+        default=False,
+        description="With e2b_egress_proxy_address set: False pins every box "
+        "to the proxy; True pins only the boxes of users the "
+        "e2b-egress-proxy feature flag is on for, so a deployment can switch "
+        "the proxy on user by user. A box follows its user's flag at its next "
+        "create or reconnect.",
     )
     # Documented in docs/platform/rate-limits.md: update it with any change here.
     e2b_deployment_sandbox_limit: int = Field(
@@ -1599,6 +1687,46 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "times out; if False, the execution fails",
     )
 
+    @field_validator("oauth_verified_client_ids")
+    @classmethod
+    def validate_verified_client_ids(cls, v: List[str]) -> List[str]:
+        """Each is compared with a client ID for plain equality, so one a
+        client could never send is refused at startup."""
+        for url in v:
+            if problem := exact_https_url_problem(url):
+                raise ValueError(f"oauth_verified_client_ids entry {url!r} {problem}")
+        return v
+
+    @field_validator("oauth_verified_callback_clients")
+    @classmethod
+    def validate_verified_callback_clients(
+        cls, v: Dict[str, List[str]]
+    ) -> Dict[str, List[str]]:
+        """A redirect URI counts only when it equals a callback, so each must
+        be written as a client sends it, and belongs to one named client."""
+        seen: Set[str] = set()
+        for name, callbacks in v.items():
+            # The name is shown as the app's on the consent page; 100 is
+            # oauth_registration.MAX_CLIENT_NAME_LENGTH, which can't be imported
+            # here.
+            if not name or name != name.strip() or len(name) > 100 or not callbacks:
+                raise ValueError(
+                    "Each oauth_verified_callback_clients entry needs a name of at "
+                    "most 100 characters, without surrounding spaces, and at least "
+                    "one callback"
+                )
+            for url in callbacks:
+                if problem := exact_https_url_problem(url):
+                    raise ValueError(
+                        f"oauth_verified_callback_clients callback {url!r} {problem}"
+                    )
+                if url in seen:
+                    raise ValueError(
+                        f"oauth_verified_callback_clients lists {url!r} twice"
+                    )
+                seen.add(url)
+        return v
+
     @field_validator("platform_base_url", "frontend_base_url", "mcp_base_url")
     @classmethod
     def validate_platform_base_url(cls, v: str, info: ValidationInfo) -> str:
@@ -1642,6 +1770,20 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         scheme = parts.scheme.lower()
         netloc = parts.netloc.lower().removesuffix(_DEFAULT_PORTS[scheme])
         return f"{scheme}://{netloc}"
+
+    @field_validator("muse_challenge_tokens")
+    @classmethod
+    def validate_muse_challenge_tokens(cls, v: List[str]) -> List[str]:
+        """Each token is one path segment, answered as written, so anything a
+        URL would need to escape, or that could reach another path, is refused
+        at startup."""
+        for token in v:
+            if not _MUSE_CHALLENGE_TOKEN.fullmatch(token):
+                raise ValueError(
+                    "Each muse_challenge_tokens entry must be 8 to 200 letters, "
+                    f"digits, '.', '_', '~' or '-', not {token!r}"
+                )
+        return v
 
     @model_validator(mode="after")
     def validate_mcp_host_is_its_own(self) -> Self:
@@ -2005,6 +2147,11 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     openai_api_key: str = Field(default="", description="OpenAI API key")
     openai_internal_api_key: str = Field(
         default="", description="OpenAI Internal API key"
+    )
+    store_embedding_api_key: str = Field(
+        default="",
+        description="API key for STORE_EMBEDDING_BASE_URL (any placeholder works "
+        "for servers that do not check it)",
     )
     aiml_api_key: str = Field(default="", description="'AI/ML API' key")
     anthropic_api_key: str = Field(default="", description="Anthropic API key")

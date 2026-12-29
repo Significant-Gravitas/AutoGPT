@@ -360,6 +360,34 @@ async def test_upsert_keeps_an_approval_mode_changed_mid_turn(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_folder_removed_mid_turn_stays_removed_when_the_turn_ends(
+    setup_test_user, test_user_id
+):
+    s = ChatSession.new(
+        test_user_id,
+        dry_run=False,
+        execution_target=_local_pc_chat().metadata.execution_target,
+    )
+    s.messages = [message.model_copy() for message in messages]
+    s = await upsert_chat_session(s)
+    change = chat_model.update_session_local_folders
+    assert await change(s.session_id, test_user_id, lambda _: [_folder("f1")])
+    turn = await get_chat_session(s.session_id, test_user_id)
+    assert turn is not None
+    assert [f.folder_id for f in turn.metadata.local_folders] == ["f1"]
+
+    assert await change(s.session_id, test_user_id, lambda _: []) == []
+    await upsert_chat_session(turn)
+
+    cached = await get_chat_session(s.session_id, test_user_id)
+    await invalidate_session_cache(s.session_id)
+    stored = await get_chat_session(s.session_id, test_user_id)
+    for chat in (cached, stored):
+        assert chat is not None
+        assert chat.metadata.local_folders == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_mode_whose_cache_write_failed_is_not_undone_by_a_stale_turn(
     setup_test_user, test_user_id
 ):
@@ -2987,6 +3015,7 @@ async def test_save_session_to_db_backfills_stamps_on_flushed_rows(
         llm_auth_provider=None,
         llm_credential_id=None,
         trace_id=None,
+        add_metadata=None,
     )
     assert flushed.stamps_pending_save is False
 
@@ -3616,6 +3645,20 @@ def _folder(folder_id: str) -> LocalFolderGrant:
     )
 
 
+def _local_pc_chat() -> ChatSession:
+    return ChatSession.new(
+        "user-1",
+        dry_run=False,
+        execution_target=LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref="dir-1",
+            allowed_root="/work/one",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+        ),
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_cache_fill_that_overlapped_a_folder_add_does_not_keep_the_old_list(
     mocker: MockerFixture,
@@ -3623,7 +3666,7 @@ async def test_a_cache_fill_that_overlapped_a_folder_add_does_not_keep_the_old_l
     """The fill read the database before the add committed and wrote the cache
     after the add looked for an entry. The list is read again, and the stale
     entry is dropped."""
-    session = chat_model.ChatSession.new("user-1", dry_run=False)
+    session = _local_pc_chat()
     added = _folder("f1")
     mocker.patch.object(
         chat_model, "chat_db"
@@ -3643,10 +3686,21 @@ async def test_a_cache_fill_that_overlapped_a_folder_add_does_not_keep_the_old_l
 
 
 @pytest.mark.asyncio
+async def test_a_chat_with_no_computer_is_not_read_twice(
+    mocker: MockerFixture,
+) -> None:
+    read = mocker.patch.object(chat_model, "chat_db")
+    session = chat_model.ChatSession.new("user-1", dry_run=False)
+
+    assert await chat_model._settle_folders_after_cache_fill(session) is session
+    read.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_a_cache_fill_with_the_current_folders_is_left_alone(
     mocker: MockerFixture,
 ) -> None:
-    session = chat_model.ChatSession.new("user-1", dry_run=False)
+    session = _local_pc_chat()
     mocker.patch.object(
         chat_model, "chat_db"
     ).return_value.get_chat_session_metadata = mocker.AsyncMock(
@@ -3744,7 +3798,7 @@ async def test_folder_notice_cache_write_needs_the_session_lock(
         yield False
 
     db = mocker.MagicMock()
-    db.update_chat_session_folder_notice = mocker.AsyncMock()
+    db.update_chat_session_folder_notice_roots = mocker.AsyncMock()
     mocker.patch("backend.copilot.model.chat_db", return_value=db)
     mocker.patch("backend.copilot.model._get_session_lock", new=unavailable_lock)
     evict = mocker.patch(
@@ -3752,7 +3806,7 @@ async def test_folder_notice_cache_write_needs_the_session_lock(
     )
 
     with pytest.raises(RedisError, match="folder-notice"):
-        await chat_model.record_folder_notice("session-1", "user-1", ["/work"], [])
+        await chat_model.record_folder_notice_roots("session-1", "user-1", ["/work"])
 
-    db.update_chat_session_folder_notice.assert_not_awaited()
+    db.update_chat_session_folder_notice_roots.assert_not_awaited()
     evict.assert_awaited_once_with("session-1")

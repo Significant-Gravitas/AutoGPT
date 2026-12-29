@@ -13,6 +13,7 @@ export function useExpertTeamCard(expert: Expert) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [isFireOpen, setIsFireOpen] = useState(false);
+  const [isBudgetOpen, setIsBudgetOpen] = useState(false);
   const { mutate: resumeSchedules, isPending: isResuming } =
     useResumeExpertSchedules({
       mutation: {
@@ -60,6 +61,14 @@ export function useExpertTeamCard(expert: Expert) {
     setIsFireOpen(false);
   }
 
+  function openBudget() {
+    setIsBudgetOpen(true);
+  }
+
+  function closeBudget() {
+    setIsBudgetOpen(false);
+  }
+
   return {
     handleResume,
     isResuming,
@@ -68,5 +77,8 @@ export function useExpertTeamCard(expert: Expert) {
     isFireOpen,
     openFire,
     closeFire,
+    isBudgetOpen,
+    openBudget,
+    closeBudget,
   };
 }

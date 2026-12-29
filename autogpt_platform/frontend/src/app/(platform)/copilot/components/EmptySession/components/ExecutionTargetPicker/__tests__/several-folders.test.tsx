@@ -1,7 +1,7 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { server } from "@/mocks/mock-server";
 import { Key, storage } from "@/services/storage/local-storage";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -82,20 +82,13 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\docs", "docs-ref", "browse-2");
     render(<ExecutionTargetPicker />);
 
-    await user.click(
-      screen.getByRole("button", { name: "Add another folder" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add a folder" }));
     await screen.findByRole("dialog", {
       name: "Choose a Folder on Workstation",
     });
-    const useFolder = await screen.findByRole("button", {
-      name: "Use This Folder",
-    });
-    // It shows before the folder listing arrives, disabled until then.
-    await waitFor(() => {
-      expect(useFolder).toHaveProperty("disabled", false);
-    });
-    await user.click(useFolder);
+    await user.click(
+      await screen.findByRole("button", { name: "Use This Folder" }),
+    );
 
     expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
       directoryRef: "app-ref",
@@ -144,17 +137,10 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\app", "app-ref-again", "browse-2");
     render(<ExecutionTargetPicker />);
 
+    await user.click(screen.getByRole("button", { name: "Add a folder" }));
     await user.click(
-      screen.getByRole("button", { name: "Add another folder" }),
+      await screen.findByRole("button", { name: "Use This Folder" }),
     );
-    const useFolder = await screen.findByRole("button", {
-      name: "Use This Folder",
-    });
-    // It shows before the folder listing arrives, disabled until then.
-    await waitFor(() => {
-      expect(useFolder).toHaveProperty("disabled", false);
-    });
-    await user.click(useFolder);
 
     const target = useCopilotUIStore.getState().newChatExecutionTarget;
     expect(target.kind === "local" ? (target.extraFolders ?? []) : []).toEqual(
@@ -173,9 +159,7 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\x", "x", "bx");
     render(<ExecutionTargetPicker />);
 
-    expect(
-      screen.queryByRole("button", { name: "Add another folder" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a folder" })).toBeNull();
   });
 
   it("does not offer another folder before the first is chosen", () => {
@@ -183,8 +167,50 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\x", "x", "bx");
     render(<ExecutionTargetPicker />);
 
-    expect(
-      screen.queryByRole("button", { name: "Add another folder" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a folder" })).toBeNull();
+  });
+
+  it("leaves add mode when the chosen folder goes stale and comes back", async () => {
+    const user = userEvent.setup();
+    startOn({});
+    browseTo("C:\\Work\\docs", "docs-ref", "browse-2");
+    render(<ExecutionTargetPicker />);
+
+    await user.click(screen.getByRole("button", { name: "Add a folder" }));
+    await screen.findByRole("dialog", {
+      name: "Choose a Folder on Workstation",
+    });
+
+    act(() => {
+      useCopilotUIStore.getState().setNewChatExecutionTarget({
+        ...FIRST,
+        browseID: null,
+        directoryRef: null,
+        displayPath: null,
+      });
+    });
+    act(() => {
+      useCopilotUIStore.getState().setNewChatExecutionTarget({ ...FIRST });
+    });
+
+    const useFolder = await screen.findByRole("button", {
+      name: "Use This Folder",
+    });
+    await waitFor(() =>
+      expect((useFolder as HTMLButtonElement).disabled).toBe(false),
+    );
+    await user.click(useFolder);
+    await waitFor(() =>
+      expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject(
+        {
+          directoryRef: "docs-ref",
+        },
+      ),
+    );
+
+    const target = useCopilotUIStore.getState().newChatExecutionTarget;
+    expect(target.kind === "local" ? (target.extraFolders ?? []) : []).toEqual(
+      [],
+    );
   });
 });

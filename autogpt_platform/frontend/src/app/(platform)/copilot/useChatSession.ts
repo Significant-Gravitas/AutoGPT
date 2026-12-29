@@ -39,7 +39,6 @@ import {
   retryLostCreateResponse,
 } from "./helpers";
 import { isPaywallError } from "@/components/contextual/PaywallToast/helpers";
-import { missingFoldersText } from "./components/Projects/helpers";
 import { getSessionSentFrom } from "./sentFrom";
 import {
   getAvailableLLMTransports,
@@ -68,6 +67,7 @@ import {
   rememberInterviewSession,
 } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import { getRemovedChat } from "./helpers/removedChat";
+import { refusedLocalStart } from "./refusedLocalStart";
 import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
 interface UseChatSessionOptions {
@@ -532,41 +532,18 @@ export function useChatSession({
     } catch (error) {
       if (!(error instanceof TypeError)) pendingCreateRef.current = null;
       if (isLocalTargetConflict(error) && executionTarget?.kind === "local") {
-        const missing = projectFoldersMissing(error);
-        const message = missing
-          ? [
-              "None of this project's folders could be found on the computer. Edit the project or pick a folder instead.",
-              missingFoldersText(missing.folders),
-            ]
-              .filter(Boolean)
-              .join(" ")
-          : "The selected computer or folder changed. Reconnect it and choose the folder again.";
-        // A project whose folders are all gone stays chosen, so it can be
-        // fixed; any other conflict means the connection itself changed.
-        setNewChatExecutionTarget(
-          missing
-            ? { ...executionTarget }
-            : {
-                ...executionTarget,
-                connectionID: null,
-                browseID: null,
-                directoryRef: null,
-                displayPath: null,
-                extraFolders: undefined,
-                projectID: null,
-                projectName: null,
-              },
+        const { title, message, target } = await refusedLocalStart(
+          error,
+          executionTarget,
         );
-        setExecutionTargetError(message);
-        setExecutionTargetPickerOpen(true);
-        toast({
-          variant: "destructive",
-          // The connection is fine when a project's folders are gone.
-          title: missing
-            ? "Project folders not found"
-            : "Local PC connection changed",
-          description: message,
-        });
+        // Unless they chose something else meanwhile.
+        const { newChatExecutionTarget } = useCopilotUIStore.getState();
+        if (newChatExecutionTarget === executionTarget) {
+          setNewChatExecutionTarget(target);
+          setExecutionTargetError(message);
+          if (!target.directoryRef) setExecutionTargetPickerOpen(true);
+        }
+        toast({ variant: "destructive", title, description: message });
         throw new ReportedSendError(message);
       }
       // The caller owns the one toast for this failure (see
@@ -826,32 +803,12 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
 // fresh one, so the chosen computer and folder still stand.
 const SESSION_ID_IN_USE = "Session id already in use";
 
-function isLocalTargetConflict(error: unknown) {
+function isLocalTargetConflict(error: unknown): error is ApiError {
   return (
     error instanceof ApiError &&
     error.status === 409 &&
     error.message !== SESSION_ID_IN_USE
   );
-}
-
-// The paths the computer could not open, when the conflict is a project whose
-// folders are all gone; null for any other conflict.
-function projectFoldersMissing(error: unknown): { folders: string[] } | null {
-  if (!(error instanceof ApiError)) return null;
-  const detail = (error.response as { detail?: unknown } | undefined)?.detail;
-  if (
-    typeof detail !== "object" ||
-    detail === null ||
-    (detail as { code?: unknown }).code !== "PROJECT_FOLDERS_MISSING"
-  ) {
-    return null;
-  }
-  const folders = (detail as { missing_folders?: unknown }).missing_folders;
-  return {
-    folders: Array.isArray(folders)
-      ? folders.filter((path): path is string => typeof path === "string")
-      : [],
-  };
 }
 
 function isDefinitiveSessionFailure(error: unknown) {

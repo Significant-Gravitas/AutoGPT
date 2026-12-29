@@ -26,8 +26,10 @@ from backend.util.tenancy_urls import copilot_path
 
 from ._test_data import make_session
 from .confirm_expert_change import ConfirmExpertChangeTool
+from .expert_delegation import DELEGATED_TASK_KEY
 from .expert_proposal import ExpertChangeProposal, proposal_key
 from .hire_expert import HireExpertTool
+from .hire_handoff import _report
 from .models import (
     ErrorResponse,
     ExpertChangeAppliedResponse,
@@ -146,6 +148,7 @@ def _env(
             AsyncMock(return_value=make_session(_USER)),
         ),
         patch("backend.copilot.tools.expert_delegation.experts_db", return_value=db),
+        patch("backend.copilot.expert_context.experts_db", return_value=db),
         patch(
             "backend.copilot.tools.confirm_expert_change.expert_kickoff_db",
             return_value=db,
@@ -294,9 +297,11 @@ class TestHireAndHandOffInOneApproval:
         # with get_sub_session_result, and must not wait for it (Pwuts).
         assert "comes back here" not in resp.message
         assert "Nothing sends their result back to this chat" in resp.message
-        assert "tool:get_sub_session_result (sub_session_id: thread-1)" in (
-            resp.message
-        )
+        named = turn["message_metadata"][DELEGATED_TASK_KEY]
+        assert (
+            "tool:get_sub_session_result "
+            f"(sub_session_id: thread-1, task_id: {named})"
+        ) in resp.message
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_hire_with_no_task_points_at_the_chat_button(self):
@@ -634,3 +639,22 @@ class TestProposalsParkedBeforeTheDeploy:
         assert resp.handoff is None
         env.db.hire_expert.assert_awaited_once()
         env.turn.assert_not_called()
+
+
+@pytest.mark.parametrize("task_id", [None, "t-1"])
+def test_the_text_has_no_empty_task_id(task_id):
+    applied = MagicMock(kind="hire")
+    applied.expert.name = "James"
+
+    _report(
+        make_session(_USER),
+        applied,
+        MagicMock(title=_TITLE),
+        "sent",
+        "thread-1",
+        task_id=task_id,
+    )
+
+    message = applied.model_copy.call_args.kwargs["update"]["message"]
+    asks = "(sub_session_id: thread-1, task_id: t-1)"
+    assert (asks if task_id else "(sub_session_id: thread-1)") in message

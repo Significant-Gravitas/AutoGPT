@@ -14,7 +14,6 @@ from backend.blocks.desktop._common import SHARED_PATH, WORKSPACE_PATH
 from backend.copilot.computer import (
     ComputerInfo,
     DesktopRefused,
-    computer_owner,
     describe_computer,
     mounts_for,
     open_desktop,
@@ -87,20 +86,15 @@ def _owner_bound_links():
 
 
 class TestComputerOwner:
-    def test_expert_session_is_the_experts_computer(self):
-        assert computer_owner(_SESSION, _EXPERT) == SandboxOwner(
-            kind="expert", id=_EXPERT
-        )
-        assert computer_owner(_SESSION, None) == SandboxOwner(
-            kind="session", id=_SESSION
-        )
-
     def test_mounts_follow_the_shells_rule(self):
         # An expert always has its home; the shared volume needs a user.
-        assert set(mounts_for(None, _EXPERT)) == {WORKSPACE_PATH}
-        assert set(mounts_for(_USER, _EXPERT)) == {WORKSPACE_PATH, SHARED_PATH}
-        assert set(mounts_for(_USER, None)) == {WORKSPACE_PATH}
-        assert mounts_for(None, None) == {}
+        assert set(mounts_for(None, _EXPERT, team_expert=False)) == {WORKSPACE_PATH}
+        assert set(mounts_for(_USER, _EXPERT, team_expert=False)) == {
+            WORKSPACE_PATH,
+            SHARED_PATH,
+        }
+        assert set(mounts_for(_USER, None, team_expert=False)) == {WORKSPACE_PATH}
+        assert mounts_for(None, None, team_expert=False) == {}
 
 
 class TestDescribeComputer:
@@ -117,7 +111,9 @@ class TestDescribeComputer:
             patch(f"{_C}.DesktopSession") as desktop_cls,
         ):
             cfg.active_e2b_api_key = "k"
-            info = await describe_computer(owner, mounts_for(_USER, _EXPERT))
+            info = await describe_computer(
+                owner, mounts_for(_USER, _EXPERT, team_expert=False)
+            )
 
         assert isinstance(info, ComputerInfo)
         assert info.owner_kind == "expert" and info.e2b_active
@@ -125,7 +121,7 @@ class TestDescribeComputer:
         assert info.box.cpu_count == 1 and info.box.memory_mb == 2048
         assert info.screen_on is True
         assert info.mounts[SHARED_PATH].startswith("autogpt-user-")
-        list_mock.assert_awaited_once_with(owner, "k")
+        list_mock.assert_awaited_once_with(owner, "k", user_id=None)
         # Describing must never resume a paused box.
         desktop_cls.assert_not_called()
 
@@ -340,7 +336,7 @@ class TestOpenDesktop:
     @pytest.mark.asyncio
     async def test_turns_the_screen_on_in_the_owners_own_box(self):
         owner = SandboxOwner(kind="expert", id=_EXPERT)
-        mounts = mounts_for(_USER, _EXPERT)
+        mounts = mounts_for(_USER, _EXPERT, team_expert=False)
         redis, sandbox, desktop = _redis(None), _sandbox("sb-1"), _desktop("sb-1")
         redis_p, get_p, cls_p, cfg_p = self._patches(redis, sandbox, desktop)
         with redis_p, get_p as get_mock, cls_p as desktop_cls, cfg_p as cfg:
@@ -396,6 +392,7 @@ class TestOpenDesktop:
             _LIVE_STREAM("sb-1").url,
             stream_key=owner.stream_key(),
             password="secret",
+            team_chat=None,
         )
         assert stream.url == f"preview://{_USER}/token"
         assert stream.requires_auth is True

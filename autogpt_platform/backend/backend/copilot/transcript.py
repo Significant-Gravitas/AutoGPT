@@ -2,7 +2,8 @@
 
 The Claude Code CLI persists conversations as JSONL files (one JSON object per
 line).  When the SDK's ``Stop`` hook fires the caller reads this file, strips
-bloat (progress entries, metadata), and uploads the result to bucket storage.
+bloat (compacted history, progress entries, metadata), and uploads the result
+to bucket storage.
 On the next turn the caller downloads the bytes and writes them to disk before
 passing ``--resume`` so the CLI can reconstruct the full conversation.
 
@@ -21,8 +22,8 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
-from uuid import uuid4
+from typing import Any, Literal, TypeGuard
+from uuid import UUID, uuid4
 
 from backend.data.db_accessors import chat_db
 from backend.util import json
@@ -30,24 +31,18 @@ from backend.util.clients import get_openai_client
 from backend.util.prompt import CompressResult, compress_context
 from backend.util.workspace_storage import GCSWorkspaceStorage, get_workspace_storage
 
-from .cli_session_entry import rewrite_user_entry
 from .hidden_rows import visible_to_model
 from .host_fs import open_no_follow
 from .legacy_first_turn_memory import without_stored_first_turn_memory
 from .legacy_session_file import restore_session_file
 from .model import ChatMessage
 from .sandbox_status_transcript import rewrite_sandbox_status_entry
+from .session_hints import SessionHintsError, without_stale_send_hints
 
 logger = logging.getLogger(__name__)
 
 # UUIDs are hex + hyphens; strip everything else to prevent path injection.
 _SAFE_ID_RE = re.compile(r"[^0-9a-fA-F-]")
-_MATCHED_SKILLS_RE = re.compile(
-    r"(?:\n\n)?<matched_skills>\n"
-    r"Possible procedures for this request, selected from your current skills\."
-    r"(?:(?!<matched_skills>).)*?</matched_skills>",
-    re.DOTALL,
-)
 
 # Entry types that can be safely removed from the transcript without breaking
 # the parentUuid conversation tree that ``--resume`` relies on.
@@ -95,6 +90,38 @@ MENTION_ATTACHMENT_TYPES = frozenset(
 _UUID_REFERENCE_FIELDS = ("parentUuid", "logicalParentUuid", "leafUuid")
 # Parts of a compact boundary's ``compactMetadata`` that name entries by uuid.
 _PRESERVED_SECTIONS = ("preservedSegment", "preservedMessages")
+# Uuid-less rows the CLI treats as last-wins, keyed by type and sessionId.
+# Accumulate types (content-replacement, memory-mode, fork-context-ref,
+# frame-link, artifact-comment-monitor) and any type not listed here stay.
+_LAST_WINS_STATE_TYPES = frozenset(
+    {
+        "agent-color",
+        "agent-name",
+        "agent-setting",
+        "ai-title",
+        "atis-latch",
+        "attribution-snapshot",
+        "bridge-session",
+        "continued-in",
+        "cost-state",
+        "custom-title",
+        "ended-by-model",
+        "file-history-delta",
+        "file-history-snapshot",
+        "isolation-latch",
+        "last-prompt",
+        "mode",
+        "observer-ref",
+        "permission-mode",
+        "pr-link",
+        "queue-operation",
+        "relocated",
+        "session-owner",
+        "summary",
+        "tag",
+        "worktree-state",
+    }
+)
 
 
 TranscriptMode = Literal["sdk", "baseline"]
@@ -274,12 +301,13 @@ def strip_stale_thinking_blocks(content: str) -> str:
 
 
 def strip_for_upload(content: str) -> str:
-    """Strip progress, mention attachments, stale thinking, matched-skill
-    hints and sandbox replacement notices in a single parse.
+    """Strip compacted history, progress, mention attachments, stale thinking and
+    sandbox replacement notices in a single parse.
 
     Like ``strip_stale_thinking_blocks(strip_progress_entries(content))``, but
-    it also drops ``MENTION_ATTACHMENT_TYPES`` attachments and parses the JSONL
-    only once. The parent, logical-parent and leaf references to a dropped
+    it also drops ``MENTION_ATTACHMENT_TYPES`` attachments and what the last
+    compaction replaced (``_compacted_history``), and parses the JSONL only
+    once. The parent, logical-parent and leaf references to a dropped
     entry move to its nearest kept ancestor, and a compact boundary's
     preserved-message references are repaired too, so no kept entry names a
     dropped one and the conversation tree ``--resume`` walks stays intact.
@@ -299,24 +327,27 @@ def strip_for_upload(content: str) -> str:
         parsed.append((line, entry))
 
     # --- Phase 1: drop entries, reconnect what pointed at them ---
+    dropped = _compacted_history([entry for _line, entry in parsed])
     stripped_uuids: set[str] = set()
     uuid_to_parent: dict[str, str] = {}
 
-    for _line, entry in parsed:
+    for i, (_line, entry) in enumerate(parsed):
         if not isinstance(entry, dict):
             continue
+        if _is_dropped_entry(entry):
+            dropped.add(i)
         uid = entry.get("uuid", "")
         parent = entry.get("parentUuid", "")
         if uid:
             uuid_to_parent[uid] = parent
-        if uid and _is_dropped_entry(entry):
+        if uid and i in dropped:
             stripped_uuids.add(uid)
 
     reconnected: set[int] = set()
     for i, (_line, entry) in enumerate(parsed):
-        if isinstance(entry, dict) and reconnect_entry(
-            entry, stripped_uuids, uuid_to_parent
-        ):
+        if not isinstance(entry, dict) or i in dropped:
+            continue
+        if reconnect_entry(entry, stripped_uuids, uuid_to_parent):
             reconnected.add(i)
 
     # --- Phase 2: identify last assistant for thinking-block stripping ---
@@ -326,7 +357,7 @@ def strip_for_upload(content: str) -> str:
         _line, entry = parsed[i]
         if not isinstance(entry, dict):
             continue
-        if _is_dropped_entry(entry):
+        if i in dropped:
             continue
         msg = entry.get("message", {})
         if msg.get("role") == "assistant":
@@ -342,7 +373,7 @@ def strip_for_upload(content: str) -> str:
             result_lines.append(line)
             continue
 
-        if _is_dropped_entry(entry):
+        if i in dropped:
             continue
 
         # Entries whose references moved need re-serialization
@@ -379,14 +410,6 @@ def strip_for_upload(content: str) -> str:
                     entry = {**entry, "message": {**msg, "content": filtered}}
                     needs_reserialize = True
 
-        if "matched_skills" in line:
-            rewritten = rewrite_user_entry(
-                entry, lambda text: _MATCHED_SKILLS_RE.sub("", text)
-            )
-            if rewritten is not None:
-                entry = rewritten
-                needs_reserialize = True
-
         rewritten = rewrite_sandbox_status_entry(entry, line)
         if rewritten is not None:
             entry = rewritten
@@ -406,9 +429,134 @@ def strip_for_upload(content: str) -> str:
     return "\n".join(result_lines) + "\n"
 
 
+def _compacted_history(entries: list[dict | None]) -> set[int]:
+    """Indexes of the entries ``--resume`` no longer uses because the CLI's
+    last compaction replaced them with a summary.
+
+    From before the boundary it spares the messages the boundary preserves and
+    the latest of each last-wins state row, which have no ``uuid`` (the CLI
+    counts a session's cost on from its last ``cost-state``). Rows the CLI
+    accumulates, and any other uuid-less type, stay. Empty when the session
+    was never compacted, when its references don't fit that picture, or when
+    no assistant entry would remain.
+    """
+    boundary_idx = next(
+        (
+            i
+            for i in range(len(entries) - 1, -1, -1)
+            if (entries[i] or {}).get("subtype") == "compact_boundary"
+        ),
+        None,
+    )
+    if boundary_idx is None:
+        return set()
+    active = [entry for entry in entries[boundary_idx:] if entry]
+    if not any(
+        entry.get("isCompactSummary") and not _is_dropped_entry(entry)
+        for entry in active
+    ):
+        return set()
+
+    parents = {
+        entry["uuid"]: entry.get("parentUuid")
+        for entry in entries
+        if entry and entry.get("uuid")
+    }
+    links = [entry.get("parentUuid") for entry in entries if entry]
+    if not all(link is None or isinstance(link, str) for link in links):
+        return set()
+    preserved = _preserved_uuids(active[0], parents)
+    if preserved is None:
+        return set()
+
+    replaced: set[int] = set()
+    replaced_uuids: set[str] = set()
+    latest_state_rows: dict[tuple[str | None, str | None], int] = {}
+    for i, entry in enumerate(entries):
+        if not entry or entry.get("uuid"):
+            continue
+        kind = entry.get("type")
+        session = entry.get("sessionId")
+        if not _is_state_key(kind) or not _is_state_key(session):
+            return set()
+        if isinstance(kind, str) and kind in _LAST_WINS_STATE_TYPES:
+            latest_state_rows[(kind, session if isinstance(session, str) else None)] = i
+    for i, entry in enumerate(entries[:boundary_idx]):
+        if not entry:
+            continue
+        uid = entry.get("uuid")
+        if not uid:
+            key = (entry.get("type"), entry.get("sessionId"))
+            latest = latest_state_rows.get(key)
+            if latest is not None and latest != i:
+                replaced.add(i)
+        elif uid not in preserved:
+            replaced.add(i)
+            replaced_uuids.add(uid)
+
+    # A later message that hangs off the old history still needs it.
+    if any(entry.get("parentUuid") in replaced_uuids for entry in active):
+        return set()
+    # ``validate_transcript`` needs an assistant entry; a turn stopped right
+    # after compaction can leave none among the rows the trim would keep.
+    if not any(
+        entry and i not in replaced and entry.get("type") == "assistant"
+        for i, entry in enumerate(entries)
+    ):
+        return set()
+    return replaced
+
+
+def _is_state_key(value: object) -> TypeGuard[str | None]:
+    """Whether *value* can key a last-wins state row: a string or missing."""
+    return value is None or isinstance(value, str)
+
+
+def _preserved_uuids(boundary: dict, parents: dict[str, str | None]) -> set[str] | None:
+    """The messages a compact boundary carries over, or None when one it names
+    is missing or its segment's tail does not lead back to its head."""
+    metadata = boundary.get("compactMetadata")
+    if metadata is None:
+        return set()
+    if not isinstance(metadata, dict):
+        return None
+    preserved: set[str] = set()
+    for section_key in _PRESERVED_SECTIONS:
+        section = metadata.get(section_key)
+        if section is None:
+            continue
+        if not isinstance(section, dict):
+            return None
+        anchor = section.get("anchorUuid")
+        head = section.get("headUuid")
+        current = section.get("tailUuid")
+        listed = [section.get(field) or [] for field in ("uuids", "allUuids")]
+        if not all(isinstance(uuids, list) for uuids in listed):
+            return None
+        named = [uid for uuids in listed for uid in uuids]
+        ends = [uid for uid in (anchor, head, current) if uid is not None]
+        if not all(isinstance(uid, str) for uid in named + ends):
+            return None
+        preserved.update(named)
+        if anchor and anchor not in parents:
+            return None
+        if head is None and current is None:
+            continue
+        if head is None or current is None:
+            return None
+        segment: set[str] = set()
+        while current != head:
+            if current not in parents or current in segment:
+                return None
+            segment.add(current)
+            current = parents[current]
+        preserved |= segment | {head}
+    return preserved if preserved <= parents.keys() else None
+
+
 def _is_dropped_entry(entry: dict) -> bool:
-    """Whether ``strip_for_upload`` leaves *entry* out. Of the strippable
-    types, only a summary is kept for being a compact summary."""
+    """Whether *entry*'s type alone makes ``strip_for_upload`` leave it out. Of
+    the strippable types, only a summary is kept for being a compact summary."""
     entry_type = entry.get("type", "")
     if entry_type in STRIPPABLE_TYPES:
         return not (entry_type == "summary" and entry.get("isCompactSummary"))
@@ -472,7 +620,11 @@ def _reconnect_compact_metadata(
         for field in ("uuids", "allUuids"):
             values = section.get(field)
             if isinstance(values, list):
-                kept = [uid for uid in values if uid not in stripped_uuids]
+                kept = [
+                    uid
+                    for uid in values
+                    if not (isinstance(uid, str) and uid in stripped_uuids)
+                ]
                 if kept != values:
                     section[field] = kept
                     moved = True
@@ -539,6 +691,66 @@ def projects_base() -> str:
 
 _STALE_PROJECT_DIR_SECONDS = 12 * 3600  # 12 hours — matches max session lifetime
 _MAX_PROJECT_DIRS_TO_SWEEP = 50  # limit per sweep to avoid long pauses
+# The CLI never puts a dot in a project directory's name, so no chat has one
+# with this in it.
+_CLEARED_MARK = ".cleared-"
+
+
+def clear_project_dir(encoded_cwd: str, whose: str) -> str | None:
+    """Empty a chat's CLI project directory at once, by renaming it.
+
+    Returns the renamed one, for the caller to delete. That takes longer and can
+    outlive the turn, but under this name it can't reach what the chat writes
+    next. ``None`` if there was none, or it couldn't be renamed. *whose* is for
+    the log.
+    """
+    if not _is_copilot_project(encoded_cwd):
+        logger.warning("[Transcript] Refusing to clear non-copilot dir")
+        return None
+    target = os.path.join(projects_base(), encoded_cwd)
+    cleared = f"{target}{_CLEARED_MARK}{uuid4().hex}"
+    try:
+        os.rename(target, cleared)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        logger.warning(
+            f"[Transcript] Could not clear CLI project dir {encoded_cwd}",
+            exc_info=True,
+        )
+        return None
+    logger.info(f"[Transcript] Cleared CLI project dir {encoded_cwd} {whose}")
+    return cleared
+
+
+def remove_cleared_project_dirs() -> None:
+    """Delete what ``clear_project_dir`` renamed and a server that stopped didn't
+    get to delete. Nothing uses it any more, whosever it was."""
+    for entry in Path(projects_base()).glob(f"*{_CLEARED_MARK}*"):
+        if chat_of_project_dir(entry.name.partition(_CLEARED_MARK)[0]):
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def chat_of_project_dir(name: str) -> str | None:
+    """The chat whose CLI project directory has this *name*. ``None`` for any
+    other directory, such as one of a backend whose prefix starts like ours."""
+    prefix = encoded_workspace_prefix()
+    chat_id = name.removeprefix(prefix)
+    try:
+        is_chats = name.startswith(prefix) and str(UUID(chat_id)) == chat_id
+    except ValueError:
+        return None
+    return chat_id if is_chats else None
+
+
+def _is_copilot_project(encoded_cwd: str) -> bool:
+    return bool(re.fullmatch(r"[a-zA-Z0-9-]+", encoded_cwd)) and encoded_cwd.startswith(
+        encoded_workspace_prefix()
+    )
+
+
+def encoded_workspace_prefix() -> str:
+    return re.sub(r"[^a-zA-Z0-9]", "-", _SAFE_CWD_PREFIX)
 
 
 def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
@@ -564,13 +776,11 @@ def cleanup_stale_project_dirs(encoded_cwd: str | None = None) -> int:
 
     now = time.time()
     removed = 0
-    encoded_prefix = re.sub(r"[^a-zA-Z0-9]", "-", _SAFE_CWD_PREFIX)
+    encoded_prefix = encoded_workspace_prefix()
 
     # Scoped mode: only clean up the one directory for the current session.
     if encoded_cwd:
-        if not re.fullmatch(
-            r"[a-zA-Z0-9-]+", encoded_cwd
-        ) or not encoded_cwd.startswith(encoded_prefix):
+        if not _is_copilot_project(encoded_cwd):
             logger.warning("[Transcript] Refusing to sweep non-copilot dir")
             return 0
         target = Path(_pbase) / encoded_cwd
@@ -931,6 +1141,8 @@ async def download_transcript(
     user_id: str,
     session_id: str,
     log_prefix: str = "[Transcript]",
+    *,
+    keep_cached_hints: bool = False,
 ) -> TranscriptDownload | None:
     """Download CLI session from GCS. Returns content + message_count + mode, or None if not found.
 
@@ -945,6 +1157,9 @@ async def download_transcript(
     block is taken out of the first user entry, or, when the file holds a
     copy that cannot be taken out, None is returned as if there were no
     file, so the turn rebuilds from the database and its upload replaces it.
+    It also drops the memory blocks and skill hints earlier queries were sent
+    with, except, with ``keep_cached_hints``, those the prompt cache still
+    holds (``session_hints.py``).
     """
     storage = await get_workspace_storage()
     path = _build_path_from_parts(
@@ -1013,9 +1228,14 @@ async def download_transcript(
         logger.info(
             "%s Removed the first-turn memory block the session stored", log_prefix
         )
-    return TranscriptDownload(
-        content=restored.content, message_count=message_count, mode=mode
-    )
+    try:
+        content = await without_stale_send_hints(
+            restored.content, user_id, keep_cached=keep_cached_hints
+        )
+    except SessionHintsError as exc:
+        logger.warning(f"{log_prefix} Not resuming from the stored CLI session: {exc}")
+        return None
+    return TranscriptDownload(content=content, message_count=message_count, mode=mode)
 
 
 def next_uncovered_sequence(session_messages: list[ChatMessage]) -> int:

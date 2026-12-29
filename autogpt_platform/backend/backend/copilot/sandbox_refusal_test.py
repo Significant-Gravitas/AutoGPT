@@ -188,12 +188,6 @@ async def _sdk_turn(
     events = []
     with contextlib.ExitStack() as stack:
         stack.enter_context(_patched_turn(client, session))
-        stack.enter_context(
-            patch(
-                f"{svc}.get_chat_session_metadata",
-                AsyncMock(return_value=session),
-            )
-        )
         stack.enter_context(patch(f"{svc}.config.active_e2b_api_key", "e2b-key"))
         stack.enter_context(
             patch(
@@ -205,6 +199,8 @@ async def _sdk_turn(
                 setup,
             )
         )
+        # The chat's folders are read again from the database.
+        stack.enter_context(patch(f"{svc}._refresh_local_folders", AsyncMock()))
         stack.enter_context(patch(f"{svc}.workspace_volume_mounts", MagicMock()))
         forgot = stack.enter_context(patch(f"{svc}.forget_turn_ceiling", AsyncMock()))
         stack.enter_context(

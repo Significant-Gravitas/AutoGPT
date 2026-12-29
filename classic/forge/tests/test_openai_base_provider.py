@@ -762,6 +762,23 @@ class TestCreateChatCompletion:
         assert call_count >= 2  # May take multiple retries
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("content", [None, ""])
+    async def test_reply_without_text_becomes_empty_text(self, provider, content):
+        """Reasoning can use up the token limit and leave no text in the reply."""
+        completion = self._make_completion_response(
+            content=content, usage=self._make_usage()
+        )
+        provider._client.chat.completions.create = AsyncMock(return_value=completion)
+
+        result = await provider.create_chat_completion(
+            model_prompt=[ChatMessage.user("test")],
+            model_name=TEST_MODEL_GPT5,
+            completion_parser=lambda msg: msg.content,
+        )
+        assert result.parsed_result == ""
+        assert result.response.content == ""
+
+    @pytest.mark.asyncio
     async def test_no_usage_defaults_to_zero(self, provider):
         completion = self._make_completion_response(content="hi", usage=None)
         provider._client.chat.completions.create = AsyncMock(return_value=completion)

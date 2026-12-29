@@ -77,6 +77,11 @@ def unreadable_fact(path: str) -> str:
     return f"{path} could not be read, so what it contains is not shown"
 
 
+def unclear_fact(run: str) -> str:
+    """A run in the command whose file the platform could not tell."""
+    return f"which file `{run}` runs could not be told, so it is not shown"
+
+
 def block_fact(class_name: str, effect: BlockEffect) -> str:
     """What the block declares running it does."""
     return f"{class_name}: declared effect {EFFECT_TEXT[effect]}."

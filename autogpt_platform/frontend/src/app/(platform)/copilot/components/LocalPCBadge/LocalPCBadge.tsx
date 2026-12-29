@@ -55,7 +55,6 @@ export function LocalPCBadge({
   // it (a removal finishing) never reset what the person has typed.
   const [projectDraft, setProjectDraft] = useState<ProjectDraft | null>(null);
   const missingText = missingFoldersText(project?.missing_folders);
-  const canAddFolder = !!sessionID && folders.length < MAX_CHAT_FOLDERS;
   const {
     data: executor,
     isError,
@@ -65,6 +64,11 @@ export function LocalPCBadge({
   } = useLocalPCExecutor(sessionID);
 
   const connected = isSuccess && executor?.kind === "shim";
+  const canAddFolder =
+    connected &&
+    !!sessionID &&
+    !!machineID &&
+    folders.length < MAX_CHAT_FOLDERS;
   const platformLabel = executor?.platform
     ? (PLATFORM_DISPLAY[executor.platform] ?? executor.platform)
     : "unknown platform";
@@ -134,8 +138,11 @@ export function LocalPCBadge({
                 </div>
                 {executor?.capabilities?.includes("shell") ? (
                   <div className="text-caption text-foreground-secondary">
-                    Shell commands are not limited by that file root and run
-                    with your full user-level permissions.
+                    Shell commands are not limited{" "}
+                    {folders.length > 1
+                      ? "to these folders"
+                      : "by that file root"}{" "}
+                    and run with your full user-level permissions.
                   </div>
                 ) : null}
                 {executor?.machine_id ? (
@@ -191,10 +198,7 @@ export function LocalPCBadge({
                         disabled={chatFolders.isBusy}
                         aria-label={`Remove folder ${folder.allowed_root}`}
                         onClick={() =>
-                          void chatFolders.removeFolder(
-                            folder.folder_id,
-                            folder.allowed_root,
-                          )
+                          void chatFolders.removeFolder(folder.folder_id)
                         }
                       >
                         Remove
@@ -250,7 +254,7 @@ export function LocalPCBadge({
               </Button>
             ) : null}
 
-            {canAddFolder && machineID ? (
+            {canAddFolder ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -307,7 +311,14 @@ export function LocalPCBadge({
         onSelectDirectory={(machine, browseID, directory) =>
           void chatFolders.addFolder(machine, browseID, directory)
         }
-        onStale={() => chatFolders.setPickerOpen(false)}
+        onStale={(message) => {
+          chatFolders.setPickerOpen(false);
+          toast({
+            variant: "destructive",
+            title: "Could not add the folder",
+            description: message,
+          });
+        }}
         offlineText="This chat's computer is offline. Restart autogpt-shim on that computer, then refresh this page to add a folder."
       />
     </>

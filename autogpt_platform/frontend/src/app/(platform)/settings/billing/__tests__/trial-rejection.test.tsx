@@ -90,6 +90,43 @@ it("does not accuse a card of reuse when fingerprint verification fails", async 
   expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
 });
 
+it("says a trial ended because its card is prepaid", async () => {
+  searchParams = new URLSearchParams("trial=success");
+  const response = {
+    ...trialResponse({ active: false, status: "canceled" }),
+    rejection_reason: "prepaid_card",
+  };
+  server.use(
+    http.get("*/api/credits/trial", () => HttpResponse.json(response)),
+    http.post("*/api/credits/trial/confirm", () => HttpResponse.json(response)),
+  );
+  render(
+    <>
+      <TrialCheckoutConfirmation />
+      <TrialCard />
+    </>,
+  );
+  await screen.findByText("Trials don’t accept prepaid cards");
+  expect(screen.getByText(/need a credit or debit card/)).toBeDefined();
+  expect(
+    screen.queryByText(/already redeemed|could not be verified/),
+  ).toBeNull();
+});
+
+it("still explains a rejection whose reason this page does not know", async () => {
+  const response = {
+    ...trialResponse({ active: false, status: "canceled" }),
+    rejection_reason: "a_reason_added_later",
+  };
+  server.use(
+    http.get("*/api/credits/trial", () => HttpResponse.json(response)),
+  );
+  render(<TrialCard />);
+  await screen.findByText("This trial was ended");
+  expect(screen.queryByText(/verif/)).toBeNull();
+  expect(screen.getByRole("link", { name: "Contact support" })).toBeDefined();
+});
+
 it("keeps a paid-plan action and support available after rejection", async () => {
   searchParams = new URLSearchParams("trial=success");
   const response = trialResponse({

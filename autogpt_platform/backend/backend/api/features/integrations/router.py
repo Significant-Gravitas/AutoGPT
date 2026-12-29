@@ -1495,6 +1495,25 @@ class CredentialsDeletionResponse(BaseModel):
         "provider. `None`/`null` if not applicable, e.g. when deleting "
         "non-revocable credentials such as API keys."
     )
+    webhooks_left: bool = Field(
+        default=False,
+        description="Whether a webhook these credentials registered could not be "
+        "removed at the provider. It starts nothing any more.",
+    )
+
+
+# What the provider gets to remove a login's webhooks, as most of its calls have no
+# limit of their own.
+WEBHOOK_REMOVAL_SECONDS = 15.0
+
+
+class Disconnected(BaseModel):
+    """What the provider did as credentials were deleted."""
+
+    # None when there is nothing to revoke, e.g. an API key.
+    revoked: bool | None
+    # A webhook could not be removed there, so it may go on listing it.
+    webhooks_left: bool = False
 
 
 class CredentialsDeletionNeedsConfirmationResponse(BaseModel):
@@ -1508,34 +1527,26 @@ class AyrshareSSOResponse(BaseModel):
     expires_at: datetime = Field(..., description="ISO timestamp when the URL expires")
 
 
-async def _credential_webhook_scope_snapshot(
-    user_id: str,
-    webhooks: list[WebhookWithRelations],
-) -> tuple[set[tuple[str | None, str | None]], set[str]]:
-    scopes: set[tuple[str | None, str | None]] = set()
-    graph_ids: set[str] = set()
-    for webhook in webhooks:
-        scopes.add((webhook.organization_id, webhook.team_id))
-        for preset in webhook.triggered_presets:
-            scopes.add((preset.organization_id, preset.team_id))
-            graph_ids.add(preset.graph_id)
-        for node in webhook.triggered_nodes:
-            graph_ids.add(node.graph_id)
-            graph = await PrismaAgentGraph.prisma().find_unique(
-                where={
-                    "graphVersionId": {
-                        "id": node.graph_id,
-                        "version": node.graph_version,
-                    }
-                }
-            )
-            if graph is None or graph.userId != user_id:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Webhook graph ownership changed; retry the deletion",
-                )
-            scopes.add((graph.organizationId, graph.teamId))
-    return scopes, graph_ids
+def _triggered_graph_ids(webhooks: list[WebhookWithRelations]) -> set[str]:
+    """The workflows whose triggers *webhooks* are."""
+    return {
+        trigger.graph_id
+        for webhook in webhooks
+        for trigger in (*webhook.triggered_presets, *webhook.triggered_nodes)
+    }
+
+
+def _triggers_outside(team_id: str, webhooks: list[WebhookWithRelations]) -> bool:
+    """Whether any trigger of *webhooks* is in another place than *team_id*."""
+    return any(
+        place != team_id
+        for webhook in webhooks
+        if webhook.triggered_presets or webhook.triggered_nodes
+        for place in (
+            webhook.team_id,
+            *(preset.team_id for preset in webhook.triggered_presets),
+        )
+    )
 
 
 @router.delete("/{provider}/credentials/{cred_id}")
@@ -1575,7 +1586,7 @@ async def delete_credentials(
         )
 
     try:
-        tokens_revoked = await delete_and_revoke_credentials(
+        done = await delete_and_revoke_credentials(
             user_id, creds_snapshot, provider, force=force
         )
     except NeedConfirmation as e:
@@ -1583,7 +1594,9 @@ async def delete_credentials(
 
     # CredentialsDeletionResponse always reports deleted=true, so only return it
     # once the stored row is actually gone.
-    return CredentialsDeletionResponse(revoked=tokens_revoked)
+    return CredentialsDeletionResponse(
+        revoked=done.revoked, webhooks_left=done.webhooks_left
+    )
 
 
 async def delete_and_revoke_credentials(
@@ -1592,8 +1605,9 @@ async def delete_and_revoke_credentials(
     provider: ProviderName,
     *,
     force: bool,
-    skip_failed_prunes: bool = False,
-) -> bool | None:
+    only_team: str | None = None,
+    webhook_seconds: float = WEBHOOK_REMOVAL_SECONDS,
+) -> Disconnected:
     """Delete the user's credentials, then revoke their tokens at the provider.
 
     Shared by the DELETE route, the External API's credential delete and
@@ -1601,19 +1615,23 @@ async def delete_and_revoke_credentials(
     behind. The caller has already checked that the credentials exist, belong
     to `user_id` and are neither SDK-default, system nor AutoGPT-managed.
 
-    Returns whether the provider revoked the tokens, or `None` when there is
-    nothing to revoke (e.g. an API key).
+    A webhook that can't be removed at the provider doesn't keep the login
+    connected.
 
-    Runs under the live permission barrier of every scope the credentials'
-    webhooks reach and holds a lease on the credentials, so a webhook attached
-    meanwhile, or a revoked permission, refuses the deletion instead.
+    They are the user's own, so no role is asked for, in no team or organization
+    a webhook of theirs reaches, and none can keep the login connected. The
+    triggers those webhooks fired are the user's too: they stop. Access limited to
+    *only_team* reaches no further here either: it is refused while a trigger
+    elsewhere uses the login. Access to the whole organization, given by the user
+    with the right to delete logins, reaches what they do. Removing the webhooks takes *webhook_seconds* at
+    most, so a caller with a limit of its own keeps time for the revocation.
+
+    Holds the workflows' attachment locks and a lease on the credentials, so a
+    webhook attached meanwhile refuses the deletion instead.
 
     Raises:
         NeedConfirmation: webhooks linked to the credentials are still in use
             and `force` is `False`. Nothing is deleted in that case.
-
-    `skip_failed_prunes` is for account deletion only: see
-    `remove_all_webhooks_for_credentials`.
     """
     cred_id = creds.id
     initial_webhooks = await get_all_webhooks_by_creds(
@@ -1621,29 +1639,8 @@ async def delete_and_revoke_credentials(
         cred_id,
         include_relations=True,
     )
-    initial_scopes, initial_graph_ids = await _credential_webhook_scope_snapshot(
-        user_id,
-        initial_webhooks,
-    )
+    initial_graph_ids = _triggered_graph_ids(initial_webhooks)
     async with AsyncExitStack() as stack:
-        for organization_id, team_id in sorted(
-            initial_scopes,
-            key=lambda scope: (scope[0] or "", scope[1] or ""),
-        ):
-            allowed = await stack.enter_async_context(
-                live_resource_permission_barrier(
-                    user_id,
-                    organization_id,
-                    team_id,
-                    OrgAction.MANAGE_CREDENTIALS,
-                    TeamAction.MANAGE_CREDENTIALS,
-                )
-            )
-            if not allowed:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Credential management access was revoked",
-                )
         for graph_id in sorted(initial_graph_ids):
             await stack.enter_async_context(
                 agent_graph_attachment_mutation_barrier(graph_id)
@@ -1673,29 +1670,32 @@ async def delete_and_revoke_credentials(
                 cred_id,
                 include_relations=True,
             )
-            (
-                current_scopes,
-                current_graph_ids,
-            ) = await _credential_webhook_scope_snapshot(user_id, current_webhooks)
-            if not current_scopes.issubset(
-                initial_scopes
-            ) or not current_graph_ids.issubset(initial_graph_ids):
+            if not _triggered_graph_ids(current_webhooks) <= initial_graph_ids:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Webhook attachments changed; retry the deletion",
                 )
+            if only_team is not None and _triggers_outside(only_team, current_webhooks):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="A trigger outside the team this access is limited to "
+                    "uses this login. Disconnect it in the app's settings instead",
+                )
 
-            async def cleanup_revoke_and_delete() -> bool | None:
-                await remove_all_webhooks_for_credentials(
-                    user_id, current, force, skip_failed_prunes=skip_failed_prunes
+            async def cleanup_revoke_and_delete() -> Disconnected:
+                webhooks_left = await remove_all_webhooks_for_credentials(
+                    user_id, current, force, webhook_seconds
                 )
                 if provider == ProviderName.CODEX:
                     try:
-                        return await revoke_codex_credentials(
+                        revoked = await revoke_codex_credentials(
                             creds_manager,
                             user_id,
                             cred_id,
                             lease=lease,
+                        )
+                        return Disconnected(
+                            revoked=revoked, webhooks_left=webhooks_left
                         )
                     except ValueError:
                         raise HTTPException(
@@ -1712,7 +1712,7 @@ async def delete_and_revoke_credentials(
 
                 tokens_revoked = await revoke_provider_tokens(provider, current)
                 await lease.delete()
-                return tokens_revoked
+                return Disconnected(revoked=tokens_revoked, webhooks_left=webhooks_left)
 
             return await run_with_credential_lease_guard(
                 cleanup_revoke_and_delete(),
@@ -1833,6 +1833,12 @@ async def webhook_ingress_generic(
         )
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
+    has_triggers = await webhooks_have_triggers([webhook_id])
+    # One its provider wouldn't remove when the login was disconnected. It may
+    # go on sending for months: acknowledged, and nothing is said about it.
+    if webhook.credentials_id and credentials is None and not has_triggers:
+        return
+
     payload, event_type = await webhook_manager.validate_payload(
         webhook, request, credentials
     )
@@ -1850,7 +1856,6 @@ async def webhook_ingress_generic(
         event_type=event_type,
         payload=payload,
     )
-    has_triggers = await webhooks_have_triggers([webhook_id])
     # Each run would refuse a paywalled owner anyway. Stop before publishing and
     # the reward, so a retried delivery after a failed lookup repeats neither.
     if has_triggers and await is_user_paywalled(user_id, webhook.organization_id):
@@ -2526,9 +2531,8 @@ async def remove_all_webhooks_for_credentials(
     user_id: str,
     credentials: Credentials,
     force: bool = False,
-    *,
-    skip_failed_prunes: bool = False,
-) -> None:
+    seconds: float = WEBHOOK_REMOVAL_SECONDS,
+) -> bool:
     """
     Remove and deregister all webhooks that were registered using the given credentials.
 
@@ -2536,10 +2540,13 @@ async def remove_all_webhooks_for_credentials(
         user_id: The ID of the user who owns the credentials and webhooks.
         credentials: The credentials for which to remove the associated webhooks.
         force: Whether to proceed if any of the webhooks are still in use.
-        skip_failed_prunes: Log and skip a webhook the provider fails to
-            deregister instead of raising, so it can't keep the credentials
-            from being deleted. Only account deletion sets it; the Disconnect
-            route keeps raising.
+        seconds: How long the provider gets for all of them together. Their
+            triggers are detached all the same.
+
+    Returns:
+        bool: Whether any could not be deregistered, refused or not reached. Such a
+            webhook is logged and left, so it can't keep the credentials from being
+            deleted.
 
     Raises:
         NeedConfirmation: If any of the webhooks are still in use and `force` is `False`
@@ -2549,28 +2556,33 @@ async def remove_all_webhooks_for_credentials(
         raise NeedConfirmation(
             "Some webhooks linked to these credentials are still in use by a workflow"
         )
+    any_left = False
+    deadline = asyncio.get_running_loop().time() + seconds
     for webhook in webhooks:
         await unlink_webhook_triggers(webhook.id, user_id)
 
         # Prune the webhook
         webhook_manager = get_webhook_manager(ProviderName(credentials.provider))
+
         try:
-            success = await webhook_manager.prune_webhook_if_dangling(
-                user_id, webhook.id, credentials
-            )
+            async with asyncio.timeout_at(deadline):
+                success = await webhook_manager.prune_webhook_if_dangling(
+                    user_id, webhook.id, credentials
+                )
         except Exception as e:
-            if not skip_failed_prunes:
-                raise
-            # A hook the provider won't delete (repo gone, admin lost, token
-            # revoked) answers the same on every retry, so it must not keep
-            # the credentials alive. The error type only: its message can
-            # echo the request.
+            # Whether the provider refuses (repo gone, admin lost, token revoked),
+            # is down or hangs, it must not keep the credentials alive. Not tried
+            # again: Telegram's call clears whatever webhook the bot has by then.
+            # The error type only: its message can echo the request.
             logger.warning(
                 f"Webhook #{mask_credential(webhook.id)} failed to prune: {type(e).__name__}"
             )
+            any_left = True
             continue
         if not success:
+            # Attached to a trigger again meanwhile, so it isn't a leftover.
             logger.warning(f"Webhook #{mask_credential(webhook.id)} failed to prune")
+    return any_left
 
 
 async def _cleanup_orphaned_webhook_for_graph(

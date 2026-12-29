@@ -1,4 +1,5 @@
 import subprocess
+import sys
 
 import pytest
 
@@ -38,4 +39,4 @@ def test_game(inputs, expected_output):
 
 
 if __name__ == "__main__":
-    pytest.main([__file__])
+    sys.exit(pytest.main([__file__]))

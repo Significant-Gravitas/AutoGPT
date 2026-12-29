@@ -27,7 +27,7 @@ async def test_check_private_expert_works_in_the_scope_saved_on_the_hire():
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=_rows(row)),
         patch.object(experts_db, "has_live_resource_access", new=access),
-        patch.object(experts_db, "_to_model", return_value=row),
+        patch.object(experts_db, "to_model", return_value=row),
         patch.object(experts_db, "CheckedExpert", side_effect=SimpleNamespace),
     ):
         check = await experts_db.check_private_expert("owner-1", "expert-1")

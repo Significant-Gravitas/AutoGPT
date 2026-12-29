@@ -47,7 +47,8 @@ type Props = {
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
   isOptional?: boolean;
-  /** Whether an empty field picks its only saved key itself. */
+  /** Whether an empty field, or one that lets go of a key the block refuses,
+   *  picks the only saved key itself. */
   autoSelect?: boolean;
   showTitle?: boolean;
   variant?: "default" | "node";

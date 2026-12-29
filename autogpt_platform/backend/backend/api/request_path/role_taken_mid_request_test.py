@@ -6,8 +6,8 @@ someone whose role changed but still allows the request gets their answer,
 with only what the role they have now may see.
 End to end through the real app and Postgres, for each kind of check a role
 reaches under the locks: the organization's own (renaming it, inviting,
-listing its invitations, its avatar), a team's manager's (renaming the team),
-and a member's, in a team or at the organization's home, where only the
+listing its invitations, its avatar), a team's manager's (renaming the team,
+raising an expert for it, hiding a workflow its expert has), and a member's, in a team or at the organization's home, where only the
 organization's role counts (deleting a run, listing workflows).
 
 The role change, or the removal, is a membership change: its trigger takes
@@ -22,9 +22,15 @@ from typing import Any, Literal
 
 import httpx
 import pytest
-from prisma.enums import OrgMemberStatus
+from prisma.enums import OrgMemberStatus, OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
+from backend.api.features.experts.team_expert_writes import (
+    JOIN_FIRST,
+    ROLE_REFUSES,
+    TEAM_NOT_FOUND,
+)
+from backend.api.features.library.shared_entries import EXPERT_HAS_IT
 from backend.api.request_path.conftest import (
     LOCK_HOLD,
     LOCK_WAIT,
@@ -82,6 +88,17 @@ RENAME_SQUAD = Request(
     method="PATCH",
     path="/api/orgs/{org_id}/workspaces/{squad}",
     body={"name": "Renamed squad"},
+)
+RAISE_EXPERT = Request(
+    method="POST",
+    path="/api/orgs/{org_id}/workspaces/{squad}/experts/raise",
+    body={"name": "Ada"},
+)
+HIDE_WORKFLOW = Request(
+    method="PATCH",
+    path="/api/library/agents/{entry_id}",
+    where="squad",
+    body={"is_hidden": True},
 )
 DELETE_RUN = Request(method="DELETE", path="/api/executions/{run_id}", where="squad")
 LIST_WORKFLOWS = Request(method="GET", path="/api/graphs", where="home")
@@ -193,6 +210,46 @@ CASES: dict[str, Case] = {
         status=403,
         detail=ORG_ROLE_REFUSAL,
     ),
+    "raising an expert for Squad, demoted in Squad": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", DEMOTED),
+        status=403,
+        detail=ROLE_REFUSES,
+    ),
+    "raising an expert for Squad, out of Squad": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", GONE),
+        status=403,
+        detail=JOIN_FIRST,
+    ),
+    "raising an expert for Squad, removed": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("org", GONE),
+        status=404,
+        detail=TEAM_NOT_FOUND,
+    ),
+    "raising an expert for Squad, still Squad's admin": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", STILL_ADMIN),
+        status=200,
+    ),
+    "hiding a workflow Squad's expert has, demoted in Squad": Case(
+        caller="squad admin",
+        request=HIDE_WORKFLOW,
+        meanwhile=("squad", DEMOTED),
+        status=403,
+        detail=EXPERT_HAS_IT,
+    ),
+    "hiding a workflow Squad's expert has, still Squad's admin": Case(
+        caller="squad admin",
+        request=HIDE_WORKFLOW,
+        meanwhile=("squad", STILL_ADMIN),
+        status=200,
+    ),
     "deleting their run in Squad, demoted in Squad": Case(
         caller="squad admin",
         request=DELETE_RUN,
@@ -240,6 +297,7 @@ class Scene(BaseModel):
     general: str
     squad: str
     run_id: str = ""
+    entry_id: str = ""
 
 
 @pytest.mark.parametrize("case", list(CASES))
@@ -258,6 +316,8 @@ async def test_a_request_that_waited_for_the_locks_is_answered_by_the_membership
     assert response.status_code == expected.status, response.text
     if expected.detail is not None:
         assert response.json()["detail"] == expected.detail, response.text
+    raised = await prisma.expert.count(where={"teamId": scene.squad, "name": "Ada"})
+    assert raised == (expected.request == RAISE_EXPERT and expected.status == 200)
 
 
 @pytest.mark.parametrize("meanwhile", ["demoted", "still an admin"])
@@ -386,7 +446,37 @@ async def _scene(accounts: Accounts, case: Case) -> Scene:
     scene = Scene(caller=caller, org_id=org_id, general=general, squad=squad)
     if "{run_id}" in case.request.path:
         scene.run_id = await _run(accounts, caller, org_id, squad)
+    if "{entry_id}" in case.request.path:
+        scene.entry_id = await _experts_workflow(accounts, owner, org_id, squad)
     return scene
+
+
+async def _experts_workflow(
+    accounts: Accounts, maker: Account, org_id: str, team_id: str
+) -> str:
+    """The team's library entry for a workflow one of its experts has."""
+    workflow = await accounts.workflow(maker, org_id, team_id)
+    place = {"organizationId": org_id, "teamId": team_id}
+    entry = await prisma.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": workflow.graph_id,
+            "agentGraphVersion": 1,
+            **place,
+        }
+    )
+    await prisma.expert.create(
+        data={
+            "name": "Bo",
+            "role": "",
+            "identity": "You are Bo.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "Workflows": {"create": [{"libraryAgentId": entry.id}]},
+            **place,
+        }
+    )
+    return entry.id
 
 
 async def _run(accounts: Accounts, caller: Account, org_id: str, team_id: str) -> str:
@@ -414,7 +504,10 @@ async def _send(
         "home": {**caller.signed_in(), "X-Org-Id": scene.org_id},
     }[request.where]
     path = request.path.format(
-        org_id=scene.org_id, squad=scene.squad, run_id=scene.run_id
+        org_id=scene.org_id,
+        squad=scene.squad,
+        run_id=scene.run_id,
+        entry_id=scene.entry_id,
     )
     if request.image:
         return await api.request(

@@ -24,6 +24,7 @@ from backend.copilot.graphiti.scope import MemoryScope
 from backend.data.account_erasure.memory import delete_memory_graphs
 from backend.data.account_erasure.models import (
     ERASURE_TRANSACTION_TIMEOUT,
+    ReportableStepError,
     SoleOrgsHold,
 )
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
@@ -210,10 +211,12 @@ _ROWS: list[tuple[str, str, str]] = [
 ]
 
 
-class StoredFilesNotDeletedError(Exception):
+class StoredFilesNotDeletedError(ReportableStepError):
     """Some of a member's workspace files' contents couldn't be deleted from
     storage, so account erasure stops before their rows go: the next run
-    finds those files again and tries once more."""
+    finds those files again and tries once more. The message says how many,
+    whose and in which organization, so the page about the stalled erasure
+    does too."""
 
 
 async def delete_org_segment(
