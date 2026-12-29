@@ -313,7 +313,7 @@ const PINGED_WINDOW = 48 * HOUR;
 const RECORD_WINDOW = 26 * HOUR;
 // A release's records are read until this long after it was published, so a
 // run at :07 comes after any record that can count.
-const READ_WINDOW = 27 * HOUR;
+const READ_WINDOW = 29 * HOUR;
 // A release's records are read on every run this long after it was
 // published, and after that on the run at :07 only.
 const EVERY_RUN = 2 * HOUR;

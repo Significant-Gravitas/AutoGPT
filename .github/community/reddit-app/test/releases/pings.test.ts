@@ -578,10 +578,10 @@ describe("the floor", () => {
 });
 
 describe("the reads", () => {
-  test("a release's ping records are read only while it has highlights and no post, and is under 27 hours old", async () => {
+  test("a release's ping records are read only while it has highlights and no post, and is under 29 hours old", async () => {
     const world = onSchedule();
     world.github.add(TAG, { notes: NO_HIGHLIGHTS });
-    world.github.add(TAG_2, { hoursAgo: 27 });
+    world.github.add(TAG_2, { hoursAgo: 29 });
     await tick(world);
     world.github.add(TAG_3);
     await menu(world, ENDPOINTS.syncForm, { tag: TAG_3 });
@@ -593,18 +593,37 @@ describe("the reads", () => {
     expect(pageReads(world)).toBe(1);
   });
 
-  test("a release's records are read on every run for its first 2 hours, then on the run at :07, until 27 hours after it came out", async () => {
+  test("a release's records are read on every run for its first 2 hours, then on the run at :07, until 29 hours after it came out", async () => {
     const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 0 });
-    const hourly = Array.from({ length: 25 }, (_, hour) => `${String((14 + hour) % 24).padStart(2, "0")}:07`);
-    expect(await runsThatRead(world, 4 * 27)).toEqual(["12:07", "12:22", "12:37", "12:52", "13:07", "13:22", "13:37", ...hourly]);
-    expect(pageReads(world)).toBe(32);
+    const hourly = Array.from({ length: 27 }, (_, hour) => `${String((14 + hour) % 24).padStart(2, "0")}:07`);
+    expect(await runsThatRead(world, 4 * 29)).toEqual(["12:07", "12:22", "12:37", "12:52", "13:07", "13:22", "13:37", ...hourly]);
+    expect(pageReads(world)).toBe(34);
 
     // None after, so a record made then comes to nothing.
     world.github.ping(TAG, [PINGED], { minutesAgo: 0 });
     expect(await runsThatRead(world, 8)).toEqual([]);
     expect(world.reddit.own()).toEqual([]);
     expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("four records first read at the release's 26 hours leave the oldest unread, and the next run at :07 reads it and posts", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 26 });
+    // Made 25 hours after the release: the oldest says pinged, the three after it unpinged.
+    const pinged = world.github.ping(TAG, [PINGED], { minutesAgo: 60 });
+    world.github.ping(TAG, [UNPINGED], { minutesAgo: 59 });
+    world.github.ping(TAG, [UNPINGED], { minutesAgo: 58 });
+    world.github.ping(TAG, [UNPINGED], { minutesAgo: 57 });
+    // 12:07, 26 hours and 15 minutes after the release: the records and the three newest statuses.
+    await tick(world);
+    expect(statusReads(world)).not.toContain(statusesOf(pinged));
+    expect(world.reddit.own()).toEqual([]);
+
+    // 13:07, past 27 hours.
+    for (let i = 0; i < 4; i++) await tick(world);
+    expect(statusReads(world).at(-1)).toBe(statusesOf(pinged));
+    expect(world.reddit.own()).toHaveLength(1);
   });
 
   test("a record made at the end of the release's 26 hours is read on the run at :07 in the hour after, and posts it", async () => {
