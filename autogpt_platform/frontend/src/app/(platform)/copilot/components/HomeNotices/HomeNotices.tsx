@@ -30,7 +30,7 @@ export function HomeNotices() {
       icon={Mail}
       action={invitations.length === 1 ? "View invitation" : "View invitations"}
       onAction={handleView}
-      dismissLabel="Hide"
+      dismissLabel="Hide invitation"
       onDismiss={handleHide}
     >
       {invitations.length === 1
