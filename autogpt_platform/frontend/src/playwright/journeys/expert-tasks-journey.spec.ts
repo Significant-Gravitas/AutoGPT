@@ -1400,9 +1400,14 @@ test.describe("tasks, flag on", () => {
     });
 
     await test.step("J11.5 the email's link opens the chat at the task's card", async () => {
-      const link = emailLink(email, /\/copilot\?sessionId=/);
+      // The link names the chat's organization and team as well.
+      const link = emailLink(email, /\/copilot\?\S*sessionId=/);
       const url = new URL(link);
       expect(url.searchParams.get("sessionId")).toBe(chat.sessionID);
+      expect(
+        url.searchParams.get("organizationId"),
+        "the link opens the chat in its own organization",
+      ).toBeTruthy();
       expect(url.hash, "the link points at the card").toBe(
         `#task-${chat.taskID}`,
       );
@@ -1566,7 +1571,8 @@ test.describe("tasks, flag on", () => {
       await expect(
         page
           .locator('[data-sidebar="sidebar"]')
-          .locator(`a[href="/home?sessionId=${sessionID}"]`),
+          // dev's sidebar links name the chat's organization and team too.
+          .locator(`a[href^="/home?"][href*="sessionId=${sessionID}"]`),
         "the sidebar should name the chat during the reply",
       ).toHaveText(todoFirstReply.title!, { timeout: KEEPER_TIMEOUT });
       await expect(
