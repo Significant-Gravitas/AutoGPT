@@ -41,6 +41,7 @@ WAYS_TO_THE_WEB = frozenset(
         "mcp_monid",
         "mcp_openseo",
         "mcp_parallel",
+        "mcp_rizamo",
         "mcp_tavily",
         "mcp_treg",
         # Look-ups: people, companies, places, addresses, facts.
@@ -125,6 +126,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "mcp_mobbin",
         "mcp_monid",
         "mcp_openseo",
+        "mcp_rizamo",
         "mcp_runlayer",
         "mcp_seekout",
         "mcp_superme",
