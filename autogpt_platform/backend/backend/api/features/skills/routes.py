@@ -31,6 +31,7 @@ from backend.api.features.skills.model import (
     CopilotSkillDetail,
     CopilotSkillFile,
     CopilotSkillInfo,
+    CopilotStoredSharedFile,
     UploadCopilotSkillRequest,
 )
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
@@ -335,7 +336,7 @@ async def put_copilot_shared_file(
         default=None, description="Store it as this expert's shared file."
     ),
     ctx: RequestContext = Security(get_request_context),
-) -> CopilotSharedFile:
+) -> CopilotStoredSharedFile:
     """Store one file once; every skill that lists it sees the new content the
     next time it loads."""
     await _require_skill_owner(user_id, expert_id, organization_id=ctx.org_id)
@@ -360,7 +361,7 @@ async def put_copilot_shared_file(
         raise HTTPException(status_code=400, detail=str(exc))
     except SkillWriteLockError as exc:
         raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc))
-    return CopilotSharedFile(**stored.model_dump())
+    return CopilotStoredSharedFile(**stored.model_dump())
 
 
 @router.delete(

@@ -5270,13 +5270,18 @@ class SharedFileInUseError(Exception):
         self.skills = skills
 
 
-class SharedFile(BaseModel):
-    """A shared file as the library shows it: its path under the shared folder
-    (the path a skill lists it by), its size, and the skills that use it."""
+class StoredSharedFile(BaseModel):
+    """A shared file as written: its path under the shared folder (the path a
+    skill lists it by) and its size."""
 
     path: str
     size_bytes: int
     is_executable: bool = False
+
+
+class SharedFile(StoredSharedFile):
+    """A shared file as the library lists it, with the skills that use it."""
+
     used_by: list[str] = []
 
 
@@ -5464,9 +5469,12 @@ async def store_shared_file(
     scope: WorkspaceScope | None = None,
     organization_id: str | None = None,
     keep_existing: bool = False,
-) -> SharedFile:
+) -> StoredSharedFile:
     """Create or replace one shared file; every skill that lists it sees the new
     content on its next load.
+
+    Who uses it is not worked out here: that can read every skill, and a batch
+    of writes would pay it once per file. :func:`list_shared_files` reports it.
 
     With *keep_existing* nothing is replaced: a file already there with the same
     content is left alone, and one with other content raises
@@ -5517,7 +5525,7 @@ async def store_shared_file(
             if replacing is not None and keep_existing:
                 if await manager.read_file(full) != content:
                     raise _different_shared_file(path)
-                return SharedFile(
+                return StoredSharedFile(
                     path=path,
                     size_bytes=replacing.size_bytes,
                     is_executable=replacing.is_executable,
@@ -5576,13 +5584,10 @@ async def store_shared_file(
             )
     finally:
         await _release_skill_write_lock(lock, user_id)
-    return SharedFile(
+    return StoredSharedFile(
         path=path,
         size_bytes=getattr(row, "size_bytes", None) or len(content),
         is_executable=is_executable,
-        used_by=_skills_using(
-            await _shared_usage(manager, expert_id, strict=False), path
-        ),
     )
 
 

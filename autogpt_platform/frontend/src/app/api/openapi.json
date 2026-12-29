@@ -22939,7 +22939,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/CopilotSharedFile" }
+                "schema": {
+                  "$ref": "#/components/schemas/CopilotStoredSharedFile"
+                }
               }
             }
           },
@@ -29887,7 +29889,7 @@
         "type": "object",
         "required": ["path", "size_bytes"],
         "title": "CopilotSharedFile",
-        "description": "One file in an owner's shared files, which skills point at instead of\ncarrying their own copy."
+        "description": "A shared file in the listing, with the skills that use it."
       },
       "CopilotSkillDetail": {
         "properties": {
@@ -29974,6 +29976,21 @@
         "required": ["name", "description"],
         "title": "CopilotSkillInfo",
         "description": "User-distilled copilot skill metadata for the library UI.\n\nDefaults (built-in agent-building / MCP-tool guides) are intentionally\nexcluded — they cannot be edited or deleted, so surfacing them in the\nuser-facing list would add noise without affordances."
+      },
+      "CopilotStoredSharedFile": {
+        "properties": {
+          "path": { "type": "string", "title": "Path" },
+          "size_bytes": { "type": "integer", "title": "Size Bytes" },
+          "is_executable": {
+            "type": "boolean",
+            "title": "Is Executable",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["path", "size_bytes"],
+        "title": "CopilotStoredSharedFile",
+        "description": "One file in an owner's shared files, which skills point at instead of\ncarrying their own copy."
       },
       "CopilotTurnJobInfo": {
         "properties": {

@@ -52,7 +52,7 @@ class CopilotSkillDetail(BaseModel):
     shared: list[str] = []
 
 
-class CopilotSharedFile(BaseModel):
+class CopilotStoredSharedFile(BaseModel):
     """One file in an owner's shared files, which skills point at instead of
     carrying their own copy."""
 
@@ -60,6 +60,11 @@ class CopilotSharedFile(BaseModel):
     path: str
     size_bytes: int
     is_executable: bool = False
+
+
+class CopilotSharedFile(CopilotStoredSharedFile):
+    """A shared file in the listing, with the skills that use it."""
+
     # Skills that list it, so a change is made knowingly.
     used_by: list[str] = []
 

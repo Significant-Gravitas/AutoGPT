@@ -897,6 +897,25 @@ async def test_a_root_stored_before_shared_files_still_blocks_the_delete(
 
 
 @pytest.mark.asyncio
+async def test_storing_a_shared_file_reads_no_skills(world, fake_learning_store):
+    manager, _ = world
+    await _skill("alpha")
+    del manager.metadata["/skills/alpha/SKILL.md"]["shared"]
+    original = manager.read_file
+    reads: list[str] = []
+
+    async def counting(path: str) -> bytes:
+        reads.append(path)
+        return await original(path)
+
+    manager.read_file = counting
+
+    await skills.store_shared_file(USER, "a.md", b"a")
+
+    assert not [path for path in reads if path.endswith("SKILL.md")]
+
+
+@pytest.mark.asyncio
 async def test_copying_a_skill_whose_shared_file_is_missing_names_it(
     world, fake_learning_store
 ):
