@@ -3,7 +3,8 @@
 A chat that passes no paywall, on the person's own AI connection or an
 onboarding interview, is still refused once its organization's plan has
 ended. Every chat module admits a turn only through ``admit_chat_turn``,
-and the tests below hold them to it.
+the chat routes and the chat service their sends and starts run through
+(``backend.copilot.chats``) alike, and the tests below hold them to it.
 """
 
 import ast
@@ -15,7 +16,10 @@ import pytest_mock
 
 from backend.api.features.chat import admission
 
-_CHAT = pathlib.Path(admission.__file__).parent
+# Modules are named by their path in the ``backend`` package.
+_BACKEND = pathlib.Path(admission.__file__).parents[3]
+_CHAT_FOLDERS = ("api/features/chat", "copilot/chats")
+_HELPER = "api/features/chat/admission.py"
 _GATES = frozenset(
     {"enforce_entitlement", "refuse_if_org_plan_ended", "require_entitlement"}
 )
@@ -78,7 +82,7 @@ async def test_each_chat_passes_the_paywall_or_the_plan_ended_gate(
 # Chat modules that call a gate themselves, each with why: what they gate is
 # not a chat turn. Anything that starts a turn goes through admit_chat_turn.
 _GATES_OF_THEIR_OWN = {
-    "speech.py": (
+    "api/features/chat/speech.py": (
         "voice transcription is a paid feature, not a chat turn; its paywall "
         "refuses an ended plan itself"
     ),
@@ -88,9 +92,10 @@ _GATES_OF_THEIR_OWN = {
 def _chat_modules() -> list[str]:
     """Every chat module but the helper itself and the tests."""
     return sorted(
-        path.name
-        for path in _CHAT.glob("*.py")
-        if path.name != "admission.py"
+        module
+        for folder in _CHAT_FOLDERS
+        for path in (_BACKEND / folder).glob("*.py")
+        if (module := path.relative_to(_BACKEND).as_posix()) != _HELPER
         and not path.name.endswith("_test.py")
         and not path.name.startswith("test_")
         and path.name != "conftest.py"
@@ -117,7 +122,7 @@ def _gates_used(module: str) -> set[str]:
 
 
 def _parsed(module: str) -> ast.Module:
-    return ast.parse((_CHAT / module).read_text(encoding="utf-8"))
+    return ast.parse((_BACKEND / module).read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -136,7 +141,15 @@ def test_no_chat_module_gates_a_turn_itself(module: str):
     )
 
 
-@pytest.mark.parametrize("module", ["routes.py", "continuation.py"])
+@pytest.mark.parametrize(
+    "module",
+    [
+        "api/features/chat/routes.py",
+        "api/features/chat/continuation.py",
+        "copilot/chats/send.py",
+        "copilot/chats/start.py",
+    ],
+)
 def test_the_chat_entry_points_admit_their_turns_through_admit_chat_turn(
     module: str,
 ):
@@ -164,7 +177,7 @@ _PAYWALLS = frozenset({"enforce_payment_paywall", "is_user_paywalled"})
 
 # Chat functions that use the paywall without gating anything, each with why.
 _PAYWALL_READS = {
-    ("routes.py", "_read_paywall_state"): (
+    ("copilot/chats/admission.py", "read_paywall_state"): (
         "warms the request's shared reads, its errors swallowed; the route's "
         "own check still decides"
     ),

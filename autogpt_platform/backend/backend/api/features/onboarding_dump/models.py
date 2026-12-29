@@ -390,10 +390,6 @@ class InterviewStartResponse(BaseModel):
 
     session_id: str
     """The interview's chat session; each person has one."""
-    turn_id: str | None = None
-    """Otto's first turn, when this call started it. None when there was
-    nothing to start: the client then reads the session, which resumes any
-    turn still running in it."""
     stage: str | None = None
     """``ChatSessionMetadata.onboarding_interview_stage``; None while Otto is
     still asking."""

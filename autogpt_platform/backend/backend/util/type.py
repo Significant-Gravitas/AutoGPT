@@ -16,7 +16,16 @@ def _is_type_or_subclass(origin: Any, target_type: type) -> bool:
 
 
 class ConversionError(ValueError):
-    pass
+    """*field* names the input that couldn't be converted, when there is one:
+    what a log line may say, as the message quotes the value."""
+
+    def __init__(self, message: str, field: str | None = None):
+        super().__init__(message)
+        self.field = field
+
+
+def _shortened(text: str) -> str:
+    return text if len(text) <= 100 else text[:100] + "..."
 
 
 def __convert_list(value: Any) -> list:
@@ -127,7 +136,13 @@ def __convert_num(value: Any, num_type: Type[NUM]) -> NUM:
                 pass
         try:
             return num_type(float(value))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError) as e:
+            if isinstance(value, str):
+                raise ConversionError(
+                    f"Cannot convert {_shortened(repr(value))} to {num_type.__name__}"
+                ) from None  # The parser's own error quotes the whole value.
+            if isinstance(e, OverflowError):
+                raise
             return num_type(0)  # Fallback conversion
 
 
@@ -277,7 +292,9 @@ def convert(value: Any, target_type: Any) -> Any:
             value = value.data
         return _try_convert(value, target_type, raise_on_mismatch=False)
     except Exception as e:
-        raise ConversionError(f"Failed to convert {value} to {target_type}") from e
+        raise ConversionError(
+            f"Failed to convert {_shortened(str(value))} to {target_type}"
+        ) from e
 
 
 def _value_satisfies_type(value: Any, target: Any) -> bool:
@@ -372,14 +389,12 @@ def coerce_inputs_to_schema(data: dict[str, Any], schema: type) -> None:
         try:
             data[name] = convert(value, target)
         except ConversionError as e:
-            shown = repr(value)
-            if len(shown) > 100:
-                shown = shown[:100] + "..."
             target_name = getattr(target, "__name__", str(target))
             if first_error is None:
                 first_error = ConversionError(
-                    f"Input `{name}` can't take the value {shown}: "
-                    f"it can't be converted to {target_name}"
+                    f"Input `{name}` can't take the value {_shortened(repr(value))}: "
+                    f"it can't be converted to {target_name}",
+                    field=name,
                 )
                 first_error.__cause__ = e
     if first_error is not None:

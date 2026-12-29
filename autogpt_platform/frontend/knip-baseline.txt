@@ -35,7 +35,6 @@ src/app/(platform)/build/components/helper.ts: enumMembers BlockCategory.SAFETY
 src/app/(platform)/build/components/helper.ts: enumMembers BlockCategory.SEARCH
 src/app/(platform)/build/components/helper.ts: enumMembers BlockCategory.SOCIAL
 src/app/(platform)/build/components/helper.ts: enumMembers BlockCategory.TEXT
-src/app/(platform)/build/helpers/builderHref.ts: files builderHref.ts
 src/app/(platform)/copilot/__tests__/sse-helpers.tsx: exports STREAM_RUNTIME_FLAG
 src/app/(platform)/copilot/components/SuggestedTasks/helpers.ts: exports getPromptIcon
 src/app/(platform)/copilot/sharing/useShareChatDialog.ts: types ShareChatDialogState
@@ -48,7 +47,6 @@ src/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components
 src/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/components/DeleteScheduleButton/DeleteScheduleButton.tsx: files DeleteScheduleButton.tsx
 src/app/(platform)/library/components/LibraryUploadAgentDialog/LibraryUploadAgentDialog.tsx: exports default
 src/app/(platform)/library/hooks/useAgentStatus.ts: exports useFleetSummary
-src/app/(platform)/marketplace/components/FeaturedAgentCard/FeaturedAgentCard.tsx: files FeaturedAgentCard.tsx
 src/app/(platform)/profile/(user)/credits/components/SubscriptionTierSection/useSubscriptionTierSection.ts: types SubscriptionStatus
 src/app/(platform)/settings/creator-dashboard/helpers.ts: exports FILTER_EMPTY_ICON
 src/app/(platform)/settings/memory/helpers.ts: exports AUTOPILOT_SCOPE

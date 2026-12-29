@@ -13,6 +13,7 @@ from backend.api.features.library.model import LibraryAgent
 from backend.copilot.constants import MAX_TOOL_WAIT_SECONDS
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
 from backend.copilot.model import ChatSession
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.data.db_accessors import execution_db, library_db
 from backend.data.execution import (
     ExecutionStatus,
@@ -205,15 +206,28 @@ def parse_time_expression(
 
 
 def _run_visible(
-    execution: GraphExecutionMeta, expert_id: str | None, tenant: str | None = None
+    execution: GraphExecutionMeta,
+    expert_id: str | None,
+    tenant: str | None = None,
+    started_in: str | None = None,
 ) -> bool:
-    """Personal AutoPilot sees every run; an expert only runs it started.
+    """Personal AutoPilot sees every run; an expert only runs it started, and with
+    *started_in* only those it started in that chat.
 
     An External API call sees only runs in its organization.
     """
-    return (expert_id is None or execution.expert_id == expert_id) and in_tenant(
-        execution.organization_id, tenant
+    return (
+        (expert_id is None or execution.expert_id == expert_id)
+        and in_tenant(execution.organization_id, tenant)
+        and (started_in is None or execution.trigger_ref == started_in)
     )
+
+
+def _only_its_own(session: ChatSession) -> str | None:
+    """The chat, if it reads only the runs started in it: a run of a team expert's
+    routine, whose result the team reads. Whoever is responsible for the routine may
+    have started others with the expert, which are theirs alone."""
+    return session.session_id if is_unwatched_run(session) else None
 
 
 def _in_exact_scope(
@@ -223,6 +237,16 @@ def _in_exact_scope(
 ) -> bool:
     """Whether a workflow or run belongs to exactly the chat's org and team."""
     return (row.organization_id, row.team_id) == (organization_id, team_id)
+
+
+def run_in_chat_scope(execution: GraphExecutionMeta, session: ChatSession) -> bool:
+    """Whether the chat may act on a run it read by id: an expert's chat only on
+    runs that expert started, an External API call only in its organization,
+    and every chat only in exactly its own org and team. share_run and
+    unshare_run hold a run to this rule too."""
+    return _run_visible(
+        execution, session.expert_id, external_tenant(session), _only_its_own(session)
+    ) and _in_exact_scope(execution, session.organization_id, session.team_id)
 
 
 class AgentOutputTool(BaseTool):
@@ -435,6 +459,7 @@ class AgentOutputTool(BaseTool):
         team_id: str | None = None,
         expert_id: str | None = None,
         tenant: str | None = None,
+        started_in: str | None = None,
     ) -> tuple[
         GraphExecution | GraphExecutionWithNodes | None,
         list[GraphExecutionMeta],
@@ -449,6 +474,7 @@ class AgentOutputTool(BaseTool):
             include_node_executions: If True, include node-by-node execution details
             expert_id: Only runs this expert started; None sees every run.
             tenant: Only runs in this organization; None sees every run.
+            started_in: Only runs started in this chat; None sees every run.
         """
         exec_db = execution_db()
 
@@ -463,7 +489,7 @@ class AgentOutputTool(BaseTool):
             )
             if (
                 not execution
-                or not _run_visible(execution, expert_id, tenant)
+                or not _run_visible(execution, expert_id, tenant, started_in)
                 or not _in_exact_scope(execution, organization_id, team_id)
             ):
                 return (
@@ -501,11 +527,12 @@ class AgentOutputTool(BaseTool):
             organization_id=organization_id,
             team_id=team_id,
             expert_id=expert_id,
+            trigger_ref=started_in,
         )
         executions = [
             execution
             for execution in executions
-            if in_tenant(execution.organization_id, tenant)
+            if _run_visible(execution, expert_id, tenant, started_in)
             and _in_exact_scope(execution, organization_id, team_id)
         ]
 
@@ -747,13 +774,7 @@ class AgentOutputTool(BaseTool):
                 organization_id=session.organization_id,
                 team_id_restriction=session.team_id,
             )
-            if (
-                not execution
-                or not _run_visible(execution, session.expert_id, tenant)
-                or not _in_exact_scope(
-                    execution, session.organization_id, session.team_id
-                )
-            ):
+            if not execution or not run_in_chat_scope(execution, session):
                 return ErrorResponse(
                     message=f"Execution '{input_data.execution_id}' not found",
                     error="execution_not_found",
@@ -834,6 +855,7 @@ class AgentOutputTool(BaseTool):
         execution, available_executions, exec_miss = await self._get_execution(
             expert_id=session.expert_id,
             tenant=tenant,
+            started_in=_only_its_own(session),
             user_id=user_id,
             graph_id=agent.graph_id,
             execution_id=input_data.execution_id or None,

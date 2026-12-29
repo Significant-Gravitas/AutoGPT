@@ -36,6 +36,7 @@ function PersonalPlan({ isPlanCheckoutReturn = false }: Props) {
     planChoicesOffer,
     isConfirmingPlan,
     isLoading,
+    isTrialUnavailable,
     hasPlanChoices,
     paymentFailed,
     payment,
@@ -60,7 +61,13 @@ function PersonalPlan({ isPlanCheckoutReturn = false }: Props) {
           <TrialPlanChoices offer={planChoicesOffer} />
         ) : null}
       </div>
-      {showPlan ? <YourPlanCard index={0} showUsage /> : null}
+      {showPlan ? (
+        <YourPlanCard
+          index={0}
+          showUsage
+          hideUpgradeActions={isTrialUnavailable}
+        />
+      ) : null}
       {!showPlan && !isLoading && !paymentFailed ? (
         <div
           className={

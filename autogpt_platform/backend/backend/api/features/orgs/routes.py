@@ -152,6 +152,7 @@ async def get_default_org(
         covering_org_id=covering,
         team_plan_waiting=is_waiting,
         team_plan_organization_name=waiting.organizationName if waiting else None,
+        team_plan_about=waiting.about if waiting else None,
     )
 
 
@@ -229,8 +230,9 @@ async def update_org(
             name=request.name,
             slug=request.slug,
             description=request.description,
-            avatar_url=request.avatar_url,
             memory_hold_buffer=request.memory_hold_buffer,
+            members_computers_allowed=request.members_computers_allowed,
+            members_screens_allowed=request.members_screens_allowed,
         ),
         actor_user_id=ctx.user_id,
     )

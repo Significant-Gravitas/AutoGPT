@@ -372,15 +372,12 @@ async def redis_shard_proxies() -> AsyncIterator[Callable[[str], Awaitable[TcpPr
 
 
 MIGRATIONS = Path(__file__).parents[2] / "migrations"
-# The data steps a later release applies (see its README).
-DATA_STEPS = Path(__file__).parents[2] / "data_steps"
 
 
 def moved_migration_sql(source: str, *steps: str) -> str:
-    """What the migrations *steps* (folders under ``migrations/``, or under
-    ``data_steps/`` for the ones a later release applies) hold of the retired
-    branch migration *source*: each part from its ``-- From <source>,`` comment
-    to the next ``-- From`` comment, in the order *steps* are given."""
+    """What the migrations *steps* (folders under ``migrations/``) hold of the
+    retired branch migration *source*: each part from its ``-- From <source>,``
+    comment to the next ``-- From`` comment, in the order *steps* are given."""
     parts: list[str] = []
     for step in steps:
         text = migration_sql(step)
@@ -394,12 +391,15 @@ def moved_migration_sql(source: str, *steps: str) -> str:
 
 
 def migration_sql(step: str) -> str:
-    """The SQL of migration folder *step*, under ``migrations/`` or, for a data
-    step a later release applies, under ``data_steps/``."""
-    folder = MIGRATIONS / step
-    if not folder.is_dir():
-        folder = DATA_STEPS / step
-    return (folder / "migration.sql").read_text(encoding="utf-8")
+    """The SQL of migration folder *step*, under ``migrations/``."""
+    return (MIGRATIONS / step / "migration.sql").read_text(encoding="utf-8")
+
+
+def without_commits(block: str) -> str:
+    """A migration that commits between batches (one DO block, see
+    20261219140101_personal_chats_to_default_team) without its COMMITs, so a
+    test can run it inside a transaction it rolls back."""
+    return re.sub(r"(?m)^\s*COMMIT;\n", "", block.replace("\r\n", "\n"))
 
 
 def sql_statements(sql: str) -> list[str]:

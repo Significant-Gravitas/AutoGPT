@@ -89,7 +89,7 @@ from backend.util.exceptions import (
     NotFoundError,
 )
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -2064,6 +2064,14 @@ def _library_row_matches(row: _LibraryRow, where: dict[str, Any]) -> bool:
         elif expected is None or isinstance(expected, (str, int, bool)):
             if getattr(row, key) != expected:
                 return False
+        elif key == "OR" and [set(way) for way in expected] == [
+            {"userId"},
+            {"userId", "ownerType", "Team"},
+        ]:
+            # Every row here names a person, so none is a team's entry
+            # (`team_expert_runs_test.py` asks the database about those).
+            if row.userId != expected[0]["userId"]:
+                return False
         elif key == "organizationId" and set(expected) == {"in"}:
             # With no org context, the person's personal org's rows count.
             if getattr(row, key) not in expected["in"]:
@@ -2196,7 +2204,7 @@ async def test_get_graph_in_library_but_never_submitted_denied() -> None:
     assert result is None, "Library membership without a submission must be denied"
 
     lib_where = lib_prisma.return_value.find_first.await_args.kwargs["where"]
-    assert lib_where["userId"] == requester_id
+    assert lib_where["OR"][0] == {"userId": requester_id}
     assert lib_where["agentGraphId"] == graph_id
     assert lib_where["agentGraphVersion"] == 1
     assert lib_where["isDeleted"] is False
@@ -2281,7 +2289,7 @@ async def test_get_graph_library_member_can_access_submitted_agent() -> None:
     lib_call.assert_awaited_once()
     assert lib_call.await_args is not None
     lib_where = lib_call.await_args.kwargs["where"]
-    assert lib_where["userId"] == requester_id
+    assert lib_where["OR"][0] == {"userId": requester_id}
     assert lib_where["agentGraphId"] == graph_id
     assert lib_where["isDeleted"] is False
     assert "isArchived" not in lib_where
@@ -3611,12 +3619,12 @@ async def test_a_copy_looks_up_only_the_sub_graph_nodes_it_could_blank() -> None
     "running_version, expected_session_id, expected_safe_mode",
     [
         (1, "settings-v1", True),
-        (2, "settings-v2", False),
+        (2, "settings-v1", True),
         (3, "settings-v1", True),
     ],
     ids=[
         "live-version-keeps-its-own-settings",
-        "archived-version-keeps-its-own-settings",
+        "archived-version-takes-the-live-ones",
         "version-without-an-entry-falls-back-to-the-live-one",
     ],
 )
@@ -3627,12 +3635,14 @@ async def test_get_graph_settings_resolves_against_the_running_version(
     expected_session_id: str,
     expected_safe_mode: bool,
 ) -> None:
-    """An archived entry must not override the version actually running."""
+    """An archived entry counts only without a live one: its settings can't be seen
+    or changed."""
     user_id = f"graph-settings-{uuid4()}"
     graph_id = str(uuid4())
     await User.prisma().create(
         data={"id": user_id, "email": f"{user_id}@example.com", "name": "Settings Test"}
     )
+    await join_test_org(user_id)
     try:
         for version in (1, 2, 3):
             await AgentGraph.prisma().create(
@@ -5079,10 +5089,30 @@ async def test_create_graph_refuses_a_version_under_another_users_graph_id(
 async def test_a_graph_ids_owner_is_the_owner_of_its_first_version(
     server: SpinTestServer,
 ):
-    """A graph ID stays its creator's, whoever owns a later version of it."""
+    """A graph ID stays its creator's, whoever owns a later version of it. The
+    other owner is in the workspace the graph is in: a version's owner must
+    be."""
     owner = await create_test_user()
     other = await create_test_user(alt_user=True)
     owned = await db_create_graph(_graph("owned"), owner.id)
+    await prisma.models.OrgMember.prisma().upsert(
+        where={"orgId_userId": {"orgId": owned.organization_id, "userId": other.id}},
+        data={
+            "create": {
+                "orgId": owned.organization_id,
+                "userId": other.id,
+                "status": "ACTIVE",
+            },
+            "update": {"status": "ACTIVE"},
+        },
+    )
+    await prisma.models.TeamMember.prisma().upsert(
+        where={"teamId_userId": {"teamId": owned.team_id, "userId": other.id}},
+        data={
+            "create": {"teamId": owned.team_id, "userId": other.id, "status": "ACTIVE"},
+            "update": {"status": "ACTIVE"},
+        },
+    )
     await AgentGraph.prisma().create(
         data={
             # In the first version's workspace, as every version of a graph is.

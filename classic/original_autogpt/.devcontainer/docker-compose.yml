@@ -9,4 +9,5 @@ services:
       context: ../
     tty: true
     volumes:
-      - ../:/workspace/AutoGPT
+      # The whole `classic` folder, because that is one project
+      - ../../:/workspace/AutoGPT

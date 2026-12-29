@@ -32,7 +32,13 @@ export function TriggerListItem({
         </IconWrapper>
       }
       title={trigger.name}
-      description={<RelativeTime date={trigger.updated_at} />}
+      description={
+        trigger.webhook_id ? (
+          <RelativeTime date={trigger.updated_at} />
+        ) : (
+          "Stopped"
+        )
+      }
       onClick={onClick}
       selected={selected}
       testID={`library-trigger-item-${trigger.id}`}

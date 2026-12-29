@@ -112,6 +112,13 @@ def test_a_padded_argument_cannot_push_another_off_the_card():
     assert len(json.dumps(payload)) < 30_000
 
 
+def test_a_reason_in_a_judges_own_words_is_one_line_and_cut():
+    payload = review_payload("bash_exec", {}, reason="a\n b " + "word " * 200)
+
+    assert payload["reason"].startswith("a b word word")
+    assert len(payload["reason"]) == 300
+
+
 def test_the_headline_names_the_action_and_its_object():
     """Home and the channels read the same words as the card, from the server,
     and never from the reason, which the model can influence."""
@@ -229,8 +236,10 @@ def test_a_parked_card_offers_both_rules(tool, subject, kind):
         # Billed to the user's AI/ML API balance: asks in Auto and Ask First.
         ("tools_run", Verdict.ASK),
         ("image_generate", Verdict.ASK),
-        ("jev_tool_search", Verdict.ASK),
-        # Free lookups run without a card.
+        ("document_ocr", Verdict.ASK),
+        # Lookups run without a card, the $0.002 searches among them.
+        ("jev_tool_search", Verdict.RUN),
+        ("jev_model_search", Verdict.RUN),
         ("models_search", Verdict.RUN),
         ("ping", Verdict.RUN),
     ],
@@ -262,6 +271,29 @@ def test_a_hubspot_lookup_runs_and_a_change_asks(tool, verdict, says_unknown):
     assert subject.irreversible is (tool == "manage_social_posts")
 
 
+@pytest.mark.parametrize(
+    "changed, held_with, covers_chat",
+    [
+        ({}, {}, True),
+        ({"schedules": True}, {}, True),
+        ({"approve_covers_chat": False}, {}, False),
+        # No "allow" to set for the chat, so an Approve is for the one call.
+        ({}, {"offer_rules": False}, False),
+        ({}, {"reason_kind": "content"}, False),
+        ({}, {"spend": {"estimate": 1, "spent": 2, "ceiling": 3, "unit": 4}}, False),
+        ({"effect": Effect.READ}, {}, False),
+    ],
+)
+def test_an_approve_covers_the_chat_only_where_the_card_offers_that_rule(
+    changed, held_with, covers_chat
+):
+    subject = Subject(
+        key="pc:use", name="It", effect=Effect.EXTERNAL, approve_covers_chat=True
+    ).model_copy(update=changed)
+    payload = review_payload("local_pc_computer", {}, subject, **held_with)
+    assert payload["approve_covers_chat"] is covers_chat
+
+
 def test_a_schedule_card_offers_no_judge_rule():
     """The gate ignores a judge rule on a schedule, so its card must not offer one."""
     schedule = Subject(
@@ -269,6 +301,12 @@ def test_a_schedule_card_offers_no_judge_rule():
     )
     payload = review_payload("run_agent", {}, schedule, reason_kind="subject")
     assert payload["chat_rules_allowed"] == ["allow"]
+
+
+def test_a_shell_command_held_by_a_rule_nobody_can_read_offers_a_new_one():
+    """An old one in a shared chat may be anybody's, and only a new rule ends it."""
+    payload = review_payload("bash_exec", {}, reason_kind="rule")
+    assert payload["chat_rules_allowed"] == ["allow", "judge"]
 
 
 def test_a_held_read_offers_no_rule():

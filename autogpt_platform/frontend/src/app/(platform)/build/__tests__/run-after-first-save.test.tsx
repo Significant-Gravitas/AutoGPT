@@ -136,8 +136,8 @@ const AGENT_OUTPUT_BLOCK: BlockInfo = {
 };
 
 // The node ids the backend hands out, in order. They sort the other way from
-// the canvas's own "1" and "2", as random ids do about half the time, which
-// makes the builder see a change and send a save with the canvas's ids.
+// the canvas's own "1" and "2", as random ids do about half the time, so a
+// save check that went by id order would see a change that isn't there.
 const SERVER_NODE_IDS = [
   "c019852e-7d1c-4d6e-9a43-0f3b8a2e5d11",
   "1c21c084-35a8-4f0e-8b6f-2d9c7e4a1b22",
@@ -648,6 +648,96 @@ describe("builder canvas when another workflow opens in place", () => {
       { graphID: BLANK_GRAPH_ID, graphVersion: 2 },
     ]);
   });
+});
+
+describe("builder Run after a wire moves to another block with the same port", () => {
+  const SECOND_SOURCE = { x: 0, y: 300 };
+  const TWO_SOURCES: Graph = {
+    ...SAVED_WORKFLOW,
+    nodes: [
+      ...SAVED_WORKFLOW.nodes!,
+      {
+        ...SAVED_WORKFLOW.nodes![0],
+        id: "c",
+        metadata: { position: SECOND_SOURCE },
+      },
+    ],
+  };
+
+  afterEach(() => server.events.removeAllListeners());
+
+  test.each([
+    {
+      workspace: "the open organization",
+      scope: "",
+      organizationID: ORGANIZATION_ID,
+      teamID: null,
+    },
+    {
+      workspace: "a team of another organization",
+      scope: "&organizationId=org-2&teamId=team-2",
+      organizationID: "org-2",
+      teamID: "team-2",
+    },
+    {
+      workspace: "the person's own workspace",
+      scope: "&organizationId=__personal__&teamId=__org_home__",
+      organizationID: null,
+      teamID: null,
+    },
+  ])(
+    "saves and runs the new wiring in $workspace only",
+    async ({ scope, organizationID, teamID }) => {
+      saveVersion(TWO_SOURCES);
+      backend.nodeIDs = ["v2-1", "v2-2", "v2-3"];
+      const writes: (string | null)[][] = [];
+      server.events.on("request:start", ({ request }) => {
+        if (request.method === "GET" || !request.url.includes("/api/graphs"))
+          return;
+        writes.push([
+          request.headers.get("X-Org-Id"),
+          request.headers.get("X-Team-Id"),
+        ]);
+      });
+      const user = userEvent.setup();
+      renderBuilder(`?flowID=${GRAPH_ID}&flowVersion=1${scope}`);
+      await waitFor(() => expect(canvas().links).toHaveLength(1), NETWORK_WAIT);
+
+      const secondSource = useNodeStore
+        .getState()
+        .nodes.find((node) => node.position.y === SECOND_SOURCE.y)!;
+      act(() => {
+        const { edges, setEdges, addEdge } = useEdgeStore.getState();
+        const [{ target }] = edges;
+        setEdges([]);
+        addEdge({
+          source: secondSource.id,
+          target,
+          sourceHandle: "output",
+          targetHandle: "value",
+          data: { isStatic: true },
+        });
+      });
+
+      await clickRunOnceItIsEnabled(user);
+      await waitForTheRun();
+
+      expect(backend.refusals).toEqual([]);
+      expect(backend.executions).toEqual([
+        { graphID: GRAPH_ID, graphVersion: 2 },
+      ]);
+      const ran = backend.graphs[GRAPH_ID][1];
+      const wiredFrom = ran.nodes?.find(
+        (node) => node.id === ran.links?.[0].source_id,
+      );
+      expect(ran.links).toHaveLength(1);
+      expect(wiredFrom?.metadata?.position).toEqual(SECOND_SOURCE);
+      expect(writes).toEqual([
+        [organizationID, teamID],
+        [organizationID, teamID],
+      ]);
+    },
+  );
 });
 
 describe("builder canvas when the version it shows is fetched again", () => {

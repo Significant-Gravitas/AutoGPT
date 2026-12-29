@@ -22,7 +22,7 @@ from backend.blocks.basic import StoreValueBlock
 from backend.data.graph import Graph, Node
 from backend.data.user import DEFAULT_USER_ID
 from backend.usecases.sample import create_test_user
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 
 async def _create_graph(server: SpinTestServer):
@@ -48,6 +48,7 @@ async def _library_rows(graph_id: str, user_id: str) -> int:
 
 
 async def _create_preset(created, user_id: str):
+    await join_test_org(user_id)
     return await prisma.models.AgentPreset.prisma().create(
         data={
             "organizationId": "org-test",
@@ -122,6 +123,64 @@ async def test_delete_created_graph(server: SpinTestServer):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_delete_graph_cleans_up_expert_workflows(server: SpinTestServer):
+    created = await _create_graph(server)
+    other = await _create_graph(server)
+    library_agent = await prisma.models.LibraryAgent.prisma().find_first(
+        where={"agentGraphId": created.id, "userId": DEFAULT_USER_ID}
+    )
+    other_library_agent = await prisma.models.LibraryAgent.prisma().find_first(
+        where={"agentGraphId": other.id, "userId": DEFAULT_USER_ID}
+    )
+    assert library_agent is not None
+    assert other_library_agent is not None
+
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "name": f"Test Expert {uuid4().hex[:8]}",
+            "role": "Assistant",
+            "identity": "I'm a test assistant.",
+            "ownerUserId": DEFAULT_USER_ID,
+        }
+    )
+    workflow = await prisma.models.ExpertWorkflow.prisma().create(
+        data={
+            "expertId": expert.id,
+            "libraryAgentId": library_agent.id,
+        }
+    )
+    other_workflow = await prisma.models.ExpertWorkflow.prisma().create(
+        data={
+            "expertId": expert.id,
+            "libraryAgentId": other_library_agent.id,
+        }
+    )
+
+    try:
+        result = await server.agent_server.test_delete_graph(
+            created.id, DEFAULT_USER_ID
+        )
+        assert result == {"version_counts": 1}
+        assert not await prisma.models.ExpertWorkflow.prisma().find_unique(
+            where={"id": workflow.id}
+        )
+        assert await prisma.models.ExpertWorkflow.prisma().find_unique(
+            where={"id": other_workflow.id}
+        )
+    finally:
+        await prisma.models.ExpertWorkflow.prisma().delete_many(
+            where={"id": {"in": [workflow.id, other_workflow.id]}}
+        )
+        await prisma.models.Expert.prisma().delete_many(where={"id": expert.id})
+        for graph_id in (created.id, other.id):
+            try:
+                await server.agent_server.test_delete_graph(graph_id, DEFAULT_USER_ID)
+            except fastapi.HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_delete_graph_keeps_versions_saved_under_another_org(
     server: SpinTestServer,
 ):
@@ -145,6 +204,7 @@ async def test_delete_graph_keeps_versions_saved_under_another_org(
             "organizationId": other_org.id,
         }
     )
+    await join_test_org(DEFAULT_USER_ID)
     other_org_preset = await prisma.models.AgentPreset.prisma().create(
         data={
             "organizationId": "org-test",
@@ -199,6 +259,7 @@ async def test_delete_graph_after_library_soft_delete(server: SpinTestServer):
 
 
 async def _add_other_users_library_entry(created, user_id: str) -> None:
+    await join_test_org(user_id)
     await prisma.models.LibraryAgent.prisma().create(
         data={
             "organizationId": "org-test",

@@ -29,13 +29,14 @@ export const useDraftRecoveryPopup = (isInitialLoadComplete: boolean) => {
       }
     };
 
+    // Captured, because the canvas stops its own mouse presses on the way up.
     const timeoutId = setTimeout(() => {
-      document.addEventListener("mousedown", handleClickOutside);
+      document.addEventListener("mousedown", handleClickOutside, true);
     }, 100);
 
     return () => {
       clearTimeout(timeoutId);
-      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("mousedown", handleClickOutside, true);
     };
   }, [isOpen, closeRecovery]);
 

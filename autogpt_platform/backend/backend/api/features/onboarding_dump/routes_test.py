@@ -2389,20 +2389,17 @@ def find_interview(mocker: MockerFixture, test_user_id: str) -> AsyncMock:
     )
 
 
-def test_starting_the_interview_answers_it_with_otto_s_first_turn(
+def test_starting_the_interview_answers_with_its_session(
     start_interview: AsyncMock, test_user_id: str
 ):
     session = _interview(test_user_id)
-    start_interview.return_value = interview.StartedInterview(
-        session=session, turn_id="turn-1"
-    )
+    start_interview.return_value = session
 
     response = client.post(INTERVIEW_URL)
 
     assert response.status_code == 200
     assert response.json() == {
         "session_id": session.session_id,
-        "turn_id": "turn-1",
         "stage": None,
     }
     # Opened from who the person is, outside the org and team the request
@@ -2410,29 +2407,25 @@ def test_starting_the_interview_answers_it_with_otto_s_first_turn(
     start_interview.assert_awaited_once_with(test_user_id, start_over=None)
 
 
-def test_reopening_an_interview_under_way_starts_no_turn(
+def test_reopening_an_interview_under_way_answers_with_its_stage(
     start_interview: AsyncMock, test_user_id: str
 ):
     session = _interview(test_user_id, stage=INTERVIEW_STAGE_WRAP_UP_ISSUED)
-    start_interview.return_value = interview.StartedInterview(
-        session=session, turn_id=None
-    )
+    start_interview.return_value = session
 
     response = client.post(INTERVIEW_URL)
 
     assert response.status_code == 200
     assert response.json() == {
         "session_id": session.session_id,
-        "turn_id": None,
         "stage": INTERVIEW_STAGE_WRAP_UP_ISSUED,
     }
 
 
-def test_a_greeting_already_being_written_is_followed_not_refused(
+def test_an_interview_with_a_turn_running_is_followed_not_refused(
     start_interview: AsyncMock, find_interview: AsyncMock, test_user_id: str
 ):
-    """A reload or a second tab while Otto greets: the client reads the
-    session, which resumes the turn still running."""
+    """The client reads the session, which resumes the turn still running."""
     start_interview.side_effect = fastapi.HTTPException(
         status_code=409, detail=interview.TURN_IN_PROGRESS
     )
@@ -2442,7 +2435,6 @@ def test_a_greeting_already_being_written_is_followed_not_refused(
     assert response.status_code == 200
     assert response.json() == {
         "session_id": INTERVIEW_SESSION_ID,
-        "turn_id": None,
         "stage": None,
     }
     find_interview.assert_awaited_once_with(test_user_id)
@@ -2466,16 +2458,13 @@ def test_an_interview_that_is_over_is_a_200_with_its_stage(
 ):
     """Back or a reload after the interview ended shows how it ended."""
     session = _interview(test_user_id, stage=INTERVIEW_STAGE_CLOSED)
-    start_interview.return_value = interview.StartedInterview(
-        session=session, turn_id=None
-    )
+    start_interview.return_value = session
 
     response = client.post(INTERVIEW_URL)
 
     assert response.status_code == 200
     assert response.json() == {
         "session_id": INTERVIEW_SESSION_ID,
-        "turn_id": None,
         "stage": INTERVIEW_STAGE_CLOSED,
     }
 
@@ -2536,14 +2525,14 @@ def test_an_unreadable_budget_or_stream_is_a_503(start_interview: AsyncMock):
 
 @pytest.fixture
 def interview_starts(mocker: MockerFixture) -> dict[str, AsyncMock]:
-    """What only the typed start may do: create an interview, charge its
-    budget and write Otto's kickoff."""
+    """What only the typed start may do: create an interview, read its budget
+    and write Otto's opening."""
     return {
         name: mocker.patch.object(interview, name, new=AsyncMock())
         for name in (
             "get_or_create_onboarding_interview_session",
-            "enforce_onboarding_interview_allowance",
-            "kick_off_onboarding_interview",
+            "check_interview_turn_budget",
+            "open_onboarding_interview",
         )
     }
 
@@ -2823,9 +2812,7 @@ def test_finishing_passes_on_the_rows_the_person_confirmed(
 def test_starting_over_asks_for_a_fresh_interview(
     start_interview: AsyncMock, test_user_id: str
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(
         INTERVIEW_URL, json={"start_over": True, "start_over_from": "earlier"}
@@ -2838,9 +2825,7 @@ def test_starting_over_asks_for_a_fresh_interview(
 def test_a_start_over_naming_no_interview_starts_as_usual(
     start_interview: AsyncMock, test_user_id: str
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(INTERVIEW_URL, json={"start_over": True})
 
@@ -2871,9 +2856,7 @@ def keep_screen(mocker: MockerFixture) -> AsyncMock:
 def test_a_start_that_still_carries_an_ending_pick_keeps_only_the_screens_ending(
     start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(
         INTERVIEW_URL,
@@ -2888,9 +2871,7 @@ def test_a_start_that_still_carries_an_ending_pick_keeps_only_the_screens_ending
 def test_a_start_keeps_the_screens_ending_for_the_interviews_close(
     start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str, ending
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(INTERVIEW_URL, json={"screen_ending": ending})
 
@@ -2914,9 +2895,7 @@ def test_a_start_that_follows_a_running_greeting_keeps_the_screens_ending_too(
 def test_a_start_without_a_screens_ending_keeps_none(
     start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str
 ):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id=None
-    )
+    start_interview.return_value = _interview(test_user_id)
 
     response = client.post(INTERVIEW_URL)
 

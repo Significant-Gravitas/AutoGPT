@@ -706,8 +706,21 @@ async function expectPopupClosed() {
   );
 }
 
+async function clickCanvas() {
+  const canvas = document.querySelector(".react-flow__pane");
+  if (!canvas) throw new Error("the builder has no canvas");
+  // Panning reads the window from the event, which user-event leaves out.
+  for (const type of ["mousedown", "mouseup"]) {
+    const press = new MouseEvent(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(press, "view", { value: window });
+    fireEvent(canvas, press);
+  }
+}
+
 const CLOSE = [
   ["a click outside it", () => userEvent.click(document.body)],
+  // The canvas keeps its mouse presses to itself, for panning.
+  ["a click on the empty canvas", clickCanvas],
   ["Escape", () => userEvent.keyboard("{Escape}")],
 ] as const;
 

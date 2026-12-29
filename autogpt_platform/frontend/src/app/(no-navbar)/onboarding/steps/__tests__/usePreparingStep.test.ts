@@ -47,7 +47,7 @@ const GENERIC_CHECKLIST = [
   "Building your space",
 ];
 const DUMP_CHECKLIST = [
-  "Reading your brain dump",
+  "Reading what you told us",
   "Setting up your team",
   "Building your space",
   "Finding tools for your work",
