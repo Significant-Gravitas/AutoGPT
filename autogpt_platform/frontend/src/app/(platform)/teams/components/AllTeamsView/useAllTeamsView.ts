@@ -15,6 +15,7 @@ import { countLabel, groupTeams, whoCanStart } from "../../helpers";
 import { useArrivalMarker } from "../../useArrivalMarker";
 import { useRefreshTeams } from "../../useRefreshTeams";
 import { useTeamRights } from "../../useTeamRights";
+import type { TeamDialog } from "../TeamRowMenu/TeamRowMenu";
 
 interface Args {
   orgID: string;
@@ -27,8 +28,12 @@ export function useAllTeamsView({ orgID }: Args) {
   const org = useOrgTeamStore((state) =>
     state.orgs.find((each) => each.id === orgID),
   );
-  const { isOrgAdmin, members } = useTeamRights(orgID);
+  const { isOrgAdmin, members, canChange } = useTeamRights(orgID);
   const [isNewTeamOpen, setIsNewTeamOpen] = useArrivalMarker("new");
+  const [opened, setOpened] = useState<{
+    kind: TeamDialog;
+    teamID: string;
+  } | null>(null);
   const refreshTeams = useRefreshTeams(orgID);
 
   const teamsQuery = useGetV2ListWorkspaces(
@@ -51,6 +56,12 @@ export function useAllTeamsView({ orgID }: Args) {
       },
     },
   });
+
+  function readDialog() {
+    // As the list has it now: a change made in the dialog shows in it.
+    const team = teams?.find((each) => each.id === opened?.teamID);
+    return opened && team ? { kind: opened.kind, team } : null;
+  }
 
   function hasJoined(team: TeamResponse) {
     return team.is_member && joinedIDs.includes(team.id);
@@ -93,5 +104,10 @@ export function useAllTeamsView({ orgID }: Args) {
     isOrgAdmin,
     isNewTeamOpen: isOrgAdmin && isNewTeamOpen,
     setIsNewTeamOpen,
+    canChange,
+    dialog: readDialog(),
+    openDialog: (kind: TeamDialog, team: TeamResponse) =>
+      setOpened({ kind, teamID: team.id }),
+    closeDialog: () => setOpened(null),
   };
 }

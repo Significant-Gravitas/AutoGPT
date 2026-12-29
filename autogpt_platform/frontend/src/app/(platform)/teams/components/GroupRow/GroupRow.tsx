@@ -4,6 +4,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
+import type { ReactNode } from "react";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -26,6 +27,8 @@ interface Props {
   hasJoined: boolean;
   isJoining: boolean;
   onJoin: (team: TeamResponse) => void;
+  // The three dots, on a team the person can change.
+  menu: ReactNode;
 }
 
 /** One team in the list. The whole row opens it, but for its buttons. */
@@ -35,6 +38,7 @@ export function GroupRow({
   hasJoined,
   isJoining,
   onJoin,
+  menu,
 }: Props) {
   const isClosed = !team.is_member && isPrivate(team);
   const name = (
@@ -47,7 +51,7 @@ export function GroupRow({
     <li
       aria-label={team.name}
       data-testid="team-row"
-      className="relative flex items-center gap-3 px-4 py-3 transition-colors duration-fast has-[[data-row]:hover]:bg-surface-hover md:grid md:grid-cols-[minmax(0,1fr)_6.5rem_7rem_6.5rem] md:gap-x-4"
+      className="relative flex items-center gap-3 px-4 py-3 transition-colors duration-fast has-[[data-row]:hover]:bg-surface-hover md:grid md:grid-cols-[minmax(0,1fr)_6.5rem_7rem_7.5rem] md:gap-x-4"
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <TeamTile
@@ -118,7 +122,9 @@ export function GroupRow({
             </Text>
           </span>
         ) : team.is_member ? (
-          <Icon icon={ArrowRight01Icon} size={16} tone="subtle" />
+          menu ? null : (
+            <Icon icon={ArrowRight01Icon} size={16} tone="subtle" />
+          )
         ) : isClosed ? null : (
           <Button
             variant="secondary"
@@ -131,6 +137,7 @@ export function GroupRow({
             Join
           </Button>
         )}
+        {menu ? <span className="relative z-raised">{menu}</span> : null}
       </div>
     </li>
   );

@@ -10,9 +10,12 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
 import { AllTeamsHead } from "../AllTeamsHead/AllTeamsHead";
 import { GroupRow } from "../GroupRow/GroupRow";
+import { LeaveTeamDialog } from "../LeaveTeamDialog/LeaveTeamDialog";
 import { NewTeamDialog } from "../NewTeamDialog/NewTeamDialog";
 import { OnlyGeneral } from "../OnlyGeneral/OnlyGeneral";
 import { TeamGroup } from "../TeamGroup/TeamGroup";
+import { TeamRowMenu } from "../TeamRowMenu/TeamRowMenu";
+import { TeamSettingsDialog } from "../TeamSettingsDialog/TeamSettingsDialog";
 import { useAllTeamsView } from "./useAllTeamsView";
 
 interface Props {
@@ -39,6 +42,10 @@ export function AllTeamsView({ orgID, orgName }: Props) {
     isOrgAdmin,
     isNewTeamOpen,
     setIsNewTeamOpen,
+    canChange,
+    dialog,
+    openDialog,
+    closeDialog,
   } = useAllTeamsView({ orgID });
 
   function renderRow(team: TeamResponse) {
@@ -50,6 +57,11 @@ export function AllTeamsView({ orgID, orgName }: Props) {
         hasJoined={hasJoined(team)}
         isJoining={isJoining(team)}
         onJoin={join}
+        menu={
+          canChange(team) ? (
+            <TeamRowMenu team={team} onOpenDialog={openDialog} />
+          ) : null
+        }
       />
     );
   }
@@ -120,6 +132,22 @@ export function AllTeamsView({ orgID, orgName }: Props) {
           orgID={orgID}
           orgName={orgName}
           onClose={() => setIsNewTeamOpen(false)}
+        />
+      ) : null}
+      {dialog?.kind === "settings" ? (
+        <TeamSettingsDialog
+          orgID={orgID}
+          orgName={orgName}
+          team={dialog.team}
+          onClose={closeDialog}
+        />
+      ) : null}
+      {dialog?.kind === "leave" ? (
+        <LeaveTeamDialog
+          orgID={orgID}
+          orgName={orgName}
+          team={dialog.team}
+          onClose={closeDialog}
         />
       ) : null}
     </main>
