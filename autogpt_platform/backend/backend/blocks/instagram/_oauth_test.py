@@ -61,6 +61,7 @@ def test_the_configuration_decides_the_permissions(
         "config_id": ["config-1"],
         "redirect_uri": [CALLBACK],
         "response_type": ["code"],
+        "override_default_response_type": ["true"],
         "display": ["popup"],
         "prompt": ["login"],
         "state": ["state-123"],

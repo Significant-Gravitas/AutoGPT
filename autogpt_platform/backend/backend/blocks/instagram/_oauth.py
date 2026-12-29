@@ -60,6 +60,7 @@ class InstagramOAuthHandler(BaseOAuthHandler):
             "config_id": self.config_id,
             "redirect_uri": self.redirect_uri,
             "response_type": "code",
+            "override_default_response_type": "true",
             "display": "popup",
             # Without it, somebody signed in to Facebook is never offered Instagram.
             "prompt": "login",
