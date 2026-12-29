@@ -171,6 +171,7 @@ describe("New team", () => {
       <NuqsTestingAdapter
         searchParams="?new=1"
         hasMemory
+        resetUrlUpdateQueueOnMount={false}
         onUrlUpdate={onUrlUpdate}
       >
         <AllTeamsPage />
