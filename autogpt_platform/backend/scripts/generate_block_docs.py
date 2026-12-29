@@ -296,6 +296,7 @@ def file_path_to_title(file_path: str) -> str:
         "Llm": "LLM",
         "Github": "GitHub",
         "Callrail": "CallRail",
+        "Shipstation": "ShipStation",
         "Api": "API",
         "Ai": "AI",
         "Oauth": "OAuth",

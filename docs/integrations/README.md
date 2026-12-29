@@ -230,6 +230,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Retrieve Information](block-integrations/data.md#retrieve-information) | Reads back a key-value pair previously saved by PersistInformationBlock |
 | [SQL Query](block-integrations/data.md#sql-query) | Execute a SQL query |
 | [Screenshot Web Page](block-integrations/data.md#screenshot-web-page) | Takes a screenshot of a specified website using ScreenshotOne API |
+| [Ship Station Buy Label](block-integrations/shipstation/buy_label.md#ship-station-buy-label) | Buy the shipping label for a shipment in ShipStation |
+| [Ship Station Compare Rates](block-integrations/shipstation/rates.md#ship-station-compare-rates) | Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size |
+| [Ship Station Estimate Rates](block-integrations/shipstation/rates.md#ship-station-estimate-rates) | Estimate what carriers charge to send a parcel today, from its weight, size and postal codes |
+| [Ship Station List Fulfillments](block-integrations/shipstation/fulfillments.md#ship-station-list-fulfillments) | List the orders marked as shipped in ShipStation on some days, with status and tracking number |
+| [Ship Station List Inventory](block-integrations/shipstation/inventory.md#ship-station-list-inventory) | List how many of each product are on hand, promised to orders and available, for products whose stock is kept in ShipStation |
+| [Ship Station List Labels](block-integrations/shipstation/labels.md#ship-station-list-labels) | List the shipping labels bought in ShipStation on some days, with cost, tracking number and where the package is |
+| [Ship Station List Shipments](block-integrations/shipstation/shipments.md#ship-station-list-shipments) | List the shipments (orders) that came into ShipStation on some days, with their status, items and destination |
+| [Ship Station Track Package](block-integrations/shipstation/tracking.md#ship-station-track-package) | See where a package is and when it should arrive, by tracking number or label |
+| [Ship Station Void Label](block-integrations/shipstation/void_label.md#ship-station-void-label) | Void a ShipStation label that won't be used |
 | [Square Create Invoice](block-integrations/square/create_invoice.md#square-create-invoice) | Draft a Square invoice for a customer from saved items or your own lines |
 | [Square Find Invoices](block-integrations/square/invoices.md#square-find-invoices) | Find a Square location's invoices that are drafts, unpaid, overdue or paid, for everyone or one customer, with what is still owed |
 | [Square Find Items](block-integrations/square/items.md#square-find-items) | Find the products and services in a Square catalog, with the price and ID of each variation, such as a size |
@@ -860,6 +869,14 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
+| [Housecall Pro Create Customer](block-integrations/housecall_pro/customers.md#housecall-pro-create-customer) | Add a customer to Housecall Pro, with a service address |
+| [Housecall Pro Create Job](block-integrations/housecall_pro/jobs.md#housecall-pro-create-job) | Create a job in Housecall Pro for a customer and address that are already there |
+| [Housecall Pro Create Lead](block-integrations/housecall_pro/leads.md#housecall-pro-create-lead) | Add a lead to Housecall Pro for a customer who is already there, for the office to follow up |
+| [Housecall Pro Find Customers](block-integrations/housecall_pro/customers.md#housecall-pro-find-customers) | Find Housecall Pro customers by name, email, phone number or address, most recently added first |
+| [Housecall Pro List Estimates](block-integrations/housecall_pro/estimates.md#housecall-pro-list-estimates) | List Housecall Pro estimates for a period, a customer or a status, with each option's price and whether it was approved |
+| [Housecall Pro List Invoices](block-integrations/housecall_pro/invoices.md#housecall-pro-list-invoices) | List Housecall Pro invoices by status, customer or date, most recently created first, with the total and what is still owed on each |
+| [Housecall Pro List Jobs](block-integrations/housecall_pro/jobs.md#housecall-pro-list-jobs) | List Housecall Pro jobs for a period, a customer or a status, with schedule, address, crew, total and what is still owed |
+| [Housecall Pro Reschedule Job](block-integrations/housecall_pro/jobs.md#housecall-pro-reschedule-job) | Move a Housecall Pro job to a new time, or put an unscheduled one on the schedule |
 | [Hub Spot Associate Deal](block-integrations/hubspot/deal.md#hub-spot-associate-deal) | Associates a HubSpot deal with a contact or a company |
 | [Hub Spot Company](block-integrations/hubspot/company.md#hub-spot-company) | Manages HubSpot companies - create, update, and retrieve company information |
 | [Hub Spot Contact](block-integrations/hubspot/contact.md#hub-spot-contact) | Manages HubSpot contacts - create, update, and retrieve contact information |

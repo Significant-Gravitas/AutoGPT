@@ -19,6 +19,7 @@ from pydantic import (
     BaseModel,
     Field,
     JsonValue,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -39,6 +40,7 @@ from backend.util.text_limits import (
     MAX_SECRET_LENGTH,
     MAX_SUMMARY_LENGTH,
     MAX_URL_LENGTH,
+    UNSAVEABLE_CHARACTER,
     NameText,
     SecretText,
     URLText,
@@ -167,6 +169,15 @@ class GraphCreateRequest(BaseModel):
     nodes: list[GraphNode] = Field(description="List of nodes")
     links: list[GraphLink] = Field(description="Links between nodes")
     is_active: bool = Field(default=True, description="Whether this version is active")
+
+    # Postgres text columns cannot store NUL; reject it here so the caller
+    # gets a 422 instead of a 500 from the database write.
+    @field_validator("name", "description")
+    @classmethod
+    def _text_must_not_contain_nul(cls, value: str, info: ValidationInfo) -> str:
+        if "\x00" in value:
+            raise ValueError(f"Workflow {info.field_name} {UNSAVEABLE_CHARACTER}")
+        return value
 
     def to_internal(
         self,

@@ -5,6 +5,7 @@ describe("toDisplayName", () => {
   it.each([
     ["sam_gov", "SAM.gov"],
     ["callrail", "CallRail"],
+    ["shipstation", "ShipStation"],
     ["e2b", "E2B"],
     ["google_maps", "Google Maps"],
   ])("shows %s as %s", (provider, name) => {
