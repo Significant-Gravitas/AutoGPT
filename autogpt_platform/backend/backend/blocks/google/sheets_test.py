@@ -12,6 +12,7 @@ import pytest
 
 from backend.blocks.google.sheets import (
     GoogleSheetsReadBlock,
+    GoogleSheetsRemoveDuplicatesBlock,
     GoogleSheetsUpdateRowBlock,
 )
 from backend.data.execution import ExecutionContext
@@ -131,6 +132,30 @@ async def test_sheets_read_upstream_chained_with_explicit_none_cred_id_skips_gua
     # The guard must not raise "Missing credentials" for this shape.
     # We expect to reach run() and hit the patched provider-SDK boundary.
     assert "Missing credentials" not in str(exc_info.value)
+
+
+def test_remove_duplicates_compares_columns_beyond_the_header(mocker):
+    service = mocker.Mock()
+    spreadsheets = service.spreadsheets.return_value
+    spreadsheets.get.return_value.execute.return_value = {
+        "sheets": [{"properties": {"title": "Orders", "sheetId": 7}}]
+    }
+    cells = spreadsheets.values.return_value
+    cells.get.return_value.execute.return_value = {
+        "values": [
+            ["Customer", "Product"],
+            ["Lee", "Book", "A123"],
+            ["Lee", "Book", "B456"],
+        ]
+    }
+
+    result = GoogleSheetsRemoveDuplicatesBlock()._remove_duplicates(
+        service, "spreadsheet-id", "Orders", columns=[], keep="first", match_case=False
+    )
+
+    spreadsheets.batchUpdate.assert_not_called()
+    assert result["removed_count"] == 0
+    assert result["remaining_rows"] == 3
 
 
 def test_update_row_by_header_preserves_formula_in_other_column(mocker):
