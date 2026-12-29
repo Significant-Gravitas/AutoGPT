@@ -372,6 +372,24 @@ describe("Everyone in the team", () => {
     expect(await screen.findByText("The fourth")).toBeDefined();
   });
 
+  it("still makes a workflow when the list can't be read", async () => {
+    serveTeam();
+    server.use(
+      http.get("/api/proxy/api/library/agents", () =>
+        HttpResponse.json({ detail: "no" }, { status: 500 }),
+      ),
+    );
+    render(<TeamPlacePage />);
+    await screen.findByText("We couldn't load Design's workflows.");
+
+    await userEvent.click(screen.getByRole("tab", { name: "Workflows" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "New workflow" }),
+    );
+
+    expect(route.push).toHaveBeenCalledWith("/build");
+  });
+
   it("offers a first workflow, which goes to the team", async () => {
     serveTeam({
       team: { ...DESIGN, member_count: 1, is_team_admin: true },
