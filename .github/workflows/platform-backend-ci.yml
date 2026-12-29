@@ -474,6 +474,33 @@ jobs:
 
       - *stop-hung-git
 
+      - name: TEMPORARY - watch for hung git
+        working-directory: /
+        run: |
+          cat > /tmp/git-hang.sh <<'DIAG'
+          dump() {
+            echo "=== $(date -u +%T) up $(cut -d' ' -f1 /proc/uptime)s: git-remote-http older than $1s"
+            ps -eo pid,ppid,etimes,stat,wchan:28,comm | grep -E 'PID|git'
+            for p in $(pgrep '^git'); do
+              echo "-- $p $(cat /proc/$p/comm) syscall: $(sudo cat /proc/$p/syscall)"
+              for t in /proc/$p/task/*; do echo "thread ${t##*/} $(cat $t/comm) $(cat $t/wchan)"; sudo cat $t/stack | head -12; done
+              sudo ls -l /proc/$p/fd | awk '{print $9,$10,$11}'
+            done
+            echo "-- sockets"; sudo ss -tuanpi | grep -A1 -E 'git|:53 ' | cut -c1-600
+            echo "-- interfaces"; cat /proc/net/dev; ip -br addr; ip route
+            echo "-- load $(cat /proc/loadavg)"; cat /proc/pressure/{cpu,io,memory}
+            echo "-- fresh connection"; curl -m 10 -sS -o /dev/null -w 'dns %{time_namelookup} tcp %{time_connect} tls %{time_appconnect} total %{time_total} code %{http_code} ip %{remote_ip}\n' https://github.com/robots.txt
+            sudo dmesg | tail -15
+          }
+          last=; while sleep 3; do
+            for age in 20 50; do
+              p=$(pgrep --older $age '^git-remote' | head -1)
+              if [ -n "$p" ] && [[ "$last" != *"$p:$age"* ]]; then last="$last $p:$age"; dump $age; fi
+            done
+          done
+          DIAG
+          nohup bash /tmp/git-hang.sh > /tmp/git-hang.txt 2>&1 &
+
       - name: Checkout repository
         id: checkout
         continue-on-error: true
@@ -503,6 +530,11 @@ jobs:
           filter: blob:none
           submodules: true
           persist-credentials: false
+
+      - name: TEMPORARY - show hung git
+        if: ${{ always() }}
+        working-directory: /
+        run: cat /tmp/git-hang.txt
 
       - name: Configure test shard
         shell: bash
