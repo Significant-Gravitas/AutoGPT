@@ -13,6 +13,7 @@ import json
 import logging
 import uuid
 from collections import Counter, deque
+from datetime import datetime, timedelta, timezone
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -101,6 +102,53 @@ def build_compaction_output(stats: "CompactionStats | None") -> str:
     if stats is not None:
         payload.update(stats.to_wire())
     return json.dumps(payload)
+
+
+def compaction_close_decision(
+    subtype: str, *, is_result: bool, has_new_summary: bool
+) -> bool | None:
+    """Whether an SDK message closes an SDK-internal compaction row.
+
+    ``None`` means the row stays open: a system message such as the
+    ``status`` sent when compaction *starts* is not evidence it finished,
+    and closing on it reported a summary that never happened when the
+    CLI's compaction then failed.  ``compact_boundary`` confirms success.
+    Any other message (assistant, result, ...) means the CLI has moved
+    on, so the row closes confirmed only when a summary written for this
+    cycle is in the transcript; otherwise it is retired unconfirmed.
+    """
+    if subtype and not is_result and subtype != "compact_boundary":
+        return None
+    return subtype == "compact_boundary" or has_new_summary
+
+
+def compacted_summary_is_new(
+    entries: list[dict] | None, since: datetime | None
+) -> bool:
+    """Whether *entries* hold a compaction summary written at/after *since*.
+
+    ``read_compacted_entries`` returns the *last* summary in the session
+    file, which may belong to an earlier, successful cycle; without the
+    timestamp check a later failed compaction would inherit that summary
+    and close as done.  A missing/unparseable timestamp falls back to
+    trusting the summary's presence, as does a missing *since*.
+    """
+    if not entries:
+        return False
+    if since is None:
+        return True
+    raw = entries[0].get("timestamp")
+    if not isinstance(raw, str) or not raw:
+        return True
+    try:
+        written = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if written.tzinfo is None:
+        written = written.replace(tzinfo=timezone.utc)
+    # Small skew allowance: the hook and the CLI write share a clock, but
+    # the summary can be stamped in the same second the hook fired.
+    return written >= since - timedelta(seconds=5)
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +421,8 @@ class CompactionTracker:
         self._tool_call_id = ""
         self._active_transcript_path: str = ""
         self._pending_transcript_paths: deque[str] = deque()
+        self._active_since: datetime | None = None
+        self._pending_since: deque[datetime] = deque()
         self._attempted_sources: list[str] = []
         self._completed_sources: list[str] = []
         self._pre_query_tool_call_id: str = ""
@@ -418,6 +468,7 @@ class CompactionTracker:
         """Callback for the PreCompact hook. Queues an SDK compaction attempt."""
         self._attempted_sources.append("sdk_internal")
         self._pending_transcript_paths.append(transcript_path)
+        self._pending_since.append(datetime.now(timezone.utc))
         self.hook_fired.set()
 
     # ------------------------------------------------------------------
@@ -511,6 +562,8 @@ class CompactionTracker:
         self._tool_call_id = ""
         self._active_transcript_path = ""
         self._pending_transcript_paths.clear()
+        self._active_since = None
+        self._pending_since.clear()
         self.hook_fired.clear()
         self._pre_query_tool_call_id = ""
 
@@ -534,6 +587,15 @@ class CompactionTracker:
         return None
 
     @property
+    def pending_since(self) -> datetime | None:
+        """When the in-flight cycle's PreCompact hook fired, if any."""
+        if self._start_emitted:
+            return self._active_since
+        if self._pending_since:
+            return self._pending_since[0]
+        return None
+
+    @property
     def start_stats(self) -> "CompactionStats | None":
         """Counts measured when the open row was emitted, if any."""
         return self._start_stats
@@ -552,11 +614,18 @@ class CompactionTracker:
             self._start_stats = stats
             self._tool_call_id = _new_tool_call_id()
             self._active_transcript_path = self._pending_transcript_paths.popleft()
+            self._active_since = (
+                self._pending_since.popleft() if self._pending_since else None
+            )
             return [*_start_events(self._tool_call_id), _progress("summarizing", stats)]
         return []
 
     async def emit_end_if_ready(
-        self, session: ChatSession, stats: "CompactionStats | None" = None
+        self,
+        session: ChatSession,
+        stats: "CompactionStats | None" = None,
+        *,
+        confirmed: bool = True,
     ) -> CompactionResult:
         """If compaction is in progress, emit end events and persist.
 
@@ -567,6 +636,13 @@ class CompactionTracker:
         *stats* is the measured before/after (see
         :func:`sdk_compaction_stats`); it lands in the persisted output and
         rides the ``rebuilding`` phase.
+
+        *confirmed* is False when the CLI moved on without a
+        ``compact_boundary`` or a new summary — the compaction failed, so
+        the row is retired with the empty output the client hides (the
+        same sentinel :meth:`abort_pre_query` uses), nothing is
+        persisted, and the cycle does not count as completed.  Closing
+        it as done would report a summary that never happened.
         """
         # Yield so pending hook tasks can set compact_start
         await asyncio.sleep(0)
@@ -574,17 +650,27 @@ class CompactionTracker:
         if not self._start_emitted and not self._pending_transcript_paths:
             return CompactionResult()
 
-        output = build_compaction_output(stats)
+        was_start_emitted = self._start_emitted
+        output = build_compaction_output(stats) if confirmed else ""
 
         if self._start_emitted:
             # Close the open spinner
             done_events = _end_events(self._tool_call_id, output)
             persist_id = self._tool_call_id
             transcript_path = self._active_transcript_path
-        else:
+        elif confirmed:
             # PreCompact fired but start never emitted — self-contained
             persist_id = _new_tool_call_id()
             done_events = compaction_events(output, tool_call_id=persist_id)
+            transcript_path = (
+                self._pending_transcript_paths.popleft()
+                if self._pending_transcript_paths
+                else ""
+            )
+        else:
+            # Never opened and never happened — nothing to show or retire.
+            persist_id = ""
+            done_events = []
             transcript_path = (
                 self._pending_transcript_paths.popleft()
                 if self._pending_transcript_paths
@@ -595,9 +681,13 @@ class CompactionTracker:
         self._start_stats = None
         self._tool_call_id = ""
         self._active_transcript_path = ""
-        self._completed_sources.append("sdk_internal")
-        _persist(session, persist_id, output)
-        done_events.append(_progress("rebuilding", stats))
+        self._active_since = None
+        if not was_start_emitted and self._pending_since:
+            self._pending_since.popleft()
+        if confirmed:
+            self._completed_sources.append("sdk_internal")
+            _persist(session, persist_id, output)
+            done_events.append(_progress("rebuilding", stats))
         return CompactionResult(
             events=done_events, just_ended=True, transcript_path=transcript_path
         )

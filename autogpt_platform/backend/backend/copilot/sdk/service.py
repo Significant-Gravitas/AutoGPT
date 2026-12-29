@@ -316,8 +316,11 @@ from ..transcript import (
 from ..transcript_builder import TranscriptBuilder, TranscriptSnapshot
 from .cli_version import require_verbatim_prompts_cli
 from .compaction import (
+    CompactionResult,
     CompactionStats,
     CompactionTracker,
+    compacted_summary_is_new,
+    compaction_close_decision,
     filter_compaction_messages,
     sdk_compaction_stats,
     transcript_stats,
@@ -834,10 +837,38 @@ async def _consume_sdk_until_done(
 
             _record_result_usage(sdk_msg, state, ctx.log_prefix)
 
-        # Emit compaction end if SDK finished compacting.
+        # Emit compaction end once the SDK shows whether compacting
+        # finished.  A system message (the ``status`` sent when
+        # compaction starts) leaves the row open; ``compact_boundary``
+        # confirms it, and any later message closes it confirmed only
+        # if this cycle wrote a summary — a failed compaction retires
+        # the row instead of reporting a summary that never happened.
         # Sync TranscriptBuilder with the CLI's active context.
-        measured, compacted, end_stats = await _measure_sdk_compaction(ctx, state)
-        compact_result = await ctx.compaction.emit_end_if_ready(ctx.session, end_stats)
+        subtype = getattr(sdk_msg, "subtype", "") or ""
+        if (
+            compaction_close_decision(
+                subtype,
+                is_result=isinstance(sdk_msg, ResultMessage),
+                has_new_summary=False,
+            )
+            is None
+        ):
+            measured, compacted, end_stats = False, None, None
+            compact_result = CompactionResult()
+        else:
+            measured, compacted, end_stats = await _measure_sdk_compaction(
+                ctx, state
+            )
+            confirmed = compaction_close_decision(
+                subtype,
+                is_result=isinstance(sdk_msg, ResultMessage),
+                has_new_summary=compacted_summary_is_new(
+                    compacted, ctx.compaction.pending_since
+                ),
+            )
+            compact_result = await ctx.compaction.emit_end_if_ready(
+                ctx.session, end_stats, confirmed=bool(confirmed)
+            )
         if compact_result.events:
             # Compaction events end with StreamFinishStep; open blocks must
             # close before it (see ``SDKResponseAdapter.end_open_blocks``).

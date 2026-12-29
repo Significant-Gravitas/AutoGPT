@@ -23,6 +23,8 @@ from backend.copilot.sdk.compaction import (
     CompactionStats,
     CompactionTracker,
     build_compaction_output,
+    compacted_summary_is_new,
+    compaction_close_decision,
     compaction_events,
     emit_compaction,
     filter_compaction_messages,
@@ -306,6 +308,98 @@ class TestCompactionTracker:
         result = await tracker.emit_end_if_ready(session)
         assert result.just_ended is False
         assert result.events == []
+
+    @pytest.mark.asyncio
+    async def test_emit_end_unconfirmed_retires_row_without_persisting(self):
+        """A failed SDK compaction must not close as "summarized".
+
+        The row retires with the empty output the client hides, nothing
+        is persisted for a refresh to replay, and the cycle does not
+        count as completed.
+        """
+        tracker = CompactionTracker()
+        session = _make_session()
+        tracker.on_compact("/tmp/session.jsonl")
+        tracker.emit_start_if_ready()
+        result = await tracker.emit_end_if_ready(session, confirmed=False)
+        assert result.just_ended is True
+        assert result.transcript_path == "/tmp/session.jsonl"
+        assert len(result.events) == 2
+        assert isinstance(result.events[0], StreamToolOutputAvailable)
+        assert result.events[0].output == ""
+        assert isinstance(result.events[1], StreamFinishStep)
+        assert session.messages == []
+        assert tracker.attempt_count == 1
+        assert tracker.completed_count == 0
+        assert tracker.pending_transcript_path is None
+        assert tracker.pending_since is None
+
+    @pytest.mark.asyncio
+    async def test_emit_end_unconfirmed_without_start_emits_nothing(self):
+        tracker = CompactionTracker()
+        session = _make_session()
+        tracker.on_compact("/tmp/session.jsonl")
+        result = await tracker.emit_end_if_ready(session, confirmed=False)
+        assert result.just_ended is True
+        assert result.events == []
+        assert session.messages == []
+        assert tracker.completed_count == 0
+
+    def test_compaction_close_decision(self):
+        # The status message sent when compaction starts leaves the
+        # row open; so does any other system message.
+        assert (
+            compaction_close_decision(
+                "status", is_result=False, has_new_summary=False
+            )
+            is None
+        )
+        assert (
+            compaction_close_decision(
+                "init", is_result=False, has_new_summary=True
+            )
+            is None
+        )
+        # compact_boundary confirms success on its own.
+        assert (
+            compaction_close_decision(
+                "compact_boundary", is_result=False, has_new_summary=False
+            )
+            is True
+        )
+        # A later assistant/result message closes the row, confirmed
+        # only when this cycle wrote a summary.
+        assert (
+            compaction_close_decision("", is_result=False, has_new_summary=True)
+            is True
+        )
+        assert (
+            compaction_close_decision("", is_result=False, has_new_summary=False)
+            is False
+        )
+        assert (
+            compaction_close_decision(
+                "success", is_result=True, has_new_summary=False
+            )
+            is False
+        )
+
+    def test_compacted_summary_is_new_rejects_earlier_cycle_summary(self):
+        from datetime import datetime, timedelta, timezone
+
+        since = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+        old = [{"isCompactSummary": True, "timestamp": "2026-12-27T11:00:00Z"}]
+        new = [{"isCompactSummary": True, "timestamp": "2026-12-27T12:00:30Z"}]
+        assert compacted_summary_is_new(old, since) is False
+        assert compacted_summary_is_new(new, since) is True
+        assert compacted_summary_is_new(None, since) is False
+        assert compacted_summary_is_new([], since) is False
+        # Missing timestamp / missing baseline fall back to presence.
+        assert compacted_summary_is_new([{"isCompactSummary": True}], since)
+        assert compacted_summary_is_new(old, None)
+        assert compacted_summary_is_new(
+            [{"timestamp": (since - timedelta(seconds=3)).isoformat()}], since
+        )
 
     def test_emit_pre_query_start_then_end(self):
         tracker = CompactionTracker()
