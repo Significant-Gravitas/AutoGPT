@@ -5,6 +5,7 @@ import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { okData } from "@/app/api/helpers";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useEffect } from "react";
 
 interface Props {
@@ -39,7 +40,10 @@ export function GithubRepoAccess({ credentialId, className }: Props) {
   // A failed refetch keeps the data from the last good one. If that says this
   // is no App connection, there is nothing to show, so the error is moot.
   const isAppConnection = Boolean(data?.is_app_connection && data.install_url);
-  if (isError && (!data || isAppConnection)) {
+  // The plan check refuses before the server has looked at the token, so this
+  // may be an OAuth App sign-in, which has nothing to show here.
+  const isPlanRefusal = error instanceof ApiError && error.status === 402;
+  if (isError && !isPlanRefusal && (!data || isAppConnection)) {
     return (
       <div className={className}>
         <ErrorCard

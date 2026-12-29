@@ -382,7 +382,8 @@ env_awk_lib() {
 '
 }
 
-# Set KEY=VALUE in an env file: replace the first KEY= line, else append one.
+# Set KEY=VALUE in an env file: replace the first KEY= line and drop any later
+# one (which would override it), else append one.
 # The value is written double-quoted with \ and " escaped, which Docker Compose
 # and python-dotenv both read back as the same text. A value with a $ (both
 # would expand it differently) or a line break cannot be stored faithfully, so
@@ -411,7 +412,11 @@ set_env_value() {
         BEGIN {
             key = ENVIRON["SET_ENV_KEY"]; value = escape(ENVIRON["SET_ENV_VALUE"])
         }
-        !done && env_rest($0, key) != "\001" { print key "=\"" value "\""; done = 1; next }
+        env_rest($0, key) != "\001" {
+            if (!done) print key "=\"" value "\""
+            done = 1
+            next
+        }
         { print }
         END { if (!done) print key "=\"" value "\"" }
     ' "$file" > "$tmp" && mv -f "$tmp" "$file"; then
@@ -423,8 +428,8 @@ set_env_value() {
 
 # Read KEY from an env file as a dotenv reader would: an optional `export`,
 # blanks around the `=`, a quoted value (a quote ends it, so a trailing comment
-# is dropped) or a bare one (cut at a ` #` comment). Empty when the key is
-# missing, blank or an empty pair of quotes.
+# is dropped) or a bare one (cut at a ` #` comment). The last assignment wins.
+# Empty when the key is missing, blank or an empty pair of quotes.
 get_env_value() {
     local file="$1" key="$2"
     [ -r "$file" ] || return 0
@@ -445,18 +450,18 @@ get_env_value() {
                     if (ch == "\"") break
                     out = out ch
                 }
-            } else if (c == "\x27") {
+            } else if (c == "\047") {
                 rest = substr(rest, 2)
-                j = index(rest, "\x27")
+                j = index(rest, "\047")
                 out = j ? substr(rest, 1, j - 1) : rest
             } else {
                 if (match(rest, /[ \t]#/)) rest = substr(rest, 1, RSTART - 1)
                 sub(/[ \t\r]+$/, "", rest)
                 out = rest
             }
-            printf "%s", out
-            exit
+            last = out
         }
+        END { printf "%s", last }
     ' "$file"
 }
 
@@ -491,7 +496,8 @@ configure_github_app() {
         echo "   - Callback URL: http://localhost:3000/auth/integrations/oauth_callback"
         echo "   - Tick 'Expire user authorization tokens'"
         echo "   - Untick 'Webhook' > Active"
-        echo "   - Repository permissions: Contents, Issues, Pull requests, Webhooks, Checks, Commit statuses (read and write), Administration (read), Metadata (read)"
+        echo "   - Repository permissions: Contents, Issues, Pull requests, Webhooks, Checks, Commit statuses, Discussions, Workflows (read and write), Administration (read), Metadata (read)"
+        echo "   - Account permissions: Starring (read and write)"
         echo "2. Generate a client secret on the app's page."
         echo
         read -r -p "Client ID: " client_id

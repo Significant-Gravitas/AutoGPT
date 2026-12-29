@@ -48,6 +48,7 @@ _PERSONS_ONLY = {
     "api/features/chat/routes.py",
     "api/features/integrations/airtable.py",
     "api/features/integrations/codex.py",
+    "api/features/integrations/github.py",
     "api/features/integrations/router.py",
     "api/features/library/db.py",
     "api/features/mcp/routes.py",

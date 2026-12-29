@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { GithubRepoAccess } from "../GithubRepoAccess";
 
 vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({
@@ -146,6 +147,15 @@ describe("GithubRepoAccess", () => {
     );
     renderIt();
     expect(screen.getByText(/GitHub refused this connection/)).toBeDefined();
+  });
+
+  it("renders nothing when the plan check refuses before the connection is known", () => {
+    respondWith(undefined, 200, {
+      isError: true,
+      error: new ApiError("A subscription is required", 402, {}),
+    });
+    const { container } = renderIt();
+    expect(container.innerHTML).toBe("");
   });
 
   it("shows a lookup error and lets the user retry", () => {

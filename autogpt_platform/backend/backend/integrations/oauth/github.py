@@ -113,6 +113,15 @@ class GitHubOAuthHandler(BaseOAuthHandler):
                 error_code=error if isinstance(error, str) else None,
             )
 
+        if not current_credentials and self._app_serves_none_of(
+            token_data, requested_scopes
+        ):
+            raise ValueError(
+                "A GitHub App sign-in can't provide the access this needs "
+                f"({', '.join(requested_scopes or [])}). "
+                "Use a personal access token instead."
+            )
+
         username = await self._request_username(token_data["access_token"])
 
         now = int(time())
@@ -150,10 +159,11 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         return new_credentials
 
     # The scopes the installer's GitHub App grant can serve: Contents, Issues,
-    # Pull requests, Webhooks, Checks and Commit statuses (read and write),
-    # Administration and Metadata (read). Keep this in step with the permission
-    # list in installer/setup-autogpt.sh and docs/platform/installer.md. A user
-    # token cannot use OAuth scopes outside it (notifications, …).
+    # Pull requests, Webhooks, Checks, Commit statuses, Discussions and
+    # Workflows (read and write), Administration and Metadata (read), and the
+    # Starring account permission. Keep this in step with the permission list in
+    # installer/setup-autogpt.sh and docs/platform/installer.md. A user token
+    # cannot use OAuth scopes outside it (notifications, …).
     _APP_TOKEN_SCOPES = frozenset(
         {"repo", "public_repo", "repo:status", "read:user", "user:email"}
     )
@@ -170,13 +180,29 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         serve keeps a credential from being offered to a block it cannot run.
         An OAuth App token reports its real scopes, which are kept.
         """
-        if str(token_data.get("access_token", "")).startswith("ghu_"):
+        if GitHubOAuthHandler._is_app_token(token_data):
             return [
                 scope
                 for scope in (requested_scopes or [])
                 if scope in GitHubOAuthHandler._APP_TOKEN_SCOPES
             ]
         return []
+
+    @staticmethod
+    def _app_serves_none_of(
+        token_data: dict, requested_scopes: Optional[list[str]]
+    ) -> bool:
+        """True for an App token when scopes were asked for and it can serve
+        none: saving it would only add an empty connection on each retry."""
+        return (
+            bool(requested_scopes)
+            and GitHubOAuthHandler._is_app_token(token_data)
+            and not GitHubOAuthHandler._app_token_scopes(token_data, requested_scopes)
+        )
+
+    @staticmethod
+    def _is_app_token(token_data: dict) -> bool:
+        return str(token_data.get("access_token", "")).startswith("ghu_")
 
     async def _request_username(self, access_token: str) -> str | None:
         url = "https://api.github.com/user"

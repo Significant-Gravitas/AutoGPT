@@ -86,6 +86,18 @@ set_env_value "${ENV_FILE}" ONE "replaced"
 check "a spaced assignment is replaced in place" 'replaced' "$(get_env_value "${ENV_FILE}" ONE)"
 check "and not appended again" 1 "$(grep -c '^ *\(export \)\{0,1\}ONE *=' "${ENV_FILE}")"
 
+# Compose takes the last assignment of a key, so that is the one read, and a
+# write leaves no other assignment behind to override it.
+printf 'ONE=\nA=1\nONE=Iv1.last\n' >"${ENV_FILE}"
+check "the last assignment wins" 'Iv1.last' "$(get_env_value "${ENV_FILE}" ONE)"
+set_env_value "${ENV_FILE}" ONE "new"
+check "a write replaces every assignment" $'ONE="new"\nA=1' "$(cat "${ENV_FILE}")"
+
+# GNU awk in POSIX mode does not read \x escapes.
+printf "ONE=''\n" >"${ENV_FILE}"
+check "single quotes are read in POSIX mode" '' "$(POSIXLY_CORRECT=1 get_env_value "${ENV_FILE}" ONE)"
+check "awk programs use no hex escapes" 0 "$(grep -c '\\x[0-9a-fA-F][0-9a-fA-F]' "${script}")"
+
 # Flags wire all three settings in.
 new_repo flags
 GITHUB_CLIENT_ID_ARG="Iv1.abc"

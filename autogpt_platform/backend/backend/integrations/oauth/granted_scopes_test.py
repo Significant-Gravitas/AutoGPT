@@ -377,3 +377,32 @@ def linear_credentials(scopes: list[str]) -> OAuth2Credentials:
         scopes=scopes,
         username="alice",
     )
+
+
+@pytest.mark.asyncio
+async def test_github_app_sign_in_is_refused_when_it_can_serve_no_requested_scope():
+    """An App token with no usable scope would be saved as one more empty
+    "GitHub" connection on every retry, so nothing is stored."""
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[{"access_token": "ghu_x", "scope": ""}],
+        get=[{"login": "alice"}],
+    ):
+        with pytest.raises(ValueError, match="notifications"):
+            await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
+                "code", ["notifications"], None
+            )
+
+
+@pytest.mark.asyncio
+async def test_github_app_sign_in_with_no_requested_scope_is_kept():
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[{"access_token": "ghu_x", "scope": ""}],
+        get=[{"login": "alice"}],
+    ):
+        credentials = await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
+            "code", [], None
+        )
+
+    assert credentials.scopes == []

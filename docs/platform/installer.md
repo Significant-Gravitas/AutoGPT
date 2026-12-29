@@ -289,11 +289,18 @@ connection.
    - Tick **Expire user authorization tokens**.
    - Untick **Webhook > Active**.
    - **Repository permissions:** Contents, Issues, Pull requests, Webhooks,
-     Checks and Commit statuses (read and write), Administration (read) and
-     Metadata (read). Webhooks lets trigger blocks register a repo webhook,
-     Checks and Commit statuses serve the CI blocks, and Administration (read)
-     serves the traffic blocks. Leave one out and the blocks that need it
-     fail for users who sign in with the app.
+     Checks, Commit statuses, Discussions and Workflows (read and write),
+     Administration (read) and Metadata (read). Webhooks lets trigger blocks
+     register a repo webhook, Checks and Commit statuses serve the CI blocks,
+     Discussions serves the discussion blocks, Workflows lets the file blocks
+     change `.github/workflows/`, and Administration (read) serves the traffic
+     blocks.
+   - **Account permissions:** Starring (read and write), for the star blocks.
+
+     Leave one out and the blocks that need it fail for users who sign in with
+     the app. Creating and forking repositories need Administration (write),
+     which also lets the token delete repositories, so this list leaves it out
+     and those two blocks fail with an app sign-in.
 2. On the app's page, generate a **client secret**.
 3. Run `./setup-autogpt.sh`. In a terminal it asks whether to set up GitHub,
    then for the client ID, the client secret and the app's URL name (the
