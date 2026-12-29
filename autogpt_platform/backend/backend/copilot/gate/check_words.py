@@ -11,10 +11,11 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.constants import AUTOPILOT_NAME
+from backend.copilot.local_pc_name import end_of_path
 from backend.copilot.stopped_call import Stopped
 
 from .executed_files import RunFiles
-from .file_finder import shortened
+from .file_finder import MAX_SHOWN, shortened
 
 # Why a card asks.
 Asks = Literal[
@@ -101,6 +102,8 @@ _PLAIN_QUOTES = str.maketrans({"“": '"', "”": '"'})
 # All of a card's lines have to fit one message in a linked channel (``channel``), with
 # what it says that the call does.
 _LINE_CHARS = 300
+# As much of each name as a line has room for at least, where there are many.
+_NAME_CHARS = 60
 
 
 class CardWords(BaseModel):
@@ -170,7 +173,7 @@ def card_words(
     note = _one_line(note.translate(_PLAIN_QUOTES), _NOTE_CHARS)
     return CardWords(
         # Not every reader of a card shows more than its reason.
-        reason=" ".join([_ON_CARD[asks], *map(_plain, _not_read(files))]),
+        reason=" ".join([_ON_CARD[asks], *_not_read(files)]),
         note=note,
         unchecked=[] if answered else _shown(files, _UNCHECKED),
         checked=_shown(files, "which the check read.") if answered else [],
@@ -180,25 +183,37 @@ def card_words(
 def _shown(files: RunFiles, by_whom: str) -> list[str]:
     """The files the call runs whose text there is, and whether anyone has looked at it."""
     names = [path for path, text in files.shown.items() if text is not None]
-    return [_plain(f"It runs code from {_named(names)}, {by_whom}")] if names else []
+    return [_naming("It runs code from ", names, f", {by_whom}")] if names else []
 
 
 def _not_read(files: RunFiles) -> list[str]:
     """What else the call runs."""
-    unread, unclear = _named(files.unreadable), _named(files.unclear)
+    unread, unclear = files.unreadable, files.unclear
     return [
-        *([f"The check couldn't read {unread}."] if unread else []),
-        *([f"It isn't clear what this runs: {unclear}."] if unclear else []),
+        *([_naming("The check couldn't read ", unread, ".")] if unread else []),
+        *(
+            [_naming("It isn't clear what this runs: ", unclear, ".")]
+            if unclear
+            else []
+        ),
     ]
 
 
-def _named(names: list[str]) -> str:
-    return ", ".join(shortened(names))
+def _naming(before: str, names: list[str], after: str) -> str:
+    """The names have what room the words leave, so that long ones cost none of those."""
+    room = _LINE_CHARS - len(before) - len(after)
+    each = max(_NAME_CHARS, room // len(names) - len("…, "))
+    ends = [end_of_path(_plain(name), each) for name in names]
+    lines = (
+        f"{before}{', '.join(shortened(ends, most))}{after}"
+        for most in range(MAX_SHOWN, 0, -1)
+    )
+    return next(line for line in lines if len(line) <= _LINE_CHARS)
 
 
 def _plain(line: str) -> str:
     """With no link: a linked channel would show "[words](address)" as the words alone."""
-    return _one_line(line.replace("](", "] ("), _LINE_CHARS)
+    return " ".join(line.replace("](", "] (").split())
 
 
 def _one_line(text: str, most: int) -> str:

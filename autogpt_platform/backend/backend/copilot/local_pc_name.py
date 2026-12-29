@@ -59,12 +59,15 @@ def one_line(name: str) -> str:
 
 
 def path_on_one_line(path: str) -> str:
-    """The same for a path, of which a long one keeps its end: that says which
-    folder or file it is."""
-    cleaned = _cleaned(path)
-    if len(cleaned) <= _PATH_MAX_CHARS:
-        return cleaned
-    end = cleaned[-_PATH_MAX_CHARS:]
+    """The same for a path."""
+    return end_of_path(_cleaned(path), _PATH_MAX_CHARS)
+
+
+def end_of_path(path: str, most: int) -> str:
+    """A long one keeps its end: that says which folder or file it is."""
+    if len(path) <= most:
+        return path
+    end = path[-most:]
     part = re.search(r"[/\\]", end)
     return f"…{end[part.start() :] if part else end}"
 

@@ -79,7 +79,7 @@ _LONGEST = PlainWords(**{line: "x" * most for line, most in LINE_CHARS.items()})
 )
 def test_the_longest_card_still_fits_one_message(answered, summary, others_n):
     """One that does not is never posted, and nobody in the channel hears of the call."""
-    names = [f"/home/user/{'long' * 50}/{n}.sh" for n in range(30)]
+    names = [f"/home/user/{'long/' * 40}{n}.sh" for n in range(30)]
     files = RunFiles(
         texts={
             **dict.fromkeys(names, "ls"),
@@ -96,6 +96,26 @@ def test_the_longest_card_still_fits_one_message(answered, summary, others_n):
     _, reason, *others = shown.text.splitlines()
     assert len(others) == others_n
     # However many could not be read, the reason still says what else is not known.
-    assert "The check couldn't read no/home/user/long" in reason
-    assert "… It isn't clear what this runs: /home/user/long" in reason
+    assert "The check couldn't read …/long/" in reason
+    assert " more. It isn't clear what this runs: …/long/" in reason
     assert len(shown.text) <= discord_config.MAX_MESSAGE_LENGTH
+
+
+@pytest.mark.parametrize("files_n, last", [(1, "0.sh"), (2, "1.sh"), (30, " more")])
+def test_a_long_name_costs_none_of_the_words_about_it(files_n, last):
+    names = [f"/home/user/{'projects/' * 30}{n}.sh" for n in range(files_n)]
+    unread = {f"/gone{name}": None for name in names}
+    files = RunFiles(texts={**dict.fromkeys(names, "ls"), **unread}, unclear=names)
+
+    words = card_words("unanswered", answered=False, files=files)
+
+    [line] = words.unchecked
+    # Of each its end is told, which says what file it is.
+    assert line.startswith("It runs code from …/projects/")
+    assert "/projects/0.sh, " in line
+    assert line.endswith(
+        f"{last}, which nobody has checked. Look at it before you approve."
+    )
+    assert words.reason.count(f"{last}.") == 2
+    # All of the line's room is used.
+    assert 250 < len(line) <= 300
