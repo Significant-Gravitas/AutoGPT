@@ -43,28 +43,20 @@ jobs:
           DIAG
           nohup bash /tmp/git-hang.sh > /tmp/git-hang.txt 2>&1 &
 
-      - name: Many short fetches, no token
+      - name: Full-size fetches until one hangs, no token
         working-directory: /tmp
+        env:
+          GIT_TRACE_CURL: /tmp/curl.trace
+          GIT_TRACE_CURL_NO_DATA: "1"
         run: |
-          for i in $(seq 1 100); do
-            rm -rf probe; git init -q probe; s=$(date +%s%N); rc=0
-            timeout 65 git -C probe -c protocol.version=2 fetch -q --depth=1 --filter=tree:0 https://github.com/Significant-Gravitas/AutoGPT refs/heads/dev || rc=$?
-            ms=$(( ($(date +%s%N) - s) / 1000000 )); echo "$ms" >> times
-            if (( rc || ms > 5000 )); then echo "fetch $i at up $(cut -d' ' -f1 /proc/uptime)s: rc=$rc ${ms}ms"; fi
+          for i in $(seq 1 16); do
+            rm -rf probe curl.trace; git init -q probe; s=$(date +%s%N); rc=0
+            timeout 100 git -C probe -c protocol.version=2 fetch -q --depth=1 https://github.com/Significant-Gravitas/AutoGPT refs/heads/dev || rc=$?
+            ms=$(( ($(date +%s%N) - s) / 1000000 )); echo "fetch $i: rc=$rc ${ms}ms"
+            if (( rc || ms > 45000 )); then
+              echo "HUNG; the end of the HTTP trace:"; tail -n 60 curl.trace | cut -c1-220; break
+            fi
           done
-          sort -n times | awk '{a[NR]=$1} END {print NR" fetches, median "a[int((NR+1)/2)]" ms, max "a[NR]" ms"}'
-
-      # What a step that runs out of time leaves behind.
-      - name: Step time limit
-        id: limited
-        continue-on-error: true
-        timeout-minutes: 1
-        run: sleep 300
-
-      - name: Outcome after a time limit
-        run: |
-          echo "outcome=${{ steps.limited.outcome }} conclusion=${{ steps.limited.conclusion }}"
-          pgrep -a sleep || echo "no sleep left running"
 
       - name: TEMPORARY - show hung git
         if: ${{ always() }}
