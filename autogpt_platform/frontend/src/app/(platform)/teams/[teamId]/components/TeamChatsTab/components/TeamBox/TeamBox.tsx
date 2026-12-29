@@ -1,9 +1,9 @@
 "use client";
 
 import {
-  LockIcon,
   PlusSignIcon,
   Settings01Icon,
+  SquareLock01Icon,
   UserMultipleIcon,
   WorkflowIcon,
 } from "@hugeicons/core-free-icons";
@@ -86,7 +86,7 @@ export function TeamBox({ orgID, orgName, team, onOpenTab }: Props) {
       />
       {team.join_policy === "OPEN" ? null : (
         <div className="flex items-center gap-2 px-1 text-foreground-secondary">
-          <Icon icon={LockIcon} size={14} className="shrink-0" />
+          <Icon icon={SquareLock01Icon} size={14} className="shrink-0" />
           <Text variant="small" tone="secondary">
             Private
           </Text>

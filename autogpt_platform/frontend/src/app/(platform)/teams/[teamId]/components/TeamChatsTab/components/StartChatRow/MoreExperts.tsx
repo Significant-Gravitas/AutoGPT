@@ -29,12 +29,7 @@ export function MoreExperts({ experts, onPick, children }: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const list = (
     <div className="flex flex-col">
-      <Text
-        variant="small"
-        weight="medium"
-        tone="muted"
-        className="px-2 pt-1 pb-1"
-      >
+      <Text variant="small" weight="medium" tone="muted" className="mx-2 my-1">
         Your own experts
       </Text>
       <ul className="flex flex-col">
@@ -78,9 +73,9 @@ export function MoreExperts({ experts, onPick, children }: Props) {
         <PopoverContent
           align="start"
           aria-label="Start a chat with"
-          className="max-h-96 overflow-y-auto p-1"
+          className="max-h-96 overflow-y-auto"
         >
-          {list}
+          <div className="-m-3">{list}</div>
         </PopoverContent>
       </Popover>
     );

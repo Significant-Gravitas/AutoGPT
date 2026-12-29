@@ -18,12 +18,7 @@ export function RowList({ children }: { children: ReactNode }) {
 
 export function RowArrow() {
   return (
-    <Icon
-      icon={ArrowRight01Icon}
-      size={16}
-      tone="muted"
-      className="shrink-0"
-    />
+    <Icon icon={ArrowRight01Icon} size={16} tone="muted" className="shrink-0" />
   );
 }
 

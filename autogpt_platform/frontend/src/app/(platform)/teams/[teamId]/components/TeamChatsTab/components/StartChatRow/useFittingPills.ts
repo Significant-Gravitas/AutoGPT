@@ -40,8 +40,9 @@ export function useFittingPills(ids: string[]) {
 
   return {
     rowRef,
-    fitting: isMeasured
-      ? countFittingPills(measured.widths, available, GAP, MORE_WIDTH)
-      : ids.length,
+    fitting:
+      isMeasured && available > 0
+        ? countFittingPills(measured.widths, available, GAP, MORE_WIDTH)
+        : ids.length,
   };
 }

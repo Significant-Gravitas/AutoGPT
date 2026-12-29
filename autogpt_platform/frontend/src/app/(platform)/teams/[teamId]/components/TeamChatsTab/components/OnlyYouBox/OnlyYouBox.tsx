@@ -126,7 +126,7 @@ export function OnlyYouBox({ orgID, team }: Props) {
         </RowList>
       )}
       {hasOlder ? (
-        <Text variant="small" tone="muted" className="px-1">
+        <Text variant="small" tone="muted" className="mx-1">
           These are your most recent chats here. Find older ones in Recent chats
           in the sidebar.
         </Text>
