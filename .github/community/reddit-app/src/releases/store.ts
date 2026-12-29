@@ -45,7 +45,9 @@ export interface ReleaseRecord {
 
 export interface KeptPing {
   at: number;
-  state: PingState;
+  // "no known form": the record still had no status in a known form 2 hours
+  // after it was made. It never counts as pinged.
+  state: PingState | "no known form";
 }
 
 // Another subreddit's records, one per home post it crossposted.
@@ -87,6 +89,9 @@ const NOTED = "releases:noted:";
 const BOT_FLAIR_SET = "releases:bot-flair-set";
 // When the app last posted a release by itself.
 const POSTED_BY_ITSELF = "releases:posted-by-itself";
+// The tag of the release where the last run with ping reads due ran out of
+// them.
+const PING_READS_STOPPED = "releases:ping-reads-stopped-at";
 
 function parse<T>(stored: Record<string, string>): Map<string, T> {
   return new Map(Object.entries(stored).map(([key, json]) => [key, JSON.parse(json) as T]));
@@ -183,4 +188,13 @@ export async function postedByItself(): Promise<number | null> {
 
 export async function markPostedByItself(time: number): Promise<void> {
   await redis.set(POSTED_BY_ITSELF, String(time));
+}
+
+export async function pingReadsStoppedAt(): Promise<string | null> {
+  return (await redis.get(PING_READS_STOPPED)) ?? null;
+}
+
+export async function setPingReadsStoppedAt(tag: string | null): Promise<void> {
+  if (tag === null) await redis.del(PING_READS_STOPPED);
+  else await redis.set(PING_READS_STOPPED, tag);
 }

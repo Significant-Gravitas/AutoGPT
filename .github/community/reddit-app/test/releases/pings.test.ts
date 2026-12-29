@@ -61,15 +61,23 @@ function statusesOf(ping: FakeDeployment, api = API): string {
   return `${api}/deployments/${String(ping.id)}/statuses?per_page=100`;
 }
 
-// The times of the runs, as hh:mm, that read a tag's ping records.
-async function runsThatRead(world: World, runs: number): Promise<string[]> {
+// The times of the runs, as hh:mm, that read a tag's ping records, or that
+// made another read `read` picks out.
+async function runsThatRead(world: World, runs: number, read = (url: string) => url.includes("/deployments?")): Promise<string[]> {
   const times: string[] = [];
   for (let i = 0; i < runs; i++) {
-    const before = pageReads(world);
+    const before = urls(world).filter(read).length;
     await tick(world);
-    if (pageReads(world) > before) times.push(new Date(world.clock.now).toISOString().slice(11, 16));
+    if (urls(world).filter(read).length > before) times.push(new Date(world.clock.now).toISOString().slice(11, 16));
   }
   return times;
+}
+
+// The reads of ping records and statuses since the `from`th request.
+function pingReads(world: World, from = 0): string[] {
+  return urls(world)
+    .slice(from)
+    .filter((url) => url.includes("/deployments"));
 }
 
 function urls(world: World): string[] {
@@ -535,10 +543,10 @@ describe("the floor", () => {
 });
 
 describe("the reads", () => {
-  test("a release's ping records are read only while it has highlights and no post, and is under 26 hours old", async () => {
+  test("a release's ping records are read only while it has highlights and no post, and is under 27 hours old", async () => {
     const world = onSchedule();
     world.github.add(TAG, { notes: NO_HIGHLIGHTS });
-    world.github.add(TAG_2, { hoursAgo: 26 });
+    world.github.add(TAG_2, { hoursAgo: 27 });
     await tick(world);
     world.github.add(TAG_3);
     await menu(world, ENDPOINTS.syncForm, { tag: TAG_3 });
@@ -550,18 +558,70 @@ describe("the reads", () => {
     expect(pageReads(world)).toBe(1);
   });
 
-  test("a release's records are read on every run for its first 2 hours, then on the run at :07, until 26 hours after it came out", async () => {
+  test("a release's records are read on every run for its first 2 hours, then on the run at :07, until 27 hours after it came out", async () => {
     const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 0 });
-    const hourly = Array.from({ length: 24 }, (_, hour) => `${String((14 + hour) % 24).padStart(2, "0")}:07`);
-    expect(await runsThatRead(world, 4 * 26)).toEqual(["12:07", "12:22", "12:37", "12:52", "13:07", "13:22", "13:37", ...hourly]);
-    expect(pageReads(world)).toBe(31);
+    const hourly = Array.from({ length: 25 }, (_, hour) => `${String((14 + hour) % 24).padStart(2, "0")}:07`);
+    expect(await runsThatRead(world, 4 * 27)).toEqual(["12:07", "12:22", "12:37", "12:52", "13:07", "13:22", "13:37", ...hourly]);
+    expect(pageReads(world)).toBe(32);
 
     // None after, so a record made then comes to nothing.
     world.github.ping(TAG, [PINGED], { minutesAgo: 0 });
     expect(await runsThatRead(world, 8)).toEqual([]);
     expect(world.reddit.own()).toEqual([]);
     expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("a record made at the end of the release's 26 hours is read on the run at :07 in the hour after, and posts it", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 26 });
+    // Made 25 hours and 50 minutes after the release.
+    world.github.ping(TAG, [PINGED], { minutesAgo: 10 });
+    await tick(world);
+    expect(world.reddit.own()).toHaveLength(1);
+  });
+
+  test("a record that still has no known status 2 hours after it was made is kept as no known form, isn't read again and never counts as pinged", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    const ping = world.github.ping(TAG, [], { minutesAgo: 0 });
+    // Read on each run in the release's first 2 hours, then at :07: under 2 hours old at 13:07, and over at 14:07.
+    expect(await runsThatRead(world, 4 * 4, (url) => url.includes("/statuses"))).toEqual(["12:07", "12:22", "12:37", "13:07", "14:07"]);
+    expect((await record())?.pings).toEqual({ [String(ping.id)]: { at: madeAt(ping), state: "no known form" } });
+    expect(world.reddit.own()).toEqual([]);
+    expect(subjects(world)).toEqual([UNCONFIRMED]);
+  });
+
+  test("records kept as no known form leave the reads to the others, so the note can go", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 4 });
+    const records = [180, 170, 160, 150].map((minutesAgo) => world.github.ping(TAG, [], { minutesAgo }));
+    // 12:07: the 3 newest are read and kept; the oldest isn't read, so it holds the note back.
+    await tick(world);
+    expect(statusReads(world)).toEqual([records[3], records[2], records[1]].map((ping) => statusesOf(ping)));
+    expect(world.reddit.notes).toEqual([]);
+
+    // 13:07: only the oldest is read.
+    await tick(world, 60);
+    expect(statusReads(world).slice(3)).toEqual([statusesOf(records[0])]);
+    expect(subjects(world)).toEqual([UNCONFIRMED]);
+  });
+
+  test("a record kept as no known form counts toward the note on the runs after, though it isn't read on them", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 4 });
+    const older = world.github.ping(TAG, [UNPINGED], { minutesAgo: 180 });
+    const stuck = world.github.ping(TAG, [], { minutesAgo: 150 });
+    // 12:07: the stuck record is read and kept; the older one's read fails.
+    world.github.respond = (url) => (url.pathname.includes(`/deployments/${String(older.id)}/`) ? json({ message: "Bad Gateway" }, 502) : null);
+    await tick(world);
+    expect(world.reddit.notes).toEqual([]);
+
+    // 13:07: only the older one is read, and says unpinged.
+    world.github.respond = null;
+    await tick(world, 60);
+    expect(statusReads(world).filter((url) => url === statusesOf(stuck))).toHaveLength(1);
+    expect(subjects(world)).toEqual([UNCONFIRMED]);
   });
 
   test("the usual case takes two more reads, once: the release's records, then the record's statuses", async () => {
@@ -668,10 +728,70 @@ describe("the reads", () => {
     expect(urls(world).slice(1)).toEqual([recordsOf(TAG_2), ...[retries[2], retries[1], retries[0]].map((ping) => statusesOf(ping))]);
     expect(world.reddit.own()).toEqual([]);
 
+    // The next run starts after the release where this one stopped.
     const before = urls(world).length;
     await tick(world);
-    expect(urls(world).slice(before + 1)).toEqual([recordsOf(TAG_2), recordsOf(TAG), statusesOf(unpinged), statusesOf(pinged)]);
+    expect(urls(world).slice(before + 1)).toEqual([recordsOf(TAG), statusesOf(unpinged), statusesOf(pinged), recordsOf(TAG_2)]);
     expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out"]);
+  });
+
+  test("a run that runs out of reads keeps the release it stopped at, and the next with reads due starts after it, so newer releases can't keep a ping unread", async () => {
+    const world = onSchedule();
+    // Five releases over 2 hours old, so they're read at :07; the oldest has a ping.
+    const tags = [1, 2, 3, 4, 5].map((patch) => `autogpt-platform-beta-v0.13.${patch}`);
+    tags.forEach((tag, index) => world.github.add(tag, { hoursAgo: 10 - index }));
+    const ping = world.github.ping(tags[0], [PINGED], { minutesAgo: 9 * 60 });
+    await tick(world);
+    expect(pingReads(world)).toEqual([tags[4], tags[3], tags[2], tags[1]].map((tag) => recordsOf(tag)));
+    expect(world.reddit.own()).toEqual([]);
+
+    // The runs at :22, :37 and :52 have no reads due, and keep where it stopped.
+    const before = urls(world).length;
+    for (let i = 0; i < 4; i++) await tick(world);
+    expect(pingReads(world, before)).toEqual([recordsOf(tags[0]), statusesOf(ping), recordsOf(tags[4]), recordsOf(tags[3])]);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.13.1 is out"]);
+  });
+
+  test("a run that runs out in the middle of a release's records keeps that release too, so the next starts with the one after it", async () => {
+    const world = onSchedule();
+    world.github.add(TAG, { hoursAgo: 1 });
+    const pinged = world.github.ping(TAG, [PINGED], { minutesAgo: 50 });
+    world.github.add(TAG_2, { hoursAgo: 0.5 });
+    // Four records with no known status yet, which are read again while under 2 hours old.
+    const stuck = [25, 20, 15, 10].map((minutesAgo) => world.github.ping(TAG_2, [], { minutesAgo }));
+    await tick(world);
+    expect(pingReads(world)).toEqual([recordsOf(TAG_2), ...[stuck[3], stuck[2], stuck[1]].map((ping) => statusesOf(ping))]);
+
+    const before = urls(world).length;
+    await tick(world);
+    expect(pingReads(world, before)).toEqual([recordsOf(TAG), statusesOf(pinged), recordsOf(TAG_2), statusesOf(stuck[3])]);
+    expect(world.reddit.own().map((post) => post.title)).toEqual(["AutoGPT Platform v0.12.5 is out"]);
+  });
+
+  test("a run that finishes its reads starts the next at the newest again, and one that fails leaves where the last stopped", async () => {
+    const world = onSchedule();
+    const tags = [1, 2, 3, 4, 5].map((patch) => `autogpt-platform-beta-v0.13.${patch}`);
+    tags.forEach((tag, index) => world.github.add(tag, { hoursAgo: 10 - index }));
+    // 12:07 stops at v0.13.2.
+    await tick(world);
+
+    // 13:07: v0.13.1's read fails, so 14:07 starts after v0.13.2 again.
+    world.github.respond = (url) => (url.search.includes(`ref=${tags[0]}&`) ? json({ message: "Bad Gateway" }, 502) : null);
+    let before = urls(world).length;
+    await tick(world, 60);
+    expect(pingReads(world, before)).toEqual([recordsOf(tags[0])]);
+    world.github.respond = null;
+
+    // Two get a post, so 14:07 needs fewer reads than the cap, and finishes them.
+    await menu(world, ENDPOINTS.syncForm, { tag: tags[4] });
+    await menu(world, ENDPOINTS.syncForm, { tag: tags[3] });
+    before = urls(world).length;
+    await tick(world, 60);
+    expect(pingReads(world, before)).toEqual([tags[0], tags[2], tags[1]].map((tag) => recordsOf(tag)));
+
+    before = urls(world).length;
+    await tick(world, 60);
+    expect(pingReads(world, before)).toEqual([tags[2], tags[1], tags[0]].map((tag) => recordsOf(tag)));
   });
 
   test("with more than 5 records for one release the app can't tell: it reads no statuses, posts nothing, and modmail hears once", async () => {

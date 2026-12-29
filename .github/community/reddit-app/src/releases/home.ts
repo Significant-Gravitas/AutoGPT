@@ -23,10 +23,12 @@ import {
   markFailedRead,
   markGoodRead,
   markPostedByItself,
+  pingReadsStoppedAt,
   postedByItself,
   readPauses,
   readRecords,
   saveRecord,
+  setPingReadsStoppedAt,
   setWaitUntil,
   waitUntil,
   type KeptPing,
@@ -307,11 +309,19 @@ function agedOut(record: ReleaseRecord, releases: Release[]): boolean {
 // the release was published in the last 48 hours.
 const PINGED_WINDOW = 48 * HOUR;
 // A record counts only when GitHub made it this soon after the release was
-// published, so the release's records are read until then.
+// published.
 const RECORD_WINDOW = 26 * HOUR;
+// A release's records are read until this long after it was published, so a
+// run at :07 comes after any record that can count.
+const READ_WINDOW = 27 * HOUR;
 // A release's records are read on every run this long after it was
 // published, and after that on the run at :07 only.
 const EVERY_RUN = 2 * HOUR;
+// A record with no status in a known form this long after it was made is
+// kept as "no known form" and not read again: the Discord job writes a
+// record's status in the run that makes it, and its workflow stops the run at
+// 90 minutes.
+const SETTLED_AFTER = 2 * HOUR;
 // No post by itself within this long of the last one.
 const FLOOR = 24 * HOUR;
 // A record with no status in a known form is noted this long after it was made.
@@ -384,27 +394,48 @@ async function postPinged(run: Home, live: Release[]): Promise<void> {
     const published = Date.parse(release.publishedAt ?? "");
     const kept = keptPings(record, release, published);
     // A release with no ping kept can post by itself only while its records are read.
-    if (pingedAt(kept) === null && !(now - published < RECORD_WINDOW)) continue;
+    if (pingedAt(kept) === null && !(now - published < READ_WINDOW)) continue;
     const rendered = renderFor(run, release);
     if (!rendered.highlights) continue;
     waiting.push({ release, rendered, published, kept, read: false, records: null, readIds: new Set(), cantTell: false, unconfirmedSince: null });
   }
-  await askGitHub(run, waiting.filter((item) => pingedAt(item.kept) === null));
+  await askGitHub(run, waiting.filter((item) => pingedAt(item.kept) === null), live);
   for (const item of waiting) await guard(run, item.release.tag, () => postIfPinged(run, item));
 }
 
-// For releases with no ping known yet, newest first: the ping records on the
-// release's tag when they're due, then the statuses of those with no known
-// status, newest record first, PING_READS reads in all. A read that fails
-// ends this run's reads, and is never taken as no ping.
-async function askGitHub(run: Home, asking: Waiting[]): Promise<void> {
+// Newest first, or, after a run that ran out of reads, from the release after
+// the one it stopped at, going round.
+async function readingOrder(asking: Waiting[], live: Release[]): Promise<Waiting[]> {
+  const order = [...asking].reverse();
+  const stoppedAt = await pingReadsStoppedAt();
+  const position = new Map(live.map((release, index) => [release.tag, index]));
+  const stop = stoppedAt === null ? undefined : position.get(stoppedAt);
+  if (stop === undefined) return order;
+  const start = order.findIndex((item) => (position.get(item.release.tag) ?? -1) > stop);
+  return start <= 0 ? order : [...order.slice(start), ...order.slice(0, start)];
+}
+
+// For releases with no ping known yet, in readingOrder: the ping records on
+// the release's tag when they're due, then the statuses of those with no
+// known status, newest record first, PING_READS reads in all. A run that runs
+// out of reads keeps the tag it stopped at, and one that finishes them clears
+// it. A read that fails ends this run's reads, and is never taken as no ping.
+async function askGitHub(run: Home, asking: Waiting[], live: Release[]): Promise<void> {
   const { deps, config } = run;
   let reads = 0;
-  for (const item of [...asking].reverse()) {
+  let due = false;
+  // The release of the run's last read.
+  let last: string | null = null;
+  for (const item of await readingOrder(asking, live)) {
     const { release, published } = item;
     if (!recordsDue(published, deps.now())) continue;
-    if (reads === PING_READS) return;
+    due = true;
+    if (reads === PING_READS) {
+      await setPingReadsStoppedAt(last);
+      return;
+    }
     reads += 1;
+    last = release.tag;
     let page: { items: unknown[]; full: boolean };
     try {
       page = await listPingRecords(deps, config.repository, release.tag, config.githubToken);
@@ -425,9 +456,15 @@ async function askGitHub(run: Home, asking: Waiting[]): Promise<void> {
       continue;
     }
     item.records = own;
+    for (const record of own) {
+      if (item.kept[String(record.id)]?.state === "no known form") item.unconfirmedSince = Math.min(item.unconfirmedSince ?? record.at, record.at);
+    }
     const unread = own.filter((record) => !Object.hasOwn(item.kept, String(record.id))).sort((a, b) => b.id - a.id);
     for (const record of unread) {
-      if (reads === PING_READS) return;
+      if (reads === PING_READS) {
+        await setPingReadsStoppedAt(last);
+        return;
+      }
       reads += 1;
       let statuses: unknown[];
       try {
@@ -446,9 +483,14 @@ async function askGitHub(run: Home, asking: Waiting[]): Promise<void> {
         item.read = true;
       } else {
         item.unconfirmedSince = Math.min(item.unconfirmedSince ?? record.at, record.at);
+        if (deps.now() - record.at >= SETTLED_AFTER) {
+          item.kept[String(record.id)] = { at: record.at, state: "no known form" };
+          item.read = true;
+        }
       }
     }
   }
+  if (due) await setPingReadsStoppedAt(null);
 }
 
 // As for the release list: counted, and GitHub's wait kept. It marks no
