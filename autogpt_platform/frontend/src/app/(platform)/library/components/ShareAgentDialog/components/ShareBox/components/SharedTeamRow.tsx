@@ -59,12 +59,7 @@ export function SharedTeamRow({
         </div>
       </div>
       {hasFailed ? (
-        <Text
-          variant="small"
-          tone="error-strong"
-          role="alert"
-          className="pl-9"
-        >
+        <Text variant="small" tone="error-strong" role="alert" className="pl-9">
           We couldn&apos;t stop sharing. Try again.
         </Text>
       ) : null}

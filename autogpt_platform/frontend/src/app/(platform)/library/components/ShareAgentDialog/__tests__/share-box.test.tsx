@@ -84,9 +84,7 @@ const pillNames = async () =>
     .map((pill) => pill.getAttribute("aria-label") ?? pill.textContent);
 
 async function pick(name: RegExp) {
-  fireEvent.click(
-    within(await addATeam()).getByRole("button", { name }),
-  );
+  fireEvent.click(within(await addATeam()).getByRole("button", { name }));
   return screen.findByTestId("share-picked-team");
 }
 
@@ -120,7 +118,12 @@ describe("the share box, first", () => {
 
   it("marks a private team with a padlock, on its pill and in the list", async () => {
     acme.grants = [grant("finance")];
-    acme.teams = [GENERAL, PLATFORM, FINANCE, { ...SALES, join_policy: "PRIVATE" }];
+    acme.teams = [
+      GENERAL,
+      PLATFORM,
+      FINANCE,
+      { ...SALES, join_policy: "PRIVATE" },
+    ];
     openBox();
 
     const list = await sharedWith();

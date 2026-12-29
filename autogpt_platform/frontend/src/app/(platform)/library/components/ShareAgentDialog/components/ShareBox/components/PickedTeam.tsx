@@ -60,11 +60,7 @@ export function PickedTeam({
         </Button>
       </div>
 
-      <TabsLine
-        variant="pill"
-        value={capability}
-        onValueChange={setCapability}
-      >
+      <TabsLine variant="pill" value={capability} onValueChange={setCapability}>
         <TabsLineList
           aria-label={`What ${team.name} can do`}
           className="w-auto"
