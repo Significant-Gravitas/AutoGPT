@@ -687,3 +687,136 @@ async def test_copying_never_overwrites_an_experts_different_shared_file(
     assert manager.files["/experts/expert-1/skills/_shared/style.md"] == b"experts"
     assert "/experts/expert-1/skills/_shared/new.md" not in manager.files
     assert "/experts/expert-1/skills/alpha/SKILL.md" not in manager.files
+
+
+async def _sibling_skill(name: str, body: str, shared: list[str] | None = None):
+    """A skill written for a layout where ``_shared/`` sits beside the skills."""
+    await skills.store_user_skill(
+        USER,
+        name=name,
+        description=f"{name} skill",
+        body=body,
+        extra={"shared": shared} if shared is not None else None,
+    )
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("See ../_shared/a.md.", ("a.md",)),
+        ("`bash ../_shared/scripts/run.sh --x`", ("scripts/run.sh",)),
+        ("[rules](../_shared/refs/r.md) and ../_shared/refs/r.md", ("refs/r.md",)),
+        ("Everything in ../_shared/", ()),
+        ("Follow _shared/a.md", ()),
+        (".../_shared/a.md or x../_shared/a.md", ()),
+    ],
+)
+def test_sibling_mentions_are_read_out_of_the_body(body, expected):
+    parsed = skills.ParsedSkill(name="a", description="a", body=body, triggers=[])
+
+    assert skills.used_shared(parsed) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_mention_puts_the_whole_folder_beside_the_skills(
+    world, fake_learning_store
+):
+    _, patched = world
+    await skills.store_shared_file(USER, "scripts/run.sh", b"echo hi")
+    await skills.store_shared_file(USER, "references/imported.md", b"never named")
+    await _sibling_skill("alpha", "Run ../_shared/scripts/run.sh")
+
+    response = await _load("alpha")
+
+    assert isinstance(response, skills.ReadSkillResponse)
+    script = _on_disk(patched, "_shared", "scripts", "run.sh")
+    assert _read(script) == "echo hi"
+    assert os.access(script, os.X_OK)
+    assert _read(_on_disk(patched, "_shared", "references", "imported.md"))
+    assert not os.path.exists(_on_disk(patched, "alpha", "_shared"))
+
+
+@pytest.mark.asyncio
+async def test_a_removed_shared_file_leaves_the_folder_on_the_next_load(
+    world, fake_learning_store
+):
+    _, patched = world
+    await skills.store_shared_file(USER, "keep.md", b"keep")
+    await skills.store_shared_file(USER, "old.md", b"old")
+    await _sibling_skill("alpha", "Read ../_shared/keep.md")
+    await _load("alpha")
+
+    await skills.delete_shared_file(USER, "old.md")
+    await _load("alpha")
+
+    assert os.path.exists(_on_disk(patched, "_shared", "keep.md"))
+    assert not os.path.exists(_on_disk(patched, "_shared", "old.md"))
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_mention_with_no_shared_files_is_refused(
+    world, fake_learning_store
+):
+    await _sibling_skill("alpha", "Read ../_shared/a.md")
+
+    response = await _load("alpha")
+
+    assert isinstance(response, ErrorResponse)
+    assert response.error == "skill_shared_missing"
+
+
+@pytest.mark.asyncio
+async def test_a_named_but_absent_shared_file_is_noted_not_refused(
+    world, fake_learning_store
+):
+    await skills.store_shared_file(USER, "refs/here.md", b"here")
+    await _sibling_skill("alpha", "Read ../_shared/refs/ and ../_shared/gone.md")
+
+    response = await _load("alpha")
+
+    assert isinstance(response, skills.ReadSkillResponse)
+    assert "not in the shared files: gone.md." in response.message
+
+
+@pytest.mark.asyncio
+async def test_a_mentioned_shared_file_cannot_be_deleted(world, fake_learning_store):
+    await skills.store_shared_file(USER, "a.md", b"a")
+    await _sibling_skill("alpha", "Read ../_shared/a.md")
+
+    [listed] = await skills.list_shared_files(USER)
+    assert listed.used_by == ["alpha"]
+    with pytest.raises(skills.SharedFileInUseError):
+        await skills.delete_shared_file(USER, "a.md")
+
+
+@pytest.mark.asyncio
+async def test_the_whole_folder_counts_against_the_load_cap(
+    world, fake_learning_store, monkeypatch
+):
+    _, patched = world
+    await skills.store_shared_file(USER, "a.md", b"a" * 40)
+    await skills.store_shared_file(USER, "b.md", b"b" * 40)
+    await _sibling_skill("alpha", "Read ../_shared/a.md")
+    monkeypatch.setattr(skills, "MAX_PACKAGE_BYTES", 60)
+
+    response = await _load("alpha")
+
+    assert isinstance(response, ErrorResponse)
+    assert response.error == "skill_package_too_large"
+    assert not os.path.exists(_on_disk(patched, "_shared"))
+
+
+@pytest.mark.asyncio
+async def test_copying_a_sibling_skill_to_an_expert_brings_the_whole_folder(
+    world, fake_learning_store
+):
+    manager, _ = world
+    skills.experts_db().add_expert_skill_name = AsyncMock()
+    await skills.store_shared_file(USER, "a.md", b"a")
+    await skills.store_shared_file(USER, "imported.md", b"never named")
+    await _sibling_skill("alpha", "Read ../_shared/a.md")
+
+    await skills.copy_skill_to_expert(USER, "expert-1", "alpha")
+
+    for name in ("a.md", "imported.md"):
+        assert f"/experts/expert-1/skills/_shared/{name}" in manager.files

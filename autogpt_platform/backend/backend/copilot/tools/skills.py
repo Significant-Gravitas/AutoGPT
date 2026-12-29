@@ -198,7 +198,7 @@ SKILL_FOLDER = "/skills"
 SHARED_DIR = "_shared"
 # One owner's shared library is bounded like one package: an activation reads
 # it whole to resolve the references.
-MAX_SHARED_FILES = MAX_PACKAGE_FILES
+MAX_SHARED_FILES = 500
 
 
 def skill_folder(expert_id: str | None) -> str:
@@ -590,6 +590,30 @@ def shared_refs(extra: Mapping[str, Any]) -> tuple[str, ...]:
     if not isinstance(raw, list):
         return ()
     return tuple(dict.fromkeys(r for r in raw if isinstance(r, str)))
+
+
+# Skills kept side by side on disk name what they share as ``../_shared/...``.
+# A body doing that gets its owner's whole shared folder at that place, with
+# nothing to list in frontmatter.
+_SIBLING_SHARED_RE = re.compile(r"(?<![\w.])\.\./_shared/([\w.\-/]*)")
+
+
+def uses_shared_folder(body: str) -> bool:
+    return _SIBLING_SHARED_RE.search(body) is not None
+
+
+def _sibling_mentions(body: str) -> list[str]:
+    """The paths a body names under ``../_shared/``, files and folders alike."""
+    found = (m.rstrip("./") for m in _SIBLING_SHARED_RE.findall(body))
+    return list(dict.fromkeys(m for m in found if m))
+
+
+def used_shared(skill: ParsedSkill) -> tuple[str, ...]:
+    """Everything *skill* names in the shared folder, listed or mentioned: what
+    a delete must not take away from under it."""
+    return tuple(
+        dict.fromkeys((*shared_refs(skill.extra), *_sibling_mentions(skill.body)))
+    )
 
 
 def shared_refs_error(extra: Mapping[str, Any]) -> str | None:
@@ -1506,7 +1530,7 @@ async def store_user_skills(
             try:
                 # A shared-file delete checks usage under this lock, so a save
                 # that adds a reference cannot fall back to an unlocked write.
-                if not lock_held and shared_refs(skill.parsed.extra):
+                if not lock_held and used_shared(skill.parsed):
                     raise SkillWriteLockError(
                         "could not order the write with changes to the shared "
                         "files; try again"
@@ -1941,7 +1965,7 @@ async def _write_skill(
     if skill.parsed.version:
         metadata[_META_VERSION] = skill.parsed.version
     metadata[_META_INVOCATION] = invocation_frontmatter(skill.parsed.extra)
-    refs = shared_refs(skill.parsed.extra)
+    refs = used_shared(skill.parsed)
     if refs:
         metadata[_META_SHARED] = list(refs)
     metadata[_META_ALIASES] = sorted(skill_aliases(skill.parsed))
@@ -3386,7 +3410,7 @@ async def copy_skill_to_expert(
         user_id,
         expert_id,
         manager,
-        shared_refs(source.extra),
+        await _refs_to_carry(manager, source.extra, source.body),
         organization_id=organization_id,
     )
     stored = await store_user_skill(
@@ -3408,6 +3432,18 @@ async def copy_skill_to_expert(
         organization_id=organization_id,
     )
     return stored.name
+
+
+async def _refs_to_carry(
+    manager: WorkspaceManager, extra: Mapping[str, Any], body: str
+) -> tuple[str, ...]:
+    """The user's shared files a skill needs beside it under another owner."""
+    refs = shared_refs(extra)
+    if not uses_shared_folder(body):
+        return refs
+    prefix = f"{shared_folder(None)}/"
+    stored = await _list_shared_folder(manager, None)
+    return tuple(dict.fromkeys((*refs, *(f.path[len(prefix) :] for f in stored))))
 
 
 async def _copy_shared_files(
@@ -4182,6 +4218,7 @@ async def materialise_skill_package(
     session_id: str,
     version_files: list[SkillVersionFile] | None,
     shared: Sequence[str] = (),
+    body: str = "",
 ) -> LoadedSkillPackage:
     """List a user skill's package, check it against the loaded version and
     copy it into the turn's working directory: what ``read_skill`` and a
@@ -4268,7 +4305,90 @@ async def materialise_skill_package(
                 f"{SHARED_DIR}/ (one copy, kept up to date for every skill "
                 "that uses it)."
             )
+    if uses_shared_folder(body):
+        notes.extend(
+            await _sync_shared_folder(
+                manager,
+                expert_id,
+                session_id,
+                body=body,
+                skill_bytes=package_bytes - shared_bytes,
+            )
+        )
     return LoadedSkillPackage(files=package_files, package_dir=package_dir, notes=notes)
+
+
+async def _sync_shared_folder(
+    manager: WorkspaceManager,
+    expert_id: str | None,
+    session_id: str,
+    *,
+    body: str,
+    skill_bytes: int,
+) -> list[str]:
+    """Copy the owner's whole shared folder beside the skills' directories,
+    where ``../_shared/`` in a body points, and return the notes for the model.
+
+    The whole folder, because shared scripts import and read each other.
+    """
+    unavailable = SkillPackageLoadError(
+        "skill_shared_unavailable",
+        "The shared files this skill uses are unavailable; retry tool:read_skill.",
+    )
+    try:
+        files = await _list_shared_folder(manager, expert_id)
+    except Exception:
+        logger.warning("[skills] failed to list shared files", exc_info=True)
+        raise unavailable
+    if not files:
+        raise SkillPackageLoadError(
+            "skill_shared_missing",
+            "This skill uses ../_shared/ and there are no shared files. The "
+            "skill was not loaded. Add them to the shared files.",
+        )
+    total = skill_bytes + sum(f.size_bytes for f in files)
+    if total > MAX_PACKAGE_BYTES:
+        raise SkillPackageLoadError(
+            "skill_package_too_large",
+            f"This skill and the shared files are {total} bytes; the limit is "
+            f"{MAX_PACKAGE_BYTES}. The skill was not loaded.",
+        )
+    directory, warning = await _sync_skill_package(
+        manager,
+        files[:MAX_SHARED_FILES],
+        folder=skill_folder(expert_id),
+        slug=SHARED_DIR,
+        session_id=session_id,
+        complete=len(files) <= MAX_SHARED_FILES,
+        version_files=None,
+    )
+    if warning or not directory:
+        raise unavailable
+    notes = [
+        f"`../_shared/` in this skill is {directory}/. Use that full path if a "
+        "relative one does not resolve."
+    ]
+    prefix = f"{shared_folder(expert_id)}/"
+    stored = [f.path[len(prefix) :] for f in files]
+    absent = [
+        m
+        for m in _sibling_mentions(body)
+        if not any(p == m or p.startswith(f"{m}/") for p in stored)
+    ]
+    if absent:
+        notes.append(
+            "Named by the skill but not in the shared files: "
+            f"{', '.join(absent)}. Tell the user if the task needs them."
+        )
+    return notes
+
+
+async def _list_shared_folder(
+    manager: WorkspaceManager, expert_id: str | None
+) -> list[SkillFileInfo]:
+    return await _list_package_files(
+        manager, skill_folder(expert_id), SHARED_DIR, cap=MAX_SHARED_FILES
+    )
 
 
 class ReadSkillTool(BaseTool):
@@ -4441,6 +4561,7 @@ class ReadSkillTool(BaseTool):
                 session_id=session_id,
                 version_files=loaded.files,
                 shared=shared_refs(parsed.extra),
+                body=parsed.body,
             )
         except SkillPackageLoadError as exc:
             return ErrorResponse(
@@ -5045,8 +5166,9 @@ async def _write_package_manifest(
 
 # ---------------------------------------------------------------------------
 # Shared files: one copy in the owner's ``_shared/`` folder that any of the
-# owner's skills point at with ``shared:`` in their frontmatter, instead of
-# each carrying (and drifting from) a copy of its own.
+# owner's skills point at, by listing files with ``shared:`` in frontmatter or
+# naming them as ``../_shared/...`` in the body, instead of each carrying (and
+# drifting from) a copy of its own.
 #
 # Scope is the owner, exactly as for skills: personal Otto's files serve Otto's
 # skills and an expert's serve that expert's, so no skill can resolve, list or
@@ -5158,7 +5280,7 @@ async def _refs_for_skill_root(
         return ()
     if parsed is None:
         return ()
-    return shared_refs(parsed.extra)
+    return used_shared(parsed)
 
 
 async def _shared_usage(

@@ -270,6 +270,7 @@ async def resolve_invocable_skill(
                 session_id=session_id,
                 version_files=loaded.files,
                 shared=skill_registry.shared_refs(parsed.extra),
+                body=parsed.body,
             )
         except skill_registry.SkillPackageLoadError as exc:
             # A shared file the skill needs is missing or unreadable, or

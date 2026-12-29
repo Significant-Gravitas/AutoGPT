@@ -117,11 +117,16 @@ Failed generations count too. Past either limit, the request is refused with `42
 
 ## Shared skill files
 
-Skills can list files kept once in a shared folder, one folder for your own skills and one for each Expert's.
+Skills can use files kept once in a shared folder, one folder for your own skills and one for each Expert's. A skill uses them in one of two ways:
+
+- It lists files under `shared:` in its frontmatter and reads them from `_shared/` inside its own folder.
+- Its instructions name them as `../_shared/<path>`, as skills kept side by side on disk do. It gets the whole shared folder beside it, with nothing to list.
+
+A file a skill lists or names cannot be deleted while the skill uses it. A file that only another shared file uses is not protected.
 
 | Limit | Value |
 |---|---|
-| Files in one shared folder | 100 |
+| Files in one shared folder | 500 |
 | Size of one shared file | 2 MB |
 | All the files in one shared folder together | 20 MB |
 | A skill's own files plus the shared files it uses | 20 MB |
