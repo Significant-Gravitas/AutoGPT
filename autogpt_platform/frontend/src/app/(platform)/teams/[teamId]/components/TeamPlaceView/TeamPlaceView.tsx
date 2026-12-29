@@ -37,6 +37,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isUnavailable,
     isError,
     refetch,
+    canChange,
   } = useTeamPlaceView({ orgID, teamID });
 
   if (isUnavailable) {
@@ -67,7 +68,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
 
   return (
     <main className={MAIN_CLASS}>
-      <TeamPlaceHeader team={team} orgName={orgName} />
+      <TeamPlaceHeader team={team} orgName={orgName} canChange={canChange} />
       {isMember ? (
         <TabsLine
           variant="compact"

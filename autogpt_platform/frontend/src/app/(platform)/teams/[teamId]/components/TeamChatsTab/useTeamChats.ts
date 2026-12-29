@@ -38,6 +38,8 @@ export function useTeamChats({ orgID, teamID }: Args) {
   return {
     chats,
     total: (query.data?.total ?? 0) - (sessions.length - chats.length),
+    // The server has older ones than this request returned.
+    hasOlder: (query.data?.total ?? 0) > sessions.length,
     isLoading: query.isLoading,
     isError: query.isError,
     refetch: query.refetch,

@@ -2,7 +2,6 @@
 
 import {
   PlusSignIcon,
-  Settings01Icon,
   SquareLock01Icon,
   UserMultipleIcon,
   WorkflowIcon,
@@ -39,7 +38,6 @@ export function TeamBox({ orgID, orgName, team, onOpenTab }: Props) {
   const router = useRouter();
   const {
     now,
-    mayChange,
     sharing,
     workflows,
     workflowCount,
@@ -68,21 +66,6 @@ export function TeamBox({ orgID, orgName, team, onOpenTab }: Props) {
         title={title}
         detail={sharing}
         onTint
-        action={
-          mayChange ? (
-            <Button
-              as="NextLink"
-              href="/settings/organization?tab=teams"
-              variant="ghost"
-              size="xs"
-              tone="secondary"
-              leadingIcon={Settings01Icon}
-              className="shrink-0"
-            >
-              Edit
-            </Button>
-          ) : null
-        }
       />
       {team.join_policy === "OPEN" ? null : (
         <div className="flex items-center gap-2 px-1 text-foreground-secondary">
