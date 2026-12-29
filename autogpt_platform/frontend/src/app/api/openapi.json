@@ -20061,6 +20061,7 @@
       "get": {
         "tags": ["v2", "orgs", "workspaces", "orgs", "workspaces"],
         "summary": "List workspace members",
+        "description": "Who is in a team the caller may see: any open one, their own private\nones and, for the organization's owner and admins, every private one, who\nlook after its members without being in it.",
         "operationId": "getV2List workspace members",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [

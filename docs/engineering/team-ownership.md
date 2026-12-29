@@ -52,6 +52,9 @@ and admins on any team, and on an open team anyone whose org role covers
 workflows. They read a workflow as a shared copy (`reads_as_owner`), as
 anyone outside its owners does. Everything else there takes joining the team,
 and then their role in the team decides, the org's owner and admins included.
+They do read who is in any team, a private one too, since they add and remove its
+members; everybody else reads that of an open team or one they are in
+(`GET /api/orgs/{org_id}/workspaces/{ws_id}/members`).
 Two things follow their own rule: removing a connection (below), and
 sharing (`backend/api/features/orgs/grant_access.py`). A person may share
 their own workflow, and a team's admins may share the team's. The org's
