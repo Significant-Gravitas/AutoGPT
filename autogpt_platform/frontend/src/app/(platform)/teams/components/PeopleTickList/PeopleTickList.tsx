@@ -1,14 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { Checkbox } from "@/components/atoms/Checkbox/Checkbox";
 import { Text } from "@/components/atoms/Text/Text";
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 
-import { matchPeople, personName } from "../../people";
+import { personName } from "../../people";
 import { PersonInitials } from "../PersonInitials/PersonInitials";
+import { tickID, useTickList } from "./useTickList";
 
 interface Props {
   orgName: string;
@@ -30,38 +29,11 @@ export function PeopleTickList({
   failed = [],
   disabled,
 }: Props) {
-  const [query, setQuery] = useState("");
-  const listRef = useRef<HTMLUListElement>(null);
-  const lastTicked = useRef<string | null>(null);
-
-  // A ticked row moves to the top, and a moved element loses the focus.
-  useEffect(() => {
-    if (!lastTicked.current) return;
-    listRef.current
-      ?.querySelector<HTMLElement>(`#${CSS.escape(lastTicked.current)}`)
-      ?.focus({ preventScroll: true });
-    lastTicked.current = null;
-  }, [ticked]);
-
-  const byName = [...people].sort((a, b) =>
-    personName(a).localeCompare(personName(b)),
-  );
-  const onTop = ticked.flatMap((id) =>
-    byName.filter((person) => person.user_id === id),
-  );
-  const shown = matchPeople(
-    [...onTop, ...byName.filter((person) => !onTop.includes(person))],
-    query,
-  );
-
-  function toggle(userID: string) {
-    lastTicked.current = tickID(userID);
-    onChange(
-      ticked.includes(userID)
-        ? ticked.filter((id) => id !== userID)
-        : [...ticked, userID],
-    );
-  }
+  const { query, setQuery, listRef, shown, toggle } = useTickList({
+    people,
+    ticked,
+    onChange,
+  });
 
   return (
     <div className="flex flex-col gap-3">
@@ -134,8 +106,4 @@ export function PeopleTickList({
       )}
     </div>
   );
-}
-
-function tickID(userID: string) {
-  return `tick-${userID}`;
 }

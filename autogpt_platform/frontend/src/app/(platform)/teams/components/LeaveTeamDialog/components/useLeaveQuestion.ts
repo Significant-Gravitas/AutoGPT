@@ -33,7 +33,10 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
   const chats = useTeamChats(place);
   const files = useTeamFileCount(place);
   const own = useOwnExpertsHere(place);
-  const keys = useGetV1ListUserApiKeys({ query: { select: okData } });
+  // Unread, the line about keys shows anyway: no use in asking for long.
+  const keys = useGetV1ListUserApiKeys({
+    query: { select: okData, retry: false },
+  });
   const { expertsById, hasExpertsLoaded } = useExpertMap({
     organizationId: orgID,
     teamId: null,
