@@ -4,7 +4,8 @@ import { SECTION_INSET_CLASS, TEAM_GRID_CLASS } from "../helpers";
 
 interface SectionHeadingProps {
   title: ReactNode;
-  count: number;
+  /** Null until it is known. */
+  count: number | null;
   /** Who can use these experts. */
   sentence: string;
 }
@@ -21,9 +22,11 @@ export function SectionHeading({
         <Text as="h2" variant="body-md" weight="medium" tone="primary">
           {title}
         </Text>
-        <Text as="span" variant="small" tone="muted" tabular>
-          {count}
-        </Text>
+        {count === null ? null : (
+          <Text as="span" variant="small" tone="muted" tabular>
+            {count}
+          </Text>
+        )}
       </div>
       <Text variant="small" tone="muted">
         {sentence}

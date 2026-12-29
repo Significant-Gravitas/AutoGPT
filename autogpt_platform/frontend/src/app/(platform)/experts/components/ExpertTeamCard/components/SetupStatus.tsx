@@ -3,9 +3,13 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
-  expert: Expert;
+  expert: Pick<
+    Expert,
+    "name" | "setup_status" | "setup_failures" | "source_template_id"
+  >;
   isRetrying: boolean;
-  onRetry: () => void;
+  /** Left out for someone who may not. */
+  onRetry?: () => void;
 }
 
 export function SetupStatus({ expert, isRetrying, onRetry }: Props) {
@@ -33,7 +37,7 @@ export function SetupStatus({ expert, isRetrying, onRetry }: Props) {
           ? `Couldn't install: ${failures.join(", ")}`
           : "Setup didn't finish"}
       </Text>
-      {expert.source_template_id ? (
+      {expert.source_template_id && onRetry ? (
         <Button
           variant="secondary"
           size="small"

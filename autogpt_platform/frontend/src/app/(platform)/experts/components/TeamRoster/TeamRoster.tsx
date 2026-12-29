@@ -17,6 +17,8 @@ interface Props {
   /** Experts left after the page's search and filter. */
   visibleExperts: Expert[];
   isNarrowed: boolean;
+  /** The search or filter leaves nobody on the whole page. */
+  isNothingFound: boolean;
   /** Over the list, once it is known what is in it. */
   heading: ReactNode;
   /** Beside Otto when nobody is hired. */
@@ -35,6 +37,7 @@ export function TeamRoster({
   experts,
   visibleExperts,
   isNarrowed,
+  isNothingFound,
   heading,
   empty,
   companyName,
@@ -59,26 +62,27 @@ export function TeamRoster({
     />
   );
   const Placeholder = isRows ? ExpertRowSkeleton : ExpertTeamCardSkeleton;
-  const isNothingFound = !isLoading && isNarrowed && !visibleExperts.length;
+
+  if (!isLoading && isNarrowed && visibleExperts.length === 0) {
+    return isNothingFound ? (
+      <Text variant="body" tone="muted" className="mx-4">
+        No experts match that search or filter.
+      </Text>
+    ) : null;
+  }
 
   return (
     <section aria-label="Experts" className="flex flex-col gap-4">
-      {isLoading || isNothingFound ? null : heading}
-      {isNothingFound ? (
-        <Text variant="body" tone="muted" className="mx-4">
-          No experts match that search or filter.
-        </Text>
-      ) : (
-        <ExpertList isRows={isRows}>
-          {/* Otto is pinned rather than filtered — it is always on the
-              team, so it stays put unless the roster is being narrowed. */}
-          {isNarrowed && !isLoading ? null : otto}
-          {isLoading
-            ? [0, 1, 2].map((index) => <Placeholder key={index} />)
-            : visibleExperts.map(renderExpert)}
-          {isRows ? null : empty}
-        </ExpertList>
-      )}
+      {isLoading ? null : heading}
+      <ExpertList isRows={isRows}>
+        {/* Otto is pinned rather than filtered — it is always on the
+            team, so it stays put unless the roster is being narrowed. */}
+        {isNarrowed && !isLoading ? null : otto}
+        {isLoading
+          ? [0, 1, 2].map((index) => <Placeholder key={index} />)
+          : visibleExperts.map(renderExpert)}
+        {isRows ? null : empty}
+      </ExpertList>
       {isRows ? empty : null}
     </section>
   );

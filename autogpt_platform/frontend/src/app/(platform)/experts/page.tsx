@@ -17,6 +17,8 @@ import { TeamPageHeader } from "./components/TeamPageHeader/TeamPageHeader";
 import { TeamRoster } from "./components/TeamRoster/TeamRoster";
 import { TeamRosterToolbar } from "./components/TeamRoster/TeamRosterToolbar";
 import { useTeamRosterView } from "./components/TeamRoster/useTeamRosterView";
+import { filterTeamExperts } from "./components/TeamSection/helpers";
+import { TeamSection } from "./components/TeamSection/TeamSection";
 import { useTeamPage } from "./useTeamPage";
 
 const MAIN_CLASS =
@@ -42,6 +44,7 @@ export default function TeamPage() {
     closeChat,
     company,
     ownSentence,
+    teamSection,
     isReadOnly,
     isRows,
     isSearchShown,
@@ -54,6 +57,15 @@ export default function TeamPage() {
   });
 
   const companyName = company?.name ?? null;
+  const visibleTeamExperts = filterTeamExperts({
+    experts: teamSection.experts,
+    query: roster.query,
+    filter: roster.filter,
+  });
+  const isNothingFound =
+    !isLoading &&
+    roster.isNarrowed &&
+    roster.visibleExperts.length + visibleTeamExperts.length === 0;
   const isEmpty = !isLoading && !isError && hiredExperts.length === 0;
   const empty = isEmpty ? (
     <EmptyTeamState companyName={companyName} isReadOnly={isReadOnly} />
@@ -131,6 +143,7 @@ export default function TeamPage() {
             experts={hiredExperts}
             visibleExperts={roster.visibleExperts}
             isNarrowed={roster.isNarrowed}
+            isNothingFound={isNothingFound}
             heading={
               company && !isError ? (
                 <SectionHeading
@@ -152,6 +165,19 @@ export default function TeamPage() {
             renderExpert={renderExpert}
             onAutopilotChat={() => openChat(null)}
           />
+
+          {company &&
+          teamSection.team &&
+          !(roster.isNarrowed && visibleTeamExperts.length === 0) ? (
+            <TeamSection
+              company={company}
+              team={teamSection.team}
+              section={teamSection}
+              visibleExperts={visibleTeamExperts}
+              isReadOnly={isReadOnly}
+              isRows={isRows}
+            />
+          ) : null}
 
           {company ? null : empty}
         </div>

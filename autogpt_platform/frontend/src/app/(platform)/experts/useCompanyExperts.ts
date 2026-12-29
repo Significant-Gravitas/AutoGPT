@@ -3,6 +3,7 @@ import { useCompany } from "@/services/org-team/useCompany";
 import { useCompanyMember } from "@/services/org-team/useCompanyMember";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useState } from "react";
+import { useTeamSection } from "./components/TeamSection/useTeamSection";
 
 /** More experts than this get a search on a phone. */
 const MOST_WITHOUT_SEARCH = 8;
@@ -23,11 +24,14 @@ export function useCompanyExperts({ hiredCount, isLoaded }: Args) {
   const isPhone = breakpoint === "base" || breakpoint === "sm";
   const isRows = company !== null && isPhone;
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const canSearchRows = isRows && hiredCount > MOST_WITHOUT_SEARCH;
+  const teamSection = useTeamSection(company);
+  const expertCount = hiredCount + teamSection.experts.length;
+  const canSearchRows = isRows && expertCount > MOST_WITHOUT_SEARCH;
   const leavingDeletes = company && member && !member.is_owner;
 
   return {
     company,
+    teamSection,
     ownSentence: leavingDeletes
       ? `Only you can use these. They are deleted if you leave ${company.name}.`
       : "Only you can use these.",
@@ -35,7 +39,7 @@ export function useCompanyExperts({ hiredCount, isLoaded }: Args) {
     isRows,
     isSearchShown: isRows
       ? canSearchRows && isSearchOpen
-      : !company || !isLoaded || hiredCount > 0,
+      : !company || !isLoaded || expertCount > 0,
     searchToggle: canSearchRows
       ? {
           isOpen: isSearchOpen,
