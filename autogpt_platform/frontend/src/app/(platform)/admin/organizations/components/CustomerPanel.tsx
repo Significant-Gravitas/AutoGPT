@@ -1,0 +1,87 @@
+"use client";
+
+import { Text } from "@/components/atoms/Text/Text";
+import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+} from "@/components/molecules/Sheet/Sheet";
+import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
+import { type ReactNode, useState } from "react";
+
+interface Props {
+  title: string;
+  /** Beside the title on a computer; a phone has no room for it. */
+  mark?: ReactNode;
+  subtitle?: ReactNode;
+  /** The panel that sets a customer up: a full page on a phone. */
+  isWide?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+/** The panel beside the list: from the right on a computer, from the bottom
+ * on a phone. */
+export function CustomerPanel({
+  title,
+  mark,
+  subtitle,
+  isWide = false,
+  onClose,
+  children,
+}: Props) {
+  const breakpoint = useBreakpoint();
+  // Kept while it is open: the other kind would lose what is typed in it.
+  const [isPhone] = useState(breakpoint === "base" || breakpoint === "sm");
+
+  function handleOpenChange(open: boolean) {
+    if (!open) onClose();
+  }
+
+  if (isPhone) {
+    return (
+      <Dialog
+        title={title}
+        className={isWide ? "h-dvh max-h-dvh" : undefined}
+        controlled={{ isOpen: true, set: handleOpenChange }}
+      >
+        <Dialog.Content>
+          <div className="ph-no-capture flex flex-col gap-4 px-1 pb-4">
+            {subtitle}
+            {children}
+          </div>
+        </Dialog.Content>
+      </Dialog>
+    );
+  }
+
+  return (
+    <Sheet open onOpenChange={handleOpenChange}>
+      <SheetContent
+        aria-describedby={undefined}
+        className={
+          isWide
+            ? "w-[34rem] overflow-y-auto sm:max-w-[34rem]"
+            : "w-[30rem] overflow-y-auto sm:max-w-[30rem]"
+        }
+      >
+        {/* Keeps the customer's address out of what clicks and replays record. */}
+        <div className="ph-no-capture flex flex-col gap-5">
+          <div className="flex items-center gap-3 pr-8">
+            {mark}
+            <div className="flex min-w-0 flex-1 flex-col">
+              <SheetTitle asChild>
+                <Text variant="h5" as="h2" className="break-words">
+                  {title}
+                </Text>
+              </SheetTitle>
+              {subtitle}
+            </div>
+          </div>
+          {children}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}

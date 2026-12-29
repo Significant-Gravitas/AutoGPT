@@ -24,7 +24,7 @@ interface EnableArgs {
   note: string;
 }
 
-export function useOrgAccessView() {
+export function useAccessGrants() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");

@@ -9,7 +9,7 @@ import {
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { OrgAccessView } from "../components/OrgAccessView/OrgAccessView";
+import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 
 const mockToast = vi.hoisted(() => vi.fn());
 
@@ -94,7 +94,7 @@ function renderPage(email: string | null = EMAIL) {
   const search = email ? `?account=${encodeURIComponent(email)}` : "";
   return render(
     <NuqsTestingAdapter hasMemory searchParams={search}>
-      <OrgAccessView />
+      <TeamCustomers />
     </NuqsTestingAdapter>,
   );
 }
