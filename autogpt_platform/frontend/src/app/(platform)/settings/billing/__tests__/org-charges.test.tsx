@@ -115,7 +115,7 @@ function rows() {
 }
 
 describe("The charges of an organization, by who reads them", () => {
-  it("shows the owner every charge with its person and team, or no team", async () => {
+  it("shows the owner every charge with its person and team, or as company-wide", async () => {
     const { handler } = chargesOf("org", [
       { ...samsRun, ...seenByOthers },
       {
@@ -155,7 +155,7 @@ describe("The charges of an organization, by who reads them", () => {
     await charges("Latest charges");
     expect(rows()).toEqual([
       "Lead enrichmentSam Okafor · Growth · Today, 4:42 PMToday, 4:42 PM$0.71",
-      "Company goals trackerNicholas Reed (you) · No team · Yesterday, 3:05 PMYesterday, 3:05 PM$1.50",
+      "Company goals trackerNicholas Reed (you) · Company-wide · Yesterday, 3:05 PMYesterday, 3:05 PM$1.50",
       "Private workflowFormer member · A deleted team · Mon, 3:05 PMMon, 3:05 PM$0.71",
       "A step run by handNot started by a person · Growth · Dec 1, 3:05 PMDec 1, 3:05 PM$0.71",
       "Credits grantedAutoGPT · Nov 18, 4:05 PMNov 18, 4:05 PM+$2,500.00",

@@ -520,11 +520,11 @@ describe("An organization's plan that needs something", () => {
 });
 
 describe("The two sides of an organization's Billing", () => {
-  it("opens the viewer's allowance on You, and names the side in the address", async () => {
+  it("opens the viewer's allowance on Your use, and names the side in the address", async () => {
     openOrgBilling({ viewer: NICHOLAS, plan: planOf() });
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("tab", { name: "You" }));
+    await user.click(await screen.findByRole("tab", { name: "Your use" }));
     const allowance = within(
       await screen.findByRole("region", { name: "Your allowance" }),
     );
@@ -539,7 +539,7 @@ describe("The two sides of an organization's Billing", () => {
   });
 
   it.each([
-    ["?tab=you", "You"],
+    ["?tab=you", "Your use"],
     ["?tab=subscription", "Acme"],
     ["", "Acme"],
   ])("opens %s on %s", async (search, side) => {

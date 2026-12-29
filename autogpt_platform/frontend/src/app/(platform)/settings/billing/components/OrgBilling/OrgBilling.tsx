@@ -47,7 +47,7 @@ export function OrgBilling() {
             <TabsLineTrigger value="org">
               {orgTabLabel(orgName)}
             </TabsLineTrigger>
-            <TabsLineTrigger value="you">You</TabsLineTrigger>
+            <TabsLineTrigger value="you">Your use</TabsLineTrigger>
           </TabsLineList>
         </div>
         <TabsLineContent value="org" className="mt-5">

@@ -2,7 +2,12 @@ import type { TransactionHistoryView } from "@/app/api/__generated__/models/tran
 import { differenceInCalendarDays } from "date-fns";
 
 import { formatCents } from "../../../../helpers";
-import { DELETED_TEAM, NO_TEAM, NOBODY, withYou } from "../../../../org-places";
+import {
+  DELETED_TEAM,
+  COMPANY_WIDE,
+  NOBODY,
+  withYou,
+} from "../../../../org-places";
 import {
   activityName,
   isRunActive,
@@ -67,7 +72,7 @@ export function chargedTo(charge: Transaction, view: TransactionHistoryView) {
     return charge.initiated_by_user_id ? person : "";
   return [
     view === "own" ? null : person,
-    charge.team_id ? charge.team_name || DELETED_TEAM : NO_TEAM,
+    charge.team_id ? charge.team_name || DELETED_TEAM : COMPANY_WIDE,
     isRunActive(charge) ? statusLabel(charge.execution_status || "") : null,
   ]
     .filter(Boolean)
