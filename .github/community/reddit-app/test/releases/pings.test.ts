@@ -527,6 +527,31 @@ describe("the floor", () => {
     expect(subjects(world)).toEqual([MISSED]);
   });
 
+  test("a post whose pending record can't be saved gives the day's slot back, so the next run posts", async () => {
+    for (const earlier of [2 * DAY, null]) {
+      const label = earlier === null ? "with no slot before" : "with a slot from 2 days before";
+      await clean();
+      const world = onSchedule();
+      const slot = earlier === null ? null : String(world.clock.now - earlier);
+      if (slot !== null) await redis.set("releases:posted-by-itself", slot);
+      world.github.add(TAG);
+      world.github.ping(TAG);
+      // Only the save that marks the post pending fails.
+      const hSet = redis.hSet.bind(redis);
+      const failing = vi.spyOn(redis, "hSet").mockImplementation(async (key, fields) => {
+        if (Object.values(fields).some((json) => json.includes('"status":"pending"'))) throw new Error("Redis didn't answer");
+        return hSet(key, fields);
+      });
+      await tick(world);
+      failing.mockRestore();
+      expect(world.reddit.count("submit"), label).toBe(0);
+      expect((await redis.get("releases:posted-by-itself")) ?? null, label).toBe(slot);
+
+      await tick(world);
+      expect(world.reddit.own(), label).toHaveLength(1);
+    }
+  });
+
   test("a moderator's sync starts no floor", async () => {
     const world = onSchedule();
     world.github.add(TAG, { hoursAgo: 3 });

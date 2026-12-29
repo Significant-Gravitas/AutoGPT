@@ -593,10 +593,18 @@ async function firstPost(run: Home, release: Release, rendered: Rendered, previo
   }
 
   const flair = await postFlair(run);
-  // From before the post, so one whose answer is lost counts too.
+  // From before the post, so one whose answer is lost counts too. When the
+  // pending record can't be saved, nothing was sent, so the day's slot goes
+  // back to what it was.
+  const slot = byItself ? await postedByItself() : null;
   if (byItself) await markPostedByItself(run.deps.now());
   Object.assign(record, { status: "pending", digest: rendered.digest });
-  await save(run, tag, record);
+  try {
+    await save(run, tag, record);
+  } catch (error) {
+    if (byItself) await markPostedByItself(slot);
+    throw error;
+  }
   let postId: string;
   try {
     postId = await reddit.submit(run.where.subredditName, rendered.title, rendered.body, flair.id);

@@ -186,8 +186,9 @@ export async function postedByItself(): Promise<number | null> {
   return value ? Number(value) : null;
 }
 
-export async function markPostedByItself(time: number): Promise<void> {
-  await redis.set(POSTED_BY_ITSELF, String(time));
+export async function markPostedByItself(time: number | null): Promise<void> {
+  if (time === null) await redis.del(POSTED_BY_ITSELF);
+  else await redis.set(POSTED_BY_ITSELF, String(time));
 }
 
 export async function pingReadsStoppedAt(): Promise<string | null> {
