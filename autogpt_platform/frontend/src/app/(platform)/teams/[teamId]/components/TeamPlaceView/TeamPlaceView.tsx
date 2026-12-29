@@ -96,7 +96,6 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
               orgName={orgName}
               team={team}
               onOpenTab={(next) => void setTab(next)}
-              onEdit={() => setDialog("settings")}
               onAddPeople={() => setDialog("add-people")}
             />
           </TabsLineContent>

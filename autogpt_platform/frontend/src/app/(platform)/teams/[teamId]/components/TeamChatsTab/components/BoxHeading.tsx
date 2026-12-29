@@ -1,5 +1,4 @@
 import type { IconSvgElement } from "@hugeicons/react";
-import type { ReactNode } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -11,10 +10,9 @@ interface Props {
   detail: string;
   // The box behind it has a colour, so its mark is white instead of grey.
   onTint?: boolean;
-  action?: ReactNode;
 }
 
-export function BoxHeading({ icon, title, detail, onTint, action }: Props) {
+export function BoxHeading({ icon, title, detail, onTint }: Props) {
   return (
     <div className="flex items-center gap-2.5">
       <span
@@ -33,7 +31,6 @@ export function BoxHeading({ icon, title, detail, onTint, action }: Props) {
           {detail}
         </Text>
       </div>
-      {action}
     </div>
   );
 }

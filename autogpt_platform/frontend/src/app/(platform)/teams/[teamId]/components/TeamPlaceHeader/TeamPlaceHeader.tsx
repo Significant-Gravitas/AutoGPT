@@ -1,4 +1,4 @@
-import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
+import { ArrowLeft02Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -6,6 +6,8 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
+
+import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 
 import { describeTeamPlace } from "../../helpers";
 
@@ -30,34 +32,63 @@ export function TeamPlaceHeader({ team, orgName, onEdit }: Props) {
           All teams
         </Text>
       </NextLink>
-      <div className="flex min-w-0 items-start gap-3">
-        <TeamTile
-          teamId={team.id}
-          name={team.name}
-          isDefault={team.is_default}
-          size="large"
-        />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <Text variant="h3" as="h1" className="line-clamp-3 break-words">
-            {team.name}
-          </Text>
-          {about ? (
-            <Text variant="body" tone="secondary" className="break-words">
-              {about}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <TeamTile
+            teamId={team.id}
+            name={team.name}
+            isDefault={team.is_default}
+            size="large"
+          />
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <Text variant="h3" as="h1" className="line-clamp-3 break-words">
+              {team.name}
             </Text>
-          ) : onEdit ? (
-            <Button
-              variant="link"
-              size="inline"
-              tone="secondary"
-              className="self-start"
-              onClick={onEdit}
-            >
-              Say what it&apos;s for
-            </Button>
-          ) : null}
+            {about ? (
+              <Text variant="body" tone="secondary" className="break-words">
+                {about}
+              </Text>
+            ) : onEdit ? (
+              <Button
+                variant="link"
+                size="inline"
+                tone="secondary"
+                className="self-start"
+                onClick={onEdit}
+              >
+                Say what it&apos;s for
+              </Button>
+            ) : null}
+          </div>
         </div>
+        {onEdit ? <TeamSettingsButton onClick={onEdit} /> : null}
       </div>
     </header>
+  );
+}
+
+/** With its words on a computer, a round gear on a phone. */
+function TeamSettingsButton({ onClick }: { onClick: () => void }) {
+  const breakpoint = useBreakpoint();
+  const isPhone = breakpoint === "base" || breakpoint === "sm";
+  return isPhone ? (
+    <Button
+      variant="icon"
+      size="icon-sm"
+      aria-label="Team settings"
+      leadingIcon={Settings01Icon}
+      className="shrink-0"
+      onClick={onClick}
+    />
+  ) : (
+    <Button
+      variant="secondary"
+      size="small"
+      leadingIcon={Settings01Icon}
+      className="shrink-0"
+      onClick={onClick}
+    >
+      Team settings
+    </Button>
   );
 }

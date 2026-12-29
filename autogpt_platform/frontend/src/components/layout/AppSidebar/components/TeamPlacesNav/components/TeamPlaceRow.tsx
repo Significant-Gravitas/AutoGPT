@@ -1,4 +1,4 @@
-import { LockIcon } from "@hugeicons/core-free-icons";
+import { SquareLock01Icon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 
 import { getTeamHref } from "@/app/(platform)/teams/helpers";
@@ -50,7 +50,7 @@ export function TeamPlaceRow({ team, isActive }: Props) {
           ) : null}
           {team.joinPolicy === "PRIVATE" ? (
             <Icon
-              icon={LockIcon}
+              icon={SquareLock01Icon}
               size={12}
               tone="muted"
               role="img"

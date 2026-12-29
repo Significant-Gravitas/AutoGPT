@@ -26,14 +26,16 @@ interface Args {
 }
 
 export function useTeamSettings({ orgID, team, onClose }: Args) {
-  const saved = {
+  // The team as it was when the dialog opened: a later read of it must not turn
+  // what nobody touched here into a change.
+  const [saved] = useState({
     name: team.name,
     purpose: team.description ?? "",
     joinPolicy: (team.join_policy === "OPEN"
       ? "OPEN"
       : "PRIVATE") as JoinPolicy,
     expertManagers: (team.expert_managers ?? "ADMINS") as ExpertManagers,
-  };
+  });
   const [values, setValues] = useState(saved);
   const [question, setQuestion] = useState<"private" | "discard" | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);

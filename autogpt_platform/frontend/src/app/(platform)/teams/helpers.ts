@@ -15,6 +15,8 @@ export function teamInSentence(name: string, instead = "this team") {
 
 export const MAX_TEAM_NAME_LENGTH = 100;
 export const MAX_TEAM_PURPOSE_LENGTH = 500;
+// An Input without a placeholder repeats its label in the empty field.
+export const NO_PLACEHOLDER = " ";
 
 /** Why a team can't be called this, or null: another team has the name, or it
  *  is General's. `teamID`: the team being renamed. */
@@ -42,6 +44,11 @@ export function formatDay(value: Date | string, now: number) {
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
   });
+}
+
+/** What General is for, until somebody says something else. */
+export function generalPurpose(orgName: string) {
+  return `The team everyone at ${orgName} is in`;
 }
 
 /** General first, then by name. */

@@ -1,14 +1,5 @@
 "use client";
 
-import {
-  Chatting01Icon,
-  Clock01Icon,
-  Folder01Icon,
-  PlayCircleIcon,
-  UserStar01Icon,
-  WorkflowIcon,
-} from "@hugeicons/core-free-icons";
-
 import { useDeleteV2RemoveMemberFromWorkspace } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -19,6 +10,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { FateList } from "../../../../../components/FateList/FateList";
+import { fatesOfRemoval } from "../../../../../components/FateList/fates";
 import { teamInSentence } from "../../../../../helpers";
 import { firstName } from "../../../../../people";
 import { useRefreshTeams } from "../../../../../useRefreshTeams";
@@ -31,8 +23,8 @@ interface Props {
   onClose: () => void;
 }
 
-/** What removing someone from a team deletes and what the team keeps. The
- *  lines follow the server's own removal (`member_removal.py`). */
+/** What removing someone from a team deletes and what the team keeps, then
+ *  removing them. */
 export function RemovePersonDialog({
   orgID,
   orgName,
@@ -86,47 +78,7 @@ export function RemovePersonDialog({
           {first} stays at {orgName} and in their other teams. Here is what
           happens to what {first} has in {teamName}.
         </Text>
-        <FateList
-          fates={[
-            {
-              icon: Chatting01Icon,
-              text: `${first}'s chats here`,
-              mark: "Deleted",
-            },
-            {
-              icon: Folder01Icon,
-              text: `${first}'s files here`,
-              mark: "Deleted",
-            },
-            {
-              icon: Clock01Icon,
-              text: `Schedules on ${teamName}'s workflows`,
-              mark: "Deleted",
-            },
-            {
-              icon: Clock01Icon,
-              text: `Schedules only ${first} uses`,
-              mark: "Deleted",
-            },
-            {
-              icon: PlayCircleIcon,
-              text: `${first}'s runs here`,
-              mark: "Deleted",
-            },
-            {
-              // Nobody else is told whether they have any.
-              icon: UserStar01Icon,
-              text: `${first}'s own experts here`,
-              mark: "Deleted",
-            },
-            {
-              icon: WorkflowIcon,
-              text: `Workflows ${first} made in ${teamName}`,
-              mark: "Kept",
-              detail: "They stay with the team",
-            },
-          ]}
-        />
+        <FateList fates={fatesOfRemoval({ teamName, first })} />
         <Text variant="small" tone="muted">
           Nobody is sent an email. This can&apos;t be undone.
         </Text>
