@@ -624,6 +624,39 @@ describe("members the bot is waiting for", () => {
     expect(await link("d1")).toMatchObject({ linked_at: now, waiting_since: null, apply_due_at: null });
   });
 
+  it("keeps a newer check's waiting when an apply that read the link before a sign-in saves after it", async () => {
+    const now = world.clock.now;
+    await linked(
+      "d2",
+      614,
+      { opened: 1, merged: 1 },
+      { linked_at: now - 3 * DAY, synced_at: now - HOUR, apply_due_at: now - MINUTE },
+    );
+    // After this run's apply reads the member, they sign in again with the same
+    // GitHub account, and a newer check finds them outside the server.
+    world.discord.afterMemberRead = async () => {
+      await env.DB.prepare("UPDATE links SET linked_at = ?, waiting_since = ? WHERE discord_id = ?")
+        .bind(now, now, "d2")
+        .run();
+    };
+
+    await runCron(world.env, world.deps);
+
+    expect(await link("d2")).toMatchObject({ linked_at: now, waiting_since: now });
+  });
+
+  it("reads the daily recount through an index that leaves out waiting members", async () => {
+    const { results } = await env.DB.prepare(
+      `EXPLAIN QUERY PLAN SELECT * FROM links
+       WHERE dirty_since IS NULL AND (apply_due_at IS NULL OR apply_due_at > ?) AND synced_at < ?
+         AND waiting_since IS NULL
+       ORDER BY synced_at LIMIT ?`,
+    )
+      .bind(0, 0, 5)
+      .all<{ detail: string }>();
+    expect(results.map((row) => row.detail).join("\n")).toContain("links_recount");
+  });
+
   it("makes a waiting member due once on a tier change, then keeps their daily check", async () => {
     const now = world.clock.now;
     await linked(

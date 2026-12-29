@@ -263,6 +263,33 @@ describe("linking", () => {
     ]);
   });
 
+  it("stops waiting on a new sign-in even when Discord fails the role write, and retries soon", async () => {
+    const now = world.clock.now;
+    world.github.users.set(116, { login: "retrier", opened: 3, merged: 1 });
+    await insertLink(
+      {
+        discord_id: "d13",
+        github_id: 116,
+        github_login: "retrier",
+        opened_prs: 3,
+        merged_prs: 1,
+        applied_role_id: "role-merged",
+        linked_at: now - 30 * DAY,
+        synced_at: now - 3 * DAY,
+        waiting_since: now - 3 * DAY,
+        apply_due_at: now + 12 * HOUR,
+      },
+      now,
+    );
+    world.discord.roleChangeFailure = { status: 500, code: 0 };
+
+    await linkThroughWeb(world, { entry: "link", discordUserId: "d13", githubUserId: 116 });
+
+    expect(await allLinks()).toEqual([
+      expect.objectContaining({ discord_id: "d13", waiting_since: null, apply_due_at: now + 4 * MINUTE }),
+    ]);
+  });
+
   it("gives no role to someone who hasn't accepted the rules yet", async () => {
     world.github.users.set(108, { login: "screened", opened: 2, merged: 2 });
     world.discord.members.set("d9", { roles: [], pending: true });

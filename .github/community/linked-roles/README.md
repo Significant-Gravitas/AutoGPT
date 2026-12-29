@@ -184,7 +184,7 @@ If P99 nears the limit, try these in order:
 
 ## Privacy
 
-Stored: Discord user id, GitHub user id and login, the opened and merged PR counts, the roles given or seen already held and when, and when the member linked and their PRs were last checked. While the member isn't in the server, or hasn't accepted its rules, also when the Worker first saw that. A separate table counts joins through the link by day and outcome, with no account ids.
+Stored: Discord user id, GitHub user id and login, the opened and merged PR counts, the roles given or seen already held and when, and when the member linked and their PRs were last checked. If the Worker finds the member isn't in the server, or hasn't accepted its rules, also when it first saw that, kept until it next sets their roles or they sign in again. A separate table counts joins through the link by day and outcome, with no account ids.
 
 Not stored: Discord or GitHub tokens, emails, IP addresses or messages.
 

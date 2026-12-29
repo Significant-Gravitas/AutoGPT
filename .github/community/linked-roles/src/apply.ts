@@ -185,7 +185,7 @@ export async function applyTier(
     }
     const record = { state: link.extra_state };
     const extraState = JSON.stringify(await applyExtras(env, deps, link, member, tiers, extras, now, added, record));
-    if (await markApplied(env, link.discord_id, link.github_id, applied, extraState, record.state)) {
+    if (await markApplied(env, link.discord_id, link.github_id, link.linked_at, applied, extraState, record.state)) {
       link.applied_role_id = applied;
       link.extra_state = extraState;
       link.apply_due_at = null;
