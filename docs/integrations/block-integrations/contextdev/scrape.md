@@ -1,6 +1,13 @@
+---
+description: Extract clean Markdown content from any web page URL using Context.dev, supporting both keyless anonymous mode and authenticated API key mode.
+layout:
+  description:
+    visible: false
+---
+
 # Context.dev Scrape
 <!-- MANUAL: file_description -->
-_Add a description of this category of blocks._
+Extract clean Markdown content from any web page URL using Context.dev, supporting both keyless anonymous mode and authenticated API key mode.
 <!-- END MANUAL -->
 
 [Context.dev on AutoGPT](https://agpt.co/integrations/contextdev/)
@@ -12,7 +19,7 @@ Scrape a web page into clean Markdown using Context.dev.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-_Add technical explanation here._
+Sends a `POST https://api.context.dev/v1/web/scrape` request with `{"url": url, "formats": {"markdown": true}}`. Anonymous mode omits the `Authorization` header, while API Key mode attaches a Bearer token for higher rate limits. The extracted Markdown is sanitized and returned as `content` alongside the resolved `url` and `request_id`.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -33,7 +40,7 @@ _Add technical explanation here._
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-_Add practical use case examples here._
+Fetch and convert documentation pages, articles, or search result URLs into clean Markdown for downstream summarization or question answering.
 <!-- END MANUAL -->
 
 ---

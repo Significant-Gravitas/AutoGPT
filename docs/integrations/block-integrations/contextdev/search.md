@@ -1,6 +1,13 @@
+---
+description: Search the web with Context.dev using either keyless anonymous access (up to 10 results) or a `CONTEXTDEV_API_KEY` credential (up to 100 results) with optional domain filtering.
+layout:
+  description:
+    visible: false
+---
+
 # Context.dev Search
 <!-- MANUAL: file_description -->
-_Add a description of this category of blocks._
+Search the web with Context.dev using either keyless anonymous access (up to 10 results) or a `CONTEXTDEV_API_KEY` credential (up to 100 results) with optional domain filtering.
 <!-- END MANUAL -->
 
 [Context.dev on AutoGPT](https://agpt.co/integrations/contextdev/)
@@ -12,7 +19,7 @@ Search the web using Context.dev (works keyless or with an API key).
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-_Add technical explanation here._
+Sends a `POST https://api.context.dev/v1/search` request with the trimmed query (up to 500 characters), result limit, and optional `includeDomains` / `excludeDomains` filters. Anonymous mode omits the `Authorization` header (capped at 10 results); API Key mode sends a Bearer token and supports up to 100 results. Results are sanitized and emitted as `results`, per-item `result`, a formatted `context` string, and `request_id`.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -37,7 +44,7 @@ _Add technical explanation here._
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-_Add practical use case examples here._
+Run live web research in an agent workflow without requiring an API key up front, or filter searches to trusted documentation domains before passing the `context` output to an LLM.
 <!-- END MANUAL -->
 
 ---
