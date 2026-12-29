@@ -1,4 +1,4 @@
-import { LockIcon } from "@hugeicons/core-free-icons";
+import { SquareLock01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -13,7 +13,7 @@ interface TeamRowProps {
   detail: string;
 }
 
-/** One team in a list: its square, its name, a lock if it's private, and a
+/** One team in a list: its square, its name, a padlock if it's private, and a
  *  grey line. To press it, put it in a `TeamChoice`. */
 export function TeamRow({ team, detail }: TeamRowProps) {
   return (
@@ -72,7 +72,7 @@ export function NamedRow({
           >
             {isPrivate && (
               <Icon
-                icon={LockIcon}
+                icon={SquareLock01Icon}
                 size={12}
                 data-slot="team-private-mark"
                 className="mt-0.5 shrink-0"
