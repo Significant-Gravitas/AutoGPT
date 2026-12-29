@@ -304,7 +304,12 @@ it("leaves out a refusal that names somebody's address", async () => {
   await Sentry.flush();
 
   expect(sent).toHaveLength(1);
-  expect(JSON.stringify(sent)).not.toContain("ana@example.com");
+  // Not the whole event: its stack quotes this test's own lines.
+  const { message, contexts, tags, breadcrumbs: trail } = sent[0];
+  expect(contexts?.request_failure?.detail).toBe("[REDACTED]");
+  expect(JSON.stringify({ message, contexts, tags, trail })).not.toContain(
+    "ana@example.com",
+  );
   expect(JSON.stringify(consoleInfo.mock.calls)).not.toContain(
     "ana@example.com",
   );
