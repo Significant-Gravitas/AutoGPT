@@ -28,6 +28,7 @@ export function GiveAgainDialog({ setup, terms, onClose }: Props) {
       error={saving.error}
       keepLabel="Leave it off"
       actionLabel="Give it again"
+      isOff={saving.choice !== null}
       isSending={saving.isSending}
       onAction={() => saving.save(terms)}
       onClose={onClose}

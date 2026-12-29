@@ -147,7 +147,7 @@ describe("Fixing a stuck setup", () => {
       organization_id: "org-gone",
       organization_name: "Corvid Labs",
     });
-    const dialog = await findDialog("Where does Corvid Labs's plan go?");
+    const dialog = await findDialog("Where does Corvid Labs' plan go?");
     expect(
       dialog.getByText(
         "Corvid Labs has a plan now, or isn't theirs any more, so this can't go on it.",
@@ -281,6 +281,9 @@ describe("Fixing a stuck setup", () => {
     expect(dialog.getByText("A password")).toBeDefined();
     expect(dialog.getByText("Aug 9, 2025")).toBeDefined();
     expect(mockToast).not.toHaveBeenCalled();
+    expect(
+      dialog.getByRole("button", { name: "Give it again" }),
+    ).toHaveProperty("disabled", true);
     press(dialog, "Yes, it's theirs");
     fireEvent.click(await dialog.findByRole("radio", { name: /A new one/ }));
     press(dialog, "Create Acme");

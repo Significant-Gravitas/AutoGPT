@@ -41,7 +41,7 @@ export function RenameDialog({ setup, terms, onClose }: Props) {
       actionLabel={
         isAnother ? describeDestination(destination) : "Create organization"
       }
-      isOff={!isAnother}
+      isOff={!isAnother || saving.choice !== null}
       isSending={saving.isSending}
       onAction={() =>
         saving.save({ ...terms, ...toDestinationTerms(destination) })

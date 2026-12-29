@@ -1,6 +1,8 @@
 import { fetchRetryingDroppedConnection } from "@/lib/dropped-connection-retry";
 import { routeTemplate } from "@/lib/route-template";
+import { REDACTED } from "@/lib/credential-paths";
 import { redactURL } from "@/lib/sentry-url-redaction";
+import { holdsEmailAddress } from "@/lib/url-secrets";
 import * as Sentry from "@sentry/nextjs";
 
 interface RequestFailure {
@@ -48,9 +50,7 @@ export function logClientRequestFailure(failure: RequestFailure) {
  * would hide one user's failure behind another's.
  */
 export function logServerRequestFailure(failure: RequestFailure) {
-  const detail = failure.errorMessage
-    .slice(0, MAX_DETAIL_LENGTH)
-    .replace(/\s+/g, " ");
+  const detail = getLoggedDetail(failure).replace(/\s+/g, " ");
   const line = `${summarize(failure, "server")}: ${detail}`;
   if (EXPECTED_STATUSES.has(failure.status)) {
     console.info(line);
@@ -161,6 +161,14 @@ function isExpected(failure: RequestFailure, route: string) {
 // from a proxy does not ride along.
 const MAX_DETAIL_LENGTH = 300;
 
+// The server's sentence can name a person for the one who asked ("already on
+// the setup waiting for ana@example.com"), and a log is read by others.
+function getLoggedDetail({ errorMessage }: RequestFailure) {
+  return holdsEmailAddress(errorMessage)
+    ? REDACTED
+    : errorMessage.slice(0, MAX_DETAIL_LENGTH);
+}
+
 function emit(failure: RequestFailure) {
   // A shared chat's or a setup link's path is its credential.
   const url = redactURL(failure.url);
@@ -178,7 +186,8 @@ function emit(failure: RequestFailure) {
     return;
   }
 
-  console.info(message, failure.errorMessage);
+  const detail = getLoggedDetail(failure);
+  console.info(message, detail);
   Sentry.captureMessage(message, {
     level: failure.status >= 500 ? "error" : "warning",
     fingerprint: [
@@ -197,7 +206,7 @@ function emit(failure: RequestFailure) {
         route,
         path: url.split("?")[0],
         status: failure.status,
-        detail: failure.errorMessage.slice(0, MAX_DETAIL_LENGTH),
+        detail,
       },
     },
   });

@@ -2,12 +2,9 @@
 
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import {
-  Sheet,
-  SheetContent,
-  SheetTitle,
-} from "@/components/molecules/Sheet/Sheet";
+import { Sheet, SheetContent } from "@/components/molecules/Sheet/Sheet";
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
+import { DialogTitle } from "@radix-ui/react-dialog";
 import { type ReactNode, useState } from "react";
 
 interface Props {
@@ -71,11 +68,11 @@ export function CustomerPanel({
           <div className="flex items-center gap-3 pr-8">
             {mark}
             <div className="flex min-w-0 flex-1 flex-col">
-              <SheetTitle asChild>
+              <DialogTitle asChild>
                 <Text variant="h5" as="h2" className="break-words">
                   {title}
                 </Text>
-              </SheetTitle>
+              </DialogTitle>
               {subtitle}
             </div>
           </div>

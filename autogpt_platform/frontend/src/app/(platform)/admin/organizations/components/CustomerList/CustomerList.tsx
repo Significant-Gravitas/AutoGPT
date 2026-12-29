@@ -71,7 +71,9 @@ export function CustomerList({
       >
         <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between md:gap-6">
           <div className="min-w-0 overflow-x-auto">
-            <TabsLineList>
+            {/* The underline is measured as the tabs appear, so they appear anew
+                once their counts are there. */}
+            <TabsLineList key={tabs ? "counted" : "loading"}>
               {TABS.map(({ id, label }) => (
                 <TabsLineTrigger key={id} value={id}>
                   {tabs ? `${label} ${tabs[id].length}` : label}

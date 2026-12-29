@@ -35,7 +35,7 @@ export function CustomerRow({ setup, onOpen, onFix }: Props) {
       variant="link"
       size="inline"
       // Over the arrow's button, which covers the whole row.
-      className="relative z-base"
+      className="relative z-raised"
       onClick={() => onFix(fix.kind)}
     >
       {fix.label}

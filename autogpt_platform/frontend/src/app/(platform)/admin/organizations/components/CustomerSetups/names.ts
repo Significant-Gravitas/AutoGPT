@@ -10,3 +10,7 @@ export function nameInTitle(name: string | null) {
 export function fitsButton(name: string) {
   return name.length <= LONGEST_IN_BUTTON;
 }
+
+export function possessive(name: string) {
+  return name.endsWith("s") ? `${name}'` : `${name}'s`;
+}

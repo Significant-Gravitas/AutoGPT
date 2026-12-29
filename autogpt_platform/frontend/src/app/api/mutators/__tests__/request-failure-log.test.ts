@@ -292,3 +292,20 @@ describe("routeTemplate", () => {
     expect(routeTemplate(url)).toBe(expected);
   });
 });
+
+it("leaves out a refusal that names somebody's address", async () => {
+  logClientRequestFailure({
+    status: 409,
+    method: "POST",
+    url: "/api/admin/org-customer-setups",
+    errorMessage:
+      "This payment reference is already on the setup waiting for ana@example.com.",
+  });
+  await Sentry.flush();
+
+  expect(sent).toHaveLength(1);
+  expect(JSON.stringify(sent)).not.toContain("ana@example.com");
+  expect(JSON.stringify(consoleInfo.mock.calls)).not.toContain(
+    "ana@example.com",
+  );
+});

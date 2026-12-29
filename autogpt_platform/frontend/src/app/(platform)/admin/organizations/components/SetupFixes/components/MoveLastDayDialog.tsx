@@ -9,7 +9,7 @@ import { pluralize } from "../../../../users/helpers";
 import { countDaysPast, formatLastDay } from "../../../dates";
 import type { CheckedAccount } from "../../AddressCheck/checkAddress";
 import { useCheckedAccount } from "../../AddressCheck/useAddressCheck";
-import { nameInTitle } from "../../CustomerSetups/names";
+import { nameInTitle, possessive } from "../../CustomerSetups/names";
 import { NowAfterHeader, NowAfterRow } from "../../NowAfter";
 import { StaffDialog } from "../../StaffDialog";
 import { parseLastDay } from "../../TeamPlans/components/SetPlanDialog/helpers";
@@ -33,7 +33,7 @@ export function MoveLastDayDialog({ setup, terms, onClose }: Props) {
 
   return (
     <StaffDialog
-      title={`Move ${nameInTitle(setup.organization_name)}'s last day`}
+      title={`Move ${possessive(nameInTitle(setup.organization_name))} last day`}
       maxWidth="34rem"
       error={saving.error}
       keepLabel="Not now"
@@ -42,7 +42,12 @@ export function MoveLastDayDialog({ setup, terms, onClose }: Props) {
           ? `Move it to ${formatLastDay(endsAt)}`
           : "Move the last day"
       }
-      isOff={!endsAt || hasPassed || accountQuery.isFetching}
+      isOff={
+        !endsAt ||
+        hasPassed ||
+        accountQuery.isFetching ||
+        saving.choice !== null
+      }
       isSending={saving.isSending}
       onAction={() => saving.save({ ...terms, ends_at: endsAt })}
       onClose={onClose}

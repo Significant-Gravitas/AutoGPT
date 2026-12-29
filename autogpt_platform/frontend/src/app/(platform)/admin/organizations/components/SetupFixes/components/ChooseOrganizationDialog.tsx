@@ -8,7 +8,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { useState } from "react";
 import { getOwned, getOwnedWithoutPlan } from "../../AddressCheck/checkAddress";
 import { useCheckedAccount } from "../../AddressCheck/useAddressCheck";
-import { nameInTitle } from "../../CustomerSetups/names";
+import { nameInTitle, possessive } from "../../CustomerSetups/names";
 import { describeState } from "../../CustomerSetups/states";
 import { StaffDialog } from "../../StaffDialog";
 import {
@@ -47,7 +47,7 @@ export function ChooseOrganizationDialog({
         name: org.name,
       }))
     : [];
-  const name = nameInTitle(setup.organization_name);
+  const whose = possessive(nameInTitle(setup.organization_name));
   // With one of theirs there, the server would take a setup without a name to
   // be for that one.
   const canLeaveToThem =
@@ -68,8 +68,8 @@ export function ChooseOrganizationDialog({
     <StaffDialog
       title={
         isAnother
-          ? `Where does ${name}'s plan go?`
-          : `Which one gets ${name}'s plan?`
+          ? `Where does ${whose} plan go?`
+          : `Which one gets ${whose} plan?`
       }
       maxWidth="32rem"
       error={saving.error}
@@ -77,7 +77,7 @@ export function ChooseOrganizationDialog({
       actionLabel={
         destination && isReady ? describeDestination(destination) : "Choose"
       }
-      isOff={!isReady}
+      isOff={!isReady || saving.choice !== null}
       isSending={saving.isSending}
       onAction={() => {
         if (destination) {
