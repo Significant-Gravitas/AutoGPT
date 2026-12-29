@@ -535,7 +535,12 @@ describe("one step before someone with a role joins", () => {
     await heading("One step before you join Acme Inc");
     await userEvent.click(button("Email me a link"));
 
-    expect(await heading("Check sam@example.com")).toBeDefined();
+    // The test DOM reads the possible line break after the @ as a space.
+    expect(
+      await screen.findByRole("heading", {
+        name: /^Check sam@ ?example\.com$/,
+      }),
+    ).toBeDefined();
     expect(button("Resend email in 60s")).toBeDefined();
     expect(asked).toHaveBeenCalledWith({
       email: "sam@example.com",
