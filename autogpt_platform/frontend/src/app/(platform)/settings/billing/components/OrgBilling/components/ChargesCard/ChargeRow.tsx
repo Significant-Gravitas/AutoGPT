@@ -73,7 +73,7 @@ export function ChargeRow({
           variant="body"
           as="span"
           tabular
-          className="w-20 shrink-0 text-right whitespace-nowrap"
+          className="shrink-0 text-right whitespace-nowrap md:w-20"
         >
           {chargeAmount(charge.amount)}
         </Text>
