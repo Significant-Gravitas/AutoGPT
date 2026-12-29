@@ -10,6 +10,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from graphiti_core.nodes import EpisodeType
 
+from backend.copilot.context import _current_envelope
+from backend.copilot.credit_billing import _credit_billed_turn
+from backend.copilot.trial_cost_context import _trial_cost_context
+
 from . import ingest
 from .scope import MemoryScope
 from .scope_lock import LockState
@@ -701,7 +705,50 @@ class TestEnqueueEpisode:
         assert enqueue_mock.await_args.kwargs["shared_group_id"] == "team_team-1"
 
 
+def test_a_worker_does_not_inherit_the_starting_turns_billing() -> None:
+    turn_vars = (_trial_cost_context, _current_envelope, _credit_billed_turn)
+    tokens = [var.set(MagicMock()) for var in turn_vars]
+    try:
+        context = ingest._worker_context()
+    finally:
+        for var, token in zip(turn_vars, tokens):
+            var.reset(token)
+
+    assert [context.run(var.get) for var in turn_vars] == [None, None, None]
+
+
 class TestSharedIngestionAccessCheck:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("own_graph", [True, False])
+    async def test_the_actors_scope_is_bound_only_to_their_own_graph(
+        self, own_graph
+    ) -> None:
+        """A shared graph's client cannot keep one member's scope: binding it
+        would log an error on every shared write."""
+        scope = MemoryScope.for_user("user-1")
+        group_id = scope.group_id if own_graph else "team_team-1"
+        get_client = AsyncMock()
+
+        @asynccontextmanager
+        async def graph_lock(_group_id: str, *, wait_seconds: float):
+            yield LockState.HELD
+
+        with (
+            patch.object(ingest, "graph_write_lock", new=graph_lock),
+            patch.object(ingest, "get_graphiti_client", new=get_client),
+            patch.object(
+                ingest,
+                "ensure_indices_once",
+                new=AsyncMock(side_effect=RuntimeError("stop here")),
+            ),
+            pytest.raises(RuntimeError, match="stop here"),
+        ):
+            await ingest._write_locked("user-1", group_id, {"_scope": scope}, None)
+
+        get_client.assert_awaited_once_with(
+            group_id, scope=scope if own_graph else None
+        )
+
     @pytest.mark.asyncio
     async def test_worker_drops_episode_after_access_revocation(self) -> None:
         client = MagicMock()

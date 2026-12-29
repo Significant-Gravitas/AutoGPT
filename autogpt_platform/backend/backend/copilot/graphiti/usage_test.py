@@ -472,6 +472,9 @@ class TestRerank:
         reranker.client.chat.completions.create = AsyncMock(return_value=response)
 
         await reranker.rank("q", ["p1", "p2"])
+        # The pass is written by a background task.
+        for _ in range(5):
+            await asyncio.sleep(0)
 
         assert persist.await_args.kwargs["prompt_tokens"] == 60
 

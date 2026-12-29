@@ -62,9 +62,13 @@ def _worker_context():
     from backend.copilot.credit_billing import _credit_billed_turn
     from backend.copilot.trial_cost_context import _trial_cost_context
 
+    def clear_turn_billing() -> None:
+        _trial_cost_context.set(None)
+        _current_envelope.set(None)
+        _credit_billed_turn.set(None)
+
     context = detached_context()
-    for var in (_trial_cost_context, _current_envelope, _credit_billed_turn):
-        context.run(var.set, None)
+    context.run(clear_turn_billing)
     return context
 
 
@@ -623,12 +627,14 @@ async def _write_locked(
         # is, so the write's model calls are metered to the right account and
         # expert: the worker knows only the graph.
         scope = payload.pop("_scope", None)
-        # A shared graph's cached client cannot keep one member's scope:
-        # bind refuses a scope whose group is not this graph, and the next
-        # member would otherwise replace a bound actor. The write names the
-        # actor for this task only.
+        # A shared graph's cached client cannot keep one member's scope: the
+        # next member would replace it, and bind refuses (and logs) a scope of
+        # another graph. There the write names the actor for this task only.
+        owns_graph = scope is not None and scope.group_id == group_id
         with using_usage_scope(scope):
-            client = await get_graphiti_client(group_id, scope=scope)
+            client = await get_graphiti_client(
+                group_id, scope=scope if owns_graph else None
+            )
             citations: Citations | None = payload.pop("_citations", None)
             edge_metadata = payload.pop("_edge_metadata", None)
             restatement = payload.pop("_restatement", False)

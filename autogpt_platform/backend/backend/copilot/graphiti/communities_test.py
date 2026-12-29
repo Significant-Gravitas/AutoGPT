@@ -51,6 +51,11 @@ def _pin_openrouter_transport():
             "backend.copilot.sdk.env.config.base_url",
             "https://openrouter.ai/api/v1",
         ),
+        # Env-driven, and Anthropic memory has no flex tier.
+        patch(
+            "backend.copilot.graphiti.communities.graphiti_config.llm_provider",
+            "openai_compatible",
+        ),
     ):
         yield
 
