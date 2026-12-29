@@ -34,8 +34,9 @@ export function useInvitationPanel({
   const queryClient = useQueryClient();
   const [sent, setSent] = useState<SentInvitation | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // The answer holds the link, so nothing keeps it after the panel.
   const { mutateAsync: resend, isPending: isSending } =
-    usePostV2ResendInvitation();
+    usePostV2ResendInvitation({ mutation: { gcTime: 0 } });
   const { mutateAsync: revoke, isPending: isTakingBack } =
     useDeleteV2RevokeInvitation();
 

@@ -18,10 +18,17 @@ interface Props {
   result: Result;
   orgName: string;
   isRetrying: boolean;
+  canRetry: boolean;
   onRetry: () => void;
 }
 
-export function ResultRow({ result, orgName, isRetrying, onRetry }: Props) {
+export function ResultRow({
+  result,
+  orgName,
+  isRetrying,
+  canRetry,
+  onRetry,
+}: Props) {
   const { email, outcome } = result;
   const [isLinkShown, setIsLinkShown] = useState(false);
   return (
@@ -60,6 +67,7 @@ export function ResultRow({ result, orgName, isRetrying, onRetry }: Props) {
             variant="secondary"
             size="small"
             loading={isRetrying}
+            disabled={!canRetry}
             onClick={onRetry}
           >
             Try again

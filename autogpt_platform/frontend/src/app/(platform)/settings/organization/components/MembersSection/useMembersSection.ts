@@ -112,6 +112,7 @@ export function useMembersSection({
     plan,
     isPlanLoading: planQuery.isLoading,
     teams,
+    hasInvitations: invitationsQuery.data !== undefined,
     isLoadingInvitations,
     hasInvitationsFailed,
     isRetryingInvitations: invitationsQuery.isFetching,

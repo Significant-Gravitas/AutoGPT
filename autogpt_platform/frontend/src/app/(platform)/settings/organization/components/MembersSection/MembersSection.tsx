@@ -42,12 +42,15 @@ export function MembersSection({
 }: Props) {
   const list = useMembersSection({ org, members, currentMember, isAdmin });
   const panel = useOpened<string>();
-  const invitationPanel = useOpened<InvitationResponse>();
-  const inviting = useOpened<true>();
+  const invitationPanel = useOpened<InvitationResponse>({
+    isDroppedWhenClosed: true,
+  });
+  const inviting = useOpened<true>({ isDroppedWhenClosed: true });
   const removal = useOpened<OrgMemberResponse>();
   const openedMember = members.find((member) => member.user_id === panel.item);
   const { plan } = list;
-  const canInviteNow = canTakeInvitations(plan);
+  // Who is invited already decides what an address gets, so it comes first.
+  const canInviteNow = canTakeInvitations(plan) && list.hasInvitations;
   const isAlone =
     members.length === 1 &&
     list.invitedCount === 0 &&
