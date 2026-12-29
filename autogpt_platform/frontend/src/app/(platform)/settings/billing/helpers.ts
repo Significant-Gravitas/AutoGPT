@@ -52,7 +52,10 @@ export function formatCents(cents: number): string {
   return CURRENCY_FORMATTER.format(cents / 100);
 }
 
-export function formatRelativeReset(target: Date | string | undefined | null): {
+export function formatRelativeReset(
+  target: Date | string | undefined | null,
+  { withTimeZone = true } = {},
+): {
   prefix: string;
   value: string;
 } {
@@ -72,7 +75,7 @@ export function formatRelativeReset(target: Date | string | undefined | null): {
       weekday: "short",
       hour: "numeric",
       minute: "2-digit",
-      timeZoneName: "short",
+      ...(withTimeZone ? { timeZoneName: "short" as const } : {}),
     }),
   };
 }

@@ -95,12 +95,18 @@ const NO_SPEND: OrgSpend = {
   teams: [],
 };
 
+function viewOf(viewer: OrgMemberResponse) {
+  if (viewer.is_owner || viewer.is_admin) return "org";
+  return viewer.is_billing_manager ? "billing" : "own";
+}
+
 interface OpenArgs {
   viewer: OrgMemberResponse;
   plan: OrgPlanResponse;
   people?: OrgMemberResponse[];
   spend?: OrgSpend;
   search?: string;
+  beforeRender?: () => void;
 }
 
 export const addressChanged = vi.fn<(event: UrlUpdateEvent) => void>();
@@ -113,6 +119,7 @@ export function openOrgBilling({
   people = PEOPLE,
   spend = NO_SPEND,
   search = "",
+  beforeRender,
 }: OpenArgs) {
   useAuthStore.setState({
     user: { id: viewer.user_id, email: viewer.email } as User,
@@ -143,6 +150,13 @@ export function openOrgBilling({
         ? HttpResponse.json({ credits: 217_440 })
         : HttpResponse.json({ detail: "Not allowed" }, { status: 403 }),
     ),
+    http.get("*/api/credits/transactions", () =>
+      HttpResponse.json({
+        transactions: [],
+        next_cursor: null,
+        view: viewOf(viewer),
+      }),
+    ),
     http.get("*/api/chat/usage", () =>
       HttpResponse.json({
         tier: plan.tier,
@@ -151,6 +165,7 @@ export function openOrgBilling({
       }),
     ),
   );
+  beforeRender?.();
   return render(
     <NuqsTestingAdapter
       searchParams={search}

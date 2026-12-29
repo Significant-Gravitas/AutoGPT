@@ -1,18 +1,18 @@
 import { useState } from "react";
 
 import { useAutomationCreditsBalance } from "../AutomationCreditsTab/useAutomationCreditsBalance";
-import { useTeamPlan } from "../SubscriptionTab/TeamPlan/useTeamPlan";
 import { useCreditsPace } from "../../useCreditsPace";
 import { useOrgPeople } from "../../useOrgPeople";
+import { useOrgPlan } from "../../useOrgPlan";
 import { whoToAsk } from "./owner-message";
 import { useEmailAddress } from "./useEmailAddress";
 
 export function usePlanContact() {
-  const { plan, orgName } = useTeamPlan();
+  const { plan, orgName } = useOrgPlan();
   const { members, viewer, canSeeBalance, isLoading } = useOrgPeople();
   const { need, seatCount, openEmail, closeEmail } = useEmailAddress();
   const { balanceCents } = useAutomationCreditsBalance({
-    enabled: canSeeBalance && need !== null,
+    enabled: canSeeBalance,
   });
   const { centsPerDay } = useCreditsPace({
     enabled: canSeeBalance && need !== null,
