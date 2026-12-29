@@ -1,15 +1,5 @@
 "use client";
 
-import {
-  BubbleChatIcon,
-  Calendar03Icon,
-  FlowConnectionIcon,
-  Folder01Icon,
-  Link01Icon,
-  PlayCircleIcon,
-  UserMultiple02Icon,
-} from "@hugeicons/core-free-icons";
-
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -25,7 +15,8 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import { firstName, joinNames, personName } from "../../helpers";
 import { seatCount } from "../../plan";
-import { Outcomes, type Outcome } from "../Outcomes";
+import { Outcomes } from "../Outcomes";
+import { removalOutcomes, seatsFreed } from "./helpers";
 import { useRemoveMemberDialog } from "./useRemoveMemberDialog";
 
 interface Props {
@@ -80,11 +71,9 @@ export function RemoveMemberDialog({
               {name} loses access to {org.name} right away. This can&apos;t be
               undone.
             </Text>
-            <Outcomes outcomes={removalOutcomes(name, ownerForReader)} />
+            <Outcomes outcomes={removalOutcomes(member, ownerForReader)} />
             <Text variant="small" tone="muted">
-              {seats
-                ? `This frees a seat: ${seats.taken - 1} of ${seats.total} will be taken. `
-                : null}
+              {seats ? `${seatsFreed(member, seats)} ` : null}
               {name} keeps their own AutoGPT account and isn&apos;t told by
               email.
             </Text>
@@ -138,34 +127,4 @@ function OnlyTeamAdmin({
       </AlertDescription>
     </Alert>
   );
-}
-
-function removalOutcomes(name: string, ownerForReader: string): Outcome[] {
-  const deleted = { badge: "Deleted", isLost: true };
-  return [
-    { icon: BubbleChatIcon, title: `${name}'s chats`, ...deleted },
-    { icon: Folder01Icon, title: `${name}'s files`, ...deleted },
-    {
-      icon: PlayCircleIcon,
-      title: `${name}'s runs and their results`,
-      ...deleted,
-    },
-    {
-      icon: Calendar03Icon,
-      title: `${name}'s schedules, triggers and templates`,
-      ...deleted,
-    },
-    { icon: UserMultiple02Icon, title: `${name}'s own experts`, ...deleted },
-    {
-      icon: Link01Icon,
-      title: `Accounts ${name} connected for themselves`,
-      ...deleted,
-    },
-    {
-      icon: FlowConnectionIcon,
-      title: "Workflows other people here use",
-      detail: `Handed to ${ownerForReader} or a teammate`,
-      badge: "Kept",
-    },
-  ];
 }

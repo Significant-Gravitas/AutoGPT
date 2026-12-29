@@ -267,12 +267,11 @@ describe("Removing someone", () => {
     expect(
       dialog.getAllByRole("listitem").map((line) => line.textContent),
     ).toEqual([
-      "Bob's chatsDeleted",
-      "Bob's filesDeleted",
-      "Bob's runs and their resultsDeleted",
-      "Bob's schedules, triggers and templatesDeleted",
+      "Bob's chats and filesDeleted",
+      "Bob's runs, schedules, triggers and templatesDeleted",
       "Bob's own expertsDeleted",
-      "Accounts Bob connected for themselvesDeleted",
+      "Bob's own connections and API keysAnything built on the keys stops working.Deleted",
+      "Workflows only Bob can openTheir Marketplace listings go too.Deleted",
       "Workflows other people here useHanded to you or a teammateKept",
     ]);
     expect(
@@ -294,6 +293,24 @@ describe("Removing someone", () => {
       expect(screen.queryByRole("button", { name: /^Bob/ })).toBeNull(),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says that an admin's open invitations are taken back, uncounted", async () => {
+    mockOrg({
+      members: [OWNER_MEMBER, ADMIN_MEMBER],
+      plan: { ...TEAM_PLAN, seats: 15, seats_in_use: 14 },
+    });
+    render(<OrganizationSettingsPage />);
+    const dialog = await askToRemove("Adam");
+
+    expect(
+      dialog.getByText("Invitations Adam sent that nobody has accepted"),
+    ).toBeDefined();
+    expect(
+      dialog.getByText(
+        "This frees Adam's seat, and one more for each invitation taken back. Adam keeps their own AutoGPT account and isn't told by email.",
+      ),
+    ).toBeDefined();
   });
 
   it("leaves the seats out once the plan has ended", async () => {
@@ -391,7 +408,7 @@ describe("Removing someone", () => {
         dialog.getByRole("link", { name: "Go to Teams" }).getAttribute("href"),
       ).toBe("/settings/organization?tab=teams");
       expect(dialog.queryByRole("button", { name: "Remove Bob" })).toBeNull();
-      expect(dialog.queryByText("Bob's chats")).toBeNull();
+      expect(dialog.queryByText("Bob's chats and files")).toBeNull();
     },
   );
 });
