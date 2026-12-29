@@ -226,6 +226,38 @@ describe("The owner opens a person", () => {
     ).toBeDefined();
   });
 
+  it("leaves another person's panel alone when an earlier change is saved", async () => {
+    let save = () => {};
+    const saved = new Promise<void>((resolve) => (save = resolve));
+    mockOrg({ members: [OWNER_MEMBER, ADMIN_MEMBER, PLAIN_MEMBER] });
+    server.use(
+      getPatchV2UpdateMemberRoleMockHandler(async () => {
+        await saved;
+        return { ...PLAIN_MEMBER, is_billing_manager: true };
+      }),
+    );
+    render(<OrganizationSettingsPage />);
+    const bob = await open("Bob");
+    await userEvent.click(bob.getByRole("radio", { name: "Billing manager" }));
+    await userEvent.click(
+      bob.getByRole("button", { name: "Make Bob a billing manager" }),
+    );
+    await userEvent.click(bob.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const adam = await open("Adam");
+    await userEvent.click(adam.getByRole("radio", { name: "Member" }));
+    save();
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Bob is now a billing manager" }),
+      ),
+    );
+    expect(
+      adam.getByRole("button", { name: "Make Adam a member" }),
+    ).toBeDefined();
+  });
+
   it("opens the person in a drawer on a phone", async () => {
     const width = window.innerWidth;
     window.innerWidth = 390;
