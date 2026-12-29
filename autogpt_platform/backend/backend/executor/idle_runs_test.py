@@ -11,7 +11,9 @@ import pytest
 from backend.api.features.experts.idle_instructions import (
     SKIP_BUDGET,
     SKIP_BUSY,
+    SKIP_ORGANIZATION,
     SKIP_UNAVAILABLE,
+    SKIP_UNCHECKED,
     SKIP_USAGE,
     DueIdleInstruction,
     DueIdlePage,
@@ -146,6 +148,24 @@ async def test_a_paused_expert_is_not_run(started):
 
     started.schedule.assert_not_awaited()
     started.db.record_idle_skip.assert_awaited_once_with("idle-1", SKIP_UNAVAILABLE)
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ({"return_value": "off"}, SKIP_ORGANIZATION),
+        ({"return_value": "flag_unanswered"}, SKIP_UNCHECKED),
+        ({"side_effect": RuntimeError("flags down")}, SKIP_UNCHECKED),
+    ],
+    ids=["off", "unanswered", "unreadable"],
+)
+async def test_an_organization_refusal_says_what_stopped_it(started, answer, reason):
+    with patch(f"{_M}.background_start_refusal", AsyncMock(**answer)):
+        outcome = await idle_runs.start_idle_run(_due(organization_id="org-1"), now=NOW)
+
+    assert outcome == "skipped"
+    started.schedule.assert_not_awaited()
+    started.db.record_idle_skip.assert_awaited_once_with("idle-1", reason)
 
 
 async def test_the_owners_usage_limit_stops_the_run(started):

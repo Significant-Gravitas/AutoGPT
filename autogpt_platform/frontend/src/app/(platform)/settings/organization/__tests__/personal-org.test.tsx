@@ -4,6 +4,9 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { getPostV2CreateOrganizationMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { server } from "@/mocks/mock-server";
+import { expectTypingKept } from "@/tests/integrations/typing";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +15,7 @@ import {
   OWNER_MEMBER,
   PENDING_INVITATION_FROM_OTHER_ORG,
   PERSONAL_ORG,
+  TEAM_ORG,
   mockOrg,
   seedActiveOrg,
 } from "./fixtures";
@@ -67,6 +71,53 @@ describe("Personal organization settings", () => {
     expect(screen.queryByTestId("org-invitations-section")).toBeNull();
     expect(screen.queryByTestId("org-team-spend-section")).toBeNull();
     expect(screen.queryByText("Members")).toBeNull();
+  });
+
+  it("has no box about a company", async () => {
+    mockPersonalOrg();
+    render(<OrganizationSettingsPage />);
+
+    await screen.findByTestId("org-profile-section");
+    expect(screen.queryByText(/^About/)).toBeNull();
+    expect(screen.queryByLabelText("Description")).toBeNull();
+    expect(screen.queryByText(/read this in every chat/)).toBeNull();
+    expect(screen.queryByText("We make everything")).toBeNull();
+  });
+
+  it.each([
+    ["leaves the text to the server when it stays empty", "", null],
+    ["leaves it to the server when only spaces are typed", "  ", null],
+    ["sends what the company does", "We bake bread.", "We bake bread."],
+  ])("creating a team organization %s", async (_, typed, sent) => {
+    mockPersonalOrg();
+    const created: unknown[] = [];
+    server.use(
+      getPostV2CreateOrganizationMockHandler(async ({ request }) => {
+        created.push(await request.json());
+        return TEAM_ORG;
+      }),
+    );
+    render(<OrganizationSettingsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Create a team organization" }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByLabelText("About the company (optional)")).toBeDefined();
+    await userEvent.type(dialog.getByLabelText("Name"), "Acme Inc");
+    const box = dialog.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "About Acme Inc (optional)",
+      description: "Otto and your experts read this in every chat there.",
+    });
+    if (typed) await expectTypingKept(box, typed);
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() =>
+      expect(created).toEqual([
+        expect.objectContaining({ name: "Acme Inc", description: sent }),
+      ]),
+    );
   });
 
   it("offers to create a team organization", async () => {

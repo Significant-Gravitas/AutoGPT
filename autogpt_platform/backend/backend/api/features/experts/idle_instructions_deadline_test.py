@@ -1,22 +1,20 @@
 """The due list stops at the sweep deadline and names the last judged row."""
 
-from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import prisma.models
 
 from backend.api.features.experts import idle_instructions as idle
-from backend.api.features.experts.idle_instructions_test import NOW, _row, _table
+from backend.api.features.experts.idle_instructions_test import (
+    NOW,
+    _expert,
+    _row,
+    _table,
+)
 
 
 async def test_a_due_list_stops_at_the_deadline_after_the_last_judged_row():
-    expert = SimpleNamespace(
-        ownerUserId="user-1",
-        createdAt=NOW - timedelta(days=5),
-        organizationId="org-1",
-        teamId=None,
-    )
+    expert = _expert()
     rows = _table(
         find_many=AsyncMock(
             return_value=[

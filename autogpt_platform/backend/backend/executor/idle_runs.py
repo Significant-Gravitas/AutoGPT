@@ -27,7 +27,6 @@ from time import monotonic
 from typing import Literal
 
 from backend.api.features.experts import scheduling as experts_scheduling
-from backend.api.org_rollout import background_start_refusal
 from backend.api.features.experts.idle_admit_lock import (
     IdleDueSnapshot,
     reset_idle_due_snapshot,
@@ -36,14 +35,18 @@ from backend.api.features.experts.idle_admit_lock import (
 from backend.api.features.experts.idle_instructions import (
     SKIP_BUDGET,
     SKIP_BUSY,
+    SKIP_ORGANIZATION,
     SKIP_UNAVAILABLE,
+    SKIP_UNCHECKED,
     SKIP_USAGE,
     DueIdleInstruction,
     idle_turn_message,
 )
+from backend.api.org_rollout import background_start_refusal
 from backend.copilot import stream_registry
 from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
 from backend.copilot.executor.utils import (
+    IDLE_SCHEDULE_PREFIX,
     ScheduledTurnOrigin,
     TurnPublishUnconfirmed,
     schedule_turn,
@@ -156,9 +159,11 @@ async def start_idle_run(
                 "organization's rollout, not starting",
                 exc_info=True,
             )
-            return await skip(SKIP_UNAVAILABLE)
+            return await skip(SKIP_UNCHECKED)
+        if scope_refusal == "off":
+            return await skip(SKIP_ORGANIZATION)
         if scope_refusal is not None:
-            return await skip(SKIP_UNAVAILABLE)
+            return await skip(SKIP_UNCHECKED)
 
     llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
         due.user_id, organization_id=due.organization_id
@@ -312,7 +317,9 @@ async def _schedule_idle_turn(due: DueIdleInstruction, session, on_publishing) -
             llm_auth_provider=session.metadata.llm_auth_provider,
             llm_credential_id=session.metadata.llm_credential_id,
             permissions=idle_turn_permissions(),
-            scheduled=ScheduledTurnOrigin(schedule_id=f"idle-{due.id}"),
+            scheduled=ScheduledTurnOrigin(
+                schedule_id=f"{IDLE_SCHEDULE_PREFIX}{due.id}"
+            ),
             expert_id=due.expert_id,
             refuse_if_expert_busy=True,
             on_publishing=on_publishing,

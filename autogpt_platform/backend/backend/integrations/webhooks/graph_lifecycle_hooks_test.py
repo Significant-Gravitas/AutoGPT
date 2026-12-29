@@ -20,6 +20,15 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import (
 )
 
 
+@pytest.fixture(autouse=True)
+def not_connected_elsewhere():
+    """No database here to ask which organization a missing login is in."""
+    with patch.object(
+        graph_lifecycle_hooks, "connected_credential_ids", AsyncMock(return_value=set())
+    ):
+        yield
+
+
 def _make_node(
     *,
     creds_field: str = "credentials",
@@ -373,7 +382,7 @@ async def test_a_save_reads_the_credential_store_once():
         patch.object(manager, "_get_oauth_handler", AsyncMock(return_value=not_due)),
         patch.object(manager, "_locked", lambda *_, **__: contextlib.nullcontext()),
     ):
-        await before_graph_activate(graph, "user-1")
+        await before_graph_activate(graph, "user-1", organization_id=None)
 
     load.assert_awaited_once_with("user-1")
 
@@ -389,7 +398,7 @@ async def test_before_graph_activate_checks_sub_graph_credentials():
     ) as mgr:
         mgr.cached_getter.return_value = AsyncMock(return_value=None)
         with pytest.raises(GraphActivationError, match="no longer exists"):
-            await before_graph_activate(graph, "user-1")
+            await before_graph_activate(graph, "user-1", organization_id=None)
 
 
 @pytest.mark.asyncio
@@ -405,7 +414,7 @@ async def test_before_graph_activate_keeps_only_files_picked_with_own_credential
         mgr.scoped.return_value = mgr
         mgr.store.get_all_creds = AsyncMock(return_value=[MagicMock(id="own-cred")])
         mgr.cached_getter.return_value = AsyncMock(return_value=None)
-        await before_graph_activate(graph, "user-1")
+        await before_graph_activate(graph, "user-1", organization_id=None)
 
     own, foreign = graph.nodes
     assert own.input_default["spreadsheet"]["_credentials_id"] == "own-cred"
@@ -428,7 +437,7 @@ async def test_before_graph_activate_skips_the_lookup_without_picked_files():
         mgr.scoped.return_value = mgr
         mgr.store.get_all_creds = AsyncMock(return_value=[])
         mgr.cached_getter.return_value = AsyncMock(return_value=None)
-        await before_graph_activate(graph, "user-1")
+        await before_graph_activate(graph, "user-1", organization_id=None)
 
     mgr.store.get_all_creds.assert_not_awaited()
     assert graph.nodes[0].input_default == {"data": data}

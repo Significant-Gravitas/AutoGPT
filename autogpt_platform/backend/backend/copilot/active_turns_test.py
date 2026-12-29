@@ -280,7 +280,9 @@ async def test_an_owner_admit_refuses_when_the_expert_lock_times_out() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_owner_admit_refuses_when_the_expert_is_busy() -> None:
+async def test_an_owner_admit_goes_ahead_while_another_chat_of_the_expert_runs() -> (
+    None
+):
     db = _mock_db()
     experts = MagicMock()
     experts.expert_is_busy = AsyncMock(return_value=True)
@@ -301,15 +303,14 @@ async def test_an_owner_admit_refuses_when_the_expert_is_busy() -> None:
         ),
         patch("backend.data.db_accessors.experts_db", return_value=experts),
     ):
-        with pytest.raises(ExpertAdmitLockTimeout, match="starting another turn"):
-            async with acquire_turn_slot(
-                "user-1",
-                "session-a",
-                expert_id="expert-1",
-            ):
-                pass
-    db.admit_chat_session_turn.assert_not_awaited()
-    experts.expert_is_busy.assert_awaited_once()
+        async with acquire_turn_slot(
+            "user-1",
+            "session-a",
+            expert_id="expert-1",
+        ) as slot:
+            slot.keep()
+    db.admit_chat_session_turn.assert_awaited_once()
+    experts.expert_is_busy.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -135,7 +135,9 @@ export function useExpertIdleSection({ expert }: Args) {
   const cooldown = cooldownText ? parseWhole(cooldownText) : null;
   const cooldownInvalid =
     cooldownText.length > 0 &&
-    (cooldown === null || cooldown < 1 || cooldown > MAX_COOLDOWN_MINUTES);
+    (cooldown === null ||
+      cooldown < MIN_IDLE_MINUTES ||
+      cooldown > MAX_COOLDOWN_MINUTES);
   const hasPrompt = prompt.trim().length > 0;
   const hasAction = hasPrompt || workflowId.length > 0;
   const promptTooLong = prompt.length > MAX_PROMPT_CHARS;

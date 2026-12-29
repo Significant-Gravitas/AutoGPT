@@ -205,6 +205,12 @@ async function openSettings() {
   return { user, section };
 }
 
+function pick(label: string, option: string) {
+  fireEvent.click(screen.getByRole("combobox", { name: label }));
+  // By text: a role query over every timezone takes seconds.
+  fireEvent.click(screen.getByText(option, { selector: "[role=option] *" }));
+}
+
 describe("Expert idle instructions", () => {
   test("starts empty and cannot be saved without a prompt or workflow", async () => {
     render(<ExpertDetailPage />);
@@ -263,9 +269,7 @@ describe("Expert idle instructions", () => {
     render(<ExpertDetailPage />);
     const { user } = await openSettings();
 
-    await user.selectOptions(screen.getByLabelText("Workflow to run"), [
-      "wf-weekly",
-    ]);
+    pick("Workflow to run", "Weekly report");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
@@ -300,9 +304,7 @@ describe("Expert idle instructions", () => {
     fireEvent.change(screen.getByLabelText("Until"), {
       target: { value: "17:30" },
     });
-    await user.selectOptions(screen.getByLabelText("Timezone"), [
-      "America/New_York",
-    ]);
+    pick("Timezone", "America/New_York");
     await user.click(
       screen.getByLabelText(/Count routines and scheduled chats as activity/),
     );
@@ -361,15 +363,29 @@ describe("Expert idle instructions", () => {
     expect((screen.getByLabelText("Until") as HTMLInputElement).value).toBe(
       "06:00",
     );
-    expect((screen.getByLabelText("Timezone") as HTMLSelectElement).value).toBe(
-      "Europe/London",
-    );
-    expect((screen.getByLabelText("Mon") as HTMLInputElement).checked).toBe(
-      true,
-    );
-    expect((screen.getByLabelText("Wed") as HTMLInputElement).checked).toBe(
-      false,
-    );
+    expect(
+      screen.getByRole("combobox", { name: "Timezone" }).textContent,
+    ).toContain("Europe/London");
+    expect(
+      screen.getByRole("checkbox", { name: "Mon", checked: true }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("checkbox", { name: "Wed", checked: false }),
+    ).toBeTruthy();
+  });
+
+  test("refuses a cooldown the server would refuse", async () => {
+    render(<ExpertDetailPage />);
+    const { user } = await openSettings();
+
+    await user.type(screen.getByLabelText("Prompt"), "Check in.");
+    await user.type(screen.getByLabelText("Cooldown (minutes, optional)"), "3");
+
+    expect(await screen.findByText(/Enter 5 to 43200 minutes/)).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 
   test("refuses an idle time that is too short", async () => {

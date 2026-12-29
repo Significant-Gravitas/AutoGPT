@@ -13,6 +13,7 @@ from backend.api.features.store.exceptions import VirusDetectedError, VirusScanE
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.bot.adapters.base import MessageContext
 from backend.copilot.bot.prompt import PendingMessage, format_batch
+from backend.copilot.model import ChatSessionMetadata
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
 from backend.data.acting_for import (
     ACTING_FOR_HEADER,
@@ -710,7 +711,12 @@ class TestStartChatTurn:
         mock_enqueue.assert_awaited_once()
         assert mock_enqueue.await_args.args == (turn_slot.slot,)
         assert mock_enqueue.await_args.kwargs["turn_id"] == handle.turn_id
-        turn_slot.acquire.assert_called_once_with("owner-1", "sess-new", capacity=3)
+        turn_slot.acquire.assert_called_once_with(
+            "owner-1",
+            "sess-new",
+            capacity=3,
+            expert_id=mock_create_chat_session.return_value.expert_id,
+        )
         # Its paid reads count against, and ask on, this chat's spend ceiling.
         envelope = mock_enqueue.await_args.kwargs["envelope"]
         assert envelope.tainted and envelope.spend_session_id == "sess-new"
@@ -1189,6 +1195,7 @@ class TestListUserChats:
             updated_at=datetime(2026, 5, 1),
             organization_id=None,
             team_id=None,
+            metadata=ChatSessionMetadata(),
         )
 
         with (
@@ -2095,6 +2102,7 @@ class TestPlatformChatTenantBoundaries:
             updated_at=datetime(2026, 8, 26),
             organization_id="org-1",
             team_id="team-1",
+            metadata=ChatSessionMetadata(),
         )
         other = MagicMock(
             session_id="other",
@@ -2102,8 +2110,17 @@ class TestPlatformChatTenantBoundaries:
             updated_at=datetime(2026, 8, 26),
             organization_id="org-1",
             team_id="team-2",
+            metadata=ChatSessionMetadata(),
         )
-        get_sessions = AsyncMock(return_value=([exact, other], 2))
+        with_a_teams_expert = MagicMock(
+            session_id="teams",
+            title="Team's",
+            updated_at=datetime(2026, 8, 26),
+            organization_id="org-1",
+            team_id="team-1",
+            metadata=ChatSessionMetadata(team_expert=True),
+        )
+        get_sessions = AsyncMock(return_value=([exact, other, with_a_teams_expert], 3))
         with (
             patch("backend.platform_linking.chat.platform_linking_db", return_value=db),
             patch("backend.platform_linking.chat.orgs_db", return_value=orgs),

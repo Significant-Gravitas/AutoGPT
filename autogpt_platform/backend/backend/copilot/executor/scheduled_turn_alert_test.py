@@ -31,6 +31,7 @@ from backend.copilot.scheduled_chats.outcomes import RunOutcome
 from backend.copilot.scheduled_chats.streaks import advance
 from backend.copilot.tools.models import ErrorResponse, ExecutionStartedResponse
 from backend.copilot.turn_pause import PauseReason, TurnPause
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.integrations.codex.transport import CodexCredentialIntegrityError
 from backend.monitoring.instrumentation import COPILOT_SCHEDULED_TURN_FAILURES
 
@@ -141,6 +142,24 @@ def test_the_watch_sees_a_refused_connection_as_one_failing_step():
     assert outcome.failure is not None
     assert outcome.failure.key == "connection:twitter"
     assert not outcome.whole_run
+
+
+def test_a_call_a_routines_run_may_not_make_is_no_failure():
+    """Three failed runs switch a routine off. One that wanted to send something
+    and couldn't still wrote its result."""
+    watch = ScheduledTurnWatch.for_entry(_entry(_weekly()))
+    assert watch is not None
+    refused = _run_agent_failure().model_copy(
+        update={
+            "output": ErrorResponse(
+                message="Nobody watches this run", error=NOT_IN_A_ROUTINES_RUN
+            ).model_dump_json(),
+            "success": False,
+        }
+    )
+    watch.observe(refused)
+    assert watch.outcome(None).failure is None
+    assert watch.tool_failures == []
 
 
 def test_a_compacted_history_is_not_work_done():
@@ -585,6 +604,26 @@ async def test_executor_records_a_scheduled_turns_outcome(database_manager):
     assert run.outcome.whole_run
     assert run.outcome.failure.key.startswith("tool:run_agent:")
     assert "query engine" not in run.model_dump_json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("output", "failed"),
+    [(_run_agent_failure, True), (_run_agent_success, False)],
+)
+async def test_executor_counts_an_idle_turn_on_its_instruction(
+    database_manager, output, failed
+):
+    """No scheduler job stands behind an idle run, so no streak is kept."""
+    database_manager.record_idle_run_outcome = AsyncMock()
+    origin = ScheduledTurnOrigin(schedule_id="idle-instruction-1")
+
+    await _run_turn(_entry(origin), [output()])
+
+    database_manager.record_idle_run_outcome.assert_awaited_once_with(
+        "instruction-1", "user-1", failed=failed
+    )
+    database_manager.record_scheduled_run.assert_not_awaited()
 
 
 @pytest.mark.asyncio

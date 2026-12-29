@@ -43,11 +43,12 @@ from backend.copilot.scheduled_chats.run_log import (
 )
 from backend.copilot.scheduled_chats.service import ScheduledRun
 from backend.copilot.tools.models import ResponseType
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.data.activity_event import ActivityEventDraft
 from backend.monitoring.instrumentation import COPILOT_SCHEDULED_TURN_FAILURES
 from backend.util.clients import get_database_manager_async_client
 
-from .utils import CoPilotExecutionEntry, ScheduledTurnOrigin
+from .utils import IDLE_SCHEDULE_PREFIX, CoPilotExecutionEntry, ScheduledTurnOrigin
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,10 @@ class ScheduledTurnWatch:
         if not _ours(chunk.toolName):
             return
         error_type = tool_error_type(chunk.output)
+        if error_type == NOT_IN_A_ROUTINES_RUN:
+            # A rule of such a run, which the expert reads and works around. Nothing
+            # is broken that switching the routine off would stop.
+            return
         # A platform tool can also fail without an ErrorResponse payload (a
         # login prompt, a held read, a plain-text error).
         if error_type is None and not chunk.success:
@@ -159,6 +164,7 @@ class ScheduledTurnWatch:
             turn_id=self._entry.turn_id,
             session_id=self._entry.session_id,
             title=self._title(),
+            team_expert_id=self._origin.team_expert_id,
         )
         await self._log(draft, _LOG_START_TIMEOUT_SECONDS)
 
@@ -175,10 +181,10 @@ class ScheduledTurnWatch:
             return
         outcome = self.outcome(turn_error)
         await self._log_finished(turn_error, outcome)
-        if (self._origin.schedule_id or "").startswith("idle-"):
-            # An idle run has no scheduler job: a streak under its key could
-            # never pause anything and would only send a notice about a
-            # scheduled chat the owner cannot find.
+        if (self._origin.schedule_id or "").startswith(IDLE_SCHEDULE_PREFIX):
+            # An idle run has no scheduler job: its failures are counted on the
+            # instruction, which is what a streak of them pauses.
+            await self._record_idle_outcome(outcome)
             return
         schedule_key = self._origin.routine_id or self._origin.schedule_id
         if outcome.neutral or schedule_key is None or self._entry.user_id is None:
@@ -205,6 +211,28 @@ class ScheduledTurnWatch:
                 exc_info=True,
             )
 
+    async def _record_idle_outcome(self, outcome: RunOutcome) -> None:
+        """Never raises, and bounded, like ``record``. A run that failed only
+        in part still did its work, so it ends the count."""
+        if outcome.neutral or self._entry.user_id is None:
+            return
+        schedule_id = self._origin.schedule_id or ""
+        try:
+            await asyncio.wait_for(
+                get_database_manager_async_client().record_idle_run_outcome(
+                    schedule_id.removeprefix(IDLE_SCHEDULE_PREFIX),
+                    self._entry.user_id,
+                    failed=outcome.failure is not None and outcome.whole_run,
+                ),
+                timeout=_RECORD_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            logger.warning(
+                "Could not record how idle copilot turn %s ended",
+                self._entry.turn_id,
+                exc_info=True,
+            )
+
     async def _log_finished(self, turn_error: str | None, outcome: RunOutcome) -> None:
         routine_id = self._routine_id()
         if routine_id is None:
@@ -214,6 +242,7 @@ class ScheduledTurnWatch:
             cancelled=turn_error == stream_registry.CANCELLED_MESSAGE,
             # A pause at the account's own allowance, not the run's limits.
             usage_limit=self._pause is not None and self._landed_error_code() is None,
+            team=self._origin.team_expert_id is not None,
         )
         draft = finished_event(
             routine_id=routine_id,
@@ -222,8 +251,30 @@ class ScheduledTurnWatch:
             title=self._title(),
             status=status,
             reason=reason,
+            result_message_id=await self._result(),
+            team_expert_id=self._origin.team_expert_id,
         )
         await self._log(draft, _RECORD_TIMEOUT_SECONDS)
+
+    async def _result(self) -> str | None:
+        """Which message a team expert's routine wrote as its result, which the next
+        run is handed. Best effort: without it the log still says how it ended."""
+        if self._origin.team_expert_id is None:
+            return None
+        try:
+            return await asyncio.wait_for(
+                get_database_manager_async_client().team_routine_result(
+                    self._entry.session_id
+                ),
+                timeout=_RECORD_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            logger.warning(
+                "Could not find the result of routine run %s",
+                self._entry.turn_id,
+                exc_info=True,
+            )
+            return None
 
     def _routine_id(self) -> str | None:
         if self._origin.purpose != "followup" or self._entry.user_id is None:

@@ -16,6 +16,7 @@ import { isSessionGone, signOut } from "@/lib/session";
 import { getHeldPrompt, releaseHeldPrompt, useHeldPrompt } from "@/features/promptLink/heldPrompt";
 
 import { areaPrompts } from "./areaPrompts";
+import { clearHomeDraft, homeDraftFor, type HomeDraft } from "./homeDraft";
 import { recipientFromParam } from "./openHome";
 import {
   hasExistingWork,
@@ -44,16 +45,22 @@ export function useHomeScreen() {
     recipientFromParam(params.recipient),
   );
   const linked = useHeldPrompt();
-  const files = useAttachments(null);
+  // A share the share sheet couldn't send lands here to finish.
+  const [draft, setDraft] = useState<Draft | null>(() => shareDraftFor(params.at));
+  // No chat exists until the first send, so files upload to the workspace.
+  const files = useAttachments(null, draft?.files);
   const [appliedLinkID, setAppliedLinkID] = useState<number | null>(null);
-  const [draft, setDraft] = useState<{ key: number; text: string } | null>(null);
   // Home stays mounted, so a later "new chat with this expert" link arrives as
   // new params: pick its recipient once per request.
   const [handledAt, setHandledAt] = useState(params.at);
   if (params.at !== handledAt) {
     setHandledAt(params.at);
     setSelectedID(recipientFromParam(params.recipient));
-    if (draft) {
+    const next = shareDraftFor(params.at);
+    if (next) {
+      setDraft(next);
+      files.replace(next.files);
+    } else if (draft) {
       setDraft(null);
       files.clear();
     }
@@ -63,7 +70,7 @@ export function useHomeScreen() {
   if (linked && linked.id !== appliedLinkID) {
     setAppliedLinkID(linked.id);
     setSelectedID(linked.expertID);
-    setDraft({ key: linked.id, text: linked.text });
+    setDraft({ key: `link-${linked.id}`, text: linked.text, files: [], linkID: linked.id });
     files.clear();
     setError(null);
   }
@@ -137,10 +144,9 @@ export function useHomeScreen() {
     setError(null);
     try {
       await startChat(text, selected?.id, files.readyFiles);
-      if (getHeldPrompt()?.id === linked?.id) {
-        files.clear();
-        if (linked) releaseHeldPrompt(linked.id);
-      }
+      files.clearSubmitted();
+      if (linked && getHeldPrompt()?.id === linked.id) releaseHeldPrompt(linked.id);
+      if (draft?.shareAt) clearHomeDraft(draft.shareAt);
       return true;
     } catch (caught) {
       if (isSessionGone(caught)) {
@@ -164,7 +170,7 @@ export function useHomeScreen() {
     selected,
     select,
     placeholder: inputPlaceholder(selected, hasExistingWork(dashboard)),
-    draft,
+    draft: draft && { key: draft.key, text: draft.text, linkID: draft.linkID },
     rows,
     hasDashboard: dashboard !== undefined,
     asksConsent,
@@ -179,4 +185,19 @@ export function useHomeScreen() {
     refresh,
     submit,
   };
+}
+
+interface Draft {
+  key: string;
+  text: string;
+  files: HomeDraft["files"];
+  /** The prompt link it came from. */
+  linkID?: number;
+  /** The Home request a share's draft came with. */
+  shareAt?: string;
+}
+
+function shareDraftFor(at: string | undefined): Draft | null {
+  const draft = homeDraftFor(at);
+  return draft && at ? { key: `share-${at}`, ...draft, shareAt: at } : null;
 }

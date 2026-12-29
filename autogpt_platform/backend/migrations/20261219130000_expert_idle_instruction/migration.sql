@@ -15,6 +15,7 @@ CREATE TABLE "ExpertIdleInstruction" (
     "lastRunAt" TIMESTAMP(3),
     "lastRunSessionId" TEXT,
     "lastSkipReason" TEXT,
+    "failureStreak" INTEGER NOT NULL DEFAULT 0,
 
     CONSTRAINT "ExpertIdleInstruction_pkey" PRIMARY KEY ("id")
 );

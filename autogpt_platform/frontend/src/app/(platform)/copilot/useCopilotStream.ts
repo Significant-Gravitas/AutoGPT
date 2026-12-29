@@ -763,6 +763,7 @@ export function useCopilotStream({
   });
 
   const { followBackendTurn } = useFollowBackendTurn({
+    sessionId,
     status,
     refetchSession,
     hasResumedRef,

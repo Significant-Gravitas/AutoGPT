@@ -1,0 +1,110 @@
+"""When an expert was last used, read from a real database."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import prisma.models
+import pytest
+import pytest_asyncio
+from prisma import Json
+
+from backend.api.features.experts import idle_instructions as idle
+from backend.data.db import prisma as db_client
+from backend.data.user import get_or_create_user
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+NOW = datetime.now(UTC).replace(microsecond=0)
+HIRED = NOW - timedelta(days=30)
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def owner_and_expert():
+    connected_here = not db_client.is_connected()
+    if connected_here:
+        await db_client.connect()
+    user = await get_or_create_user(
+        {"sub": str(uuid.uuid4()), "email": f"idle-{uuid.uuid4().hex}@example.com"}
+    )
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "ownerUserId": user.id,
+            "name": "Scout",
+            "role": "Research",
+            "identity": "You are Scout.",
+        }
+    )
+    try:
+        yield user.id, expert.id
+    finally:
+        await prisma.models.ChatSession.prisma().delete_many(
+            where={"expertId": expert.id}
+        )
+        await prisma.models.Expert.prisma().delete(where={"id": expert.id})
+        await prisma.models.User.prisma().delete(where={"id": user.id})
+        if connected_here:
+            await db_client.disconnect()
+
+
+async def _chat(
+    user_id: str, expert_id: str, *, hours_ago: int, origin: str | None = None
+) -> str:
+    chat = await prisma.models.ChatSession.prisma().create(
+        data={
+            "userId": user_id,
+            "expertId": expert_id,
+            "organizationId": "org-idle",
+            "metadata": Json({"origin": origin} if origin else {}),
+            "updatedAt": NOW - timedelta(hours=hours_ago),
+        }
+    )
+    return chat.id
+
+
+async def _message(
+    session_id: str, *, author: str | None, hours_ago: int, sequence: int
+) -> None:
+    await prisma.models.ChatMessage.prisma().create(
+        data={
+            "sessionId": session_id,
+            "role": "user",
+            "content": "hello",
+            "sequence": sequence,
+            "authorUserId": author,
+            "createdAt": NOW - timedelta(hours=hours_ago),
+        }
+    )
+
+
+async def _last_used(user_id: str, expert_id: str, **kwargs) -> datetime:
+    last, _ = await idle.expert_activity(
+        user_id, expert_id, now=NOW, floor=HIRED, **kwargs
+    )
+    return last
+
+
+async def test_last_use_is_a_counted_chat_or_the_owners_own_message(
+    owner_and_expert,
+):
+    user_id, expert_id = owner_and_expert
+    assert await _last_used(user_id, expert_id) == HIRED
+
+    await _chat(user_id, expert_id, hours_ago=9)
+    routine = await _chat(user_id, expert_id, hours_ago=1, origin="automation")
+    # The routine's own prompt has no author, so neither it nor its chat counts.
+    await _message(routine, author=None, hours_ago=2, sequence=0)
+
+    assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=9)
+    assert await _last_used(
+        user_id, expert_id, count_automation=True
+    ) == NOW - timedelta(hours=1)
+    assert await _last_used(
+        user_id, expert_id, count_automation=True, exclude_session_id=routine
+    ) == NOW - timedelta(hours=9)
+
+    # The owner talking in it counts, even when its chat is left out.
+    await _message(routine, author=user_id, hours_ago=3, sequence=1)
+
+    assert await _last_used(
+        user_id, expert_id, exclude_session_id=routine
+    ) == NOW - timedelta(hours=3)

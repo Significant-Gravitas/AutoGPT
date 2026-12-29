@@ -15,7 +15,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from prisma import Prisma
+from prisma import Json, Prisma
 from prisma._builder import METHOD_OPERATION_MAPPING
 from prisma.errors import DataError, PrismaError, RawQueryError, UniqueViolationError
 
@@ -363,3 +363,30 @@ def test_the_prisma_internals_the_database_layer_builds_on_are_still_there():
         "the datasource it connects with": ["postgresql://pinned/db?pool_timeout=10"],
         "the writes it notes": sent_as_mutations - {"query_first"},
     }
+
+
+async def test_a_saved_text_is_sent_with_its_unicode_line_boundaries_unchanged(
+    monkeypatch,
+):
+    """Prisma indents a query it has written the values into, and its own indent
+    adds spaces after a U+2028, U+2029 or U+0085 inside one, more on every save.
+    Checked on the query the client sends, so an upgrade of Prisma that stops
+    using the indent `db_errors` replaces fails here."""
+    text = "Care\u2028card\u2029night\u0085run"
+    sent: list[str] = []
+
+    async def query(content: str, *, tx_id: str | None) -> object:
+        sent.append(json.loads(content)["query"])
+        return {"data": {"result": {"count": 1}}}
+
+    async with _engine_answering() as engine:
+        monkeypatch.setattr(engine, "query", query)
+        await _client_on(engine).user.update_many(
+            where={"name": text},
+            data={"name": text, "metadata": Json({"note": text})},
+        )
+
+    (query_sent,) = sent
+    assert query_sent.count(text) == 3
+    # The query itself is still indented.
+    assert "\n    where: {\n" in query_sent

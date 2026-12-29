@@ -2,12 +2,17 @@
 
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Button } from "@/components/atoms/Button/Button";
+import { Checkbox } from "@/components/atoms/Checkbox/Checkbox";
 import { Input } from "@/components/atoms/Input/Input";
+import { Label } from "@/components/atoms/Label/Label";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
+import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { Textarea } from "@/components/atoms/Textarea/Textarea";
+import { TimeInput } from "@/components/atoms/TimeInput/TimeInput";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import Link from "next/link";
+import { NO_WORKFLOW, workflowOptions } from "./helpers";
 import {
   MAX_COOLDOWN_MINUTES,
   MAX_IDLE_MINUTES,
@@ -140,26 +145,21 @@ export function ExpertIdleSection({ expert }: Props) {
           </div>
 
           {expert.workflows.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="expert-idle-workflow">
-                <Text variant="small" weight="medium" as="span">
-                  Workflow to run
-                </Text>
-              </label>
-              <select
-                id="expert-idle-workflow"
-                value={workflowId}
-                onChange={(event) => setWorkflowId(event.target.value)}
-                className="agpt-border-input rounded-md border bg-canvas px-3 py-2 text-body"
-              >
-                <option value="">None</option>
-                {expert.workflows.map((workflow) => (
-                  <option key={workflow.id} value={workflow.id}>
-                    {workflow.name ?? "Untitled workflow"}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Select
+              id="expert-idle-workflow"
+              size="small"
+              label="Workflow to run"
+              labelVariant="small"
+              value={workflowId || NO_WORKFLOW}
+              // Radix reports "" while a new value is being matched to its
+              // item, which is never a choice.
+              onValueChange={(value) => {
+                if (value) setWorkflowId(value === NO_WORKFLOW ? "" : value);
+              }}
+              options={workflowOptions(expert.workflows)}
+              disabled={isLoading || loadFailed || isPending}
+              wrapperClassName="!mb-0"
+            />
           ) : null}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -188,7 +188,7 @@ export function ExpertIdleSection({ expert }: Props) {
               value={cooldownMinutes}
               error={
                 cooldownInvalid
-                  ? `Enter 1 to ${MAX_COOLDOWN_MINUTES} minutes, or leave empty`
+                  ? `Enter ${MIN_IDLE_MINUTES} to ${MAX_COOLDOWN_MINUTES} minutes, or leave empty`
                   : undefined
               }
               onChange={(event) => setCooldownMinutes(event.target.value)}
@@ -196,24 +196,31 @@ export function ExpertIdleSection({ expert }: Props) {
             />
           </div>
 
-          <label className="flex items-start gap-2">
-            <input
-              type="checkbox"
-              className="mt-1"
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="expert-idle-count-automation"
               checked={countAutomation}
-              onChange={(event) => setCountAutomation(event.target.checked)}
+              onCheckedChange={(checked) =>
+                setCountAutomation(checked === true)
+              }
+              aria-describedby="expert-idle-count-automation-hint"
             />
-            <span className="flex flex-col">
-              <Text variant="small" weight="medium" as="span">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="expert-idle-count-automation">
                 Count routines and scheduled chats as activity
+              </Label>
+              <Text
+                id="expert-idle-count-automation-hint"
+                variant="small"
+                tone="secondary"
+              >
+                Off: only chats you start, and messages you send, count, so{" "}
+                {expert.name} still counts as idle while its routines run. The
+                chat of the latest idle run counts only for what you write in
+                it.
               </Text>
-              <Text variant="small" tone="secondary" as="span">
-                Off: only chats you start count, so {expert.name} still counts
-                as idle while its routines run. This idle run&apos;s own chat
-                never counts.
-              </Text>
-            </span>
-          </label>
+            </div>
+          </div>
 
           <fieldset className="flex flex-col gap-3">
             <legend>
@@ -227,66 +234,51 @@ export function ExpertIdleSection({ expert }: Props) {
             </Text>
             <div className="flex flex-wrap gap-3">
               {WEEKDAYS.map((day) => (
-                <label key={day.value} className="flex items-center gap-1">
-                  <input
-                    type="checkbox"
+                <div key={day.value} className="flex items-center gap-1">
+                  <Checkbox
+                    id={`expert-idle-day-${day.value}`}
                     checked={activeDays.includes(day.value)}
-                    onChange={() => toggleDay(day.value)}
+                    onCheckedChange={() => toggleDay(day.value)}
                   />
-                  <Text variant="small" as="span">
+                  <Label htmlFor={`expert-idle-day-${day.value}`}>
                     {day.label}
-                  </Text>
-                </label>
+                  </Label>
+                </div>
               ))}
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="expert-idle-start">
-                  <Text variant="small" as="span">
-                    From
-                  </Text>
-                </label>
-                <input
-                  id="expert-idle-start"
-                  type="time"
-                  value={startTime}
-                  onChange={(event) => setStartTime(event.target.value)}
-                  className="agpt-border-input rounded-md border bg-canvas px-3 py-2 text-body"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="expert-idle-end">
-                  <Text variant="small" as="span">
-                    Until
-                  </Text>
-                </label>
-                <input
-                  id="expert-idle-end"
-                  type="time"
-                  value={endTime}
-                  onChange={(event) => setEndTime(event.target.value)}
-                  className="agpt-border-input rounded-md border bg-canvas px-3 py-2 text-body"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="expert-idle-timezone">
-                  <Text variant="small" as="span">
-                    Timezone
-                  </Text>
-                </label>
-                <select
-                  id="expert-idle-timezone"
-                  value={timezone}
-                  onChange={(event) => setTimezone(event.target.value)}
-                  className="agpt-border-input rounded-md border bg-canvas px-3 py-2 text-body"
-                >
-                  {timezoneOptions(timezone).map((zone) => (
-                    <option key={zone} value={zone}>
-                      {zone}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <TimeInput
+                id="expert-idle-start"
+                size="small"
+                label="From"
+                value={startTime}
+                onChange={setStartTime}
+                wrapperClassName="!mb-0"
+              />
+              <TimeInput
+                id="expert-idle-end"
+                size="small"
+                label="Until"
+                value={endTime}
+                onChange={setEndTime}
+                wrapperClassName="!mb-0"
+              />
+              <Select
+                id="expert-idle-timezone"
+                size="small"
+                label="Timezone"
+                labelVariant="small"
+                value={timezone}
+                onValueChange={(value) => {
+                  if (value) setTimezone(value);
+                }}
+                options={timezoneOptions(timezone).map((zone) => ({
+                  value: zone,
+                  label: zone,
+                }))}
+                disabled={isLoading || loadFailed || isPending}
+                wrapperClassName="!mb-0"
+              />
             </div>
             {hoursError ? (
               <Text variant="small" tone="danger">

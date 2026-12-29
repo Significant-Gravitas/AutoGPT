@@ -14,7 +14,6 @@ never see, set, pause or trigger another account's idle instructions. A foreign
 expert and a missing one answer the same way.
 """
 
-import json
 import logging
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -22,9 +21,14 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import prisma.enums
+import prisma.errors
 import prisma.models
 import prisma.types
 from pydantic import BaseModel, Field, model_validator
+
+from backend.copilot.scheduled_chats.streaks import PAUSE_AFTER
+from backend.data.db import query_raw_with_schema
+from backend.data.expert_access import ExpertAccess, expert_access, owner_access_where
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +45,12 @@ _MINUTES_PER_DAY = 24 * 60
 # sweep asks the live turn registry before deciding (see ``stale_in_flight``).
 BUSY_STALE_AFTER = timedelta(hours=6)
 
-# Chats read per page when looking for the expert's last real activity, or for
-# chats that look stuck. Both read on until the answer is certain.
-_ACTIVITY_PAGE = 50
+# A workflow run still queued or running this long after it was created is
+# taken to be lost, so it cannot block idle runs for good.
+RUN_STALE_AFTER = timedelta(days=1)
+
+# Chats read per page when looking for chats that look stuck. It reads on until
+# every one has been seen.
 _STALE_PAGE = 100
 # One sweep pass reads this many instructions per page, and at most this many
 # pages before it gives the pages' runs a turn and picks up where it stopped.
@@ -54,6 +61,10 @@ SKIP_BUSY = "The expert was busy."
 SKIP_BUDGET = "The expert's spend limit was reached."
 SKIP_UNAVAILABLE = "The expert was paused or archived."
 SKIP_USAGE = "Your usage limit was reached."
+SKIP_ORGANIZATION = "The expert's organization no longer allows it to run."
+SKIP_UNCHECKED = "The expert's organization could not be checked."
+SKIP_NO_WORKFLOW = "The chosen workflow is no longer in your library."
+SKIP_FAILING = f"Paused after {PAUSE_AFTER} runs in a row failed."
 
 
 class IdleInstructionNotFoundError(Exception):
@@ -300,19 +311,18 @@ def idle_turn_message(
 
 
 # The same rule as `experts_db.LIVE_WORKFLOWS` (not imported: that module
-# imports this one). A library agent the owner deleted is a soft delete, so the
-# row stays; it must not be sent as a task.
-_LIVE_WORKFLOW_WHERE: dict[str, Any] = {
-    "OR": [{"libraryAgentId": None}, {"LibraryAgent": {"is": {"isDeleted": False}}}]
-}
+# imports this one), except that a row with no library agent is left out too:
+# there is nothing a run could be told to start. A library agent the owner
+# deleted is a soft delete, so the row stays; it must not be sent as a task.
+_LIVE_WORKFLOW_WHERE: dict[str, Any] = {"LibraryAgent": {"is": {"isDeleted": False}}}
 
 
 def _live_workflow(workflow: Any) -> Any:
-    """The workflow row when its library agent still exists, else None."""
-    if workflow is None:
+    """The workflow row when it has a library agent that still exists, else None."""
+    if workflow is None or workflow.libraryAgentId is None:
         return None
     agent = getattr(workflow, "LibraryAgent", None)
-    if workflow.libraryAgentId is not None and (agent is None or agent.isDeleted):
+    if agent is None or agent.isDeleted:
         return None
     return workflow
 
@@ -326,12 +336,15 @@ def _workflow_name(workflow: prisma.models.ExpertWorkflow) -> str | None:
 
 
 def _to_model(row: prisma.models.ExpertIdleInstruction) -> IdleInstruction:
+    # A workflow gone from the library reads as none, so the owner can save the
+    # form again instead of sending back an id the save refuses.
+    workflow = _live_workflow(row.Workflow)
     return IdleInstruction(
         id=row.id,
         expert_id=row.expertId,
         prompt=row.prompt,
-        workflow_id=row.workflowId,
-        workflow_name=_workflow_name(row.Workflow) if row.Workflow else None,
+        workflow_id=workflow.id if workflow else None,
+        workflow_name=_workflow_name(workflow) if workflow else None,
         idle_minutes=row.idleMinutes,
         cooldown_minutes=row.cooldownMinutes,
         paused=row.pausedAt is not None,
@@ -355,7 +368,7 @@ _INCLUDE: prisma.types.ExpertIdleInstructionInclude = {
 
 async def _require_owned_expert(user_id: str, expert_id: str) -> None:
     expert = await prisma.models.Expert.prisma().find_first(
-        where={"id": expert_id, "ownerUserId": user_id, "isTemplate": False}
+        where={"id": expert_id, **owner_access_where(user_id)}
     )
     if expert is None:
         raise IdleInstructionNotFoundError(expert_id)
@@ -400,18 +413,27 @@ async def set_idle_instruction(
         "activeStartMinute": data.active_start_minute,
         "activeEndMinute": data.active_end_minute,
         "activeTimezone": data.active_timezone,
+        # A saved edit may be the fix, so failures are counted afresh.
+        "failureStreak": 0,
     }
     table = prisma.models.ExpertIdleInstruction.prisma()
-    # One statement on the unique expertId: two first saves at once cannot
-    # both create. The caller owns the expert (checked above).
-    row = await table.upsert(
-        where={"expertId": expert_id},
-        data={
-            "create": {"expertId": expert_id, "userId": user_id, **fields},  # type: ignore[typeddict-item]
-            "update": fields,  # type: ignore[typeddict-item]
-        },
-        include=_INCLUDE,
-    )
+    try:
+        row = await table.upsert(
+            where={"expertId": expert_id},
+            data={
+                "create": {"expertId": expert_id, "userId": user_id, **fields},  # type: ignore[typeddict-item]
+                "update": fields,  # type: ignore[typeddict-item]
+            },
+            include=_INCLUDE,
+        )
+    except prisma.errors.UniqueViolationError:
+        # With a relation included, Prisma upserts by reading then writing, so
+        # another first save can create the row in between.
+        row = await table.update(
+            where={"expertId": expert_id},
+            data=fields,  # type: ignore[arg-type]
+            include=_INCLUDE,
+        )
     assert row is not None
     return _to_model(row)
 
@@ -425,7 +447,11 @@ async def set_idle_paused(
         raise IdleInstructionNotFoundError(expert_id)
     row = await table.update(
         where={"id": existing.id},
-        data={"pausedAt": datetime.now(timezone.utc) if paused else None},
+        data=(
+            {"pausedAt": datetime.now(timezone.utc)}
+            if paused
+            else {"pausedAt": None, "failureStreak": 0, "lastSkipReason": None}
+        ),
         include=_INCLUDE,
     )
     assert row is not None
@@ -440,16 +466,26 @@ async def delete_idle_instruction(user_id: str, expert_id: str) -> None:
         raise IdleInstructionNotFoundError(expert_id)
 
 
-def _origin(metadata: Any) -> str | None:
-    if isinstance(metadata, str):
-        try:
-            metadata = json.loads(metadata)
-        except ValueError:
-            return None
-    if isinstance(metadata, dict):
-        origin = metadata.get("origin")
-        return origin if isinstance(origin, str) else None
-    return None
+class _LastActivity(BaseModel):
+    lastActivity: datetime | None
+
+
+# The newer of two things: the latest change to a counted chat, and the owner's
+# latest message in any chat of the expert, so that talking in a chat automation
+# opened (an idle run's, a routine's) counts. One query whatever the number of
+# chats. $1 owner, $2 expert, $3 chats left out, $4 count automation chats.
+_LAST_ACTIVITY_SQL = """
+SELECT GREATEST(
+    (SELECT MAX(s."updatedAt") FROM {schema_prefix}"ChatSession" s
+      WHERE s."userId" = $1 AND s."expertId" = $2 AND s."archivedAt" IS NULL
+        AND NOT (s."id" = ANY($3::text[]))
+        AND ($4::boolean OR s."metadata"->>'origin' IS DISTINCT FROM 'automation')),
+    (SELECT MAX(m."createdAt") FROM {schema_prefix}"ChatMessage" m
+      JOIN {schema_prefix}"ChatSession" s ON s."id" = m."sessionId"
+      WHERE m."authorUserId" = $1 AND m."role" = 'user'
+        AND s."userId" = $1 AND s."expertId" = $2 AND s."archivedAt" IS NULL)
+) AS "lastActivity"
+"""
 
 
 async def expert_activity(
@@ -464,50 +500,32 @@ async def expert_activity(
 ) -> tuple[datetime, bool]:
     """``(last_activity_at, busy)`` for an expert.
 
-    Busy means a chat of this expert has a turn queued or running. Last
-    activity is the latest change to a chat someone is actually using: chats
-    that automation opened (routines, scheduled follow-ups, earlier idle runs)
-    do not count by default, or an idle run would make the expert look active
-    and push its own next run back. ``count_automation`` lets the owner count
-    them anyway; the chat of the latest idle run (``exclude_session_id``) never
-    counts. ``floor`` (when the expert was hired) stands in when it has no
-    such chat.
+    Busy is ``expert_is_busy``. Last activity is when the expert was last
+    used: the latest change to a chat someone is using, or the owner's latest
+    message in any of its chats. Chats that automation opened (routines,
+    scheduled follow-ups, earlier idle runs) do not count by themselves, or an
+    idle run would make the expert look active and push its own next run back.
+    ``count_automation`` lets the owner count them anyway; the chat of the
+    latest idle run (``exclude_session_id``) counts only for what the owner
+    said in it. ``floor`` (when the expert was hired) stands in when there is
+    nothing later.
     """
-    sessions = prisma.models.ChatSession.prisma()
     busy = await expert_is_busy(user_id, expert_id, now=now)
-    cursor_updated: datetime | None = None
-    cursor_id: str | None = None
-    while True:
-        where: dict[str, Any] = {
-            "userId": user_id,
-            "expertId": expert_id,
-            "archivedAt": None,
-            # A chat untouched since the hire cannot beat `floor`.
-            "updatedAt": {"gt": floor},
-        }
-        if cursor_updated is not None and cursor_id is not None:
-            # Keyset, not offset: an archive or an update between pages must
-            # not skip the chat that sat on the previous page boundary.
-            where["OR"] = [
-                {"updatedAt": {"lt": cursor_updated}},
-                {"updatedAt": cursor_updated, "id": {"lt": cursor_id}},
-            ]
-        rows = await sessions.find_many(
-            where=where,
-            order=[{"updatedAt": "desc"}, {"id": "desc"}],
-            take=_ACTIVITY_PAGE,
-        )
-        for row in rows:
-            if row.id == exclude_session_id or row.id in exclude_session_ids:
-                continue
-            if count_automation or _origin(row.metadata) != "automation":
-                return max(row.updatedAt, floor), busy
-        if len(rows) < _ACTIVITY_PAGE:
-            # Every chat was looked at and none counts: only now is the hire
-            # time the answer.
-            return floor, busy
-        cursor_updated = rows[-1].updatedAt
-        cursor_id = rows[-1].id
+    left_out = [*exclude_session_ids, exclude_session_id]
+    rows = await query_raw_with_schema(
+        _LAST_ACTIVITY_SQL,
+        user_id,
+        expert_id,
+        [session_id for session_id in left_out if session_id is not None],
+        count_automation,
+        model=_LastActivity,
+    )
+    last = rows[0].lastActivity
+    if last is None:
+        return floor, busy
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return max(last, floor), busy
 
 
 async def expert_is_busy(
@@ -517,10 +535,12 @@ async def expert_is_busy(
     now: datetime,
     exclude_session_id: str | None = None,
 ) -> bool:
-    """Whether a chat of this expert has a turn queued or running right now.
-    The sweep asks again just before it claims a run, because a turn can start
-    after the list of due instructions was read. ``exclude_session_id`` leaves
-    out the idle chat being admitted, which is not busy until that admit."""
+    """Whether this expert is working right now: a chat of it has a turn queued
+    or running, or one of its workflow runs is (one an idle turn started and
+    left running included, so runs do not stack). The sweep asks again just
+    before it claims a run, because a turn can start after the list of due
+    instructions was read. ``exclude_session_id`` leaves out the idle chat
+    being admitted, which is not busy until that admit."""
     where: dict[str, Any] = {
         "userId": user_id,
         "expertId": expert_id,
@@ -535,7 +555,23 @@ async def expert_is_busy(
     }
     if exclude_session_id is not None:
         where["id"] = {"not": exclude_session_id}
-    return await prisma.models.ChatSession.prisma().count(where=where) > 0
+    if await prisma.models.ChatSession.prisma().count(where=where) > 0:
+        return True
+    runs = await prisma.models.AgentGraphExecution.prisma().count(
+        where={
+            "userId": user_id,
+            "expertId": expert_id,
+            "isDeleted": False,
+            "executionStatus": {
+                "in": [
+                    prisma.enums.AgentExecutionStatus.QUEUED,
+                    prisma.enums.AgentExecutionStatus.RUNNING,
+                ]
+            },
+            "createdAt": {"gte": now - RUN_STALE_AFTER},
+        }
+    )
+    return runs > 0
 
 
 async def stale_in_flight(user_id: str, expert_id: str, *, now: datetime) -> list[str]:
@@ -638,7 +674,7 @@ async def list_due_idle_instructions(
 async def _due_instruction(row, now: datetime) -> DueIdleInstruction | None:
     """The due run for one listed row, or None when it should not start."""
     expert = row.Expert
-    if expert is None or expert.ownerUserId != row.userId:
+    if expert is None or expert_access(row.userId, expert) is not ExpertAccess.OWNER:
         # The row's owner is not the expert's owner: never run it.
         return None
     # The cheap tests first: the chat scan below is the costly part.
@@ -681,6 +717,8 @@ async def _due_instruction(row, now: datetime) -> DueIdleInstruction | None:
     workflow = _live_workflow(row.Workflow)
     if not row.prompt and workflow is None:
         # Nothing left to send: a workflow gone from the library, no prompt.
+        if row.lastSkipReason != SKIP_NO_WORKFLOW:
+            await record_idle_skip(row.id, SKIP_NO_WORKFLOW)
         return None
     return DueIdleInstruction(
         id=row.id,
@@ -792,6 +830,27 @@ async def record_idle_skip(instruction_id: str, reason: str) -> None:
     ``lastRunAt`` is not touched: it may already belong to another sweep's run."""
     await prisma.models.ExpertIdleInstruction.prisma().update_many(
         where={"id": instruction_id}, data={"lastSkipReason": reason}
+    )
+
+
+async def record_idle_run_outcome(
+    instruction_id: str, user_id: str, *, failed: bool
+) -> None:
+    """Count how an idle turn ended. ``PAUSE_AFTER`` failures in a row pause the
+    instruction, as they do a routine: it has no scheduler job to stop, and
+    would otherwise start a billed turn every cooldown."""
+    table = prisma.models.ExpertIdleInstruction.prisma()
+    where: prisma.types.ExpertIdleInstructionWhereInput = {
+        "id": instruction_id,
+        "userId": user_id,
+    }
+    if not failed:
+        await table.update_many(where=where, data={"failureStreak": 0})
+        return
+    await table.update_many(where=where, data={"failureStreak": {"increment": 1}})
+    await table.update_many(
+        where={**where, "pausedAt": None, "failureStreak": {"gte": PAUSE_AFTER}},
+        data={"pausedAt": datetime.now(timezone.utc), "lastSkipReason": SKIP_FAILING},
     )
 
 

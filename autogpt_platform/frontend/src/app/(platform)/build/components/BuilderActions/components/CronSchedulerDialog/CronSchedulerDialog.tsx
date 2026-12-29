@@ -28,6 +28,7 @@ export function CronSchedulerDialog({
   credentials,
 }: CronSchedulerDialogProps) {
   const {
+    cronExpression,
     setCronExpression,
     userTimezone,
     timezoneDisplay,
@@ -128,7 +129,9 @@ export function CronSchedulerDialog({
           </Button>
           <Button
             loading={isCreatingSchedule}
-            disabled={isCreatingSchedule || !isReady}
+            // The scheduler reports no expression while a field is invalid,
+            // such as an interval of 45 minutes.
+            disabled={isCreatingSchedule || !isReady || !cronExpression.trim()}
             onClick={handleCreateSchedule}
             className="h-fit"
           >
