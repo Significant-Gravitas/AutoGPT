@@ -36,10 +36,10 @@ export function HomeBar({
         <Button
           variant="ghost"
           size="icon"
+          tone="on-warning"
           onClick={onDismiss}
           aria-label={dismissLabel}
           title={dismissLabel}
-          className="hover:border-orange/25 hover:bg-orange/25"
         >
           <Icon icon={Cancel01Icon} className="h-4 w-4" />
         </Button>

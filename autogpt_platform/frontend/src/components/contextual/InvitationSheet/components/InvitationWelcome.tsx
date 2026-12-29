@@ -163,9 +163,11 @@ function PeopleLine({
       <div className="flex items-center gap-3">
         <span className="flex shrink-0 -space-x-2">
           {people.faces.map((face) => (
-            <Avatar key={face.id} className="size-8 ring-2 ring-surface">
-              <AvatarFallback size={32}>{face.name}</AvatarFallback>
-            </Avatar>
+            <span key={face.id} className="rounded-full ring-2 ring-surface">
+              <Avatar className="size-8">
+                <AvatarFallback size={32}>{face.name}</AvatarFallback>
+              </Avatar>
+            </span>
           ))}
         </span>
         <Text variant="small" tone="secondary" className="min-w-0 break-words">
@@ -182,10 +184,10 @@ function LoadingLists() {
       <div className="flex flex-col gap-2">
         <ListHeading label="Your teams" />
         <div className="flex flex-col divide-y divide-separator rounded-lg border border-border-base">
-          {["w-24", "w-20"].map((width) => (
-            <div key={width} className="flex items-center gap-3 px-3 py-2.5">
+          {[0, 1].map((row) => (
+            <div key={row} className="flex items-center gap-3 px-3 py-2.5">
               <Skeleton className="size-6" />
-              <Skeleton className={`h-4 ${width}`} />
+              <Skeleton className="h-4 w-24" />
               <Skeleton className="ml-auto h-3 w-14" />
             </div>
           ))}
@@ -196,10 +198,9 @@ function LoadingLists() {
         <div className="flex items-center gap-3">
           <span className="flex shrink-0 -space-x-2">
             {[0, 1, 2, 3].map((face) => (
-              <Skeleton
-                key={face}
-                className="size-8 rounded-full ring-2 ring-surface"
-              />
+              <span key={face} className="rounded-full ring-2 ring-surface">
+                <Skeleton className="size-8 rounded-full" />
+              </span>
             ))}
           </span>
           <Skeleton className="h-3 w-40" />
