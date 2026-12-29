@@ -1,0 +1,54 @@
+"use client";
+
+import { useState } from "react";
+
+import {
+  resolveExpertIdentity,
+  useExpertMap,
+} from "@/app/(platform)/copilot/useExpertMap";
+import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
+import { useNowMinute } from "@/hooks/useNowMinute";
+
+import { CHATS_SHOWN } from "../../helpers";
+import { useTeamChats } from "../../useTeamChats";
+import { useTeamFileCount } from "../../useTeamFileCount";
+
+interface Args {
+  orgID: string;
+  teamID: string;
+}
+
+export function useOnlyYouBox({ orgID, teamID }: Args) {
+  const now = useNowMinute();
+  const [showsAll, setShowsAll] = useState(false);
+  const chats = useTeamChats({ orgID, teamID });
+  const files = useTeamFileCount({ orgID, teamID });
+  const experts = useExpertMap({ organizationId: orgID, teamId: null });
+
+  function expertOf(session: SessionSummaryResponse) {
+    if (!session.expert_id) return null;
+    // Undefined until the experts load.
+    return (
+      resolveExpertIdentity(session.expert_id, experts.expertsById, {
+        settled: experts.hasExpertsLoaded,
+        errored: experts.hasExpertsErrored,
+      }) ?? undefined
+    );
+  }
+
+  return {
+    now,
+    experts: experts.activeExperts,
+    expertOf,
+    chats: showsAll ? chats.chats : chats.chats.slice(0, CHATS_SHOWN),
+    total: chats.total,
+    hasMoreToShow: !showsAll && chats.chats.length > CHATS_SHOWN,
+    // Past what one request returns, the sidebar has the rest.
+    hasOlder: showsAll && chats.total > chats.chats.length,
+    showAll: () => setShowsAll(true),
+    files,
+    isLoading: chats.isLoading || files.isLoading,
+    isChatsError: chats.isError,
+    refetchChats: chats.refetch,
+  };
+}

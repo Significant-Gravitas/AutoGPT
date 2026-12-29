@@ -1,21 +1,25 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
 
+import type { ExpertIdentity } from "@/app/(platform)/copilot/useExpertMap";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
+import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { getHomeSessionHref } from "@/services/org-team/builder";
 
-import { chatTitle, formatChatDate } from "../helpers";
+import { chatTitle, formatChatTime } from "../helpers";
+import { ChatFace } from "./ChatFace";
+import { ROW_CLASS } from "./RowList";
 
 interface Props {
   session: SessionSummaryResponse;
-  // Under the title: who else is in a shared chat. A private one's is "Only you".
-  detail?: ReactNode;
-  icon?: ReactNode;
+  // Whom the chat is with: null for Otto, undefined until the experts load.
+  expert: ExpertIdentity | null | undefined;
+  now: number;
 }
 
 /** A chat in the team, opening it as Recent chats in the sidebar does. */
-export function ChatRow({ session, detail, icon }: Props) {
+export function ChatRow({ session, expert, now }: Props) {
   return (
     <li>
       <Link
@@ -24,20 +28,29 @@ export function ChatRow({ session, detail, icon }: Props) {
           session.organization_id ?? null,
           session.team_id ?? null,
         )}
-        className="flex items-center gap-3 px-4 py-3 transition-colors duration-fast hover:bg-surface-hover"
+        className={ROW_CLASS}
       >
+        <ChatFace expert={expert} size={32} />
         <div className="flex min-w-0 flex-1 flex-col">
           <Text variant="body" weight="medium" className="truncate">
             {chatTitle(session)}
           </Text>
           <Text variant="small" tone="muted" className="truncate">
-            {detail ?? "Only you"}
+            {expert === undefined ? " " : (expert?.name ?? AUTOPILOT_NAME)}
           </Text>
         </div>
-        {icon}
-        <Text variant="small" tone="muted" className="shrink-0">
-          {formatChatDate(session.updated_at)}
-        </Text>
+        {session.is_processing ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            <LoadingSpinner size="small" />
+            <Text as="span" variant="small" tone="muted">
+              Working
+            </Text>
+          </span>
+        ) : (
+          <Text variant="small" tone="muted" className="shrink-0">
+            {formatChatTime(session.updated_at, now)}
+          </Text>
+        )}
       </Link>
     </li>
   );

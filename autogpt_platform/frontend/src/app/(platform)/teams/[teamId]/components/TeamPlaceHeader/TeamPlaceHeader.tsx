@@ -1,71 +1,49 @@
-"use client";
-
-import { Chatting01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
+import NextLink from "next/link";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { Button } from "@/components/atoms/Button/Button";
-import { Link } from "@/components/atoms/Link/Link";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { describeTeamPlace } from "../../helpers";
-import { useTeamPlaceHeader } from "./useTeamPlaceHeader";
 
 interface Props {
   team: TeamResponse;
-  orgID: string;
   orgName: string;
-  isMember: boolean;
 }
 
-export function TeamPlaceHeader({ team, orgID, orgName, isMember }: Props) {
-  const { startChat, startWorkflow } = useTeamPlaceHeader({
-    orgID,
-    teamID: team.id,
-  });
+export function TeamPlaceHeader({ team, orgName }: Props) {
+  const about = describeTeamPlace(team, orgName);
 
   return (
     <header className="flex flex-col gap-3">
-      <Link href="/teams" variant="secondary">
-        All teams
-      </Link>
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-3">
-          <TeamTile
-            teamId={team.id}
-            name={team.name}
-            isDefault={team.is_default}
-            size="large"
-          />
-          <div className="flex min-w-0 flex-col">
-            <Text variant="h3" as="h1" className="truncate">
-              {team.name}
+      <NextLink
+        href="/teams"
+        className="inline-flex items-center gap-1.5 self-start rounded-sm text-foreground-secondary hover:underline focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
+      >
+        <Icon icon={ArrowLeft02Icon} size={14} />
+        <Text as="span" variant="body-sm" tone="inherit">
+          All teams
+        </Text>
+      </NextLink>
+      <div className="flex min-w-0 items-start gap-3">
+        <TeamTile
+          teamId={team.id}
+          name={team.name}
+          isDefault={team.is_default}
+          size="large"
+        />
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <Text variant="h3" as="h1" className="line-clamp-3 break-words">
+            {team.name}
+          </Text>
+          {about ? (
+            <Text variant="body" tone="secondary" className="break-words">
+              {about}
             </Text>
-            <Text variant="small" tone="secondary">
-              {describeTeamPlace(team, orgName)}
-            </Text>
-          </div>
+          ) : null}
         </div>
-        {isMember ? (
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="secondary"
-              size="small"
-              leadingIcon={Chatting01Icon}
-              onClick={startChat}
-            >
-              New chat
-            </Button>
-            <Button
-              variant="primary"
-              size="small"
-              leadingIcon={PlusSignIcon}
-              onClick={startWorkflow}
-            >
-              New workflow
-            </Button>
-          </div>
-        ) : null}
       </div>
     </header>
   );
