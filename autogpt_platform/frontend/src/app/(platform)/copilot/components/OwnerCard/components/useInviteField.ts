@@ -76,15 +76,18 @@ export function useInviteField({
     if (isSending || BLOCKING.has(answer?.kind) || !isAddress(email)) return;
     setIsSending(true);
     try {
-      const response = await send();
-      setSent(okData(response) ?? null);
-      setEmail("");
-      setIsFinished(false);
+      showSent(await send());
       await refresh();
     } catch (error) {
       await explainRefusal(error);
     }
     setIsSending(false);
+  }
+
+  function showSent(response: Awaited<ReturnType<typeof send>>) {
+    setSent(okData(response) ?? null);
+    setEmail("");
+    setIsFinished(false);
   }
 
   // Somebody else may have invited them, or taken the last seat: then the
