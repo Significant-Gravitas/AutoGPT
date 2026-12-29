@@ -30,3 +30,30 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+          # TEMPORARY, for the move from Poetry to uv (SECRT-4438). uv.lock is a new
+          # file, so the review takes every package in it as added. These advisories
+          # are about versions that dev had in poetry.lock before. Remove the list as
+          # soon as uv.lock is on dev.
+          allow-ghsas: >-
+            GHSA-3936-cmfr-pm3m,
+            GHSA-cg8m-r9f2-5wm2,
+            GHSA-88pj-cgpg-492r,
+            GHSA-f5rx-pv38-28f9,
+            GHSA-q3p5-v4g2-85hm,
+            GHSA-v4x8-3wr5-3wq8,
+            GHSA-j5g9-f88f-gfj3,
+            GHSA-3jp2-3mrg-2vxc,
+            GHSA-7984-qgvg-3j9c,
+            GHSA-8w9h-qcf8-jg86,
+            GHSA-gxwc-9pfr-x84p,
+            GHSA-x24x-6cph-g679,
+            GHSA-7f5h-v6xp-fcq8,
+            GHSA-82w8-qh3p-5jfq,
+            GHSA-wqp7-x3pw-xc5r,
+            GHSA-394h-qwmc-48pf,
+            GHSA-5vjq-rrrf-7h2q,
+            GHSA-6w3r-xr62-4xcp,
+            GHSA-8rjx-v5ww-45pp,
+            GHSA-c947-3pg5-gm8q,
+            GHSA-c978-59m8-c77v,
+            GHSA-vxj4-q4g9-crj7
