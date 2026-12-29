@@ -11,17 +11,23 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { countLabel, groupTeams, whoCanStart } from "../../helpers";
+import { countLabel, groupTeams, matchTeams, whoCanStart } from "../../helpers";
 import { useArrivalMarker } from "../../useArrivalMarker";
 import { useRefreshTeams } from "../../useRefreshTeams";
 import { useTeamRights } from "../../useTeamRights";
 import type { TeamDialog } from "../TeamRowMenu/TeamRowMenu";
 
+// A list this long can be read at a glance.
+const MAX_TEAMS_WITHOUT_SEARCH = 7;
+
 interface Args {
   orgID: string;
+  orgName: string;
 }
 
-export function useAllTeamsView({ orgID }: Args) {
+export function useAllTeamsView({ orgID, orgName }: Args) {
+  const [query, setQuery] = useState("");
+  const [newTeamName, setNewTeamName] = useState("");
   const [joiningIDs, setJoiningIDs] = useState<string[]>([]);
   const [joinedIDs, setJoinedIDs] = useState<string[]>([]);
 
@@ -42,7 +48,10 @@ export function useAllTeamsView({ orgID }: Args) {
     { query: { select: okData } },
   );
   const teams = teamsQuery.data;
-  const groups = groupTeams(teams ?? [], joinedIDs);
+  const hasSearch = (teams?.length ?? 0) > MAX_TEAMS_WITHOUT_SEARCH;
+  const typed = hasSearch ? query.trim() : "";
+  const found = matchTeams(teams ?? [], typed, orgName);
+  const groups = groupTeams(found, joinedIDs);
 
   const { mutateAsync: joinTeam } = usePostV2SelfJoinOpenWorkspace({
     mutation: {
@@ -94,6 +103,12 @@ export function useAllTeamsView({ orgID }: Args) {
     ...groups,
     openCount: groups.open.filter((team) => !team.is_member).length,
     isOnlyGeneral: teams?.length === 1,
+    isInEveryOpenTeam: !typed && found.length > 1 && !groups.open.length,
+    hasSearch,
+    query,
+    setQuery,
+    // What was typed, when no team holds it.
+    missed: typed && !found.length ? typed : "",
     whoCanStart: isOrgAdmin ? "" : whoCanStart(members),
     isLoading: teamsQuery.isLoading,
     isError: teamsQuery.isError && !teams,
@@ -103,7 +118,12 @@ export function useAllTeamsView({ orgID }: Args) {
     join: (team: TeamResponse) => void join(team),
     isOrgAdmin,
     isNewTeamOpen: isOrgAdmin && isNewTeamOpen,
-    setIsNewTeamOpen,
+    newTeamName,
+    openNewTeam: (name = "") => {
+      setNewTeamName(name);
+      setIsNewTeamOpen(true);
+    },
+    closeNewTeam: () => setIsNewTeamOpen(false),
     canChange,
     dialog: readDialog(),
     openDialog: (kind: TeamDialog, team: TeamResponse) =>

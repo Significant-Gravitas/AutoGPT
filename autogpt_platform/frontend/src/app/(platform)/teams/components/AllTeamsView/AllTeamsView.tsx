@@ -7,11 +7,14 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 
+import { MAX_TEAM_NAME_LENGTH } from "../../helpers";
 import { AllTeamsHead } from "../AllTeamsHead/AllTeamsHead";
 import { GroupRow } from "../GroupRow/GroupRow";
 import { LeaveTeamDialog } from "../LeaveTeamDialog/LeaveTeamDialog";
 import { NewTeamDialog } from "../NewTeamDialog/NewTeamDialog";
+import { NoTeamMatches } from "../NoTeamMatches/NoTeamMatches";
 import { OnlyGeneral } from "../OnlyGeneral/OnlyGeneral";
 import { TeamGroup } from "../TeamGroup/TeamGroup";
 import { TeamRowMenu } from "../TeamRowMenu/TeamRowMenu";
@@ -32,6 +35,11 @@ export function AllTeamsView({ orgID, orgName }: Props) {
     openCount,
     privateOnes,
     isOnlyGeneral,
+    isInEveryOpenTeam,
+    hasSearch,
+    query,
+    setQuery,
+    missed,
     whoCanStart,
     isLoading,
     isError,
@@ -41,12 +49,14 @@ export function AllTeamsView({ orgID, orgName }: Props) {
     join,
     isOrgAdmin,
     isNewTeamOpen,
-    setIsNewTeamOpen,
+    newTeamName,
+    openNewTeam,
+    closeNewTeam,
     canChange,
     dialog,
     openDialog,
     closeDialog,
-  } = useAllTeamsView({ orgID });
+  } = useAllTeamsView({ orgID, orgName });
 
   function renderRow(team: TeamResponse) {
     return (
@@ -82,7 +92,7 @@ export function AllTeamsView({ orgID, orgName }: Props) {
                 size="small"
                 leadingIcon={PlusSignIcon}
                 className="shrink-0"
-                onClick={() => setIsNewTeamOpen(true)}
+                onClick={() => openNewTeam()}
               >
                 New team
               </Button>
@@ -101,12 +111,33 @@ export function AllTeamsView({ orgID, orgName }: Props) {
         <Skeleton className="h-64 w-full" />
       ) : (
         <>
-          <TeamGroup
-            title={isOnlyGeneral ? "Teams" : "Your teams"}
-            count={own.length}
-          >
-            {own.map(renderRow)}
-          </TeamGroup>
+          {hasSearch ? (
+            <SearchInput
+              size="small"
+              placeholder="Search teams"
+              value={query}
+              onChange={setQuery}
+              maxLength={MAX_TEAM_NAME_LENGTH}
+              className="md:w-64"
+            />
+          ) : null}
+          {missed ? (
+            <NoTeamMatches
+              query={missed}
+              canMakeTeams={isOrgAdmin}
+              whoCanStart={whoCanStart}
+              onNewTeam={openNewTeam}
+              onClear={() => setQuery("")}
+            />
+          ) : null}
+          {own.length ? (
+            <TeamGroup
+              title={isOnlyGeneral ? "Teams" : "Your teams"}
+              count={own.length}
+            >
+              {own.map(renderRow)}
+            </TeamGroup>
+          ) : null}
           {isOnlyGeneral ? <OnlyGeneral whoCanStart={whoCanStart} /> : null}
           {open.length ? (
             <TeamGroup
@@ -116,6 +147,11 @@ export function AllTeamsView({ orgID, orgName }: Props) {
             >
               {open.map(renderRow)}
             </TeamGroup>
+          ) : null}
+          {isInEveryOpenTeam ? (
+            <Text variant="small" tone="muted" className="mx-1">
+              You&apos;re in every team you can join.
+            </Text>
           ) : null}
           {privateOnes.length ? (
             <TeamGroup
@@ -131,7 +167,8 @@ export function AllTeamsView({ orgID, orgName }: Props) {
         <NewTeamDialog
           orgID={orgID}
           orgName={orgName}
-          onClose={() => setIsNewTeamOpen(false)}
+          startingName={newTeamName}
+          onClose={closeNewTeam}
         />
       ) : null}
       {dialog?.kind === "settings" ? (

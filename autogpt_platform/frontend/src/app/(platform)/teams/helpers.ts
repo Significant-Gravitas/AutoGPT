@@ -86,6 +86,21 @@ export function groupTeams(teams: TeamResponse[], joined: string[]) {
   };
 }
 
+/** The teams whose name, or what they are for, holds what was typed. */
+export function matchTeams(
+  teams: TeamResponse[],
+  query: string,
+  orgName: string,
+) {
+  const typed = query.trim().toLowerCase();
+  if (!typed) return teams;
+  return teams.filter((team) => {
+    const purpose =
+      team.description?.trim() || (team.is_default && generalPurpose(orgName));
+    return `${team.name} ${purpose || ""}`.toLowerCase().includes(typed);
+  });
+}
+
 export function countLabel(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

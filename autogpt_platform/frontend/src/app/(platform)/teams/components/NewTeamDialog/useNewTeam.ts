@@ -24,6 +24,7 @@ import type { JoinPolicy } from "../JoinPolicyChoice/JoinPolicyChoice";
 
 interface Args {
   orgID: string;
+  startingName: string;
   onClose: () => void;
 }
 
@@ -34,13 +35,13 @@ function describeReady(added: OrgMemberResponse[]) {
     : `${joinNames(added.map(firstName))} can open it now.`;
 }
 
-export function useNewTeam({ orgID, onClose }: Args) {
+export function useNewTeam({ orgID, startingName, onClose }: Args) {
   const router = useRouter();
   const { user } = useAuth();
   const refreshTeams = useRefreshTeams(orgID);
   const setNotAdded = useNotAddedStore((state) => state.setNotAdded);
   const [step, setStep] = useState<"team" | "people">("team");
-  const [name, setName] = useState("");
+  const [name, setName] = useState(startingName);
   const [purpose, setPurpose] = useState("");
   const [joinPolicy, setJoinPolicy] = useState<JoinPolicy>("OPEN");
   const [ticked, setTicked] = useState<string[]>([]);
