@@ -43636,6 +43636,26 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "shared_by_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Shared By Name",
+            "description": "Who shared it, as the members list names them; for someone who has left, only by a name they gave."
+          },
+          "from_team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team Id",
+            "description": "The team that owns it, if the caller may see that team. Null for a person's own workflow too."
+          },
+          "from_team_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team Name"
+          },
+          "has_external_trigger": {
+            "type": "boolean",
+            "title": "Has External Trigger",
+            "description": "Whether it starts by itself, from a trigger.",
+            "default": false
           }
         },
         "type": "object",
