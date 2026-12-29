@@ -134,6 +134,14 @@ test("a pick from the menu is what is sent, and a no sends no rule", () => {
   });
 });
 
+test("a card for one call sends a yes to that call only", () => {
+  expect(reviewAnswer(clipboard, true)).toEqual({
+    node_exec_id: "copilot-node-gate-local_pc_computer:a",
+    approved: true,
+    chat_rule: null,
+  });
+});
+
 test("the clipboard's card is for its one call and shows what it will do", async () => {
   await render(
     <PendingCard
