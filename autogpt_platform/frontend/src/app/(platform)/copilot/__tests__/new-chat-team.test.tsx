@@ -303,6 +303,30 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(scopes[0].team || null).toBeNull();
   });
 
+  it("says under each team who is in it, with a lock on a private one", async () => {
+    useOrgTeamStore.setState({
+      teams: [
+        { ...TEAMS[0], memberCount: 12 },
+        { ...TEAMS[1], memberCount: 1 },
+        { ...TEAMS[2], memberCount: 3, joinPolicy: "PRIVATE" },
+      ],
+    });
+    renderHost({ newChat: true });
+    const list = await openMenu("Acme");
+    const [general, research, finance] = within(list).getAllByRole("radio");
+
+    expect(
+      within(general).getByText("Everyone at Acme · 12 members"),
+    ).toBeDefined();
+    expect(within(research).getByText("1 member")).toBeDefined();
+    expect(within(finance).getByText("Private · 3 members")).toBeDefined();
+    expect(
+      [general, research, finance].map(
+        (row) => row.querySelector('[data-slot="team-private-mark"]') !== null,
+      ),
+    ).toEqual([false, false, true]);
+  });
+
   it("moves with the arrows, picks with Enter and closes with Escape", async () => {
     const user = userEvent.setup();
     renderHost({ newChat: true });
