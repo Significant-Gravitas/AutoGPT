@@ -67,6 +67,36 @@ async def test_a_tracking_number_leads_to_the_newest_label_still_in_use():
     assert out["label_id"] == "se-2"
 
 
+async def test_times_can_be_shown_in_the_shops_own_zone():
+    delivered = {**TRACKING, "actual_delivery_date": "2026-11-05T01:30:00Z"}
+    with fake_shipstation() as fake:
+        fake.on("GET /labels/se-1/track", delivered)
+        out = await run(
+            ShipStationTrackPackageBlock(), label_id="se-1", time_zone="America/Chicago"
+        )
+    assert out["delivered_at"] == "2026-11-04T19:30:00-06:00"
+    assert out["events"][0]["time"] == "2026-11-03T06:32:00-06:00"
+    # A day without a time stays the day it was sent as.
+    assert out["expected_on"] == "2026-11-05"
+
+
+async def test_an_unknown_time_zone_asks_nothing():
+    with fake_shipstation() as fake:
+        with pytest.raises(BlockExecutionError, match="not a time zone"):
+            await run(
+                ShipStationTrackPackageBlock(), label_id="se-1", time_zone="Texas"
+            )
+    assert fake.calls == []
+
+
+async def test_a_label_id_that_would_change_the_path_is_not_followed():
+    with fake_shipstation() as fake:
+        fake.on(LABELS, page("labels", [{"label_id": "../shipments"}]))
+        with pytest.raises(BlockExecutionError, match="not a ShipStation label ID"):
+            await run(ShipStationTrackPackageBlock(), tracking_number="1Z9")
+    assert fake.routes == [LABELS]
+
+
 async def test_a_number_from_elsewhere_is_explained():
     with fake_shipstation() as fake:
         fake.on(LABELS, page("labels", []))

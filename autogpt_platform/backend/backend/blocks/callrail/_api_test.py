@@ -114,6 +114,37 @@ async def test_a_read_only_key_is_told_about_allow_writes():
             await run(CallRailUpdateCallBlock(), call_id=CALL_ID, tags=["Quote"])
 
 
+async def test_a_change_refused_with_a_401_by_a_working_key_is_about_allow_writes():
+    with fake_callrail() as callrail:
+        callrail.on(f"PUT {CALL}", reply({}, 401))
+        with pytest.raises(BlockExecutionError, match="Allow Writes") as refused:
+            await run(
+                CallRailUpdateCallBlock(),
+                account=ACCOUNT_ID,
+                call_id=CALL_ID,
+                tags=["Quote"],
+            )
+        assert len(callrail.sent(f"PUT {CALL}")) == 1
+        assert callrail.params("GET /a.json") == {"per_page": "1"}
+    assert isinstance(refused.value.__cause__, CallRailError)
+    assert refused.value.__cause__.status_code == 403
+
+
+async def test_a_change_refused_with_a_401_by_a_dead_key_asks_for_a_new_one():
+    with fake_callrail() as callrail:
+        callrail.on(f"PUT {CALL}", reply({}, 401))
+        callrail.on("GET /a.json", reply({}, 401))
+        with pytest.raises(BlockExecutionError, match="does not accept this") as error:
+            await run(
+                CallRailUpdateCallBlock(),
+                account=ACCOUNT_ID,
+                call_id=CALL_ID,
+                tags=["Quote"],
+            )
+    assert isinstance(error.value.__cause__, CallRailError)
+    assert error.value.__cause__.status_code == 401
+
+
 async def test_a_refusal_shows_callrails_reason_on_one_line():
     body = {"error": "Dates must be within\n25 months." + "x" * 500}
     with fake_callrail() as callrail:
@@ -174,6 +205,16 @@ async def test_an_account_is_found_by_name():
         callrail.on(COMPANIES, NO_COMPANIES)
         await run(CallRailFindCompaniesBlock(), account=" south ")
         assert len(callrail.sent(COMPANIES)) == 1
+        assert callrail.params("GET /a.json") == {"per_page": "250"}
+
+
+@pytest.mark.parametrize("listed", ["", "../users", "ACC1/calls", "ACC1\n"])
+async def test_a_listed_account_that_would_change_the_path_is_not_used(listed: str):
+    with fake_callrail() as callrail:
+        callrail.on("GET /a.json", accounts(("North", listed)))
+        with pytest.raises(BlockUnknownError, match="could not be read"):
+            await run(CallRailFindCompaniesBlock())
+        assert [name for name, _ in callrail.calls] == ["GET /a.json"]
 
 
 @pytest.mark.parametrize(

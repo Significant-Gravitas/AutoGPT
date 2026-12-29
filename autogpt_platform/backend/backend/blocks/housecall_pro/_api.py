@@ -31,6 +31,7 @@ MAX_ATTEMPTS = 3
 MAX_RESET_WAIT_SECONDS = 30
 _DETAIL_LIMIT = 200
 _KEY = re.compile(r"\b[0-9a-f]{32}\b")
+_KEY_NAME = "the API key"
 _UNANSWERED = (ClientError, TimeoutError, UnresolvableHostError)
 
 Model = TypeVar("Model", bound=BaseModel)
@@ -52,8 +53,9 @@ class HousecallProAPI:
         # The docs show the header as "Token <key>", so a key can arrive pasted
         # with that word in front.
         key = credentials.api_key.get_secret_value().strip()
+        self._key = key.removeprefix("Token ").strip()
         self._headers = {
-            "Authorization": f"Token {key.removeprefix('Token ').strip()}",
+            "Authorization": f"Token {self._key}",
             "Accept": "application/json",
         }
 
@@ -81,7 +83,7 @@ class HousecallProAPI:
             raise HousecallProUnavailableError(
                 f"Housecall Pro did not answer. {_TRY_LATER}"
             )
-        _raise_for_status(response, write=False)
+        _raise_for_status(response, self._key, write=False)
         return _parsed(model, response, _TRY_LATER)
 
     async def write(
@@ -101,7 +103,7 @@ class HousecallProAPI:
             raise HousecallProUnavailableError(
                 f"Housecall Pro did not answer. {CHECK_BEFORE_RETRY}"
             ) from None
-        _raise_for_status(response, write=True)
+        _raise_for_status(response, self._key, write=True)
         return _parsed(model, response, CHECK_BEFORE_RETRY)
 
     async def _send(
@@ -161,7 +163,7 @@ def _parsed(model: type[Model], response: Response, advice: str) -> Model:
         ) from None
 
 
-def _raise_for_status(response: Response, *, write: bool) -> None:
+def _raise_for_status(response: Response, key: str, *, write: bool) -> None:
     if response.ok:
         return
     status = response.status
@@ -171,10 +173,10 @@ def _raise_for_status(response: Response, *, write: bool) -> None:
             f"Housecall Pro's API failed (HTTP {status}). {advice}",
             status if status >= 500 else 504,
         )
-    raise HousecallProError(_refusal(status, response.content, write), status)
+    raise HousecallProError(_refusal(status, response.content, key, write), status)
 
 
-def _refusal(status: int, body: bytes, write: bool) -> str:
+def _refusal(status: int, body: bytes, key: str, write: bool) -> str:
     if status in (401, 403) and write:
         return (
             "Housecall Pro did not allow this change. The API key may be "
@@ -197,7 +199,9 @@ def _refusal(status: int, body: bytes, write: bool) -> str:
         return (
             "Housecall Pro is limiting requests for now. Wait a minute, then try again."
         )
-    return f"Housecall Pro refused the request: {_detail(body) or f'HTTP {status}'}"
+    return (
+        f"Housecall Pro refused the request: {_detail(body, key) or f'HTTP {status}'}"
+    )
 
 
 class _Message(BaseModel):
@@ -223,12 +227,16 @@ class _Refusal(BaseModel):
         return self.error or self.message or ""
 
 
-def _detail(body: bytes) -> str:
+def _detail(body: bytes, key: str) -> str:
     """Housecall Pro's one-line reason. Any other body is left out, since it is
     text nobody vetted for what it could echo."""
     try:
         reason = _Refusal.model_validate_json(body).reason()
     except ValidationError:
         return ""
-    # A refusal can repeat the API key it was sent.
-    return _KEY.sub("the API key", " ".join(reason.split()))[:_DETAIL_LIMIT]
+    return one_line(reason.replace(key, _KEY_NAME) if key else reason)
+
+
+def one_line(text: str) -> str:
+    """Text from Housecall Pro as one short line, without any API key in it."""
+    return _KEY.sub(_KEY_NAME, " ".join(text.split()))[:_DETAIL_LIMIT]

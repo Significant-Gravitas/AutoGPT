@@ -27,6 +27,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `depot.png` | [Depot app icon](https://depot.dev/favicon-light/apple-touch-icon.png), linked from [depot.dev](https://depot.dev); resized and placed on a white 128x128 rounded tile so it shows on dark backgrounds |
 | `deel.png` | [Deel site icon](https://www.deel.com/apple-icon.png?apple-icon.2wthf3hgqrqps.png), linked from [www.deel.com](https://www.deel.com); resized to 128x128 and rounded to match the other logos |
 | `deputy.png` | [Deputy site icon](https://www.deputy.com/apple-touch-icon.png), linked from [www.deputy.com](https://www.deputy.com); resized to 128x128 to match the other logos |
+| `dial.png` | [Dial app icon](https://getdial.ai/apple-touch-icon.png), linked from [getdial.ai](https://getdial.ai); resized to 128x128 and rounded to match the other logos |
 | `drata.png` | [Drata developer portal icon](https://developers.drata.com/icons/icon-256x256.png), linked from [developers.drata.com](https://developers.drata.com); resized to 128x128 and rounded to match the other logos |
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
 | `evernote.png` | [Evernote site icon](https://evernote.com/images/evernote-logo-ios.png), linked from [evernote.com](https://evernote.com); resized to 128x128 and rounded to match the other logos |

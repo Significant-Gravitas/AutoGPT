@@ -10,7 +10,7 @@ layout:
 See which marketing makes customers call.
 <!-- END MANUAL -->
 
-## Call Rail Call Summary
+## CallRail Call Summary
 
 ### What it is
 Count a period's calls by marketing source, campaign, keyword or another group: answered, missed, first-time callers, average length and good leads. Shows which marketing makes customers call.

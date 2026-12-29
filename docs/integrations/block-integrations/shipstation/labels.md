@@ -10,7 +10,7 @@ layout:
 List the labels bought in a ShipStation account.
 <!-- END MANUAL -->
 
-## Ship Station List Labels
+## ShipStation List Labels
 
 ### What it is
 List the shipping labels bought in ShipStation on some days, with cost, tracking number and where the package is. Also finds the label of a shipment or a tracking number.

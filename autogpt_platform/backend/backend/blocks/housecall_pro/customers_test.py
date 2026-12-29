@@ -1,4 +1,6 @@
+from asyncio import Event
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -17,7 +19,7 @@ from backend.blocks.housecall_pro.customers import (
     HousecallProCreateCustomerBlock,
     HousecallProFindCustomersBlock,
 )
-from backend.util.exceptions import BlockExecutionError
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 FIND = HousecallProFindCustomersBlock()
 CREATE = HousecallProCreateCustomerBlock()
@@ -128,6 +130,29 @@ async def test_a_match_far_down_the_search_results_is_found():
         saved = await run(CREATE, first_name="Sam", phone="9185550100")
     assert saved["customer_id"] == "cus_1"
     assert [call["params"]["page"] for call in fake.sent(CUSTOMERS)] == ["1", "1", "2"]
+
+
+@pytest.mark.parametrize("marked", [True, False, None])
+async def test_a_customer_marked_do_not_service_is_said_to_be(marked: bool | None):
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, listing("customers", {**CUSTOMER, "do_not_service": marked}))
+        saved = await run(CREATE, **SAM)
+    assert saved["do_not_service"] is bool(marked)
+
+
+async def test_a_search_for_a_duplicate_that_drags_on_adds_nobody():
+    async def never_answers(params: dict[str, Any]) -> dict[str, Any]:
+        await Event().wait()
+        return {}
+
+    with (
+        fake_housecall_pro() as fake,
+        patch("backend.blocks.housecall_pro.customers.MAX_CHECK_SECONDS", 0),
+    ):
+        fake.on(CUSTOMERS, listing("customers"), never_answers)
+        with pytest.raises(BlockUnknownError, match="nothing was changed"):
+            await run(CREATE, **SAM)
+    assert fake.changes() == []
 
 
 async def test_too_many_similar_customers_adds_nobody():

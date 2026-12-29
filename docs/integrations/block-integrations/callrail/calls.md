@@ -10,7 +10,7 @@ layout:
 Find the calls CallRail tracked, with the marketing behind each. The CallRail blocks need an API key, made in CallRail under Integrations > Data Access > API Keys. The key sees what the person who made it can see, and needs Allow Writes turned on before it can change anything.
 <!-- END MANUAL -->
 
-## Call Rail Find Calls
+## CallRail Find Calls
 
 ### What it is
 Find the calls a business got or made in a period, by company, tracker, marketing source or whether anyone answered. Newest first, so a call that comes in between two pages can show up twice.
@@ -19,7 +19,7 @@ Find the calls a business got or made in a period, by company, tracker, marketin
 <!-- MANUAL: how_it_works -->
 Lists a period's calls, newest first, with the caller, length, source, campaign, tags, lead status and value. They can be narrowed by company, tracker, source, lead status or tag, and to answered, missed or voicemail; missed includes the calls that left a voicemail. Days follow the time zone set in CallRail for the person who made the key, unless another is given, and the last day counts whole.
 
-CallRail can't filter by source itself, so for that the block looks through up to 2,500 calls per run. `has_more` says when there is more. If the key reaches several CallRail accounts, the run stops and lists them, so the right one can be put in `account`.
+CallRail can't filter by source itself, so for that the block looks through up to 2,500 calls per run, for up to two minutes. `has_more` says when there is more. A page is the same `page_size` calls whether or not a source is given; with one, a run can go through several of them, and `next_page` is the first one it didn't look at. If the key reaches several CallRail accounts, the run stops and lists them, so the right one can be put in `account`.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -38,7 +38,7 @@ CallRail can't filter by source itself, so for that the block looks through up t
 | company_id | Only this company's calls, by ID from Find CallRail Companies | str | No |
 | tracker_id | Only calls to this tracker, by ID from Find CallRail Trackers | str | No |
 | answer_status | missed is every call nobody picked up, with the ones that left a voicemail; voicemail is only those | "any" \| "answered" \| "missed" \| "voicemail" | No |
-| source | Only calls whose marketing source has these words in it, e.g. Google Ads. A run can then return somewhat more than page_size. Keep this the same when using next_page | str | No |
+| source | Only calls whose marketing source has these words in it, e.g. Google Ads. A run can then return up to twice page_size | str | No |
 | search | Words CallRail looks for in the caller's name and number, the note, the source and the phone numbers | str | No |
 | lead_status | How the caller was scored; good_lead also finds later calls from a caller already marked as one | "any" \| "good_lead" \| "not_a_lead" \| "not_scored" | No |
 | tags | Only calls with any of these tags | List[str] | No |
@@ -61,7 +61,7 @@ CallRail can't filter by source itself, so for that the block looks through up t
 
 ---
 
-## Call Rail Get Call
+## CallRail Get Call
 
 ### What it is
 Get one CallRail call: who called, what marketing brought them, how it was scored, and optionally its transcript and a link to the recording.

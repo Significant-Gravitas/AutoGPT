@@ -29,7 +29,8 @@ class AccountInput(BlockSchemaInput):
 
 
 class _Account(Record):
-    id: str
+    # It becomes part of every path.
+    id: str = Field(pattern="^[A-Za-z0-9]+$")
     name: str = ""
 
     def __str__(self) -> str:
