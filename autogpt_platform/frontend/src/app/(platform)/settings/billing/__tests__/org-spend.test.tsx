@@ -516,6 +516,9 @@ describe("The spend of someone who doesn't look after the plan", () => {
       region.getByText("Platform", { selector: "span" }).parentElement
         ?.textContent,
     ).toBe("Platform$200.00");
+    await userEvent
+      .setup()
+      .click(screen.getByRole("tab", { name: "Your use" }));
     expect(rowsOf(await card("What your work used"))).toEqual([
       "PPlatform$160.00",
       "GGrowth$50.00",

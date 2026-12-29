@@ -3,21 +3,24 @@ import { useEffect, useRef, useState } from "react";
 import { useReceiptSelection } from "../../../AutomationCreditsTab/TransactionHistoryCard/useReceiptSelection";
 import { useTransactionHistoryCard } from "../../../AutomationCreditsTab/TransactionHistoryCard/useTransactionHistoryCard";
 
+import type { ManagedTeam } from "../../helpers";
+import type { Transaction } from "../../../AutomationCreditsTab/TransactionHistoryCard/helpers";
+
 const FIRST_SHOWN = 5;
 
 interface Args {
   scrollsIntoView: boolean;
+  teams?: ManagedTeam[];
 }
 
-export function useChargesCard({ scrollsIntoView }: Args) {
+export function useChargesCard({ scrollsIntoView, teams }: Args) {
   const history = useTransactionHistoryCard();
+  const charges = teams
+    ? history.transactions.filter((charge) => isInTeams(charge, teams))
+    : history.transactions;
   const [isExpanded, setIsExpanded] = useState(false);
-  const shown = isExpanded
-    ? history.transactions
-    : history.transactions.slice(0, FIRST_SHOWN);
-  const { selectRelated, ...receipts } = useReceiptSelection(
-    history.transactions,
-  );
+  const shown = isExpanded ? charges : charges.slice(0, FIRST_SHOWN);
+  const { selectRelated, ...receipts } = useReceiptSelection(charges);
 
   const cardRef = useRef<HTMLElement>(null);
   const hasScrolledRef = useRef(false);
@@ -51,8 +54,7 @@ export function useChargesCard({ scrollsIntoView }: Args) {
   }
 
   function showMore() {
-    if (!isExpanded && history.transactions.length > FIRST_SHOWN)
-      setIsExpanded(true);
+    if (!isExpanded && charges.length > FIRST_SHOWN) setIsExpanded(true);
     else {
       setIsExpanded(true);
       void history.loadMore();
@@ -68,17 +70,24 @@ export function useChargesCard({ scrollsIntoView }: Args) {
   return {
     cardRef,
     charges: shown,
-    loadedCharges: history.transactions,
+    loadedCharges: charges,
     view: history.view,
     isLoading: history.isLoading,
     isError: history.isError,
     isRefreshError: history.isRefreshError,
     retry: () => void retry(),
-    canShowMore: history.hasMore || shown.length < history.transactions.length,
+    canShowMore: history.hasMore || shown.length < charges.length,
     isLoadingMore: history.isLoadingMore,
     isLoadMoreError: history.isLoadMoreError,
     showMore,
     openRelated,
     ...receipts,
   };
+}
+
+// Someone who manages teams is also sent their own work elsewhere. All that
+// others did is in a team they manage.
+function isInTeams(charge: Transaction, teams: ManagedTeam[]) {
+  if (!charge.initiated_by_you) return true;
+  return teams.some((team) => team.id === charge.team_id);
 }

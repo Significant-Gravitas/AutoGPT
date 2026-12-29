@@ -6,12 +6,15 @@ import { useNowMinute } from "@/hooks/useNowMinute";
 import { useOrgPeople } from "../../useOrgPeople";
 import { useOrgPlan } from "../../useOrgPlan";
 import { useOrgSpend } from "../../useOrgSpend";
+import { useOrgTeams } from "../../useOrgTeams";
 import { firstName } from "../PlanContact/message";
+import { managedTeams, wholeTeams } from "./components/SpendCard/spend-scope";
 import type { BillingSide } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
   const people = useOrgPeople();
+  const { teams } = useOrgTeams();
   const month = useOrgSpend({ from: startOfMonth(useNowMinute()) });
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
@@ -33,8 +36,13 @@ export function useOrgBilling() {
     // Whether the viewer looks after the plan, which decides the page's shape.
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,
-    // The server's word: a team's own billing manager sees its spend too.
-    managesTeams: month.data?.view === "teams",
+    // The server's word: a team's own billing manager sees its spend too. Null
+    // for someone who manages none.
+    managedTeams:
+      month.data?.view === "teams"
+        ? managedTeams(teams, wholeTeams(month.data))
+        : null,
+    isManagingKnown: !month.isLoading,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
     // The old address of the charges.

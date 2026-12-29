@@ -19,6 +19,7 @@ import {
 interface Props {
   charge: Transaction;
   view: TransactionHistoryView;
+  isOneTeam: boolean;
   isOpen: boolean;
   onToggle: () => void;
   loadedCharges: Transaction[];
@@ -29,6 +30,7 @@ interface Props {
 export function ChargeRow({
   charge,
   view,
+  isOneTeam,
   isOpen,
   onToggle,
   loadedCharges,
@@ -55,7 +57,7 @@ export function ChargeRow({
           </Text>
           <Text variant="small" tone="muted" as="span" className="flex">
             <span data-testid="charged-to" className="truncate">
-              {chargedTo(charge, view)}
+              {chargedTo(charge, view, isOneTeam)}
             </span>
             <span className="shrink-0 whitespace-pre md:hidden"> · {time}</span>
           </Text>

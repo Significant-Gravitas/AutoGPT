@@ -21,6 +21,11 @@ export function hasNoPlan({ state }: OrgPlanResponse) {
   return state === "none" || state === "canceled";
 }
 
+// Nothing runs on it any more, not even for a few grace days.
+export function hasStopped(plan: OrgPlanResponse) {
+  return plan.state === "ended" || hasNoPlan(plan);
+}
+
 // The owner first, then the billing managers; without a plan, the owner alone.
 export function whoToAsk(plan: OrgPlanResponse, members: OrgMemberResponse[]) {
   const reachable = members.filter((member) => member.email);

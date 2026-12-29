@@ -4,30 +4,27 @@ import { AllowanceCard } from "./AllowanceCard";
 import { ChargesCard } from "./ChargesCard/ChargesCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanSection } from "./OrgSide";
-import { SpendCard } from "./SpendCard/SpendCard";
 import { WorkCard } from "./SpendCard/WorkCard";
 
 interface Props {
   billing: ReturnType<typeof useOrgBilling>;
 }
 
-// The viewer's own use: all of the page for those who don't look after the
-// plan.
+// The viewer's own use: all of the page for a member.
 export function OwnSide({ billing }: Props) {
-  const { plan, orgName, looksAfterPlan, managesTeams, isPlanLoading } =
-    billing;
-  const isWholePage = !looksAfterPlan && plan?.state !== "none";
+  const { plan, orgName, looksAfterPlan, managedTeams } = billing;
+  const hasNoPlan = plan?.state === "none";
+  // The list can't be asked for one person's charges, so everyone else would
+  // find others' work in it.
+  const isAllTheirs = !looksAfterPlan && !managedTeams;
   return (
     <div className="flex flex-col gap-5">
-      {plan && (looksAfterPlan || plan.state === "active") ? null : (
-        <PlanSection billing={billing} />
-      )}
+      {looksAfterPlan && !plan ? <PlanSection billing={billing} /> : null}
       {hasAllowance(plan) ? <AllowanceCard /> : null}
-      {isWholePage && managesTeams ? <SpendCard orgName={orgName} /> : null}
-      {plan?.state === "none" ? null : <WorkCard orgName={orgName} />}
-      {isWholePage ? (
+      {hasNoPlan ? null : <WorkCard orgName={orgName} />}
+      {isAllTheirs && !hasNoPlan ? (
         <ChargesCard
-          scrollsIntoView={billing.opensAtCharges && !isPlanLoading}
+          scrollsIntoView={billing.opensAtCharges && !billing.isPlanLoading}
         />
       ) : null}
       <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
