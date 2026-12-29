@@ -64,6 +64,8 @@ export function LocalPCBadge({
   } = useLocalPCExecutor(sessionID);
 
   const connected = isSuccess && executor?.kind === "shim";
+  const refusal = isSuccess ? executor?.organization_refusal : null;
+  const isOffInOrganization = refusal?.refuses === "computers";
   const canAddFolder =
     connected &&
     !!sessionID &&
@@ -78,18 +80,26 @@ export function LocalPCBadge({
       ? "Checking Local PC…"
       : isError
         ? "Local PC status unavailable"
-        : connected
-          ? `Local PC connected: ${platformLabel}${executor?.arch ? ` ${executor.arch}` : ""}`
-          : sessionID
-            ? "Local PC disconnected"
-            : "Local PC";
+        : isOffInOrganization
+          ? `Local PC is off in ${refusal.organization}`
+          : connected
+            ? `Local PC connected: ${platformLabel}${executor?.arch ? ` ${executor.arch}` : ""}`
+            : sessionID
+              ? "Local PC disconnected"
+              : "Local PC";
 
+  // Where Otto asks on a card in the chat, this is nobody's answer, and where
+  // the organization keeps him off the screen, nobody's to give.
+  const consent =
+    refusal || executor?.computer_use_asks_on_a_card
+      ? null
+      : executor?.computer_use_consent;
   const consentLabel =
-    executor?.computer_use_consent === "approved"
+    consent === "approved"
       ? "Computer control allowed for this session"
-      : executor?.computer_use_consent === "denied"
+      : consent === "denied"
         ? "Computer control denied for this session"
-        : executor?.computer_use_consent === "pending"
+        : consent === "pending"
           ? "Computer control awaiting your decision"
           : null;
 
@@ -174,9 +184,14 @@ export function LocalPCBadge({
                     ? "Checking whether your local executor is connected."
                     : isError
                       ? "The local executor status could not be loaded. It will retry automatically."
-                      : "The Local PC selected for this chat is offline. Restart autogpt-shim on that computer to reconnect."}
+                      : isOffInOrganization
+                        ? refusal.message
+                        : "The Local PC selected for this chat is offline. Restart autogpt-shim on that computer to reconnect."}
               </div>
             )}
+            {refusal?.refuses === "screens" ? (
+              <div>{refusal.message}</div>
+            ) : null}
 
             {folders.length > 1 ? (
               <div className="flex flex-col gap-1">
@@ -303,6 +318,7 @@ export function LocalPCBadge({
         machines={chatFolders.machines}
         selectedMachineID={machineID ?? null}
         selectedMachineLabel={null}
+        refusal={chatFolders.refusal}
         isLoadingMachines={chatFolders.isLoadingMachines}
         isMachinesError={chatFolders.isMachinesError}
         isRefreshingMachines={chatFolders.isRefreshingMachines}

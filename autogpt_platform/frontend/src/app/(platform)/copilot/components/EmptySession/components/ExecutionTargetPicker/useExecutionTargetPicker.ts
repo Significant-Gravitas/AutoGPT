@@ -1,7 +1,8 @@
 "use client";
 
-import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
+import { useCopilotTenantScope } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
+import { useConnectedComputers } from "@/app/(platform)/copilot/hooks/useConnectedComputers";
 import {
   MAX_CHAT_FOLDERS,
   useCopilotUIStore,
@@ -9,13 +10,6 @@ import {
 import { useEffect, useState } from "react";
 import { projectsForMachine } from "../../../Projects/helpers";
 import { useLocalProjects } from "../../../Projects/useLocalProjects";
-
-// Asked for only while the person is looking at the list (the menu, the
-// folder dialog or the setup steps), where a computer that connects or goes
-// shows up within 3 s. A choice that goes stale while nobody looks is caught
-// when the menu next opens, or when the chat is created.
-const EXECUTOR_POLL_INTERVAL_MS = 3_000;
-const NO_MACHINES: ExecutorMachine[] = [];
 
 function localTargetForMachine(machine: ExecutorMachine) {
   return {
@@ -32,12 +26,12 @@ function localTargetForMachine(machine: ExecutorMachine) {
 function invalidateDirectorySelection(message: string) {
   const state = useCopilotUIStore.getState();
   const target = state.newChatExecutionTarget;
+  if (target.kind !== "local") return;
   if (
-    target.kind === "local" &&
-    (target.browseID ||
-      target.directoryRef ||
-      target.displayPath ||
-      target.projectID)
+    target.browseID ||
+    target.directoryRef ||
+    target.displayPath ||
+    target.projectID
   ) {
     state.setNewChatExecutionTarget({
       ...target,
@@ -67,15 +61,20 @@ export function useExecutionTargetPicker() {
   const [isMenuOpen, setMenuOpen] = useState(false);
   const [isSetupOpen, setSetupOpen] = useState(false);
   const isLocal = target.kind === "local";
+  // The menu, the folder dialog or the setup steps. A choice that goes stale
+  // while nobody looks is caught when the menu next opens, or when the chat is
+  // created.
   const isLooking = isMenuOpen || isSetupOpen || (isLocal && isOpen);
+  const computers = useConnectedComputers({ isLooking });
+  const { machines, refusal, hasChecked } = computers;
+  const { organizationId } = useCopilotTenantScope();
 
-  const machinesQuery = useGetExperimentalListLocalExecutors({
-    query: {
-      enabled: isLooking,
-      refetchInterval: EXECUTOR_POLL_INTERVAL_MS,
-      staleTime: 2_000,
+  useEffect(
+    function forgetWhatWasSaidInAnotherOrganization() {
+      return () => setError(null);
     },
-  });
+    [organizationId, setError],
+  );
 
   // Asked for only when the person opens the project menu, so a chat that
   // never uses projects never asks for them.
@@ -86,14 +85,16 @@ export function useExecutionTargetPicker() {
     target.kind === "local" ? target.machineID : null,
   );
 
-  const machines =
-    machinesQuery.data?.status === 200
-      ? machinesQuery.data.data.executors
-      : NO_MACHINES;
-
   useEffect(
     function reconcileSelectedMachine() {
-      if (target.kind !== "local" || !machinesQuery.isSuccess) return;
+      if (target.kind !== "local" || !hasChecked) return;
+      // A computer chosen while the organization still allowed it.
+      if (refusal) {
+        setTarget({ kind: "cloud" });
+        setError(refusal);
+        setOpen(false);
+        return;
+      }
       if (!target.machineID) return;
 
       const connectedMachine = machines.find(
@@ -126,7 +127,7 @@ export function useExecutionTargetPicker() {
         );
       }
     },
-    [machines, machinesQuery.isSuccess, setError, setTarget, target],
+    [machines, refusal, hasChecked, setError, setOpen, setTarget, target],
   );
 
   function selectCloud() {
@@ -251,11 +252,12 @@ export function useExecutionTargetPicker() {
     error,
     invalidateDirectorySelection,
     machines,
-    hasCheckedMachines: machinesQuery.isSuccess,
-    isLoadingMachines: machinesQuery.isLoading,
-    isRefreshingMachines: machinesQuery.isFetching,
-    isMachinesError: machinesQuery.isError,
-    retryMachines: machinesQuery.refetch,
+    refusal,
+    hasCheckedMachines: hasChecked,
+    isLoadingMachines: computers.isLoading,
+    isRefreshingMachines: computers.isRefreshing,
+    isMachinesError: computers.isError,
+    retryMachines: computers.retry,
     selectCloud,
     selectMachine,
     selectDirectory,

@@ -11,7 +11,11 @@ const NO_FOLDER = { browseID: null, directoryRef: null, displayPath: null };
 // What to tell a person whose chat couldn't start on their computer, and what
 // is left of their choice: all of it when only one folder was refused, as far
 // as the folders can be picked again.
-export async function refusedLocalStart(error: ApiError, target: LocalTarget) {
+export async function refusedLocalStart(
+  error: ApiError,
+  target: LocalTarget,
+  requestInit?: RequestInit,
+) {
   const cleared = {
     ...target,
     ...NO_FOLDER,
@@ -52,7 +56,7 @@ export async function refusedLocalStart(error: ApiError, target: LocalTarget) {
   if (refused === target) {
     return { title, message: reason, target: { ...target, ...NO_FOLDER } };
   }
-  const picked = await pickFoldersAgain(target);
+  const picked = await pickFoldersAgain(target, requestInit);
   if (picked) return { title, message: reason, target: picked };
   const message = `${reason} Choose your folders again.`;
   return { title, message, target: cleared };

@@ -142,8 +142,12 @@ class RoutineNotFoundError(NotFoundError):
 
 
 class RoutineChangingError(Exception):
-    """A delete kept finding the routine's jobs rewritten under it; trying
+    """A change to the routine kept finding it rewritten underneath; trying
     again finishes it."""
+
+
+class RoutineChangedError(ValueError):
+    """The routine isn't any more what the caller agreed to."""
 
 
 class RoutineUnansweredAsksError(ValueError):
@@ -152,6 +156,14 @@ class RoutineUnansweredAsksError(ValueError):
     A seeded proposal names what it needs to know — which repo, which inbox,
     what hour. Scheduling it before those are answered would run it against
     guesses on somebody's account, every day, unattended.
+    """
+
+
+class RoutineUnreadableLimitsError(ValueError):
+    """The tool limits saved on the routine no longer parse.
+
+    Running it with no limits is what saving them prevents, and switching it on
+    again only reads the same value, so the way out is a new routine.
     """
 
 
@@ -407,6 +419,11 @@ class DatabaseError(Exception):
     """Raised when there is an error interacting with the database"""
 
     pass
+
+
+class UnreadableIntegrationsError(Exception):
+    """A person's integrations record is there but can't be decrypted or validated.
+    It must be left as it is: it may be readable again under the right key."""
 
 
 class RedisError(Exception):

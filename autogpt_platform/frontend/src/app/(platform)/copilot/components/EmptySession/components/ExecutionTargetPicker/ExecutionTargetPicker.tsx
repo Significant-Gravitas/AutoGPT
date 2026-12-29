@@ -80,6 +80,7 @@ export function ExecutionTargetPicker() {
           onOpenChange={picker.setMenuOpen}
           machines={picker.machines}
           chosen={chosen}
+          refusal={picker.refusal}
           isLoading={picker.isLoadingMachines}
           isError={picker.isMachinesError}
           onSelectCloud={picker.selectCloud}
@@ -170,7 +171,7 @@ export function ExecutionTargetPicker() {
         ) : null}
       </div>
 
-      {picker.error && isLocal ? (
+      {picker.error ? (
         <div className="mt-1 px-4">
           <Text
             role="alert"
@@ -201,6 +202,7 @@ export function ExecutionTargetPicker() {
         machines={picker.machines}
         selectedMachineID={chosen?.machineID ?? null}
         selectedMachineLabel={chosen?.label ?? null}
+        refusal={picker.refusal}
         isLoadingMachines={picker.isLoadingMachines}
         isMachinesError={picker.isMachinesError}
         isRefreshingMachines={picker.isRefreshingMachines}
@@ -231,6 +233,7 @@ export function ExecutionTargetPicker() {
         isOpen={picker.isSetupOpen}
         onOpenChange={picker.setSetupOpen}
         hasComputers={picker.machines.length > 0}
+        refusal={picker.refusal}
         isRefreshing={picker.isRefreshingMachines}
         onRefresh={() => void picker.retryMachines()}
         anotherComputer={anotherComputer}

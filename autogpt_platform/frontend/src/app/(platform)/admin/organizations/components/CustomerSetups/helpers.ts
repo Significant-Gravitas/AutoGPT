@@ -39,6 +39,7 @@ export interface SetupForm {
   organization: OrganizationOption | null;
   // The account that has the email already, once the admin confirmed it.
   confirmedAccountID: string | null;
+  about: string;
   note: string;
 }
 
@@ -52,6 +53,7 @@ export const EMPTY_FORM: SetupForm = {
   organizationName: "",
   organization: null,
   confirmedAccountID: null,
+  about: "",
   note: "",
 };
 
@@ -73,6 +75,7 @@ export function getSetupForm(setup: PendingCustomerSetup): SetupForm {
         }
       : null,
     confirmedAccountID: null,
+    about: setup.about ?? "",
     note: setup.note ?? "",
   };
 }
@@ -120,6 +123,7 @@ export function toSetupTerms(form: SetupForm): ChangedCustomerSetup | null {
       : form.organizationName.trim() || null,
     organization_id: form.organization?.id ?? null,
     confirmed_account_id: form.confirmedAccountID,
+    about: form.about.trim() || null,
   };
 }
 
@@ -257,6 +261,7 @@ export function describeTerms(setup: PendingCustomerSetup) {
     setup.organization_name
       ? `${setup.organization_id ? "for" : "named"} ${setup.organization_name}`
       : null,
+    setup.about ? "text about the company written" : null,
     setup.note,
   ]
     .filter(Boolean)

@@ -14,6 +14,7 @@ from backend.copilot.gate.classifier import fence
 from backend.copilot.gate.file_finder import shortened
 
 from .facts import block_fact, provenance, unclear_fact, unreadable_fact
+from .table import Tier
 
 # How many chat rows before the call the conversation is drawn from.
 TRANSCRIPT_ROWS = 40
@@ -66,6 +67,13 @@ class ArmCall(BaseModel):
     rows: tuple[Row, ...] = ()
     # The block the call runs, when it runs one.
     block: BlockFacts | None = None
+    # What the platform itself says of a block, a workflow or an MCP tool: it acts
+    # outside the platform.
+    declared_outside: bool = False
+    # The least it reaches, by what the platform declares of its block or workflow.
+    least_tier: Tier = "contained"
+    # ``args`` has the text of a file the command runs, whoever wrote it.
+    files_shown: bool = False
     # Files the command runs that could not be read.
     unreadable: tuple[str, ...] = ()
     # The runs in it whose file could not be told.
@@ -178,7 +186,9 @@ def _platform_facts(
     ]
     if not facts:
         return ""
-    return fence("PLATFORM FACTS", "\n".join(f"- {fact}" for fact in facts))
+    # A file's name can have a line break in it.
+    lines = [f"- {' '.join(fact.split())}" for fact in facts]
+    return fence("PLATFORM FACTS", "\n".join(lines))
 
 
 def _conversation(lines: list[str], kept: list[str]) -> str:

@@ -13,30 +13,30 @@ All commands run from the `classic/` directory (parent of this directory):
 ```bash
 # Install (one-time setup)
 cd classic
-poetry install
+uv sync
 
 # Run benchmarks
-poetry run direct-benchmark run
+uv run direct-benchmark run
 
 # Run specific strategies and models
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,rewoo \
     --models claude,openai \
     --parallel 4
 
 # Run a single test
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot \
     --tests ReadFile
 
 # List available challenges
-poetry run direct-benchmark list-challenges
+uv run direct-benchmark list-challenges
 
 # List model presets
-poetry run direct-benchmark list-models
+uv run direct-benchmark list-models
 
 # List strategies
-poetry run direct-benchmark list-strategies
+uv run direct-benchmark list-strategies
 ```
 
 ## CLI Options
@@ -78,15 +78,15 @@ poetry run direct-benchmark list-strategies
 ### State Management Commands
 ```bash
 # Show current state
-poetry run direct-benchmark state show
+uv run direct-benchmark state show
 
 # Clear all state
-poetry run direct-benchmark state clear
+uv run direct-benchmark state clear
 
 # Reset specific strategy/model/challenge
-poetry run direct-benchmark state reset --strategy reflexion
-poetry run direct-benchmark state reset --model claude-high
-poetry run direct-benchmark state reset --challenge ThreeSum
+uv run direct-benchmark state reset --strategy reflexion
+uv run direct-benchmark state reset --model claude-high
+uv run direct-benchmark state reset --challenge ThreeSum
 ```
 
 ## Available Strategies
@@ -95,7 +95,7 @@ poetry run direct-benchmark state reset --challenge ThreeSum
 - `rewoo` - Reasoning with observations
 - `plan_execute` - Plan then execute
 - `reflexion` - Self-reflection loop
-- `tree_of_thoughts` - Multiple reasoning paths (Claude 5 refuses to write these out)
+- `tree_of_thoughts` - Compare several approaches, and backtrack if one fails
 
 ## Available Model Presets
 
@@ -119,11 +119,13 @@ poetry run direct-benchmark state reset --challenge ThreeSum
 ### OpenAI Reasoning Models
 - `gpt6-low`, `gpt6-medium`, `gpt6-high` - gpt-6.2-sol with reasoning effort
 
+### Groq
+- `groq` - gpt-oss-120b smart, gpt-oss-20b fast
+
 ## Directory Structure
 
 ```
 direct_benchmark/
-├── pyproject.toml           # Poetry config
 ├── README.md                 # User documentation
 ├── CLAUDE.md                 # This file
 ├── .gitignore
@@ -223,7 +225,7 @@ reports/
 
 ### Run Full Benchmark Suite
 ```bash
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,rewoo,plan_execute \
     --models claude \
     --parallel 8
@@ -231,7 +233,7 @@ poetry run direct-benchmark run \
 
 ### Compare Strategies
 ```bash
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,rewoo,plan_execute,reflexion \
     --models claude \
     --tests ReadFile,WriteFile,ThreeSum
@@ -239,7 +241,7 @@ poetry run direct-benchmark run \
 
 ### Debug a Failing Test
 ```bash
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot \
     --tests FailingTest \
     --keep-answers \
@@ -252,29 +254,29 @@ State is saved to `.benchmark_state.json` in the reports directory.
 
 ```bash
 # Run benchmarks - will resume from last run automatically
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,reflexion \
     --models claude
 
 # Start fresh (clear all saved state)
-poetry run direct-benchmark run --fresh \
+uv run direct-benchmark run --fresh \
     --strategies one_shot,reflexion \
     --models claude
 
 # Reset specific strategy and re-run
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --reset-strategy reflexion \
     --strategies one_shot,reflexion \
     --models claude
 
 # Reset specific model and re-run
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --reset-model claude-high \
     --strategies one_shot \
     --models claude,claude-high
 
 # Retry only the failures from the last run
-poetry run direct-benchmark run --retry-failures \
+uv run direct-benchmark run --retry-failures \
     --strategies one_shot,reflexion \
     --models claude
 ```
@@ -282,9 +284,9 @@ poetry run direct-benchmark run --retry-failures \
 ### CI/Scripting Mode
 ```bash
 # JSON output (parseable)
-poetry run direct-benchmark run --json
+uv run direct-benchmark run --json
 
 # CI mode - shows completion blocks without Live display
 # Auto-enabled when CI=true env var is set or stdout is not a TTY
-poetry run direct-benchmark run --ci
+uv run direct-benchmark run --ci
 ```

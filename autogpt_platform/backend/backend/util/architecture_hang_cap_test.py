@@ -65,7 +65,6 @@ _HANG_CAP_COUNTS = {
     "backend/backend/copilot/sdk/first_turn_context_test.py": 1,
     "backend/backend/copilot/sdk/service_helpers_test.py": 2,
     "backend/backend/copilot/sdk/service_test.py": 1,
-    "backend/backend/copilot/sdk/tool_display_integration_test.py": 2,
     "backend/backend/copilot/stream_registry_terminal_failure_test.py": 3,
     "backend/backend/copilot/tools/local_pc_shim_llm_test.py": 2,
     "backend/backend/data/subscription_lookup_cache_test.py": 1,

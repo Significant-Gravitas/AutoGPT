@@ -230,7 +230,7 @@ async def test_the_project_name_and_environments_reach_the_browser(world: _World
 
     session = await world.start()
 
-    public = PublicChatSessionMetadata.from_internal(session.metadata)
+    public = PublicChatSessionMetadata.from_internal(session.metadata, for_creator=True)
     assert public.execution_target.kind == "local"
     assert public.execution_target.project is not None
     assert public.execution_target.project.name == "Shop"

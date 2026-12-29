@@ -7,6 +7,7 @@ cannot resume sends instead, and in the re-send after a compaction
 by parsing the rendered text.
 """
 
+import re
 from collections.abc import Iterable
 
 from pydantic import BaseModel, ConfigDict
@@ -36,6 +37,25 @@ class ContextBlock(BaseModel):
     def text(self) -> str:
         """The block as a message carries it, followed by a blank line."""
         return f"<{self.tag}>\n{self.body}\n</{self.tag}>\n\n"
+
+
+# One leading ``<tag>...</tag>`` block plus the exact ``\n\n`` separator the
+# injectors write. Non-greedy with a backreference, so a block ends at its own
+# closing tag. Unanchored: callers ``match()`` it at a position.
+LEADING_BLOCK_RE = re.compile(
+    r"<(?P<tag>[A-Za-z_][A-Za-z0-9_]*)>.*?</(?P=tag)>\n\n", re.DOTALL
+)
+
+
+def leading_blocks(message: str) -> tuple[dict[str, str], str]:
+    """The whole blocks *message* opens with, each one's text by its tag, and
+    what follows them. A block cut short is part of what follows."""
+    blocks: dict[str, str] = {}
+    position = 0
+    while match := LEADING_BLOCK_RE.match(message, position):
+        blocks[match["tag"]] = match.group(0)
+        position = match.end()
+    return blocks, message[position:]
 
 
 def render_context_blocks(blocks: Iterable[ContextBlock]) -> str:

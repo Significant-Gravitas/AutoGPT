@@ -22,6 +22,9 @@ interface Props {
   machines: ExecutorMachine[];
   selectedMachineID: string | null;
   selectedMachineLabel: string | null;
+  /** What the organization says when it doesn't allow its members' own
+   *  computers. */
+  refusal: string | null;
   isLoadingMachines: boolean;
   isMachinesError: boolean;
   isRefreshingMachines: boolean;
@@ -43,6 +46,7 @@ export function LocalFolderPicker({
   machines,
   selectedMachineID,
   selectedMachineLabel,
+  refusal,
   isLoadingMachines,
   isMachinesError,
   isRefreshingMachines,
@@ -112,6 +116,10 @@ export function LocalFolderPicker({
                 Retry
               </Button>
             </div>
+          ) : refusal ? (
+            <Text role="status" variant="body" tone="secondary">
+              {refusal}
+            </Text>
           ) : !machine ? (
             <>
               <Text role="status" variant="body" tone="secondary">

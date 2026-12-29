@@ -38,6 +38,7 @@ from backend.api.features.chat.removed_chat import (
 )
 from backend.api.features.experts import experts_db
 from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.local_executor.organization import require_computers
 from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
     typed_message_accepted,
@@ -290,7 +291,7 @@ from backend.util.background import spawn_background_task
 from backend.util.exceptions import InsufficientBalanceError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import Settings
-from backend.util.text_limits import MAX_TITLE_LENGTH, IDText
+from backend.util.text_limits import MAX_TITLE_LENGTH, UNSAVEABLE_CHARACTER, IDText
 
 settings = Settings()
 
@@ -757,6 +758,11 @@ class UpdateSessionTitleRequest(BaseModel):
     @field_validator("title")
     @classmethod
     def title_must_not_be_blank(cls, v: str) -> str:
+        # Postgres text columns cannot store NUL; letting it through makes
+        # the UPDATE fail and the route misreport the owner's own session
+        # as not found (404) instead of rejecting the invalid title (422).
+        if "\x00" in v:
+            raise ValueError(f"Title {UNSAVEABLE_CHARACTER}")
         stripped = v.strip()
         if not stripped:
             raise ValueError("Title must not be blank")
@@ -1002,6 +1008,8 @@ async def _create_local_chat_session(
         organization_id, team_id = await experts_db.resolve_private_expert_tenancy(
             user_id, expert_id
         )
+    # The organization the chat will be in, an expert's own for theirs.
+    await require_computers(organization_id)
 
     if session_id is not None:
         existing = await get_adoptable_local_client_chat_session(
@@ -1121,9 +1129,7 @@ async def _create_local_chat_session(
         )
         skipped_refs = {one.directory_ref for one in skipped_extras}
         project_missing.extend(
-            found.path
-            for found in project_found
-            if found.directory_ref in skipped_refs
+            found.path for found in project_found if found.directory_ref in skipped_refs
         )
         execution_target = LocalExecutionTargetMetadata(
             machine_id=target.machine_id,
@@ -1715,7 +1721,9 @@ async def create_session(
         id=session.session_id,
         created_at=session.started_at.isoformat(),
         user_id=session.user_id,
-        metadata=PublicChatSessionMetadata.from_internal(session.metadata),
+        metadata=PublicChatSessionMetadata.from_internal(
+            session.metadata, for_creator=True
+        ),
         expert_id=session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
@@ -1878,6 +1886,7 @@ async def add_local_folder(
     target = session.metadata.execution_target
     if target.kind != "local" or not await is_local_executor_enabled(user_id):
         raise HTTPException(status_code=404, detail="Not a Local PC session")
+    await require_computers(session.organization_id, in_chat=True)
     if len(local_folders(session_id, session.metadata)) >= MAX_LOCAL_FOLDERS:
         raise HTTPException(
             status_code=409,
@@ -2529,7 +2538,9 @@ async def get_session(
         oldest_sequence=page.oldest_sequence,
         total_prompt_tokens=total_prompt,
         total_completion_tokens=total_completion,
-        metadata=PublicChatSessionMetadata.from_internal(page.session.metadata),
+        metadata=PublicChatSessionMetadata.from_internal(
+            page.session.metadata, for_creator=page.session.user_id == user_id
+        ),
         expert_id=page.session.expert_id,
         organization_id=page.session.organization_id,
         team_id=page.session.team_id,

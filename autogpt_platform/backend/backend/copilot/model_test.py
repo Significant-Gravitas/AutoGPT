@@ -30,6 +30,7 @@ from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import DatabaseError, NotFoundError, RedisError
 
 from .db import add_chat_messages_batch
+from .local_project_types import LocalProjectSnapshot
 from .model import (
     INTERVIEW_STAGE_CLOSED,
     ONBOARDING_INTERVIEW_KIND,
@@ -132,7 +133,9 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
         ),
     )
 
-    public = PublicChatSessionMetadata.from_internal(metadata).model_dump()
+    public = PublicChatSessionMetadata.from_internal(
+        metadata, for_creator=True
+    ).model_dump()
 
     assert public["execution_target"] == {
         "kind": "local",
@@ -174,13 +177,39 @@ def test_public_metadata_lists_every_folder_and_never_a_grant() -> None:
         ],
     )
 
-    public = PublicChatSessionMetadata.from_internal(metadata).model_dump()
+    public = PublicChatSessionMetadata.from_internal(
+        metadata, for_creator=True
+    ).model_dump()
 
     assert public["execution_target"]["folders"] == [
         {"folder_id": "f0", "allowed_root": "/workspace"},
         {"folder_id": "f1", "allowed_root": "/other"},
     ]
     assert "grant" not in str(public)
+
+
+@pytest.mark.parametrize("for_creator", [True, False])
+def test_the_project_of_a_chat_is_shown_to_its_creator_only(for_creator: bool) -> None:
+    project = LocalProjectSnapshot(
+        project_id="p1", name="Storefront", missing_folders=["/private/docs"]
+    )
+    metadata = ChatSessionMetadata(
+        execution_target=LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref="directory-1",
+            allowed_root="/workspace",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+            project=project,
+        )
+    )
+
+    public = PublicChatSessionMetadata.from_internal(
+        metadata, for_creator=for_creator
+    ).execution_target
+
+    assert public.kind == "local"
+    assert public.project == (project if for_creator else None)
 
 
 def test_a_session_saved_before_folders_existed_has_none() -> None:
@@ -193,7 +222,7 @@ def test_public_session_metadata_carries_the_interview_stage() -> None:
         onboarding_interview_stage=INTERVIEW_STAGE_CLOSED,
     )
 
-    public = PublicChatSessionMetadata.from_internal(metadata)
+    public = PublicChatSessionMetadata.from_internal(metadata, for_creator=True)
 
     assert public.kind == ONBOARDING_INTERVIEW_KIND
     assert public.onboarding_interview_stage == INTERVIEW_STAGE_CLOSED
@@ -3441,15 +3470,19 @@ def _mock_delete_dependencies(mocker: MockerFixture, *, deleted: bool):
         "backend.copilot.chat_session_embeddings.delete_chat_session_embedding",
         new=mocker.AsyncMock(side_effect=wait_for_release),
     )
-    return redis, release, close_browser, delete_embedding
+    delete_transcript = mocker.patch(
+        "backend.copilot.session_files.delete_transcript",
+        new=mocker.AsyncMock(side_effect=wait_for_release),
+    )
+    return redis, release, close_browser, delete_embedding, delete_transcript
 
 
 @pytest.mark.asyncio
 async def test_delete_chat_session_returns_before_cleanup_finishes(
     mocker: MockerFixture,
 ) -> None:
-    redis, release, close_browser, delete_embedding = _mock_delete_dependencies(
-        mocker, deleted=True
+    redis, release, close_browser, delete_embedding, delete_transcript = (
+        _mock_delete_dependencies(mocker, deleted=True)
     )
     spawn = mocker.spy(chat_model, "spawn_background_task")
     redis_started = asyncio.Event()
@@ -3472,17 +3505,38 @@ async def test_delete_chat_session_returns_before_cleanup_finishes(
     release.set()
     await asyncio.wait_for(asyncio.gather(*spawn.spy_return_list), 1)
     delete_embedding.assert_awaited_once_with("sess-1", "user-1")
+    delete_transcript.assert_awaited_once_with("user-1", "sess-1")
     close_browser.assert_awaited_once_with(
         "sess-1", user_id="user-1", deleted_session_scope=(None, None)
     )
 
 
 @pytest.mark.asyncio
+async def test_delete_chat_session_survives_a_session_file_it_cannot_delete(
+    mocker: MockerFixture,
+) -> None:
+    _redis, release, _close, _embedding, delete_transcript = _mock_delete_dependencies(
+        mocker, deleted=True
+    )
+    delete_transcript.side_effect = RuntimeError("bucket unreachable")
+    spawn = mocker.spy(chat_model, "spawn_background_task")
+    release.set()
+
+    assert await delete_chat_session("sess-1", "user-1") is True
+    results = await asyncio.wait_for(
+        asyncio.gather(*spawn.spy_return_list, return_exceptions=True), 30
+    )
+
+    delete_transcript.assert_awaited_once_with("user-1", "sess-1")
+    assert not [r for r in results if isinstance(r, BaseException)]
+
+
+@pytest.mark.asyncio
 async def test_delete_chat_session_not_found_runs_no_cleanup(
     mocker: MockerFixture,
 ) -> None:
-    redis, _release, close_browser, delete_embedding = _mock_delete_dependencies(
-        mocker, deleted=False
+    redis, _release, close_browser, delete_embedding, delete_transcript = (
+        _mock_delete_dependencies(mocker, deleted=False)
     )
 
     deleted = await delete_chat_session("sess-missing", "user-1")
@@ -3491,6 +3545,7 @@ async def test_delete_chat_session_not_found_runs_no_cleanup(
     redis.delete.assert_not_called()
     close_browser.assert_not_called()
     delete_embedding.assert_not_called()
+    delete_transcript.assert_not_called()
 
 
 def _mock_session_creation(

@@ -8465,6 +8465,39 @@ async def test_an_unknown_schedule_id_leaves_the_routine_alone(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_last_job_of_a_routine_that_stored_no_filter_marks_it_lost(
+    server: SpinTestServer, test_user
+):
+    """The row is matched on its filter being NULL, which only a real database
+    can show."""
+    created = await experts_db.create_routine(
+        test_user.id, None, title="Older", prompt="Read it.", crons=["H 8 * * 1"]
+    )
+    table = prisma.models.ExpertRoutine.prisma()
+    await table.update(where={"id": created.id}, data={"scheduleIds": ["job-1"]})
+
+    await experts_db.mark_routine_unscheduled(created.id, "job-1")
+
+    row = await table.find_unique_or_raise(where={"id": created.id})
+    assert row.scheduleIds == []
+    assert row.permissions == routine_jobs.LOST_FILTER
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_never_switched_on_can_be_deleted(
+    server: SpinTestServer, test_user
+):
+    """Its job list is NULL in the database, not empty."""
+    created = await experts_db.create_routine(
+        test_user.id, None, title="Unused", prompt="Read it.", crons=["H 8 * * 1"]
+    )
+    with patch.object(routines, "get_scheduler_client", return_value=_fake_scheduler()):
+        await routines.delete_routine(test_user.id, None, created.id)
+
+    assert await experts_db.list_routines(test_user.id) == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_changing_a_running_routines_cadence_retires_the_old_jobs(
     server: SpinTestServer, test_user
 ):
@@ -8508,15 +8541,22 @@ async def test_a_routine_switched_off_can_be_switched_back_on(
     template = await _template_with_routine()
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
     installed = await experts_db.list_routines(test_user.id, hired.expert.id)
-    with patch.object(
-        routine_jobs, "get_scheduler_client", return_value=_fake_scheduler()
-    ):
+    scheduler = _fake_scheduler()
+    with patch.object(routine_jobs, "get_scheduler_client", return_value=scheduler):
         await experts_db.enable_routine(
             test_user.id,
             hired.expert.id,
             installed[0].id,
             prompt="Read the support queue.",
         )
+        # The switch-off lists the jobs it is about to delete, which ran with
+        # no filter. A listing missing them would read as a filter lost.
+        scheduler.get_execution_schedules.return_value = [
+            SimpleNamespace(
+                id=f"routine-sched-{n}", kind="copilot_turn", permissions=None
+            )
+            for n in range(1, scheduler.add_copilot_turn_schedule.await_count + 1)
+        ]
         await experts_db.disable_routine(test_user.id, hired.expert.id, installed[0].id)
         again = await experts_db.enable_routine(
             test_user.id, hired.expert.id, installed[0].id

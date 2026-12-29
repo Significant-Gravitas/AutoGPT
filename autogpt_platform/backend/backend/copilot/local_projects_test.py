@@ -325,7 +325,7 @@ def _context(project=None) -> str:
         platform="darwin",
         arch="arm64",
         allowed_root="/work/api",
-        extra_roots=["/work/web"],
+        folders=["/work/web"],
         project=project,
     )
 
