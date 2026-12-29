@@ -62,15 +62,16 @@ async def owner(server: SpinTestServer) -> AsyncIterator[str]:
         yield user.id
     finally:
         # A webhook keeps its user from being deleted. The personal org has no
-        # FK to its user; the user takes its graphs, presets and library agents.
+        # FK to its user; the user takes its graphs, presets and library agents,
+        # which keep the org's team from being deleted, so the user goes first.
         await prisma.models.IntegrationWebhook.prisma().delete_many(
             where={"userId": user.id}
         )
         await prisma.models.Expert.prisma().delete_many(where={"ownerUserId": user.id})
+        await prisma.models.User.prisma().delete_many(where={"id": user.id})
         await prisma.models.Organization.prisma().delete_many(
             where={"bootstrapUserId": user.id}
         )
-        await prisma.models.User.prisma().delete_many(where={"id": user.id})
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -94,12 +95,16 @@ async def api(owner: str) -> AsyncIterator[httpx.AsyncClient]:
 async def test_an_experts_trigger_saves_its_new_settings(
     server: SpinTestServer, owner: str, api: httpx.AsyncClient
 ):
+    # An expert works in the organization and team saved on its row.
+    organization_id, team_id = await get_user_default_team(owner)
     expert = await prisma.models.Expert.prisma().create(
         data={
             "ownerUserId": owner,
             "name": "Scout",
             "role": "Operations",
             "identity": "You are Scout, an expert.",
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     trigger = await _set_up_trigger(server, api, owner, expert_id=expert.id)

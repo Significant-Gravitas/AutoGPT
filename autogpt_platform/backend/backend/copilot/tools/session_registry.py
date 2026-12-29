@@ -169,9 +169,14 @@ async def session_skill_entries(
     user_id: str, session: ChatSession
 ) -> list[CapabilityEntry]:
     """The session owner's skills as entries; ``[]`` when the list cannot be
-    read, so a skills hiccup never takes capability search down with it."""
+    read, so a skills hiccup never takes capability search down with it, and for
+    a team's expert, which has none."""
+    if session.metadata.team_expert:
+        return []
     try:
-        skills = await list_all_skills(user_id, session.expert_id)
+        skills = await list_all_skills(
+            user_id, session.expert_id, organization_id=session.organization_id
+        )
     except Exception:
         logger.warning("Could not load skills for capability search", exc_info=True)
         return []
@@ -185,10 +190,15 @@ async def session_expert_entries(
     work to; ``[]`` when a read fails, so an experts
     hiccup never takes capability search down with it.
 
-    The team and the roster are read side by side: neither needs the other."""
+    The team and the roster are read side by side: neither needs the other.
+    None for a team's expert: these are the user's own."""
+    if session.metadata.team_expert:
+        return []
     try:
         team, templates = await asyncio.gather(
-            experts_db().list_experts(user_id, with_metrics=False),
+            experts_db().list_experts(
+                user_id, with_metrics=False, organization_id=session.organization_id
+            ),
             _hireable_roster(user_id) if may_hire(session) else _no_roster(),
         )
     except Exception:

@@ -191,7 +191,11 @@ function serveChat(reviews: PendingHumanReviewModel[]) {
 function mountChat() {
   return render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
 }
@@ -200,7 +204,11 @@ function renderChat() {
   const onBackendTurn = vi.fn();
   render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={onBackendTurn}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
   return onBackendTurn;

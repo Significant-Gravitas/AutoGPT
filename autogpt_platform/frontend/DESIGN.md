@@ -105,6 +105,8 @@ Use the `Button` atom and choose four things:
 
 `leadingIcon` takes a Hugeicon and sizes it to the button; `loading` shows a spinner; an icon-only button shows its `aria-label` as a tooltip (`withTooltip={false}` turns it off); `as="NextLink"` with `href` renders a link, except with `variant="link"`, which always renders a `<button>` and drops `href`. For a text link that navigates, use the `Link` atom. `className` on a `Button` is layout only.
 
+`leftIcon` is older: it takes an element you size yourself, and `leadingIcon` wins when both are set. Use `leadingIcon` in new code. An icon after the label has only `rightIcon`, which also takes an element.
+
 The `compact-*` family is older. Do not use it in new code:
 
 - Compact variants: `compact-primary`, `compact-destructive`, `compact-outline`, `compact-ghost`.
@@ -176,7 +178,7 @@ Reduced motion is handled once at the app root (`MotionConfig reducedMotion="use
 - If you are about to restyle a primitive with classes, look for a prop first.
 - If the same treatment appears a second time, make it a prop on the primitive. Do not copy a class string between call sites.
 - Never build a class from a variable (`` `bg-${tone}` ``); map the prop to whole class names.
-- Arbitrary values are for layout and transitions only (`w-[320px]`, `top-[7px]`, `transition-[width]`).
+- An arbitrary value is allowed only on a layout property (width, height, `size-`, their min and max, margin, position and inset, flex basis, grid tracks and placement, transforms) and on `transition-[…]`: `w-[320px]`, `max-w-[880px]`, `top-[7px]`, `grid-cols-[1fr_2fr]`, `transition-[width]`. Padding, gap and `space-*` use the spacing scale (`pl-[3.25rem]` fails), as do radius, border and ring widths, opacity, shadows, `duration-`, `delay-` and type.
 - No inline `style` for a fixed value. A value known only at runtime goes through a CSS custom property and a class: ``style={{ "--w": `${width}px` } as React.CSSProperties}`` with `w-(--w)`.
 
 ## Inputs and copy
@@ -197,7 +199,7 @@ Never write a `dark:` or `light:` class; they never render. A theme is a file of
 ## Before you say it is done
 
 1. `pnpm format`, `pnpm lint`, `pnpm types`. The `design-system/*` rules run inside `pnpm lint`, and each error names the token or prop to use.
-2. Never raise a count in `scripts/eslint-rules/design-system-baseline.json`, and never add a suppression to get past a rule. If you removed violations, run `pnpm lint:ds-baseline` and commit the lower counts.
+2. Never raise a count in `scripts/eslint-rules/design-system-baseline.json`. Fix the code rather than suppress a rule; only where the code cannot meet it, suppress that one line and rule with the reason (`// oxlint-disable-next-line design-system/<rule> -- <reason>`), never a colour rule (see [`docs/engineering/design-system.md`](../../docs/engineering/design-system.md), "Escape hatch"). If you removed violations, run `pnpm lint:ds-baseline` and commit the lower counts.
 3. If you touched a token file or a primitive, prove the pipeline still holds: build Storybook, then run `npx tsx scripts/ds/canary-check.ts --storybook-url <url>`. It renders every story in the default and the canary look and lists any colour, radius or font that did not follow the tokens. A run counts only when every target rendered: read the `failed:` lines at the top of `report.txt` (or each target's `error` in `report.json`), not just the leak totals. Your change should add no leaks.
 4. For a change to `src/components/**`, `globals.css` or a token file, attach before and after screenshots at 1440 and 390 px to the pull request, or write "no pixel change" and how you checked.
 

@@ -65,7 +65,9 @@ def patch_first_turn_context(monkeypatch: pytest.MonkeyPatch) -> str:
         shared_service, "build_expert_context", AsyncMock(return_value="")
     )
     monkeypatch.setattr(
-        shared_service, "format_understanding_for_prompt", lambda _: "Business"
+        shared_service,
+        "format_understanding_for_prompt",
+        MagicMock(return_value="Business"),
     )
     monkeypatch.setattr(
         "backend.copilot.rate_limit.get_user_tier",

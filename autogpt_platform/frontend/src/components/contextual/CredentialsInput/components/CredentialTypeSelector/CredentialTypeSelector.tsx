@@ -20,7 +20,12 @@ import {
   CredentialsType,
 } from "@/lib/autogpt-server-api/types";
 import { useAPIKeyCredentialsModal } from "../APIKeyCredentialsModal/useAPIKeyCredentialsModal";
-import { getCredentialTypeIcon, getCredentialTypeLabel } from "../../helpers";
+import {
+  getApiKeyWording,
+  getCredentialTypeIcon,
+  getCredentialTypeLabel,
+} from "../../helpers";
+import { ApiKeyHelpLink } from "../APIKeyCredentialsModal/ApiKeyHelpLink";
 
 type Props = {
   schema: BlockIOCredentialsSubSchema;
@@ -75,7 +80,7 @@ export function CredentialTypeSelector({
                   className="inline-flex items-center gap-1.5"
                 >
                   <Icon size={16} />
-                  {getCredentialTypeLabel(type)}
+                  {getCredentialTypeLabel(type, provider)}
                 </TabsLineTrigger>
               );
             })}
@@ -179,6 +184,7 @@ function APIKeyTabContent({
     schemaDescription,
     onSubmit,
   } = useAPIKeyCredentialsModal({ schema, siblingInputs, onCredentialsCreate });
+  const wording = getApiKeyWording(schema.credentials_provider?.[0]);
 
   if (!supportsApiKey && !isLoading) {
     return null;
@@ -206,6 +212,8 @@ function APIKeyTabContent({
         </Text>
       )}
 
+      <ApiKeyHelpLink wording={wording} />
+
       <FormProvider {...form}>
         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-2">
           <FormField
@@ -216,7 +224,7 @@ function APIKeyTabContent({
                 id="title"
                 label="Name"
                 type="text"
-                placeholder="Enter a name for this API Key..."
+                placeholder={`Enter a name for this ${wording.title}...`}
                 {...field}
               />
             )}
@@ -227,9 +235,9 @@ function APIKeyTabContent({
             render={({ field }) => (
               <Input
                 id="apiKey"
-                label="API Key"
+                label={wording.title}
                 type="password"
-                placeholder="Enter API Key..."
+                placeholder={`Enter ${wording.title}...`}
                 hint={
                   schema.credentials_scopes ? (
                     <FormDescription size="body-sm">
@@ -280,7 +288,7 @@ function APIKeyTabContent({
             loading={isSubmitting}
             disabled={isSubmitting}
           >
-            Add API Key
+            Add {wording.title}
           </Button>
         </form>
       </FormProvider>

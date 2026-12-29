@@ -1881,7 +1881,7 @@
       "id": "f064e18f-2363-488b-ab47-dab1d85e55b7",
       "block_id": "1f292d4a-41a4-4977-9684-7c8d560b9f91",
       "input_default": {
-        "model": "gpt-4.1-2025-04-14",
+        "model": "gpt-6-luna",
         "retry": 3,
         "prompt": "You are an AI assistant tasked with escalating a customer support ticket to human support via email forwarding. You will be provided with an AI analysis of the customer request.\n\nHere is the AI analysis of the request:\n<ai_analysis>\n{{AI_ANALYSIS | safe}}\n</ai_analysis>\n\nCompose a clear, well-formatted escalation email to human support. Follow these guidelines:\n\n1. Address the email to \"Human Support Team\"\n2. Include the AI analysis with proper formatting and line breaks\n3. Use clear paragraph breaks and formatting for readability\n4. Keep the message concise but complete - the original email thread is already preserved in the forward\n\nYour email should follow this structure:\n- Brief greeting\n- Clear explanation of why this requires human attention\n- Well-formatted AI analysis with proper line breaks\n- Professional closing\n\n**IMPORTANT FORMATTING:**\n- Use proper line breaks (\\n\\n) between paragraphs\n- Format lists and bullet points clearly\n- Ensure the email is easy to read when forwarded\n\nWrite your email inside <email_body> tags.",
         "sys_prompt": "",

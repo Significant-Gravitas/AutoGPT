@@ -6,7 +6,8 @@ under it are worked through, so each keeps its own state on the row's
 
 A task may have an owner (``expert_template_id``); every list this module
 hands out says which of the user's hired experts that is (``expert_id``),
-read fresh each time, so a fired expert's open tasks go back to Otto. A
+read fresh each time from the organization the request works in, where the
+plan's hire puts them, so a fired expert's open tasks go back to Otto. A
 started task names the expert its chat is with, fired since or not. A
 roster that cannot be read fails Home's list rather than handing owned
 tasks to Otto, so the client keeps its last list and asks again.
@@ -47,17 +48,20 @@ _ALLOWED_FROM: dict[SuggestedTaskState, frozenset[SuggestedTaskState]] = {
 _WRITE_ATTEMPTS = 3
 
 
-async def get_suggested_tasks(user_id: str) -> SuggestedTasksResponse:
+async def get_suggested_tasks(
+    user_id: str, *, organization_id: str
+) -> SuggestedTasksResponse:
     dump = await db.get_dump(user_id)
     stored = stored_tasks(dump.suggestedPrompts if dump else None)
     tasks = stored or await _default_tasks(user_id, storing=False)
     return SuggestedTasksResponse(
-        tasks=await with_expert_ids(user_id, tasks), stored=bool(stored)
+        tasks=await with_expert_ids(user_id, tasks, organization_id=organization_id),
+        stored=bool(stored),
     )
 
 
 async def update_suggested_tasks(
-    user_id: str, update: SuggestedTasksUpdate
+    user_id: str, update: SuggestedTasksUpdate, *, organization_id: str
 ) -> SuggestedTasksResponse:
     """Move the named rows to ``update.state`` and return the whole list.
 
@@ -75,13 +79,19 @@ async def update_suggested_tasks(
         changed = [_apply(task, update) for task in tasks]
         if changed == tasks:
             return SuggestedTasksResponse(
-                tasks=await with_expert_ids(user_id, tasks), stored=bool(stored)
+                tasks=await with_expert_ids(
+                    user_id, tasks, organization_id=organization_id
+                ),
+                stored=bool(stored),
             )
         if await db.replace_suggested_prompts(
             user_id, dump.updatedAt, [storable(task) for task in changed]
         ):
             return SuggestedTasksResponse(
-                tasks=await with_expert_ids(user_id, changed), stored=True
+                tasks=await with_expert_ids(
+                    user_id, changed, organization_id=organization_id
+                ),
+                stored=True,
             )
     logger.warning(
         f"Suggested tasks: gave up after {_WRITE_ATTEMPTS} conflicting writes"
@@ -112,14 +122,19 @@ async def store_if_empty(
 
 
 async def with_expert_ids(
-    user_id: str, tasks: list[SuggestedTask], *, roster_required: bool = True
+    user_id: str,
+    tasks: list[SuggestedTask],
+    *,
+    organization_id: str,
+    roster_required: bool = True,
 ) -> list[SuggestedTask]:
     """``tasks`` with the expert each one is with, or none for Otto.
 
-    An open task goes to its owner's hire; one whose expert is not hired,
-    or is archived, reads as Otto's. A started task is with whoever its
-    chat is with, so firing that expert, or hiring the owner after Otto
-    took it, does not relabel a chat that went to someone else.
+    An open task goes to its owner's hire in *organization_id*; one whose
+    expert is not hired there, or is archived, reads as Otto's. A started
+    task is with whoever its chat is with, so firing that expert, or hiring
+    the owner after Otto took it, does not relabel a chat that went to
+    someone else.
 
     A roster that cannot be read raises when ``roster_required``: an owner
     it cannot read is unknown, not gone. Otherwise its owners read as
@@ -131,7 +146,9 @@ async def with_expert_ids(
         return tasks
     read = _read_roster if roster_required else roster_by_template
     hired = (
-        await read(user_id) if any(task.expert_template_id for task in owned) else {}
+        await read(user_id, organization_id=organization_id)
+        if any(task.expert_template_id for task in owned)
+        else {}
     )
     return [
         task.model_copy(
@@ -147,22 +164,27 @@ async def with_expert_ids(
     ]
 
 
-async def roster_by_template(user_id: str) -> dict[str, Expert]:
-    """The user's active hires by the template each was hired from.
+async def roster_by_template(
+    user_id: str, *, organization_id: str
+) -> dict[str, Expert]:
+    """The user's active hires in *organization_id*, by the template each
+    was hired from.
 
     A roster that cannot be read reads as empty, so every owner reads as
     unhired: the plan hire then asks for each teammate, and ``hire_expert``
     answers for one already on the team.
     """
     try:
-        return await _read_roster(user_id)
+        return await _read_roster(user_id, organization_id=organization_id)
     except Exception as e:
         logger.warning(f"Suggested tasks: roster read failed: {e}")
         return {}
 
 
-async def _read_roster(user_id: str) -> dict[str, Expert]:
-    experts = await experts_db.list_experts(user_id, with_metrics=False)
+async def _read_roster(user_id: str, *, organization_id: str) -> dict[str, Expert]:
+    experts = await experts_db.list_experts(
+        user_id, with_metrics=False, organization_id=organization_id
+    )
     return {
         expert.source_template_id: expert
         for expert in experts

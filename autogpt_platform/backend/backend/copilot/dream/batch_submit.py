@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel
 
-from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.inference.structured_output import (
     OUTPUT_TOOL_CALL_ONCE,
     with_output_tool_instruction,
@@ -193,6 +192,8 @@ async def submit_phase(
     # multi-phase chain can legitimately outlive a TTL stamped once at the
     # first submit. Re-arm the bundle TTL at every submit so it stays alive
     # exactly as long as some phase batch may still call back.
+    if input_bundle.memory_scope.owner_user_id != user_id:
+        raise ValueError("Dream input owner mismatch")
     # The payload carries a copy of the attribution the pass runs under (the
     # one its row keeps, which the callback checks it against).
     cost_context = await capture_cost_context(user_id)
@@ -255,6 +256,7 @@ async def submit_phase(
             "user_id": user_id,
             "cost_context": cost_context.model_dump(mode="json"),
             "expert_id": input_bundle.expert_id,
+            "organization_id": input_bundle.organization_id,
             "pass_id": pass_id,
             "job_id": job_id,
             "phase": phase,
@@ -379,11 +381,11 @@ async def persist_input_bundle(
     from backend.data.redis_client import get_redis_async
 
     redis = await get_redis_async()
+    # Raises for a bundle whose ids do not derive its graph: never persisted.
+    scope = input_bundle.memory_scope
     payload = input_bundle_to_dict(input_bundle)
     if lock_token is None:
-        lock_token = await read_dream_lock_token(
-            MemoryScope.build(input_bundle.user_id, input_bundle.expert_id)
-        )
+        lock_token = await read_dream_lock_token(scope)
     if lock_token is not None:
         payload["lock_token"] = lock_token
     await redis.set(
@@ -455,7 +457,11 @@ async def read_input_bundle(pass_id: str) -> DreamInput | None:
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8")
     try:
-        return input_bundle_from_dict(json.loads(raw))
+        bundle = input_bundle_from_dict(json.loads(raw))
+        # A bundle whose ids do not derive its graph is no pass's.
+        if bundle.memory_scope.group_id != bundle.group_id:
+            raise ValueError("Dream input memory scope mismatch")
+        return bundle
     except Exception:
         logger.exception("Corrupted DreamInput in Redis for pass=%s — bailing", pass_id)
         return None

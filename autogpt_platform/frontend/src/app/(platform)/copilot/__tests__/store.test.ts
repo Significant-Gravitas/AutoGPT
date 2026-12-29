@@ -24,6 +24,7 @@ function makeArtifact(id: string, title = `file-${id}`): ArtifactRef {
 
 function resetStore() {
   useCopilotUIStore.setState({
+    artifactTenantScope: null,
     artifactPanel: {
       isOpen: false,
       activeArtifact: null,
@@ -413,12 +414,17 @@ describe("useCopilotUIStore", () => {
     });
 
     it("sets and clears a delete target", () => {
-      useCopilotUIStore
-        .getState()
-        .setSessionToDelete({ id: "abc", title: "Test" });
+      useCopilotUIStore.getState().setSessionToDelete({
+        id: "abc",
+        title: "Test",
+        organizationId: "org-a",
+        teamId: "team-a",
+      });
       expect(useCopilotUIStore.getState().sessionToDelete).toEqual({
         id: "abc",
         title: "Test",
+        organizationId: "org-a",
+        teamId: "team-a",
       });
 
       useCopilotUIStore.getState().setSessionToDelete(null);
@@ -673,5 +679,45 @@ describe("lastArtifact session scoping", () => {
     useCopilotUIStore.getState().toggleContextPanelTab("artifacts");
     useCopilotUIStore.getState().toggleContextPanelTab("artifacts");
     expect(useCopilotUIStore.getState().artifactPanel.lastArtifact).toBeNull();
+  });
+});
+
+describe("saved artifact scope through overwrites", () => {
+  beforeEach(resetStore);
+  it.each([null, "org-a"])(
+    "retains saved scope %s after navigation",
+    (organizationId) => {
+      const scope = { organizationId, teamId: "team-a" };
+      const old = { ...makeArtifact("v1"), ...scope };
+      useCopilotUIStore.getState().openArtifact(old);
+      useCopilotUIStore.setState({
+        artifactTenantScope: { organizationId: "org-nav", teamId: "team-nav" },
+      });
+      useCopilotUIStore
+        .getState()
+        .followArtifactOverwrite("v1", { ...makeArtifact("v2"), ...scope });
+      expect(
+        useCopilotUIStore.getState().artifactPanel.activeArtifact,
+      ).toMatchObject({
+        id: "v2",
+        documentId: "v1",
+        ...scope,
+      });
+    },
+  );
+  it("ignores an overwrite from another team even when the file id matches", () => {
+    const old = {
+      ...makeArtifact("v1"),
+      organizationId: "org-a",
+      teamId: "team-a",
+    };
+    useCopilotUIStore.getState().openArtifact(old);
+    const before = useCopilotUIStore.getState().artifactPanel;
+    useCopilotUIStore.getState().followArtifactOverwrite("v1", {
+      ...makeArtifact("v2"),
+      organizationId: "org-a",
+      teamId: "team-b",
+    });
+    expect(useCopilotUIStore.getState().artifactPanel).toBe(before);
   });
 });

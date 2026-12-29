@@ -238,9 +238,9 @@ jobs:
             # self-hosted stack (TODO in src/playwright/journeys/README.md).
             playwright_args: --project hosted
             # Pinned inventory of the whole suite, the same on every shard:
-            # 124 tests in 36 files; raise when adding journeys. Each shard's
+            # 160 tests in 39 files; raise when adding journeys. Each shard's
             # own floor is counted at run time ("Count the shard's tests").
-            min_tests: 124
+            min_tests: 160
             embeddings: false
             # Journeys sign up their own users and need no seeded data.
             seed: false
@@ -261,7 +261,7 @@ jobs:
             shard_total: 3
             config: playwright.journeys.config.ts
             playwright_args: --project hosted
-            min_tests: 124
+            min_tests: 160
             embeddings: false
             seed: false
             hosted: true
@@ -274,7 +274,7 @@ jobs:
             shard_total: 3
             config: playwright.journeys.config.ts
             playwright_args: --project hosted
-            min_tests: 124
+            min_tests: 160
             embeddings: false
             seed: false
             hosted: true
@@ -369,6 +369,10 @@ jobs:
             echo "CHAT_TEST_MODE=true" >> ../backend/.env
           fi
           echo "SCHEDULER_STARTUP_EMBEDDING_BACKFILL=false" >> ../backend/.env
+          # A task that asks for a request slot while its request holds one
+          # fails its request here, as in the backend's tests; production
+          # only counts it (backend/data/request_slots.py).
+          echo "FAIL_NESTED_REQUEST_SLOT_WAITS=true" >> ../backend/.env
         env:
           # Used by E2E test data script to generate embeddings for approved store agents
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

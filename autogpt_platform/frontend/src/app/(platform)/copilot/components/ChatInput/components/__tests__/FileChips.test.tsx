@@ -62,6 +62,8 @@ describe("FileChips", () => {
       fileId: "file-2",
       name: "shot.png",
       mimeType: "image/png",
+      organizationId: "org-1",
+      teamId: "team-1",
     };
     const { container } = render(
       <FileChips
@@ -75,7 +77,9 @@ describe("FileChips", () => {
     );
     expect(sources).toHaveLength(2);
     expect(sources[0]).toMatch(/^blob:/);
-    expect(sources[1]).toBe("/api/proxy/api/workspace/files/file-2/download");
+    expect(sources[1]).toBe(
+      "/api/workspace/files/file-2/download?organizationId=org-1&teamId=team-1",
+    );
     expect(screen.getByText("photo.jpg")).toBeTruthy();
   });
 

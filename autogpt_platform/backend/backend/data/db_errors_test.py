@@ -6,6 +6,7 @@ recorded; the client, the database manager and its RPC client are the real
 ones."""
 
 import asyncio
+import inspect
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
@@ -14,10 +15,16 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from prisma import Json, Prisma
+from prisma._builder import METHOD_OPERATION_MAPPING
 from prisma.errors import DataError, PrismaError, RawQueryError, UniqueViolationError
 
 from backend.data import db
-from backend.data.db_errors import DatabaseConnectionError
+from backend.data.db_errors import (
+    _WRITE_METHODS,
+    DatabaseConnectionError,
+    RetryablePrisma,
+)
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.util import retry as retry_module
 from backend.util import service as service_module
@@ -203,8 +210,8 @@ async def test_the_database_manager_client_retries_a_query_the_database_dropped(
 
     assert active is False
     assert statuses == [503] * len(dropped) + [200]
-    # An outage retries up to ~100 times: a warning per attempt, never an
-    # error with a traceback.
+    # An outage is asked again for up to five minutes: a warning per attempt,
+    # never an error with a traceback.
     failures = [r for r in service_logs if "failed" in r.getMessage()]
     assert [r.levelno for r in failures] == [logging.WARNING] * len(dropped)
     assert all(r.exc_info is None for r in failures)
@@ -319,3 +326,67 @@ async def _database_manager_answering(
         finally:
             db.prisma._internal_engine = previous
             await inner.aclose()
+
+
+def test_the_prisma_internals_the_database_layer_builds_on_are_still_there():
+    """Prisma keeps these private, and an upgrade can change them unannounced:
+    this test fails then, where the database layer would quietly stop doing
+    what rests on them.
+
+    - Every query a client sends goes through ``_execute(method=...)``, where
+      `RetryablePrisma` notes the writes of the call being answered: those of
+      the methods Prisma sends as mutations (``query_first`` is sent as a
+      ``query_raw``).
+    - A client connects with the datasource in ``_datasource``, which
+      `db.bound_pool_wait` sets before the database manager connects."""
+    client = RetryablePrisma()
+    client._datasource = {"url": "postgresql://pinned/db?pool_timeout=10"}
+    _, datasources = client._prepare_connect_args()
+    sent_as_mutations = {
+        method
+        for method, operation in METHOD_OPERATION_MAPPING.items()
+        if operation == "mutation"
+    }
+
+    assert {
+        "_execute's keywords": set(inspect.signature(Prisma._execute).parameters),
+        "the datasource it connects with": [ds["url"] for ds in datasources or ()],
+        "the writes it notes": _WRITE_METHODS,
+    } == {
+        "_execute's keywords": {
+            "self",
+            "method",
+            "arguments",
+            "model",
+            "root_selection",
+        },
+        "the datasource it connects with": ["postgresql://pinned/db?pool_timeout=10"],
+        "the writes it notes": sent_as_mutations - {"query_first"},
+    }
+
+
+async def test_a_saved_text_is_sent_with_its_unicode_line_boundaries_unchanged(
+    monkeypatch,
+):
+    """Prisma indents a query it has written the values into, and its own indent
+    adds spaces after a U+2028, U+2029 or U+0085 inside one, more on every save.
+    Checked on the query the client sends, so an upgrade of Prisma that stops
+    using the indent `db_errors` replaces fails here."""
+    text = "Care\u2028card\u2029night\u0085run"
+    sent: list[str] = []
+
+    async def query(content: str, *, tx_id: str | None) -> object:
+        sent.append(json.loads(content)["query"])
+        return {"data": {"result": {"count": 1}}}
+
+    async with _engine_answering() as engine:
+        monkeypatch.setattr(engine, "query", query)
+        await _client_on(engine).user.update_many(
+            where={"name": text},
+            data={"name": text, "metadata": Json({"note": text})},
+        )
+
+    (query_sent,) = sent
+    assert query_sent.count(text) == 3
+    # The query itself is still indented.
+    assert "\n    where: {\n" in query_sent

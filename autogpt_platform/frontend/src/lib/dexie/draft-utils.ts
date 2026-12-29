@@ -33,6 +33,19 @@ export function cleanEdges(edges: CustomEdge[]) {
   return edges.map(cleanEdge);
 }
 
+interface Canvas {
+  nodes: CustomNode[];
+  edges: CustomEdge[];
+}
+
+/** Whether both hold the same content. Nothing saved yet is an empty canvas. */
+export function isSameCanvas(saved: Canvas | null, current: Canvas) {
+  return (
+    isEqual(cleanNodes(saved?.nodes ?? []), cleanNodes(current.nodes)) &&
+    isEqual(cleanEdges(saved?.edges ?? []), cleanEdges(current.edges))
+  );
+}
+
 export interface DraftDiff {
   nodes: {
     added: number;

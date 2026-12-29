@@ -25,3 +25,14 @@ def test_the_app_reads_the_minimum_version(monkeypatch, setting, expected):
     response = client.get("/api/platform-config")
     assert response.status_code == 200
     assert response.json()["mobile_min_version"] == expected
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_app_reads_whether_live_activities_are_on(mocker, enabled):
+    mocker.patch(
+        "backend.api.features.platform_config.routes.live_activities_enabled",
+        return_value=enabled,
+    )
+    response = client.get("/api/platform-config")
+    assert response.status_code == 200
+    assert response.json()["live_activities_enabled"] is enabled
