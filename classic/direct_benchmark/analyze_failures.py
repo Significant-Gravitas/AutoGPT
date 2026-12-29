@@ -7,22 +7,22 @@ and provides actionable insights for improvement.
 
 Usage:
     # Full analysis with LLM summaries (default)
-    poetry run python agbenchmark_config/analyze_failures.py
+    uv run python agbenchmark_config/analyze_failures.py
 
     # Disable LLM analysis (just print raw pattern data)
-    poetry run python agbenchmark_config/analyze_failures.py --no-analysis
+    uv run python agbenchmark_config/analyze_failures.py --no-analysis
 
     # Focus on specific strategy
-    poetry run python agbenchmark_config/analyze_failures.py --strategy rewoo
+    uv run python agbenchmark_config/analyze_failures.py --strategy rewoo
 
     # Compare one test across strategies (interactive)
-    poetry run python agbenchmark_config/analyze_failures.py --test Battleship
+    uv run python agbenchmark_config/analyze_failures.py --test Battleship
 
     # Interactive drill-down mode
-    poetry run python agbenchmark_config/analyze_failures.py --interactive
+    uv run python agbenchmark_config/analyze_failures.py --interactive
 
     # Export to markdown
-    poetry run python agbenchmark_config/analyze_failures.py --markdown
+    uv run python agbenchmark_config/analyze_failures.py --markdown
 """
 
 import argparse

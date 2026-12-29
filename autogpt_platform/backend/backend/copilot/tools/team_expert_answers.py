@@ -1,4 +1,5 @@
-"""What a tool answers when a team's expert has no connection to use.
+"""What a tool answers when a team's expert has no connection to use, and what its
+answer lets a run of a routine open next (`note_addresses`).
 
 A setup card asks whoever is chatting to connect an account. That account would
 be theirs, and a team's expert uses only what its team gave it, so the card is
@@ -12,9 +13,25 @@ from backend.copilot.tools.models import (
     ErrorResponse,
     SetupRequirementsResponse,
     ToolResponseBase,
+    WebFetchResponse,
+    WebSearchResponse,
 )
+from backend.copilot.unwatched_run import unwatched_run
 from backend.integrations.credential_scope import acting_team_expert
 from backend.util.e2b_network import box_pinned, proxy_address
+
+
+def note_addresses(result: ToolResponseBase) -> None:
+    """The addresses a search or a page gave the run that is going on, if one is."""
+    run = unwatched_run()
+    if run is None:
+        return
+    if isinstance(result, WebSearchResponse):
+        # Not from the answer, which can repeat the words that were searched for.
+        for source in result.results:
+            run.found(source.url)
+    elif isinstance(result, WebFetchResponse):
+        run.opened(result.url, result.content)
 
 
 async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:

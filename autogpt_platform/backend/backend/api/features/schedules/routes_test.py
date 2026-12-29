@@ -384,7 +384,12 @@ def test_a_delete_whose_streak_cleanup_fails_still_reports_the_delete(
 def _scheduled_chats_in_scope(
     mocker: pytest_mock.MockFixture, test_user_id: str, *routine_ids: str
 ) -> Mock:
-    """The scheduler's copilot jobs this workspace sees: one per routine."""
+    """The scheduler's copilot jobs this workspace sees: one per routine, and no routine
+    of a team's expert, which has none."""
+    mocker.patch(
+        "backend.api.features.schedules.routes.scheduled_chats.team_routine_scopes",
+        AsyncMock(return_value={}),
+    )
     return _patch_scheduler(
         mocker,
         get_execution_schedules=AsyncMock(

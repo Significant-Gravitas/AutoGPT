@@ -520,6 +520,11 @@ class CompactionTracker:
         return bool(self._pending_transcript_paths) and not self._start_emitted
 
     @property
+    def has_open_row(self) -> bool:
+        """An SDK compaction tool row is open and has not settled or retired."""
+        return self._start_emitted
+
+    @property
     def pending_transcript_path(self) -> str | None:
         """Session file of the compaction the next SDK message will close.
 
@@ -553,6 +558,27 @@ class CompactionTracker:
             self._tool_call_id = _new_tool_call_id()
             self._active_transcript_path = self._pending_transcript_paths.popleft()
             return [*_start_events(self._tool_call_id), _progress("summarizing", stats)]
+        return []
+
+    def abort_sdk_compaction(self) -> list[StreamBaseResponse]:
+        """Retire an SDK-internal compaction cycle that never reached ``compact_boundary``.
+
+        When ``PreCompact`` fires but compaction fails before writing a boundary
+        (for example after provider refusals or 503 retries), settling the row
+        as summarized would persist work that never happened.  Mirrors
+        :meth:`abort_pre_query`: closes an already-opened spinner with the
+        empty-output retirement sentinel without persisting or recording a
+        completion, or drops an unopened pending entry quietly.
+        """
+        if self._start_emitted:
+            tc_id = self._tool_call_id
+            self._start_emitted = False
+            self._start_stats = None
+            self._tool_call_id = ""
+            self._active_transcript_path = ""
+            return list(_end_events(tc_id, ""))
+        if self._pending_transcript_paths:
+            self._pending_transcript_paths.popleft()
         return []
 
     async def emit_end_if_ready(

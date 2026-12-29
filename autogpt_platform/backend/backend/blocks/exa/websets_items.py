@@ -26,7 +26,7 @@ from backend.sdk import (
 
 from ._config import exa
 from .helpers import merge_exa_cost, sdk_client
-from .websets_api import ExaWebsetsBlockBase
+from .websets_api import ExaWebsetsBlockBase, segment
 
 if TYPE_CHECKING:
     from exa_py.websets.types import WebsetItem as SdkWebsetItem
@@ -201,7 +201,7 @@ class ExaGetWebsetItemBlock(Block):
         aexa = sdk_client(credentials.api_key.get_secret_value())
 
         sdk_item = await aexa.websets.items.get(
-            webset_id=input_data.webset_id, id=input_data.item_id
+            webset_id=segment(input_data.webset_id), id=segment(input_data.item_id)
         )
         merge_exa_cost(self, sdk_item)
 
@@ -300,7 +300,7 @@ class ExaListWebsetItemsBlock(Block):
 
             while time.time() - start_time < input_data.wait_timeout:
                 response = await aexa.websets.items.list(
-                    webset_id=input_data.webset_id,
+                    webset_id=segment(input_data.webset_id),
                     cursor=input_data.cursor,
                     limit=input_data.limit,
                     source_id=input_data.source_id,
@@ -314,14 +314,14 @@ class ExaListWebsetItemsBlock(Block):
 
             if not response:
                 response = await aexa.websets.items.list(
-                    webset_id=input_data.webset_id,
+                    webset_id=segment(input_data.webset_id),
                     cursor=input_data.cursor,
                     limit=input_data.limit,
                     source_id=input_data.source_id,
                 )
         else:
             response = await aexa.websets.items.list(
-                webset_id=input_data.webset_id,
+                webset_id=segment(input_data.webset_id),
                 cursor=input_data.cursor,
                 limit=input_data.limit,
                 source_id=input_data.source_id,
@@ -379,7 +379,7 @@ class ExaDeleteWebsetItemBlock(Block):
         aexa = sdk_client(credentials.api_key.get_secret_value())
 
         deleted_item = await aexa.websets.items.delete(
-            webset_id=input_data.webset_id, id=input_data.item_id
+            webset_id=segment(input_data.webset_id), id=segment(input_data.item_id)
         )
         merge_exa_cost(self, deleted_item)
 
@@ -449,7 +449,7 @@ class ExaBulkWebsetItemsBlock(Block):
         all_items: list[WebsetItemModel] = []
         # list_all paginates internally; cost_dollars is not surfaced per-page
         item_iterator = aexa.websets.items.list_all(
-            webset_id=input_data.webset_id,
+            webset_id=segment(input_data.webset_id),
             limit=min(input_data.max_items, ITEMS_PAGE_MAX),
         )
 
@@ -532,7 +532,7 @@ class ExaWebsetItemsSummaryBlock(ExaWebsetsBlockBase):
         sample_items: list[WebsetItemModel] = []
         if input_data.sample_size > 0:
             items_response = await aexa.websets.items.list(
-                webset_id=input_data.webset_id, limit=input_data.sample_size
+                webset_id=segment(input_data.webset_id), limit=input_data.sample_size
             )
             merge_exa_cost(self, items_response)
             # Convert to our stable models
@@ -608,7 +608,7 @@ class ExaGetNewItemsBlock(Block):
         cursor = input_data.since_cursor
         while True:
             response = await aexa.websets.items.list(
-                webset_id=input_data.webset_id,
+                webset_id=segment(input_data.webset_id),
                 cursor=cursor,
                 limit=min(input_data.max_items - len(new_items), ITEMS_PAGE_MAX),
             )
