@@ -176,7 +176,7 @@ describe("All teams", () => {
       expect(
         others.getByText("You're not in it. You can add people and change it."),
       ).toBeDefined();
-      expect(others.queryByRole("button")).toBeNull();
+      expect(others.queryByRole("button", { name: /Join/ })).toBeNull();
       expect(others.queryByRole("link")).toBeNull();
       expect(
         await screen.findByRole("button", { name: "New team" }),

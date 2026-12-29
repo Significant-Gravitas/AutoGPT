@@ -243,7 +243,9 @@ describe("A team's three dots", () => {
     const row = within(await screen.findByRole("listitem", { name: "Ops" }));
     await row.findByRole("button", { name: "Ops actions" });
     expect(
-      row.getAllByRole("button").map((button) => button.ariaLabel),
+      row
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
     ).toEqual(["Join Ops", "Ops actions"]);
 
     await userEvent.click(row.getByRole("button", { name: "Join Ops" }));
