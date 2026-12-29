@@ -130,6 +130,7 @@ function linksIn(sheet: HTMLElement) {
 }
 
 beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
   window.innerWidth = 390;
   useAuthStore.setState({
@@ -157,6 +158,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
   window.innerWidth = 1024;
   useAuthStore.setState({ user: null });
@@ -233,8 +235,9 @@ test("the chip goes as Home scrolls down, and comes back at its top", () => {
   scroller.remove();
 });
 
-const SETTINGS = ["Settings", "/settings/organization?tab=members"];
+const SETTINGS = ["Acme settings", "/settings/organization?tab=members"];
 const INVITE = ["Invite people", "/settings/organization?tab=invitations"];
+const BILLING = ["Billing", "/settings/billing"];
 
 test.each([
   { role: { is_owner: true }, says: "you own it", links: [SETTINGS, INVITE] },
@@ -246,7 +249,7 @@ test.each([
   {
     role: { is_billing_manager: true },
     says: "you're a billing manager",
-    links: [SETTINGS],
+    links: [SETTINGS, BILLING],
   },
   { role: {}, says: "you're a member", links: [SETTINGS] },
 ])("its sheet says '$says'", async ({ role, says, links }) => {

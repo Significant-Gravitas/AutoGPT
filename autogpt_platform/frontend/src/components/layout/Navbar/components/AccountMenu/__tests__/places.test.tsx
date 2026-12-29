@@ -9,7 +9,7 @@ import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoin
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
-import { getAccountMenuItems } from "@/components/layout/Navbar/helpers";
+import { SidebarUserActions } from "@/components/layout/AppSidebar/components/SidebarUserActions/SidebarUserActions";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
@@ -23,7 +23,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { AccountMenu } from "../AccountMenu";
+
+vi.mock("@/components/layout/Navbar/components/Wallet/Wallet", () => ({
+  Wallet: () => <div data-testid="wallet" />,
+}));
 
 const ACME: Org = {
   id: "org-acme",
@@ -124,16 +127,14 @@ function mayCreate(can_create_organization: boolean) {
 }
 
 async function openMenu({ isPhone = false } = {}) {
-  const menu = (
-    <AccountMenu
-      userName="Nicholas"
-      userHandle="nicholas"
-      userEmail="nicholas@acme.com"
-      menuItemGroups={getAccountMenuItems("user")}
-    />
-  );
   if (isPhone) window.innerWidth = 390;
-  render(isPhone ? <SidebarProvider>{menu}</SidebarProvider> : menu);
+  render(
+    <SidebarProvider>
+      <SidebarUserActions />
+    </SidebarProvider>,
+  );
+  // The person's rows need their profile.
+  await screen.findByTestId("wallet");
   await userEvent.click(
     screen.getByRole("button", { name: "Open profile menu" }),
   );
@@ -147,6 +148,12 @@ function card() {
 // As a person reads them: a space that doesn't break is a space.
 function words(elements: HTMLElement[]) {
   return elements.map((element) => element.textContent?.replace(/\s/g, " "));
+}
+
+// The links about the person, before "What's new" and the docs.
+function ownLinks(menu: HTMLElement) {
+  const activity = within(menu).getByTestId("account-menu-activity-trigger");
+  return words(within(activity.closest("ul")!).getAllByRole("link"));
 }
 
 function rows() {
@@ -167,7 +174,16 @@ beforeEach(() => {
     hasLoadedUser: true,
     isUserLoading: false,
   });
-  server.use(getGetPlatformConfigMockHandler({ payment_enabled: true }));
+  server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    http.get("*/api/store/profile", () =>
+      HttpResponse.json({
+        username: "nicholas",
+        name: "Nicholas",
+        avatar_url: "",
+      }),
+    ),
+  );
   iAm({ is_owner: true });
   planIs({ can_renew: true, seats: 15, seats_in_use: 14 });
   planStandsAt({});
@@ -210,9 +226,7 @@ test("an owner sees their organization first, then where else they can go, then 
     "Create organization",
   ]);
   expect(within(menu).getByText("Nicholas · nicholas@acme.com")).toBeDefined();
-  for (const name of ["Profile", "Settings", "Billing"]) {
-    expect(within(menu).getByRole("link", { name })).toBeDefined();
-  }
+  expect(ownLinks(menu)).toEqual(["Your settings"]);
   // The list no longer flies out beside the menu.
   expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
 });
@@ -377,8 +391,9 @@ test("an ended plan turns inviting off even when the plan itself can't be read",
 
 test("in their own place the card is the person, and every organization is one press away", async () => {
   inPlaces(OWN, [OWN, ACME, NORTHWIND]);
-  await openMenu();
+  const menu = await openMenu();
 
+  expect(ownLinks(menu)).toEqual(["Profile", "Settings", "Billing"]);
   expect(within(card()).getByText("Nicholas")).toBeDefined();
   expect(within(card()).getByText("Personal · just you")).toBeDefined();
   expect(within(card()).queryByRole("link")).toBeNull();
@@ -536,9 +551,7 @@ test("on a phone it is only about the person, because the page's chip switches",
   const menu = await openMenu({ isPhone: true });
 
   expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
-  for (const name of ["Profile", "Settings", "Billing"]) {
-    expect(within(menu).getByRole("link", { name })).toBeDefined();
-  }
+  expect(ownLinks(menu)).toEqual(["Your settings"]);
   expect(screen.queryByText("Switch to")).toBeNull();
   expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
 });

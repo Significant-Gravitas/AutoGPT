@@ -2,7 +2,10 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { OrganizationButtons } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/OrganizationButtons";
 import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
-import type { Person } from "@/components/layout/Navbar/components/OrganizationSwitcher/helpers";
+import {
+  type Person,
+  settingsLabel,
+} from "@/components/layout/Navbar/components/OrganizationSwitcher/helpers";
 import { useOrganizationFacts } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationFacts";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import type { Org } from "@/services/org-team/store";
@@ -48,9 +51,8 @@ function OrganizationTop({ org }: { org: Org }) {
           {facts.sheetLine}
         </Text>
       )}
-      {/* A billing manager's Billing is in their own menu on a phone. */}
-      <OrganizationButtons facts={{ ...facts, canManageBilling: false }}>
-        Settings
+      <OrganizationButtons facts={facts}>
+        {settingsLabel(org.name)}
       </OrganizationButtons>
     </div>
   );

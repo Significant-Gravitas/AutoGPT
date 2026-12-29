@@ -16,8 +16,10 @@ export function useOrganizationPlaces() {
   const ownPlace = findOwnPlace(orgs, personalOrgID);
   const organizations = orgs.filter((org) => org.id !== ownPlace?.id);
   const active = orgs.find((org) => org.id === activeOrgID) ?? null;
+  const isAlone = !isEnabled || (orgs.length > 0 && organizations.length === 0);
   return {
-    isAlone: !isEnabled || (orgs.length > 0 && organizations.length === 0),
+    isAlone,
+    isInOrganization: !isAlone && active !== null && !active.isPersonal,
     organizations,
     ownPlace,
     active,

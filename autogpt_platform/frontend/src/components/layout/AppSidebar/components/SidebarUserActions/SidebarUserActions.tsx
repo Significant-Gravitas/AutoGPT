@@ -3,6 +3,7 @@
 import { tourTarget } from "@/lib/tour-targets";
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import { AccountMenu } from "@/components/layout/Navbar/components/AccountMenu/AccountMenu";
+import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
 import { useOwnProfile } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOwnProfile";
 import { Wallet } from "@/components/layout/Navbar/components/Wallet/Wallet";
 import { getAccountMenuItems } from "@/components/layout/Navbar/helpers";
@@ -23,7 +24,12 @@ export function SidebarUserActions() {
   const { state } = useSidebar();
   const isCollapsed = state === "collapsed";
   const isBillingEnabled = useIsBillingEnabled();
-  const dynamicMenuItems = getAccountMenuItems(user?.role, isBillingEnabled);
+  const { isInOrganization } = useOrganizationPlaces();
+  const dynamicMenuItems = getAccountMenuItems(
+    user?.role,
+    isBillingEnabled,
+    isInOrganization,
+  );
 
   const { data: profile, isLoading: isProfileLoading } = useOwnProfile();
 
