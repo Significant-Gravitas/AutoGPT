@@ -350,7 +350,10 @@ describe("An organization's plan that needs something", () => {
   const ATTENTION: [string, OrgPlanResponse, string, string, string][] = [
     [
       "about to end",
-      planOf({ ends_at: LAST_DAY_DEC_31 }),
+      planOf({
+        ends_at: LAST_DAY_DEC_31,
+        full_access_until: LAST_DAY_DEC_31,
+      }),
       "Ends Dec 31",
       "Acme's plan ends in 8 days. After Thu, Dec 31, workflows and chats are read-only until it's renewed. Nothing is deleted.",
       "Email AutoGPT to renew",
@@ -419,6 +422,21 @@ describe("An organization's plan that needs something", () => {
 
     expect((await planCard()).getByText(message)).toBeDefined();
     expect(await fact("Last day")).toEqual(["Thu, Dec 31", line]);
+  });
+
+  it("counts the days everything still works after the last one", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf({
+        ends_at: LAST_DAY_DEC_31,
+        full_access_until: new Date("2027-01-04T00:00:00Z"),
+      }),
+    });
+    expect(
+      (await planCard()).getByText(
+        /plan ends in 8 days\. After Sun, Jan 3, 2027, workflows and chats are read-only/,
+      ),
+    ).toBeDefined();
   });
 
   it("lists what stopped and what is kept once it has ended", async () => {
@@ -560,6 +578,40 @@ describe("The two sides of an organization's Billing", () => {
       ],
     });
     expect(await screen.findByText("No usage limit")).toBeDefined();
+  });
+
+  it("keeps the email within reach there while the plan needs something", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(ENDED),
+      search: "?tab=you",
+    });
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole("button", { name: "Email AutoGPT to renew" }),
+      );
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Email AutoGPT to renew Acme's plan",
+      }),
+    ).toBeDefined();
+  });
+
+  it("says there too when the plan can't be read", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      search: "?tab=you",
+      handlers: [
+        http.get("*/api/orgs/:orgId/plan", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+    expect(
+      await screen.findByRole("button", { name: "Try Again" }),
+    ).toBeDefined();
   });
 
   it("shows no allowance once the plan has ended", async () => {

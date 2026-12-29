@@ -303,6 +303,48 @@ describe("The charges of an organization, by who reads them", () => {
     expect(await screen.findByText("Credits granted")).toBeDefined();
   });
 
+  it("goes to a related charge past the first five", async () => {
+    const parent = {
+      ...samsRun,
+      id: "parent",
+      agent_name: "Parent run",
+      usage_execution_id: "parent-run",
+    };
+    const others = Array.from({ length: 5 }, (_, index) => ({
+      ...samsRun,
+      id: `run-${index}`,
+      agent_name: `Run ${index}`,
+      usage_execution_id: `run-${index}`,
+      parent_execution_id: index === 0 ? "parent-run" : null,
+      parent_agent_name: index === 0 ? "Parent run" : null,
+    }));
+    const { handler } = chargesOf("org", [...others, parent]);
+    openOrgBilling({ viewer: SAM, plan: planOf(), handlers: [handler] });
+    const user = userEvent.setup();
+
+    const card = await charges("Latest charges");
+    expect(card.queryByRole("button", { name: /^Parent run/ })).toBeNull();
+    await user.click(card.getByRole("button", { name: /^Run 0/ }));
+    const receipt = within(
+      screen.getByRole("region", { name: "Run 0 credit receipt" }),
+    );
+    await user.click(
+      receipt.getByRole("button", { name: /Parent run|receipt/ }),
+    );
+
+    expect(
+      await screen.findByRole("region", { name: "Parent run credit receipt" }),
+    ).toBeDefined();
+  });
+
+  it("shows a run whose charges came to nothing as nothing", async () => {
+    const { handler } = chargesOf("org", [{ ...samsRun, amount: 0 }]);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+
+    await charges("Latest charges");
+    expect(rows()[0]).toMatch(/PM\$0\.00$/);
+  });
+
   it("opens at the charges from their old address", async () => {
     const scrolledTo: (string | null)[] = [];
     const scroll = vi

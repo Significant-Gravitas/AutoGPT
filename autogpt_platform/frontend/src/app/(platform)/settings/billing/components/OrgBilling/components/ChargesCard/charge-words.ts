@@ -80,7 +80,7 @@ export function chargedTo(charge: Transaction, view: TransactionHistoryView) {
 }
 
 export function chargeAmount(amount: number) {
-  return amount > 0 ? `+${formatCents(amount)}` : formatCents(-amount);
+  return amount > 0 ? `+${formatCents(amount)}` : formatCents(Math.abs(amount));
 }
 
 export function chargeTime(

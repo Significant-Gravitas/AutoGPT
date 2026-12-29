@@ -15,7 +15,7 @@ export function OwnSide({ billing }: Props) {
   const { plan, looksAfterPlan, isPlanLoading, opensAtCharges } = billing;
   return (
     <div className="flex flex-col gap-5">
-      {looksAfterPlan || plan?.state === "active" ? null : (
+      {plan && (looksAfterPlan || plan.state === "active") ? null : (
         <PlanSection billing={billing} />
       )}
       {hasAllowance(plan) ? <AllowanceCard /> : null}

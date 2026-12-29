@@ -11,10 +11,14 @@ import { firstName } from "./message";
 import { displayName, hasPlanEnded } from "./owner-message";
 import { usePlanContact } from "./usePlanContact";
 
+interface Props {
+  isPlanCardShown: boolean;
+}
+
 // Whom to write to about a team organization's plan, with the message already
 // written: AutoGPT for those who can renew it, its owner for everyone else. The
 // button that renews a plan is in its card.
-export function PlanContact() {
+export function PlanContact({ isPlanCardShown }: Props) {
   const {
     plan,
     orgName,
@@ -39,7 +43,7 @@ export function PlanContact() {
     const isOutOfCredits = credits !== null && credits.balanceCents <= 0;
     return (
       <>
-        {needsAttention(plan) ? null : (
+        {needsAttention(plan) && isPlanCardShown ? null : (
           <ContactButton
             label={label}
             onClick={() => openEmail(isOutOfCredits ? "credits" : usualNeed)}

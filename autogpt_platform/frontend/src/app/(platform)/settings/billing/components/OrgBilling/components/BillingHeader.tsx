@@ -6,9 +6,10 @@ import { PlanContact } from "../../PlanContact/PlanContact";
 interface Props {
   // Null until it is known who is looking.
   sentence: string | null;
+  isPlanCardShown: boolean;
 }
 
-export function BillingHeader({ sentence }: Props) {
+export function BillingHeader({ sentence, isPlanCardShown }: Props) {
   return (
     <header className="flex items-start justify-between gap-4 max-md:flex-col max-md:gap-3">
       <div className="flex min-w-0 flex-col gap-1">
@@ -23,7 +24,7 @@ export function BillingHeader({ sentence }: Props) {
           </Text>
         )}
       </div>
-      <PlanContact />
+      <PlanContact isPlanCardShown={isPlanCardShown} />
     </header>
   );
 }

@@ -36,7 +36,10 @@ export function OrgBilling() {
     );
 
   return (
-    <Page sentence={orgSideSentence(orgName)}>
+    <Page
+      sentence={orgSideSentence(orgName)}
+      isPlanCardShown={billing.side === "org"}
+    >
       <TabsLine
         variant="compact"
         value={billing.side}
@@ -63,13 +66,14 @@ export function OrgBilling() {
 
 interface PageProps {
   sentence: string | null;
+  isPlanCardShown?: boolean;
   children: React.ReactNode;
 }
 
-function Page({ sentence, children }: PageProps) {
+function Page({ sentence, isPlanCardShown = true, children }: PageProps) {
   return (
     <div className="mx-auto flex w-full max-w-[900px] flex-col gap-5 pb-8 sm:px-6">
-      <BillingHeader sentence={sentence} />
+      <BillingHeader sentence={sentence} isPlanCardShown={isPlanCardShown} />
       {children}
     </div>
   );
