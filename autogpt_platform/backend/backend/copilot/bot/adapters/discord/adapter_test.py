@@ -1736,6 +1736,16 @@ class TestReplyContext:
 
         assert out == "[Replying to an approval card: Run a command]\n\nno, leave it"
 
+    def test_a_card_in_another_form_is_known_by_its_buttons(self):
+        """One that was sent before the form of its first line changed."""
+        adapter, _ = _bare_adapter()
+        replied = _a_card("buttons")
+        replied.message_snapshots, replied.content = [], "Run a command?\nrm -rf old"
+
+        out = adapter._with_reply_context(replied, "no")
+
+        assert out == "[Replying to an approval card: Run a command?]\n\nno"
+
     def test_of_a_card_with_a_long_headline_only_its_start_is_told(self):
         adapter, _ = _bare_adapter()
         replied = _a_card("buttons")

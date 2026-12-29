@@ -34,7 +34,7 @@ from .location import location_of
 logger = logging.getLogger(__name__)
 
 # The first line of an approval card (``gate/channel.py``).
-_HEADS_A_CARD = re.compile(rf"{CARD_MARK} \*\*.+\*\*(\n|$)")
+_HEADS_A_CARD = re.compile(rf"{re.escape(CARD_MARK)} \*\*.+\*\*(\n|$)")
 
 # Set once by `register_choice_handler`. The click handler is reconstructed by
 # discord.py from the custom_id alone (possibly in a process that never sent
