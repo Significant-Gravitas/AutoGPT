@@ -222,6 +222,71 @@ describe("the converter table", () => {
     ]);
   });
 
+  it("a retired compaction call drops its call and row so the checkpoint matches persisted rows", () => {
+    const compact: WireChunk[] = [
+      {
+        type: "tool-input-start",
+        toolCallId: "cmp-1",
+        toolName: "context_compaction",
+      },
+      {
+        type: "tool-input-available",
+        toolCallId: "cmp-1",
+        toolName: "context_compaction",
+        input: {},
+      },
+    ];
+    const log = fold([
+      ...compact,
+      output("cmp-1", ""),
+      ...text("a", "still answered"),
+      {
+        type: "data-checkpoint",
+        data: { rows: 1, sequence: 3, digest: "d" },
+        transient: true,
+      },
+    ]);
+    expect(log.protocolErrors).toEqual([]);
+    expect(rowsOf(log)).toEqual([
+      { role: "assistant", content: "still answered", calls: [] },
+    ]);
+    expect(log.checkpoints[0].canonical).toBe(
+      '[["assistant","still answered",[]]]',
+    );
+    expect(fold([output("cmp-1", "")], log).rows).toBe(log.rows);
+  });
+
+  it("retiring a compaction on an assistant row with text keeps the text and omits the tool row", () => {
+    const log = fold([
+      ...text("a", "Checking."),
+      {
+        type: "tool-input-start",
+        toolCallId: "cmp-2",
+        toolName: "context_compaction",
+      },
+      {
+        type: "tool-input-available",
+        toolCallId: "cmp-2",
+        toolName: "context_compaction",
+        input: {},
+      },
+      output("cmp-2", "  "),
+      ...text("b", " Done."),
+    ]);
+    expect(log.protocolErrors).toEqual([]);
+    expect(rowsOf(log)).toEqual([
+      { role: "assistant", content: "Checking. Done.", calls: [] },
+    ]);
+  });
+
+  it("a non-compaction tool returning empty output keeps both its call and tool row", () => {
+    const log = fold([...call("c1"), output("c1", "")]);
+    expect(rowsOf(log)).toEqual([
+      { role: "assistant", content: "", calls: ["c1"] },
+      { role: "tool", content: "", calls: [], toolCallId: "c1" },
+    ]);
+  });
+
   it.each([
     [
       "[code:transient_api_error] Try again",

@@ -349,6 +349,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/review/pending",
     "GET /api/review/session/{chat_session_id}",
     "GET /api/review/session/{chat_session_id}/answered",
+    "GET /api/routines",
+    "GET /api/routines/{routine_id}/runs",
     "GET /api/schedules",
     "GET /api/schedules/followups",
     "GET /api/schedules/followups/paused",
@@ -389,6 +391,8 @@ OPEN_WHILE_PAYWALLED = {
     # what checks the paywall.
     "POST /api/experts/{expert_id}/routines/{routine_id}/disable",
     "DELETE /api/experts/{expert_id}/routines/{routine_id}",
+    "POST /api/routines/{routine_id}/disable",
+    "DELETE /api/routines/{routine_id}",
     "DELETE /api/graphs/{graph_id}",
     "DELETE /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/stop",

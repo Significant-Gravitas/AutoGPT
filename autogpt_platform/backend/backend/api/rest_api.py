@@ -52,6 +52,7 @@ import backend.api.features.chat.speech as chat_speech
 import backend.api.features.desktop_preview
 import backend.api.features.experiments
 import backend.api.features.experts.routes as experts_routes
+import backend.api.features.experts.routine_routes as routine_routes
 import backend.api.features.experts.team_expert_routes as team_expert_routes
 import backend.api.features.feature_flags.routes as feature_flags_routes
 import backend.api.features.feedback_prompts.routes as feedback_prompt_routes
@@ -599,6 +600,9 @@ app.include_router(
 )
 app.include_router(experts_routes.public_router, tags=["v2", "experts"], prefix="/api")
 app.include_router(experts_routes.router, tags=["v2", "experts"], prefix="/api")
+app.include_router(
+    routine_routes.account_router, tags=["v2", "routines"], prefix="/api"
+)
 app.include_router(memory_routes.router, tags=["v2", "memory"], prefix="/api")
 app.include_router(
     skill_learning_routes.router, tags=["v2", "skill-learning"], prefix="/api"
