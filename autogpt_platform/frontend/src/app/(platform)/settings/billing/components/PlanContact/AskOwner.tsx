@@ -35,7 +35,7 @@ export function AskOwner({ isProminent = false }: Props) {
         variant={isProminent ? "primary" : "secondary"}
         size="small"
         leadingIcon={Mail01Icon}
-        className={isProminent ? "max-sm:w-full" : undefined}
+        className={isProminent ? "max-sm:w-full" : "shrink-0"}
         onClick={askOwner}
       >
         {hasPlanEnded(plan) ? `Ask ${owner} to renew` : `Ask ${owner}`}

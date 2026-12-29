@@ -45,6 +45,7 @@ export function PlanContact({ isPlanCardShown }: Props) {
           variant="secondary"
           size="small"
           leadingIcon={Mail01Icon}
+          className="shrink-0"
           onClick={() => openEmail(isOutOfCredits ? "credits" : usualNeed)}
         >
           {label}
