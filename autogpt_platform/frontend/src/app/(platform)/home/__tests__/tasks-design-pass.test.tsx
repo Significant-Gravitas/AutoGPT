@@ -1,4 +1,6 @@
 import userEvent from "@testing-library/user-event";
+import { getPostV2ProcessReviewActionMockHandler200 } from "@/app/api/__generated__/endpoints/executions/executions.msw";
+import { server } from "@/mocks/mock-server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { act, screen, within } from "@/tests/integrations/test-utils";
 import { renderTasksFeed } from "./renderTasksFeed";
@@ -518,6 +520,18 @@ describe("An answer given offline", () => {
         cards: [approvalsCard(task, [emailPart("p1", "ana@example.com")])],
       }),
     );
+    // The answer stays in flight until the test lets it go: the line shows
+    // only while it is, and a quick reply would take it away before it is read.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      getPostV2ProcessReviewActionMockHandler200(async () => {
+        await held;
+        return { approved_count: 1, rejected_count: 0, failed_count: 0 };
+      }),
+    );
     renderTasksFeed();
     const user = userEvent.setup();
     const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
@@ -525,16 +539,20 @@ describe("An answer given offline", () => {
       window.dispatchEvent(new Event("offline"));
     });
 
-    await user.click(
-      await screen.findByRole("button", { name: /^Send it$|^Approve it$/ }),
-    );
+    try {
+      await user.click(
+        await screen.findByRole("button", { name: /^Send it$|^Approve it$/ }),
+      );
 
-    // Read out where the buttons are: the pressed one is busy and focus has
-    // left it, and the page's offline toast came and went earlier.
-    const said = await screen.findByText(
-      "You're offline. Your answer goes when you're back online.",
-    );
-    expect(said.closest('[aria-live="polite"]')).not.toBeNull();
-    online.mockRestore();
+      // Read out where the buttons are: the pressed one is busy and focus has
+      // left it, and the page's offline toast came and went earlier.
+      const said = await screen.findByText(
+        "You're offline. Your answer goes when you're back online.",
+      );
+      expect(said.closest('[aria-live="polite"]')).not.toBeNull();
+    } finally {
+      release();
+      online.mockRestore();
+    }
   });
 });
