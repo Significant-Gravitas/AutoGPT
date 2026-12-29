@@ -27,6 +27,7 @@ from typing import (
     cast,
 )
 
+import httpx
 from pika.adapters.blocking_connection import BlockingChannel
 from pika.spec import Basic, BasicProperties
 from prometheus_client import Counter, Gauge, start_http_server
@@ -1645,12 +1646,18 @@ class ExecutionProcessor:
 
         async def execute_and_settle(node: Node) -> NodeExecutionStats:
             execution_stats = NodeExecutionStats()
+            batch_outputs: list[ExecutionOutputEntry] | None = [] if buffered else None
+
+            def publish_batch() -> None:
+                for output in batch_outputs or ():
+                    node_exec_progress.add_output(output)
 
             timing_info, status = await self._on_node_execution(
                 node=node,
                 node_exec=node_exec,
                 node_exec_progress=node_exec_progress,
                 stats=execution_stats,
+                batch_outputs=batch_outputs,
                 db_client=db_client,
                 log_metadata=log_metadata,
                 nodes_input_masks=nodes_input_masks,
@@ -1683,17 +1690,15 @@ class ExecutionProcessor:
                     db_client=db_client,
                     log_metadata=log_metadata,
                     stopped=node_exec_progress.stop_requested,
+                    publish_batch=publish_batch,
                 )
             )
             node_exec_progress.track_settling(node_exec.node_exec_id, settle)
             return await _finish_despite_cancel(settle)
 
         # Take the FIFO lock before any database await can reorder this node.
-        order = (
-            node_exec_progress.input_lock
-            if _buffer_factory(node_exec)
-            else nullcontext()
-        )
+        buffered = _buffer_factory(node_exec) is not None
+        order = node_exec_progress.input_lock if buffered else nullcontext()
         async with order:
             await access_guard.validate()
             node = await db_client.get_node(node_exec.node_id)
@@ -1709,6 +1714,7 @@ class ExecutionProcessor:
         db_client: "DatabaseManagerAsyncClient",
         log_metadata: LogMetadata,
         stopped: bool = False,
+        publish_batch: Callable[[], None] | None = None,
     ) -> NodeExecutionStats:
         # Log platform cost + reconcile dynamic billing BEFORE graph/node stats
         # are aggregated and persisted — otherwise the reconciled delta never
@@ -1790,6 +1796,10 @@ class ExecutionProcessor:
         )
         if checkpoint := execution_stats.input_buffer:
             key = node_exec.graph_exec_id, node_exec.node_id
+            # Until the checkpoint commits, a replacement worker can replay
+            # this batch and register its downstream inputs a second time.
+            if checkpoint.outputs_complete and publish_batch:
+                publish_batch()
             # An interrupted input whose outputs are incomplete is replayed.
             self.input_buffers[key].blocked = (
                 status == ExecutionStatus.TERMINATED and not checkpoint.outputs_complete
@@ -1828,12 +1838,10 @@ class ExecutionProcessor:
         log_metadata: LogMetadata,
         nodes_input_masks: Optional[NodesInputMasks] = None,
         nodes_to_skip: Optional[set[str]] = None,
+        batch_outputs: list[ExecutionOutputEntry] | None = None,
     ) -> ExecutionStatus:
         status = ExecutionStatus.RUNNING
         outputs = 0
-        batch_outputs: list[ExecutionOutputEntry] | None = (
-            [] if _buffer_factory(node_exec) else None
-        )
 
         async def persist_output(output_name: str, output_data: Any) -> None:
             # An interrupted batch resends its outputs in the same order.
@@ -1889,17 +1897,13 @@ class ExecutionProcessor:
                         outputs += 1
                         try:
                             await persist_output(output_name, output_data)
-                        except (ConnectionError, TimeoutError):
+                        except (ConnectionError, TimeoutError, httpx.TransportError):
                             if batch_outputs is None:
                                 raise
                             # Retry with the same output ID under the node's lock.
                             await persist_output(output_name, output_data)
-                # Downstream steps must not see a partial batch that can replay.
-                if batch_outputs:
-                    for output in batch_outputs:
-                        node_exec_progress.add_output(output)
-                    if stats.input_buffer:
-                        stats.input_buffer.outputs_complete = True
+                if batch_outputs and stats.input_buffer:
+                    stats.input_buffer.outputs_complete = True
 
         try:
             log_metadata.info(f"Start node execution {node_exec.node_exec_id}")

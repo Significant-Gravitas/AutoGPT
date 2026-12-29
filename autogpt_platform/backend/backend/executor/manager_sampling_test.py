@@ -6,6 +6,7 @@ from contextlib import closing
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 import pytest_mock
 
@@ -220,6 +221,28 @@ async def test_unwritten_checkpoint_stops_later_samples_until_recovery(
     assert (await dispatch(resumed, 4))["sampled_data"] == [{"id": 1}, {"id": 4}]
 
 
+async def test_only_replay_publishes_a_batch_when_the_checkpoint_fails(
+    dispatch, mocker
+):
+    run = _processor()
+    assert await dispatch(run, 1) == {}
+    progress = NodeExecutionProgress()
+    patch = mocker.patch.object(
+        manager,
+        "async_update_node_execution_status",
+        side_effect=[None, ConnectionError()],
+    )
+    assert await dispatch(run, 2, progress=progress) is None
+    assert not progress.output
+    mocker.stop(patch)
+
+    await dispatch(_processor(), 2, progress=progress)
+    assert [entry.data for entry in progress.output["2"]] == [
+        ("sampled_data", [{"id": 1}, {"id": 2}]),
+        ("sample_indices", [0, 1]),
+    ]
+
+
 async def test_graph_stats_failure_after_checkpoint_does_not_block_sampling(
     dispatch, mocker
 ):
@@ -232,9 +255,10 @@ async def test_graph_stats_failure_after_checkpoint_does_not_block_sampling(
     assert (await dispatch(run, 2))["sampled_data"] == [{"id": 1}, {"id": 2}]
 
 
+@pytest.mark.parametrize("failure", [ConnectionError, httpx.ReadTimeout])
 @pytest.mark.parametrize("persistent", [False, True])
 async def test_dispatcher_retries_the_output_before_the_next_batch(
-    dispatch, client, mocker, persistent
+    dispatch, client, mocker, persistent, failure
 ):
     run = _processor()
     run.node_execution_loop = run.node_evaluation_loop = asyncio.get_running_loop()
@@ -262,7 +286,7 @@ async def test_dispatcher_retries_the_output_before_the_next_batch(
         if node_exec_id == "2" and output_name == "sample_indices":
             writes.append(output_id)
             if persistent or len(writes) == 1:
-                raise ConnectionError("output write interrupted")
+                raise failure("output write interrupted")
 
     client.upsert_execution_output.side_effect = write
     _, status = await asyncio.to_thread(
