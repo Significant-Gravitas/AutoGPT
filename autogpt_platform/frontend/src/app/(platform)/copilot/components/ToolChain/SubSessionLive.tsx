@@ -79,7 +79,7 @@ export function SubSessionLive({
   );
   if (!active) return null;
 
-  const turn = session ? collectCurrentTurn(session) : null;
+  const turn = session ? collectTurn(session, backgroundTaskId) : null;
   const recent = turn?.steps.slice(-MAX_STEPS) ?? [];
   const latestText = turn?.latestText ?? null;
   const notice = getLiveNotice({ isError, isPaused });
@@ -222,14 +222,19 @@ function LiveSteps({ rows }: { rows: ChainRow[] }) {
   });
 }
 
-/** A re-delegation reuses the same sub-session, so only the CURRENT turn
- *  (everything after the last user message) belongs to this card — the full
- *  history would replay the previous delegation's final answer here. */
-function collectCurrentTurn(session: SessionDetailResponse) {
+/** A re-delegation reuses the same sub-session, so a card reads one turn: a
+ *  background card the one its task started, any other the latest. The full
+ *  history would replay another delegation's answer here. */
+function collectTurn(
+  session: SessionDetailResponse,
+  backgroundTaskId?: string,
+) {
   const allMessages = Array.isArray(session.messages) ? session.messages : [];
-  const lastUserIndex = allMessages.findLastIndex((m) => m.role === "user");
-  const messages =
-    lastUserIndex === -1 ? allMessages : allMessages.slice(lastUserIndex + 1);
+  const messages = backgroundTaskId
+    ? getTaskMessages(allMessages, backgroundTaskId)
+    : allMessages.slice(
+        allMessages.findLastIndex((m) => m.role === "user") + 1,
+      );
   const steps: LiveStep[] = [];
   const outputs = extractToolOutputsFromRaw(messages);
   let latestText: string | null = null;
@@ -261,6 +266,24 @@ function collectCurrentTurn(session: SessionDetailResponse) {
     }
   }
   return { steps, latestText };
+}
+
+/** The rows after the message that started *taskId*, up to the next user
+ *  message. Follow-ups from the task's own subtasks stay part of it. */
+function getTaskMessages(
+  messages: SessionDetailResponse["messages"],
+  taskId: string,
+) {
+  const start = messages.findIndex(
+    (m) =>
+      m.role === "user" && asObject(m.metadata)?.background_task_id === taskId,
+  );
+  if (start === -1) return [];
+  const rest = messages.slice(start + 1);
+  const end = rest.findIndex(
+    (m) => m.role === "user" && !asObject(m.metadata)?.background_task_notice,
+  );
+  return end === -1 ? rest : rest.slice(0, end);
 }
 
 /** Dress a polled tool call as a ChainRow so the delegate's steps reuse the
