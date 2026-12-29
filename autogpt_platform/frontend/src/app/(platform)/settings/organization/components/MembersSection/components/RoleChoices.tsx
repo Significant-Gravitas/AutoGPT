@@ -1,4 +1,5 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { useId } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -13,6 +14,7 @@ interface Props {
 }
 
 export function RoleChoices({ value, onChange, disabled }: Props) {
+  const id = useId();
   return (
     <div
       role="radiogroup"
@@ -28,7 +30,9 @@ export function RoleChoices({ value, onChange, disabled }: Props) {
           >
             <input
               type="radio"
-              name="organization-role"
+              name={id}
+              aria-labelledby={`${id}-${role.value}-name`}
+              aria-describedby={`${id}-${role.value}-description`}
               className="peer sr-only"
               checked={isChosen}
               disabled={disabled}
@@ -46,10 +50,20 @@ export function RoleChoices({ value, onChange, disabled }: Props) {
               {isChosen ? <Icon icon={Tick02Icon} size={12} /> : null}
             </span>
             <span className="flex min-w-0 flex-col">
-              <Text as="span" variant="body" weight="medium">
+              <Text
+                id={`${id}-${role.value}-name`}
+                as="span"
+                variant="body"
+                weight="medium"
+              >
                 {role.label}
               </Text>
-              <Text as="span" variant="small" tone="secondary">
+              <Text
+                id={`${id}-${role.value}-description`}
+                as="span"
+                variant="small"
+                tone="secondary"
+              >
                 {role.description}
               </Text>
             </span>

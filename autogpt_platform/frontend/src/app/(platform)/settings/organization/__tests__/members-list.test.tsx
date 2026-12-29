@@ -238,11 +238,14 @@ describe("The members list", () => {
     );
     const section = await openMembers();
     await userEvent.type(section.getByRole("searchbox"), "person 19");
+    await userEvent.click(section.getByRole("button", { name: /^Person 19/ }));
     await userEvent.click(
-      section.getByRole("button", { name: "Remove Person 19" }),
+      await screen.findByRole("button", {
+        name: "Remove Person from Acme Inc",
+      }),
     );
     await userEvent.click(
-      await screen.findByRole("button", { name: "Remove member" }),
+      await screen.findByRole("button", { name: "Remove Person" }),
     );
 
     expect(
@@ -461,7 +464,7 @@ describe("Who sees what", () => {
       ),
     ).toBeDefined();
     expect(section.getByRole("heading", { name: "3 members" })).toBeDefined();
-    expect(section.queryByRole("button")).toBeNull();
+    expect(section.queryByRole("button", { name: "Invite" })).toBeNull();
     expect(asked).not.toHaveBeenCalled();
   });
 
@@ -480,7 +483,7 @@ describe("Who sees what", () => {
     expect(more.parentElement?.textContent).toBe(
       "That takes all 4 of your seats. Ask for more seats",
     );
-    expect(section.queryByRole("button")).toBeNull();
+    expect(section.queryByRole("button", { name: "Invite" })).toBeNull();
     expect(asked).not.toHaveBeenCalled();
   });
 

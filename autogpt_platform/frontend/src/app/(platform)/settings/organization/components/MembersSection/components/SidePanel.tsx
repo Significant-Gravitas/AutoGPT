@@ -52,7 +52,12 @@ export function SidePanel({
             </span>
           </span>
         }
-        controlled={{ isOpen, set: (open) => !open && onClose() }}
+        controlled={{
+          isOpen,
+          set: (open) => {
+            if (!open) onClose();
+          },
+        }}
       >
         <Dialog.Content>{content}</Dialog.Content>
       </Dialog>
