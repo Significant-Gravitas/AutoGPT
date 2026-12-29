@@ -8,7 +8,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { CreateSurface } from "../helpers";
+import { getLastUsedTeam, setLastUsedTeam } from "../helpers";
 import { TeamPicker } from "../TeamPicker";
 import { useCreateTeamSelection } from "../useCreateTeamSelection";
 
@@ -52,24 +52,13 @@ function seedTeams(teams: (typeof TEAM_A)[], { isPersonal = false } = {}) {
 
 // Harness wiring the picker to the real state hook, mirroring how create
 // surfaces consume it.
-function Harness({
-  surfaceKey,
-  destinationOrgId,
-}: {
-  surfaceKey: string;
-  destinationOrgId?: string;
-}) {
+function Harness({ destinationOrgId }: { destinationOrgId?: string }) {
   const { teamId, setTeamId, hasTeams, teamRequestInit } =
-    useCreateTeamSelection(surfaceKey, destinationOrgId);
+    useCreateTeamSelection(destinationOrgId);
   const headers = new Headers(teamRequestInit.headers);
   return (
     <>
-      <TeamPicker
-        surfaceKey={surfaceKey}
-        hasTeams={hasTeams}
-        value={teamId}
-        onChange={setTeamId}
-      />
+      <TeamPicker hasTeams={hasTeams} value={teamId} onChange={setTeamId} />
       <div data-testid="has-teams">{String(hasTeams)}</div>
       <div data-testid="current">{teamId ?? "org-home"}</div>
       <div data-testid="org-header">{headers.get("X-Org-Id")}</div>
@@ -80,10 +69,6 @@ function Harness({
 
 function currentValue() {
   return screen.getByTestId("current").textContent;
-}
-
-function remember(entries: Record<string, string>) {
-  window.localStorage.setItem("create-surface-teams", JSON.stringify(entries));
 }
 
 beforeEach(() => {
@@ -108,7 +93,7 @@ describe("TeamPicker", () => {
     seedTeams([{ ...TEAM_A, id: "personal-default", isDefault: true }], {
       isPersonal: true,
     });
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(currentValue()).toBe("personal-default");
@@ -118,9 +103,9 @@ describe("TeamPicker", () => {
   });
 
   it("offers no teams in a personal organization", () => {
-    remember({ [`org-1:${CreateSurface.BuilderSave}`]: "team-a" });
+    setLastUsedTeam("org-1", "team-a");
     seedTeams([TEAM_A], { isPersonal: true });
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(currentValue()).toBe("org-home");
@@ -129,15 +114,15 @@ describe("TeamPicker", () => {
 
   it("renders nothing when the person has no teams", () => {
     seedTeams([]);
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(currentValue()).toBe("org-home");
   });
 
-  it("defaults to Organization (org-home) when the surface was never used", () => {
+  it("defaults to Organization (org-home) when no team was picked", () => {
     seedTeams([TEAM_A, TEAM_B]);
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     expect(
       screen.getByRole("combobox", { name: "Team" }).textContent,
@@ -149,7 +134,7 @@ describe("TeamPicker", () => {
 
   it("lists Organization plus every team as options", async () => {
     seedTeams([TEAM_A, TEAM_B]);
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     fireEvent.click(screen.getByRole("combobox", { name: "Team" }));
 
@@ -160,24 +145,22 @@ describe("TeamPicker", () => {
     expect(screen.getByRole("option", { name: "Platform" })).toBeTruthy();
   });
 
-  it("puts new work in the picked team and remembers it for the surface", async () => {
+  it("puts new work in the picked team and remembers it", async () => {
     seedTeams([TEAM_A, TEAM_B]);
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     fireEvent.click(screen.getByRole("combobox", { name: "Team" }));
     fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
 
     await waitFor(() => expect(currentValue()).toBe("team-b"));
     expect(screen.getByTestId("team-header").textContent).toBe("team-b");
-    expect(
-      JSON.parse(window.localStorage.getItem("create-surface-teams") ?? "{}"),
-    ).toMatchObject({ [`org-1:${CreateSurface.BuilderSave}`]: "team-b" });
+    expect(getLastUsedTeam("org-1")).toBe("team-b");
   });
 
-  it("seeds the last-used team for that surface on mount", () => {
-    remember({ [`org-1:${CreateSurface.LibraryFolder}`]: "team-a" });
+  it("starts from the team picked last", () => {
+    setLastUsedTeam("org-1", "team-a");
     seedTeams([TEAM_A, TEAM_B]);
-    render(<Harness surfaceKey={CreateSurface.LibraryFolder} />);
+    render(<Harness />);
 
     expect(currentValue()).toBe("team-a");
     expect(
@@ -185,37 +168,20 @@ describe("TeamPicker", () => {
     ).toContain("Growth");
   });
 
-  it("does not leak one surface's last-used team into another", () => {
-    remember({ [`org-1:${CreateSurface.LibraryFolder}`]: "team-a" });
-    seedTeams([TEAM_A, TEAM_B]);
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
-
-    expect(currentValue()).toBe("org-home");
-  });
-
   it("falls back to org-home, and forgets the team, when it no longer exists", async () => {
-    remember({ [`org-1:${CreateSurface.BuilderSave}`]: "deleted-team" });
+    setLastUsedTeam("org-1", "deleted-team");
     seedTeams([TEAM_A]);
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     await waitFor(() => expect(currentValue()).toBe("org-home"));
     // An effect writes the forgotten choice, after the render shows it.
-    await waitFor(() =>
-      expect(
-        JSON.parse(window.localStorage.getItem("create-surface-teams") ?? "{}"),
-      ).toMatchObject({ [`org-1:${CreateSurface.BuilderSave}`]: "org-home" }),
-    );
+    await waitFor(() => expect(getLastUsedTeam("org-1")).toBeNull());
   });
 
   it("offers no teams, and creates in that organization's home, when the work goes to another organization", () => {
-    remember({ [`org-2:${CreateSurface.BuilderDuplicate}`]: "team-c" });
+    setLastUsedTeam("org-2", "team-c");
     seedTeams([TEAM_A, TEAM_B]);
-    render(
-      <Harness
-        surfaceKey={CreateSurface.BuilderDuplicate}
-        destinationOrgId="org-2"
-      />,
-    );
+    render(<Harness destinationOrgId="org-2" />);
 
     expect(screen.getByTestId("has-teams").textContent).toBe("false");
     // The picker itself stays hidden, though the active organization has
@@ -225,44 +191,38 @@ describe("TeamPicker", () => {
     expect(screen.getByTestId("org-header").textContent).toBe("org-2");
     expect(screen.getByTestId("team-header").textContent).toBe("");
     // That organization's remembered team is kept for when it is active.
-    expect(
-      JSON.parse(window.localStorage.getItem("create-surface-teams") ?? "{}"),
-    ).toMatchObject({ [`org-2:${CreateSurface.BuilderDuplicate}`]: "team-c" });
+    expect(getLastUsedTeam("org-2")).toBe("team-c");
   });
 
   it("keeps a remembered team when the teams fail to load, creating in the organization's home meanwhile", () => {
-    remember({ [`org-1:${CreateSurface.BuilderSave}`]: "team-a" });
+    setLastUsedTeam("org-1", "team-a");
     // As after a failed team request: the workspace loaded, with no teams.
     seedTeams([]);
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     expect(currentValue()).toBe("org-home");
     expect(screen.getByTestId("team-header").textContent).toBe("");
-    expect(
-      JSON.parse(window.localStorage.getItem("create-surface-teams") ?? "{}"),
-    ).toMatchObject({ [`org-1:${CreateSurface.BuilderSave}`]: "team-a" });
+    expect(getLastUsedTeam("org-1")).toBe("team-a");
   });
 
   it("does not clamp before the store has loaded", () => {
-    remember({ [`org-1:${CreateSurface.BuilderSave}`]: "team-a" });
+    setLastUsedTeam("org-1", "team-a");
     useOrgTeamStore.setState({
       activeOrgID: "org-1",
       orgs: [org("org-1")],
       isLoaded: false,
       teams: [],
     });
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
 
     expect(currentValue()).toBe("team-a");
   });
 
   it("never exposes the previous organization's team during a switch", async () => {
-    remember({
-      [`org-1:${CreateSurface.BuilderSave}`]: "team-a",
-      [`org-2:${CreateSurface.BuilderSave}`]: "team-c",
-    });
+    setLastUsedTeam("org-1", "team-a");
+    setLastUsedTeam("org-2", "team-c");
     seedTeams([TEAM_A]);
-    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    render(<Harness />);
     expect(currentValue()).toBe("team-a");
 
     act(() => useOrgTeamStore.getState().setActiveOrg("org-2"));
@@ -278,14 +238,10 @@ describe("TeamPicker", () => {
   });
 
   it("settles on the new organization's remembered team after a switch", async () => {
-    remember({
-      [`org-1:${CreateSurface.BuilderSave}`]: "team-a",
-      [`org-2:${CreateSurface.BuilderSave}`]: "team-c",
-    });
+    setLastUsedTeam("org-1", "team-a");
+    setLastUsedTeam("org-2", "team-c");
     seedTeams([TEAM_A]);
-    const { rerender } = render(
-      <Harness surfaceKey={CreateSurface.BuilderSave} />,
-    );
+    const { rerender } = render(<Harness />);
 
     act(() => useOrgTeamStore.getState().setActiveOrg("org-2"));
     act(() =>
@@ -301,9 +257,48 @@ describe("TeamPicker", () => {
 
     // Settled, the screen keeps its team as it does before any switch: a
     // later write to storage (another tab, say) doesn't change it.
-    remember({ [`org-2:${CreateSurface.BuilderSave}`]: "team-d" });
-    rerender(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+    // Written directly, as another tab does: `setLastUsedTeam` would tell the
+    // forms of this one.
+    window.localStorage.setItem(
+      "create-surface-teams",
+      JSON.stringify({ "org-2:copilot": "team-d" }),
+    );
+    rerender(<Harness />);
     expect(currentValue()).toBe("team-c");
+  });
+});
+
+describe("a team picked in another tab", () => {
+  function pickInAnotherTab(teamId: string) {
+    window.localStorage.setItem(
+      "create-surface-teams",
+      JSON.stringify({ "org-1:copilot": teamId }),
+    );
+  }
+
+  it("can be picked here too", async () => {
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([TEAM_A, TEAM_B]);
+    render(<Harness />);
+    pickInAnotherTab("team-b");
+    expect(currentValue()).toBe("team-a");
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Team" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
+
+    await waitFor(() => expect(currentValue()).toBe("team-b"));
+  });
+
+  it("stays remembered when the team shown here goes away", async () => {
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([TEAM_A, TEAM_B]);
+    render(<Harness />);
+    pickInAnotherTab("team-b");
+
+    act(() => useOrgTeamStore.getState().setTeams([TEAM_B]));
+
+    await waitFor(() => expect(currentValue()).toBe("org-home"));
+    expect(getLastUsedTeam("org-1")).toBe("team-b");
   });
 });
 
@@ -311,24 +306,12 @@ describe("TeamPicker on its own", () => {
   it("renders nothing unless its screen offers a team, whatever the organization holds", () => {
     seedTeams([TEAM_A, TEAM_B]);
     const { rerender } = render(
-      <TeamPicker
-        surfaceKey={CreateSurface.BuilderSave}
-        hasTeams={false}
-        value={null}
-        onChange={() => {}}
-      />,
+      <TeamPicker hasTeams={false} value={null} onChange={() => {}} />,
     );
 
     expect(screen.queryByRole("combobox")).toBeNull();
 
-    rerender(
-      <TeamPicker
-        surfaceKey={CreateSurface.BuilderSave}
-        hasTeams
-        value={null}
-        onChange={() => {}}
-      />,
-    );
+    rerender(<TeamPicker hasTeams value={null} onChange={() => {}} />);
     expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
   });
 });
