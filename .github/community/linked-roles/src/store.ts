@@ -246,9 +246,9 @@ export async function deferRecount(
 
 // Saves only if the extra-role record is still `expectedState`, the one the
 // apply started from or last wrote itself, so an apply that finishes late
-// can't overwrite a grant another apply recorded meanwhile. It clears the
-// waiting only if the link is still the one the apply read. Returns whether
-// it saved.
+// can't overwrite a grant another apply recorded meanwhile. It clears the due
+// time and the waiting only if the link is still the one the apply read, so a
+// newer check's schedule stands. Returns whether it saved.
 export async function markApplied(
   env: Env,
   discordId: string,
@@ -259,11 +259,12 @@ export async function markApplied(
   expectedState: string,
 ): Promise<boolean> {
   const result = await env.DB.prepare(
-    `UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL,
+    `UPDATE links SET applied_role_id = ?, extra_state = ?,
+       apply_due_at = CASE WHEN linked_at = ? THEN NULL ELSE apply_due_at END,
        waiting_since = CASE WHEN linked_at = ? THEN NULL ELSE waiting_since END
      WHERE discord_id = ? AND github_id = ? AND extra_state = ?`,
   )
-    .bind(roleId, extraState, linkedAt, discordId, githubId, expectedState)
+    .bind(roleId, extraState, linkedAt, linkedAt, discordId, githubId, expectedState)
     .run();
   return result.meta.changes > 0;
 }

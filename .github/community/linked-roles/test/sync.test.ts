@@ -624,7 +624,7 @@ describe("members the bot is waiting for", () => {
     expect(await link("d1")).toMatchObject({ linked_at: now, waiting_since: null, apply_due_at: null });
   });
 
-  it("keeps a newer check's waiting when an apply that read the link before a sign-in saves after it", async () => {
+  it("keeps a newer check's schedule when an apply that read the link before a sign-in saves after it", async () => {
     const now = world.clock.now;
     await linked(
       "d2",
@@ -633,16 +633,21 @@ describe("members the bot is waiting for", () => {
       { linked_at: now - 3 * DAY, synced_at: now - HOUR, apply_due_at: now - MINUTE },
     );
     // After this run's apply reads the member, they sign in again with the same
-    // GitHub account, and a newer check finds them outside the server.
+    // GitHub account, and a newer check finds them outside the server and
+    // schedules the next one.
     world.discord.afterMemberRead = async () => {
-      await env.DB.prepare("UPDATE links SET linked_at = ?, waiting_since = ? WHERE discord_id = ?")
-        .bind(now, now, "d2")
+      await env.DB.prepare("UPDATE links SET linked_at = ?, waiting_since = ?, apply_due_at = ? WHERE discord_id = ?")
+        .bind(now, now, now + DAY, "d2")
         .run();
     };
 
     await runCron(world.env, world.deps);
+    expect(await link("d2")).toMatchObject({ linked_at: now, waiting_since: now, apply_due_at: now + DAY });
 
-    expect(await link("d2")).toMatchObject({ linked_at: now, waiting_since: now });
+    // That check still comes round, and with the member back it ends the waiting.
+    world.clock.now = now + DAY;
+    await runCron(world.env, world.deps);
+    expect(await link("d2")).toMatchObject({ waiting_since: null, apply_due_at: null });
   });
 
   it("reads the daily recount through an index that leaves out waiting members", async () => {
