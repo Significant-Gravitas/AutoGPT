@@ -49,11 +49,16 @@ export function useInviteDialog({
   const [role, setRole] = useState<OrgRole>("member");
   const [teamIds, setTeamIds] = useState<string[]>([]);
   const [isChoosingTeams, setIsChoosingTeams] = useState(false);
-  // Which one is on its way, counted from 1.
-  const [sending, setSending] = useState<number | null>(null);
+  // Which one is on its way, counted from 1, of how many.
+  const [sending, setSending] = useState<{ at: number; of: number } | null>(
+    null,
+  );
   const [retrying, setRetrying] = useState<string | null>(null);
   const [results, setResults] = useState<Result[] | null>(null);
-  const { mutateAsync: createInvitation } = usePostV2CreateInvitation();
+  // The answers hold the links, so nothing keeps them after the dialog.
+  const { mutateAsync: createInvitation } = usePostV2CreateInvitation({
+    mutation: { gcTime: 0 },
+  });
   const { mutateAsync: revokeInvitation } = useDeleteV2RevokeInvitation();
 
   const seats = seatCount(plan);
@@ -126,6 +131,7 @@ export function useInviteDialog({
 
   async function handleSend() {
     const list = toSend;
+    const total = list.filter((address) => address.isSent).length;
     const done: Result[] = [];
     let count = 0;
     for (const address of list) {
@@ -134,7 +140,7 @@ export function useInviteDialog({
         continue;
       }
       count += 1;
-      setSending(count);
+      setSending({ at: count, of: total });
       done.push({ email: address.email, outcome: await send(address) });
     }
     setResults(done);
@@ -179,7 +185,6 @@ export function useInviteDialog({
     toSend,
     line: inviteLine({ addresses: toSend, seats, role }),
     sending,
-    sendingTotal: toSend.filter((address) => address.isSent).length,
     retrying,
     results,
     handleSend,

@@ -33,7 +33,7 @@ export function InviteResults({
   if (notEmailed)
     return (
       <div className="flex flex-col gap-4">
-        <NotEmailed sent={notEmailed} />
+        <NotEmailed sent={notEmailed} plan={plan} />
         <div className="flex flex-col-reverse gap-2 pt-2 lg:flex-row lg:justify-end">
           <Button variant="secondary" onClick={onDone}>
             Done
@@ -56,6 +56,7 @@ export function InviteResults({
             result={result}
             orgName={orgName}
             isRetrying={retrying === result.email}
+            canRetry={retrying === null}
             onRetry={() => onRetry(result.email)}
           />
         ))}

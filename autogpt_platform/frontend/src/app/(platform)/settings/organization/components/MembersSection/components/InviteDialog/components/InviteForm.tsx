@@ -65,8 +65,8 @@ export function InviteForm({ invite, teams, isOwner, ownerName }: Props) {
           disabled={!toSend.some((address) => address.isSent)}
           onClick={invite.handleSend}
         >
-          {isSending
-            ? `Sending ${sending} of ${invite.sendingTotal}`
+          {sending
+            ? `Sending ${sending.at} of ${sending.of}`
             : sendLabel(toSend)}
         </Button>
       </div>

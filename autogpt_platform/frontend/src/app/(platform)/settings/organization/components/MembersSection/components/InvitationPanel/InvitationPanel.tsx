@@ -84,7 +84,7 @@ export function InvitationPanel({
             </Text>
           </>
         ) : (
-          <NotEmailed sent={sent} />
+          <NotEmailed sent={sent} plan={plan} />
         )}
         <div className="flex flex-col gap-2 lg:flex-row-reverse">
           <Button onClick={onClose}>Done</Button>

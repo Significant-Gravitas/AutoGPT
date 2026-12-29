@@ -16,6 +16,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -140,8 +141,8 @@ function serveInvitations(
 const refuse = (status: number, detail: string) =>
   HttpResponse.json({ detail }, { status });
 
-async function openInvite() {
-  render(<OrganizationSettingsPage />);
+async function openInvite(options?: Parameters<typeof render>[1]) {
+  render(<OrganizationSettingsPage />, options);
   const section = within(await screen.findByTestId("org-members-section"));
   await waitFor(() => expect(section.queryByRole("status")).toBeNull());
   const button = section.getAllByRole<HTMLButtonElement>("button", {
@@ -288,6 +289,30 @@ describe("Typing addresses", () => {
       dialog.getByRole<HTMLButtonElement>("button", { name: "Send invitation" })
         .disabled,
     ).toBe(false);
+  });
+});
+
+describe("Who is invited already", () => {
+  it("has to be known before anybody is invited", async () => {
+    let isDown = true;
+    mockOrg();
+    server.use(
+      http.get("*/api/orgs/:orgId/invitations", () =>
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json([MEI]),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    expect(await screen.findByText("Couldn't load invitations.")).toBeDefined();
+    const invite = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Invite",
+    });
+    expect(invite.disabled).toBe(true);
+
+    isDown = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(invite.disabled).toBe(false));
   });
 });
 
@@ -505,6 +530,42 @@ describe("Sending", () => {
     ).toHaveLength(1);
   });
 
+  it("tries one again at a time", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    let tries = 0;
+    mockOrg();
+    server.use(
+      http.post("*/api/orgs/:orgId/invitations", async ({ request }) => {
+        const { email } = (await request.json()) as Sent;
+        tries += 1;
+        if (tries <= 2) return refuse(409, "Try later.");
+        await held;
+        return HttpResponse.json(made(email));
+      }),
+    );
+    const dialog = await openInvite();
+    await userEvent.type(field(dialog), "hana@acme.test ravi@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send 2 invitations" }),
+    );
+    try {
+      const [first] = await dialog.findAllByRole("button", {
+        name: "Try again",
+      });
+      await userEvent.click(first);
+      await waitFor(() =>
+        dialog
+          .getAllByRole<HTMLButtonElement>("button", { name: "Try again" })
+          .forEach((button) => expect(button.disabled).toBe(true)),
+      );
+    } finally {
+      answer();
+    }
+    await screen.findByRole("dialog", { name: "1 sent, 1 not sent" });
+    expect(tries).toBe(3);
+  });
+
   it("names the hourly limit, and offers no second try at once", async () => {
     mockOrg();
     serveInvitations(() =>
@@ -610,7 +671,9 @@ describe("An invitation's link", () => {
     );
     const dialog = await openInvite();
     await user.type(field(dialog), "hana@acme.test kim@acme.test ");
-    await user.click(dialog.getByRole("button", { name: "Send 2 invitations" }));
+    await user.click(
+      dialog.getByRole("button", { name: "Send 2 invitations" }),
+    );
 
     vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(
       new Error("Not allowed"),
@@ -651,6 +714,54 @@ describe("An invitation's link", () => {
       "This is the only time it is shown",
     ]);
   });
+
+  it("speaks of no seat where payments are off", async () => {
+    mockOrg({
+      plan: {
+        ...TEAM_PLAN,
+        state: "not_required",
+        seats: null,
+        seats_in_use: null,
+      },
+    });
+    serveInvitations((email) => made(email, { email_sent: false }));
+    const dialog = await openInvite();
+    await userEvent.type(field(dialog), "hana@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send invitation" }),
+    );
+    expect(
+      await dialog.findByText(
+        "The invitation to hana@acme.test is ready, but no email went out. Send them this link yourself.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("is gone from the browser's memory once the dialog has closed", async () => {
+    mockOrg();
+    serveInvitations((email) => made(email, { email_sent: false }));
+    const queryClient = new QueryClient();
+    const dialog = await openInvite({ queryClient });
+    await userEvent.type(field(dialog), "hana@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send invitation" }),
+    );
+    await dialog.findByText(linkFor("hana@acme.test"));
+    const kept = () =>
+      JSON.stringify(
+        queryClient
+          .getMutationCache()
+          .getAll()
+          .map((mutation) => mutation.state.data),
+      );
+    expect(kept()).toContain(linkFor("hana@acme.test"));
+
+    await userEvent.click(dialog.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(kept()).not.toContain(linkFor("hana@acme.test")),
+    );
+    expect(document.body.textContent).not.toContain("org/invite");
+  });
 });
 
 describe("An invitation, opened", () => {
@@ -668,7 +779,11 @@ describe("An invitation, opened", () => {
       }),
     );
     const panel = await openInvitation(MEI.email);
-    expect(panel.getByText("Invited Mon, Dec 21 as a member")).toBeDefined();
+    expect(
+      screen.getByRole("dialog", {
+        description: "Invited Mon, Dec 21 as a member",
+      }),
+    ).toBeDefined();
     expect(results(panel)).toEqual([
       "5 days left, until Mon, Dec 28",
       "Holds 1 of your 15 seats until then",
@@ -782,9 +897,11 @@ describe("An invitation, opened", () => {
         { ...MEI, created_at: new Date("2026-12-14T16:00:00Z") },
       ],
     });
-    const panel = await openInvitation(MEI.email);
+    await openInvitation(MEI.email);
     expect(
-      panel.getByText("Invited Mon, Dec 14, sent again Mon, Dec 21"),
+      screen.getByRole("dialog", {
+        description: "Invited Mon, Dec 14, sent again Mon, Dec 21",
+      }),
     ).toBeDefined();
   });
 
