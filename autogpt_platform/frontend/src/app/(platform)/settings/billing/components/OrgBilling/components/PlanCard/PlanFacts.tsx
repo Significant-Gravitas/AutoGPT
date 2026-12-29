@@ -2,6 +2,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { showCard, SPEND_CARD_ID } from "../../helpers";
 import { Fact } from "./Fact";
 import { StoppedAndKept } from "./StoppedAndKept";
 import { usePlanFacts } from "./usePlanFacts";
@@ -51,7 +52,11 @@ export function PlanFacts({ plan, orgName }: Props) {
         {showsMoney ? (
           <>
             <Fact label="Credits left" {...credits} />
-            <Fact label="Used this month" {...usedThisMonth} />
+            <Fact
+              label="Used this month"
+              {...usedThisMonth}
+              onOpen={() => showCard(SPEND_CARD_ID)}
+            />
           </>
         ) : balanceShownTo ? (
           <Fact

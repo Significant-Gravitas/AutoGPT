@@ -6,11 +6,13 @@ import {
   getGetV2GetOrganizationDetailsMockHandler,
   getGetV2GetOrganizationPlanMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
+  getGetV2ListWorkspacesMockHandler,
   getGetV2SpendByTeamAndPersonMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
@@ -95,6 +97,27 @@ const NO_SPEND: OrgSpend = {
   teams: [],
 };
 
+export function teamOf(
+  id: string,
+  name: string,
+  overrides: Partial<TeamResponse> = {},
+): TeamResponse {
+  return {
+    id,
+    name,
+    slug: name.toLowerCase(),
+    description: null,
+    is_default: false,
+    join_policy: "OPEN",
+    org_id: ACME.id,
+    member_count: 4,
+    is_member: true,
+    is_team_admin: false,
+    created_at: new Date("2026-03-03T00:00:00Z"),
+    ...overrides,
+  };
+}
+
 function viewOf(viewer: OrgMemberResponse) {
   if (viewer.is_owner || viewer.is_admin) return "org";
   return viewer.is_billing_manager ? "billing" : "own";
@@ -105,6 +128,7 @@ interface OpenArgs {
   plan: OrgPlanResponse;
   people?: OrgMemberResponse[];
   spend?: OrgSpend;
+  teams?: TeamResponse[];
   search?: string;
   beforeRender?: () => void;
   madeAt?: Date;
@@ -121,6 +145,7 @@ export function openOrgBilling({
   plan,
   people = PEOPLE,
   spend = NO_SPEND,
+  teams = [],
   search = "",
   beforeRender,
   madeAt = new Date("2026-03-03T00:00:00Z"),
@@ -140,6 +165,7 @@ export function openOrgBilling({
     getGetV2GetOrganizationPlanMockHandler(plan),
     getGetV2ListOrganizationMembersMockHandler(people),
     getGetV2SpendByTeamAndPersonMockHandler(spend),
+    getGetV2ListWorkspacesMockHandler(teams),
     getGetV2GetOrganizationDetailsMockHandler({
       id: ACME.id,
       name: ACME.name,

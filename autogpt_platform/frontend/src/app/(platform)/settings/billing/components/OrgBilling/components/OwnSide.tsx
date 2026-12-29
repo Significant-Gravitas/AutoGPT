@@ -4,6 +4,8 @@ import { AllowanceCard } from "./AllowanceCard";
 import { ChargesCard } from "./ChargesCard/ChargesCard";
 import { ClosingLine } from "./ClosingLine";
 import { PlanSection } from "./OrgSide";
+import { SpendCard } from "./SpendCard/SpendCard";
+import { WorkCard } from "./SpendCard/WorkCard";
 
 interface Props {
   billing: ReturnType<typeof useOrgBilling>;
@@ -12,16 +14,24 @@ interface Props {
 // The viewer's own use: all of the page for those who don't look after the
 // plan.
 export function OwnSide({ billing }: Props) {
-  const { plan, looksAfterPlan, isPlanLoading, opensAtCharges } = billing;
+  const { plan, orgName, looksAfterPlan, managesTeams, isPlanLoading } =
+    billing;
+  const isWholePage = !looksAfterPlan && plan?.state !== "none";
   return (
     <div className="flex flex-col gap-5">
       {looksAfterPlan || plan?.state === "active" ? null : (
         <PlanSection billing={billing} />
       )}
       {hasAllowance(plan) ? <AllowanceCard /> : null}
-      {looksAfterPlan || plan?.state === "none" ? null : (
-        <ChargesCard scrollsIntoView={opensAtCharges && !isPlanLoading} />
-      )}
+      {isWholePage ? (
+        <>
+          {managesTeams ? <SpendCard orgName={orgName} /> : null}
+          <WorkCard orgName={orgName} />
+          <ChargesCard
+            scrollsIntoView={billing.opensAtCharges && !isPlanLoading}
+          />
+        </>
+      ) : null}
       <ClosingLine>{OWN_SIDE_CLOSING}</ClosingLine>
     </div>
   );

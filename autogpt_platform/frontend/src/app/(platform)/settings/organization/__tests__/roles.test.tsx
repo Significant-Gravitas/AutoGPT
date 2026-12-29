@@ -27,6 +27,7 @@ import {
 const mockSearchParams = vi.hoisted(() => ({
   current: new URLSearchParams(),
 }));
+const routerReplace = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("next/navigation")>();
   return {
@@ -34,7 +35,7 @@ vi.mock("next/navigation", async (importOriginal) => {
     useSearchParams: () => mockSearchParams.current,
     useRouter: () => ({
       push: vi.fn(),
-      replace: vi.fn(),
+      replace: routerReplace,
       prefetch: vi.fn(),
       back: vi.fn(),
       forward: vi.fn(),
@@ -44,6 +45,13 @@ vi.mock("next/navigation", async (importOriginal) => {
     useParams: () => ({}),
   };
 });
+
+// An installation without payments has no Billing page and keeps its Spend here.
+const billing = vi.hoisted(() => ({ isBillingEnabled: false }));
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => billing.isBillingEnabled,
+  useBillingStatus: () => ({ ...billing, isResolved: true }),
+}));
 
 const toastSpy = vi.hoisted(() => vi.fn());
 
@@ -82,6 +90,8 @@ describe("Organization settings by role", () => {
   beforeEach(() => {
     window.localStorage.clear();
     toastSpy.mockClear();
+    routerReplace.mockClear();
+    billing.isBillingEnabled = false;
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
     mockSearchParams.current = new URLSearchParams();
     seedActiveOrg(TEAM_ORG);
@@ -124,6 +134,21 @@ describe("Organization settings by role", () => {
     const spendTab = await screen.findByRole("tab", { name: "Spend" });
     expect(spendTab.getAttribute("data-state")).toBe("active");
     expect(await screen.findByTestId("org-team-spend-section")).toBeDefined();
+  });
+
+  it("has no Spend where Billing holds it, and opens Billing from its old address", async () => {
+    billing.isBillingEnabled = true;
+    mockOrg({ members: membersViewedAs(OWNER_MEMBER) });
+    mockSearchParams.current = new URLSearchParams({ tab: "billing" });
+    render(<OrganizationSettingsPage />);
+
+    expect(await tabNames()).toEqual([
+      "General",
+      "Members",
+      "Invitations",
+      "Teams",
+    ]);
+    expect(routerReplace).toHaveBeenCalledWith("/settings/billing");
   });
 
   it("falls back to General when a ?tab=invitations link reaches a plain member", async () => {

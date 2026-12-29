@@ -12,6 +12,8 @@ interface Props {
   // Asks again for a number that couldn't be read; the rest of the card stays.
   onRetry?: () => void;
   isWide?: boolean;
+  // Goes to the card the number comes from.
+  onOpen?: () => void;
   children?: ReactNode;
 }
 
@@ -22,6 +24,7 @@ export function Fact({
   isLoading = false,
   onRetry,
   isWide = false,
+  onOpen,
   children,
 }: Props) {
   return (
@@ -52,7 +55,13 @@ export function Fact({
       ) : (
         <>
           <Text variant="body" weight="medium" as="dd" tabular>
-            {value}
+            {onOpen ? (
+              <Button variant="link-quiet" size="inline" onClick={onOpen}>
+                {value}
+              </Button>
+            ) : (
+              value
+            )}
           </Text>
           {line ? (
             <Text variant="small" tone="secondary" as="dd">

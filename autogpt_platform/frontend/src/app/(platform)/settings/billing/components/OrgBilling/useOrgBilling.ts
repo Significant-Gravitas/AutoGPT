@@ -2,12 +2,14 @@ import { parseAsString, useQueryState } from "nuqs";
 
 import { useOrgPeople } from "../../useOrgPeople";
 import { useOrgPlan } from "../../useOrgPlan";
+import { useOrgTeams } from "../../useOrgTeams";
 import { firstName } from "../PlanContact/message";
 import type { BillingSide } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, isError, retry } = useOrgPlan();
   const people = useOrgPeople();
+  const { teams } = useOrgTeams();
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
@@ -26,6 +28,7 @@ export function useOrgBilling() {
     // Whether the viewer looks after the plan, which decides the page's shape.
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,
+    managesTeams: teams.some((team) => team.is_team_admin),
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
     // The old address of the charges.

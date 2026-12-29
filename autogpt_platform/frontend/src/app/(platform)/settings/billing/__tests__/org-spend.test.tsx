@@ -1,0 +1,526 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
+import type { PersonSpend } from "@/app/api/__generated__/models/personSpend";
+import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
+import {
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+
+import {
+  closeOrgBilling,
+  NADIA,
+  NICHOLAS,
+  openOrgBilling,
+  planForMember,
+  planOf,
+  PRIYA,
+  SAM,
+  teamOf,
+  TODAY,
+} from "./org-billing-fixtures";
+
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => true,
+  useBillingStatus: () => ({ isBillingEnabled: true, isResolved: true }),
+}));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(TODAY);
+});
+
+afterEach(closeOrgBilling);
+
+const LEFT = { ...SAM, user_id: "user-left", name: null };
+
+function used(
+  person: OrgMemberResponse | null,
+  cents: number,
+  isYou = false,
+): PersonSpend {
+  return {
+    user_id: person?.user_id ?? null,
+    name: person?.name ?? null,
+    is_you: isYou,
+    total_spent: cents,
+    transaction_count: 1,
+  };
+}
+
+function spentIn(
+  id: string | null,
+  name: string | null,
+  people: PersonSpend[],
+  isWhole = true,
+): TeamSpend {
+  return {
+    team_id: id,
+    team_name: name,
+    includes_everyone: isWhole,
+    total_spent: people.reduce((sum, one) => sum + one.total_spent, 0),
+    transaction_count: people.length,
+    people,
+  };
+}
+
+function spendOf(view: OrgSpend["view"], teams: TeamSpend[]): OrgSpend {
+  return {
+    view,
+    total_spent: teams.reduce((sum, team) => sum + team.total_spent, 0),
+    transaction_count: teams.length,
+    teams,
+  };
+}
+
+const DECEMBER = spendOf("org", [
+  spentIn("team-sales", "Sales", [used(SAM, 30_000), used(NADIA, 10_000)]),
+  spentIn("team-finance", "Finance", [used(PRIYA, 8_000), used(SAM, 2_000)]),
+  spentIn(null, null, [used(NICHOLAS, 6_000, true)]),
+  spentIn("team-general", "General", [used(null, 3_000), used(LEFT, 1_000)]),
+  spentIn("team-gone", null, [used(SAM, 500)]),
+]);
+const NOVEMBER = spendOf("org", [
+  spentIn("team-sales", "Sales", [used(SAM, 50_500)]),
+]);
+const NOTHING = spendOf("org", []);
+
+const TEAMS = [
+  teamOf("team-general", "General", { is_default: true }),
+  teamOf("team-sales", "Sales"),
+  teamOf("team-finance", "Finance", { join_policy: "PRIVATE" }),
+];
+
+// The spend of the days asked for, as the server narrows it, and the days it
+// was asked for.
+function spendByDays(answers: {
+  month: OrgSpend;
+  before?: OrgSpend;
+  ever?: OrgSpend;
+}) {
+  const asked: { from: string | null; to: string | null }[] = [];
+  const handler = http.get("*/api/orgs/:orgId/spend", ({ request }) => {
+    const query = new URL(request.url).searchParams;
+    const from = query.get("from");
+    asked.push({ from, to: query.get("to") });
+    if (!from) return HttpResponse.json(answers.ever ?? answers.month);
+    if (from.startsWith("2026-11-01"))
+      return HttpResponse.json(answers.before ?? NOTHING);
+    return HttpResponse.json(answers.month);
+  });
+  return { asked, handler };
+}
+
+async function card(title = "Where the credits went") {
+  const region = within(await screen.findByRole("region", { name: title }));
+  await region.findAllByText(/\$/);
+  return region;
+}
+
+function rowsOf(region: Awaited<ReturnType<typeof card>>) {
+  return region.getAllByTestId("spend-row").map((row) => row.textContent);
+}
+
+async function openAsOwner(
+  answers: Parameters<typeof spendByDays>[0] = {
+    month: DECEMBER,
+    before: NOVEMBER,
+  },
+) {
+  const { asked, handler } = spendByDays(answers);
+  openOrgBilling({
+    viewer: NICHOLAS,
+    plan: planOf(),
+    teams: TEAMS,
+    handlers: [handler],
+  });
+  return { asked, user: userEvent.setup() };
+}
+
+describe("Where an organization's credits went", () => {
+  it("lists every team, the largest first, against the same days last month", async () => {
+    const { asked } = await openAsOwner();
+
+    const region = await card();
+    expect(rowsOf(region)).toEqual([
+      "SSales2 people used credits$400.00",
+      "FFinancePrivate2 people used credits$100.00",
+      "AAcmeCompany-wide1 person used credits$60.00",
+      "GGeneralEveryone1 person used credits$40.00",
+      "A deleted team1 person used credits$5.00",
+    ]);
+    expect(region.getByText("Total").parentElement?.textContent).toBe(
+      "Total$605.00",
+    );
+    expect(
+      await region.findByText(
+        "$605.00 this month · $100.00 more than Nov 1 to 23",
+      ),
+    ).toBeDefined();
+    expect(asked).toContainEqual({
+      from: "2026-12-01T00:00:00.000Z",
+      to: null,
+    });
+    expect(asked).toContainEqual({
+      from: "2026-11-01T00:00:00.000Z",
+      to: "2026-11-23T23:59:59.999Z",
+    });
+  });
+
+  it.each([
+    [NOTHING, "$605.00 this month · $605.00 more than Nov 1 to 23"],
+    [DECEMBER, "$605.00 this month · The same as Nov 1 to 23"],
+    [
+      spendOf("org", [spentIn("team-sales", "Sales", [used(SAM, 70_500)])]),
+      "$605.00 this month · $100.00 less than Nov 1 to 23",
+    ],
+  ])("says how the month compares", async (before, line) => {
+    await openAsOwner({ month: DECEMBER, before });
+    expect(await (await card()).findByText(line)).toBeDefined();
+  });
+
+  it("holds an organization's first month against nothing", async () => {
+    const { handler } = spendByDays({ month: DECEMBER });
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      madeAt: new Date("2026-12-03T00:00:00Z"),
+      handlers: [handler],
+    });
+    expect(
+      await (
+        await card()
+      ).findByText("$605.00 this month · Acme's first month"),
+    ).toBeDefined();
+  });
+
+  it.each([
+    [
+      "Last month",
+      "Nov 1 to 30",
+      "$505.00 in November",
+      { from: "2026-11-01T00:00:00.000Z", to: "2026-11-30T23:59:59.999Z" },
+    ],
+    [
+      "Last 30 days",
+      "Nov 24 to Dec 23",
+      "$605.00 in the last 30 days",
+      { from: "2026-11-24T00:00:00.000Z", to: null },
+    ],
+    [
+      "Since Acme started",
+      "Mar 3 to Dec 23",
+      "$605.00 since Mar 3",
+      { from: null, to: null },
+    ],
+  ])("shows %s", async (choice, label, line, days) => {
+    const { asked, user } = await openAsOwner();
+    const region = await card();
+
+    await user.click(region.getByRole("button", { name: "Dec 1 to 23" }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: choice }),
+    );
+
+    expect(await region.findByText(line)).toBeDefined();
+    expect(region.getByRole("button", { name: label })).toBeDefined();
+    expect(asked).toContainEqual(days);
+    // The plan's own fact keeps meaning this month.
+    expect(
+      screen.getByRole("button", { name: "$605.00" }).closest("div")
+        ?.textContent,
+    ).toContain("Used this month");
+  });
+
+  it("shows the days chosen, once they are the right way round", async () => {
+    const { asked, user } = await openAsOwner();
+    const region = await card();
+    await user.click(region.getByRole("button", { name: "Dec 1 to 23" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Choose dates" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Choose dates" }),
+    );
+
+    fireEvent.change(dialog.getByLabelText("From"), {
+      target: { value: "2026-12-14" },
+    });
+    fireEvent.change(dialog.getByLabelText("To"), {
+      target: { value: "2026-12-07" },
+    });
+    expect(
+      dialog.getByText("Pick a day on or after the first one."),
+    ).toBeDefined();
+    await user.click(dialog.getByRole("button", { name: "Show these days" }));
+    expect(screen.getByRole("dialog", { name: "Choose dates" })).toBeDefined();
+
+    fireEvent.change(dialog.getByLabelText("From"), {
+      target: { value: "2026-12-02" },
+    });
+    await user.click(dialog.getByRole("button", { name: "Show these days" }));
+
+    expect(await region.findByText("$605.00 from Dec 2 to 7")).toBeDefined();
+    expect(asked).toContainEqual({
+      from: "2026-12-02T00:00:00.000Z",
+      to: "2026-12-07T23:59:59.999Z",
+    });
+  });
+
+  it("opens a team to its people, a person to their teams, and goes back", async () => {
+    const { user } = await openAsOwner();
+    await user.click((await card()).getByRole("button", { name: /^S?Sales/ }));
+
+    const team = within(await screen.findByRole("dialog", { name: /Sales/ }));
+    expect(
+      team.getByText("$400.00 this month · 66% of Acme's total"),
+    ).toBeDefined();
+    expect(team.getAllByRole("listitem").map((row) => row.textContent)).toEqual(
+      ["Sam Okafor$300.00", "Nadia Rahman$100.00"],
+    );
+
+    await user.click(team.getByRole("button", { name: /^Sam Okafor/ }));
+    const person = within(
+      await screen.findByRole("dialog", { name: /Sam Okafor/ }),
+    );
+    expect(person.getByText("$325.00 this month, in 3 teams")).toBeDefined();
+    expect(
+      person.getAllByRole("listitem").map((row) => row.textContent),
+    ).toEqual([
+      "SSales$300.00",
+      "FFinancePrivate$20.00",
+      "A deleted team$5.00",
+    ]);
+
+    await user.click(person.getByRole("button", { name: "Back to Sales" }));
+    expect(await screen.findByRole("dialog", { name: /Sales/ })).toBeDefined();
+  });
+
+  it("goes from a team to every charge", async () => {
+    const { user } = await openAsOwner();
+    await user.click((await card()).getByRole("button", { name: /^S?Sales/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "Every charge at Acme" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(
+        "Latest charges",
+      ),
+    );
+  });
+
+  it("says what the company-wide row holds", async () => {
+    const { user } = await openAsOwner();
+    await user.click(
+      (await card()).getByRole("button", { name: /Company-wide/ }),
+    );
+
+    const panel = within(await screen.findByRole("dialog"));
+    expect(
+      panel.getByText("Work that belongs to all of Acme, not to one team."),
+    ).toBeDefined();
+    await user.click(
+      panel.getByRole("button", { name: /^Nicholas Reed \(you\)/ }),
+    );
+    expect(await screen.findByText("$60.00 this month")).toBeDefined();
+  });
+
+  it("opens no deleted team, nobody who left and nothing no person started", async () => {
+    const { user } = await openAsOwner();
+    const region = await card();
+    expect(region.getByText("A deleted team").closest("button")).toBeNull();
+
+    await user.click(region.getByRole("button", { name: /General/ }));
+    const panel = within(await screen.findByRole("dialog"));
+    expect(
+      panel.getAllByRole("listitem").map((row) => row.textContent),
+    ).toEqual(["Not started by a person$30.00", "Former member$10.00"]);
+    expect(
+      panel.queryByRole("button", { name: /Former member|Not started/ }),
+    ).toBeNull();
+  });
+
+  it("shows eight people of a large team, then all", async () => {
+    const many = Array.from({ length: 20 }, (_, index) =>
+      used({ ...SAM, user_id: `u-${index}`, name: `Person ${index}` }, 100),
+    );
+    const { user } = await openAsOwner({
+      month: spendOf("org", [spentIn("team-general", "General", many)]),
+    });
+    await user.click((await card()).getByRole("button", { name: /General/ }));
+
+    const panel = within(await screen.findByRole("dialog"));
+    expect(panel.getAllByRole("listitem")).toHaveLength(8);
+    await user.click(panel.getByRole("button", { name: "Show all 20" }));
+    expect(panel.getAllByRole("listitem")).toHaveLength(20);
+  });
+
+  it("keeps the days when nothing was used in them", async () => {
+    await openAsOwner({ month: NOTHING, before: NOVEMBER, ever: NOVEMBER });
+
+    const region = await card();
+    expect(
+      region.getByText("No workflow runs or paid tools from Dec 1 to 23."),
+    ).toBeDefined();
+    expect(region.getByRole("button", { name: "Dec 1 to 23" })).toBeDefined();
+    expect(region.queryByText("Total")).toBeNull();
+  });
+
+  it("says what will show when nothing was ever used", async () => {
+    await openAsOwner({ month: NOTHING });
+
+    expect(
+      await screen.findByText(
+        "When a workflow runs in Acme, what it used shows here, by team and person.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Dec 1 to 23" })).toBeNull();
+  });
+
+  it("can be asked for again when it can't be read", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      handlers: [
+        http.get("*/api/orgs/:orgId/spend", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+    expect(
+      await screen.findByRole("button", { name: "Try Again" }),
+    ).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Team plan" })).toBeDefined();
+  });
+
+  it("is where Used this month leads", async () => {
+    const { user } = await openAsOwner();
+    await card();
+    await user.click(await screen.findByRole("button", { name: "$605.00" }));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Where the credits went",
+    );
+  });
+});
+
+describe("The spend of someone who doesn't look after the plan", () => {
+  const PLATFORM_AND_ELSEWHERE = spendOf("teams", [
+    spentIn("team-platform", "Platform", [
+      used(SAM, 16_000, true),
+      used(NADIA, 4_000),
+    ]),
+    spentIn("team-growth", "Growth", [used(SAM, 5_000, true)], false),
+  ]);
+
+  it("shows a member what their own work used, by team", async () => {
+    const { handler } = spendByDays({
+      month: spendOf("own", [
+        spentIn("team-sales", "Sales", [used(SAM, 21_435, true)], false),
+        spentIn(null, null, [used(SAM, 5_130, true)], false),
+      ]),
+    });
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: TEAMS,
+      handlers: [handler],
+    });
+
+    const region = await card("What your work used");
+    expect(
+      region.getByText("$265.65 this month. Acme pays, not you."),
+    ).toBeDefined();
+    expect(rowsOf(region)).toEqual([
+      "SSales$214.35",
+      "AAcmeCompany-wide$51.30",
+    ]);
+    expect(region.queryByRole("button", { name: /Sales/ })).toBeNull();
+    expect(
+      screen.queryByRole("region", { name: "Where the credits went" }),
+    ).toBeNull();
+  });
+
+  it("tells a member who used nothing what will show", async () => {
+    const { handler } = spendByDays({ month: spendOf("own", []) });
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      handlers: [handler],
+    });
+    expect(
+      await screen.findByText(
+        "When a workflow you start runs, what it used shows here, by team. Acme pays for it, not you. Chats use your allowance instead.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("shows a team's admin its people, and their own use apart", async () => {
+    const { handler } = spendByDays({ month: PLATFORM_AND_ELSEWHERE });
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: [
+        teamOf("team-platform", "Platform", { is_team_admin: true }),
+        teamOf("team-growth", "Growth"),
+      ],
+      handlers: [handler],
+    });
+
+    const region = await card("Where Platform's credits went");
+    expect(rowsOf(region)).toEqual([
+      "Sam Okafor (you)$160.00",
+      "Nadia Rahman$40.00",
+    ]);
+    expect(
+      region.getByText("Platform", { selector: "span" }).parentElement
+        ?.textContent,
+    ).toBe("Platform$200.00");
+    expect(rowsOf(await card("What your work used"))).toEqual([
+      "PPlatform$160.00",
+      "GGrowth$50.00",
+    ]);
+  });
+
+  it("shows the admin of two teams both, and none they don't manage", async () => {
+    const { handler } = spendByDays({
+      month: spendOf("teams", [
+        spentIn("team-platform", "Platform", [used(NADIA, 20_000)]),
+        spentIn("team-growth", "Growth", [used(SAM, 10_000, true)]),
+        spentIn("team-sales", "Sales", [used(SAM, 5_000, true)], false),
+      ]),
+    });
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: [
+        teamOf("team-platform", "Platform", { is_team_admin: true }),
+        teamOf("team-growth", "Growth", { is_team_admin: true }),
+        teamOf("team-sales", "Sales"),
+      ],
+      handlers: [handler],
+    });
+
+    const region = await card("Where your teams' credits went");
+    expect(rowsOf(region)).toEqual([
+      "PPlatform1 person used credits$200.00",
+      "GGrowth1 person used credits$100.00",
+    ]);
+    expect(region.getByText("Your teams").parentElement?.textContent).toBe(
+      "Your teams$300.00",
+    );
+    await userEvent
+      .setup()
+      .click(region.getByRole("button", { name: /Platform/ }));
+    const panel = within(await screen.findByRole("dialog"));
+    expect(panel.getByText("$200.00 this month")).toBeDefined();
+    expect(panel.queryByRole("button", { name: /^Every charge/ })).toBeNull();
+  });
+});
