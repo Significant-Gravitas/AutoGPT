@@ -61,7 +61,8 @@ class InstagramListMediaBlock(Block):
             description="The ID of each one in turn, for Get Instagram Comments"
         )
         has_more: bool = SchemaField(
-            description="True when there may be older ones; raise limit to see them"
+            description="True when there may be older ones. Raise limit, up to 500; "
+            "anything older than the 2,000 newest can't be reached"
         )
 
     def __init__(self):

@@ -19,7 +19,11 @@ Get the comments on one of your Instagram posts or reels, with who wrote each on
 <!-- MANUAL: how_it_works -->
 Reads the top-level comments on one post or reel, newest first, 50 at a time; replies under a comment are not included. Instagram can't search or filter comments, so `keywords` and `posted_after` are applied to what comes back. A run looks through at most the 1,000 newest, and `has_more` is true if older ones were left unread.
 
-A keyword matches as a whole word in any case: `LEADS` finds "leads please!" and "#Leads", but not "misleads". Your account's own comments are left out unless you ask for them, so that a pinned "Comment LEADS below" doesn't get a reply. Each match is also given one at a time as `comment` and `comment_id`, which run the next block once per comment.
+A keyword matches as a whole word in any case or letter style: `LEADS` finds "leads please!", "#Leads" and "𝐋𝐄𝐀𝐃𝐒", but not "misleads". Next to Chinese, Japanese, Korean, Thai, Lao, Burmese or Khmer letters it matches without a space, as in "LEADS요".
+
+When `has_more` is true, older matches were left out. Keep the same `posted_after` and run again with a higher `limit`, up to 1,000. Every run starts from the newest comment, so check a busy post often enough that fewer than 1,000 arrive in between.
+
+Your account's own comments are left out unless you ask for them, so that a pinned "Comment LEADS below" doesn't get a reply. Each match is also given one at a time as `comment` and `comment_id`, which run the next block once per comment.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -40,13 +44,13 @@ A keyword matches as a whole word in any case: `LEADS` finds "leads please!" and
 | comments | Matching comments, newest first; replies under a comment are not included | List[InstagramComment] |
 | comment | Each matching comment in turn | InstagramComment |
 | comment_id | The ID of each one in turn, for Send Instagram Private Reply | str |
-| has_more | True when older comments may match too: the limit was reached, or the 1,000 newest were searched | bool |
+| has_more | True when older comments may match too. Raise limit, up to 1,000; comments older than the 1,000 newest can't be reached | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
 **Comment-to-DM**: Find everybody who wrote LEADS and send each one the link with Send Instagram Private Reply.
 
-**Scheduled check**: Run every few minutes with `posted_after` set to the last check, and handle only new comments.
+**Scheduled check**: Run every few minutes and move `posted_after` on to the newest comment's time once `has_more` is false, to handle only new comments.
 
 **Feedback digest**: Summarize what people said about a launch.
 <!-- END MANUAL -->

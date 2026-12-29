@@ -36,7 +36,7 @@ The connection has to be a professional account (business or creator). `like_cou
 | error | Error message if the operation failed | str |
 | media | The account's posts and reels, newest first | List[InstagramMedia] |
 | media_id | The ID of each one in turn, for Get Instagram Comments | str |
-| has_more | True when there may be older ones; raise limit to see them | bool |
+| has_more | True when there may be older ones. Raise limit, up to 500; anything older than the 2,000 newest can't be reached | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

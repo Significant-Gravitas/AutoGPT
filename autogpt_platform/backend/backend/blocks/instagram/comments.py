@@ -1,6 +1,7 @@
 """Read the comments on an Instagram post or reel, and answer them in public."""
 
 import re
+import unicodedata
 from datetime import datetime, timezone
 
 from backend.blocks._person import PersonUse
@@ -23,6 +24,14 @@ from ._config import (
     instagram_credentials_field,
 )
 from ._oauth import InstagramScope
+
+# Thai, Lao, Burmese, Khmer, Japanese and Chinese put no spaces between words, and
+# Korean adds endings to them: a letter of theirs next to a keyword ends it.
+_UNSPACED = (
+    r"\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff"
+    r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+)
+_SAME_WORD = rf"[^\W{_UNSPACED}]"
 
 _TEST_COMMENT = InstagramComment.model_validate(
     {
@@ -81,8 +90,8 @@ class InstagramGetMediaCommentsBlock(Block):
             description="The ID of each one in turn, for Send Instagram Private Reply"
         )
         has_more: bool = SchemaField(
-            description="True when older comments may match too: the limit was "
-            "reached, or the 1,000 newest were searched"
+            description="True when older comments may match too. Raise limit, up to "
+            "1,000; comments older than the 1,000 newest can't be reached"
         )
 
     def __init__(self):
@@ -131,7 +140,7 @@ class InstagramGetMediaCommentsBlock(Block):
             )
             if own and not data.include_own_comments:
                 return False
-            return matches is None or bool(matches.search(comment.text.casefold()))
+            return matches is None or bool(matches.search(folded(comment.text)))
 
         return await client.list_comments(
             data.media_id, data.limit, keep, _as_utc(data.posted_after)
@@ -215,14 +224,19 @@ class InstagramReplyToCommentBlock(Block):
 
 
 def keyword_pattern(keywords: list[str]) -> re.Pattern[str] | None:
-    """Finds any keyword as a word of its own in casefolded text, so LEADS isn't
-    found in "misleads". Only Latin letters and digits count as the same word:
-    Japanese and Chinese put no spaces between words."""
-    words = [word for keyword in keywords if (word := keyword.strip().casefold())]
+    """Finds any keyword as a word of its own in `folded` text, so LEADS isn't
+    found in "misleads"."""
+    words = [word for keyword in keywords if (word := folded(keyword).strip())]
     if not words:
         return None
     alternatives = "|".join(map(re.escape, words))
-    return re.compile(rf"(?<![a-z0-9_])(?:{alternatives})(?![a-z0-9_])")
+    return re.compile(rf"(?<!{_SAME_WORD})(?:{alternatives})(?!{_SAME_WORD})")
+
+
+def folded(text: str) -> str:
+    """Text without case or styling: comments on Instagram often use
+    letters such as 𝐋 or Ｌ, which are an L to whoever reads them."""
+    return unicodedata.normalize("NFKC", text).casefold()
 
 
 def _as_utc(moment: datetime | None) -> datetime | None:

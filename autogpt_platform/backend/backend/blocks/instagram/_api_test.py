@@ -150,6 +150,13 @@ async def test_a_search_gives_up_after_the_newest_pages_and_says_so():
         ("leadsheet", False),
         ("nice post", False),
         ("", False),
+        ("préleads", False),
+        ("leadsé", False),
+        ("pre\u0301leads", False),
+        ("лидыleads", False),
+        ("𝐋𝐄𝐀𝐃𝐒 please", True),
+        ("ＬＥＡＤＳ", True),
+        ("LEADS요", True),
         ("ぜひ資料くださいお願いします", True),
     ],
 )
