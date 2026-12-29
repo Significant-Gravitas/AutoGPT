@@ -35,6 +35,9 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   machines: ExecutorMachine[];
   chosen: Chosen | null;
+  /** Why the organization has no computers to offer, when it doesn't allow
+   *  its members' own. */
+  refusal: string | null;
   isLoading: boolean;
   isError: boolean;
   onSelectCloud: () => void;
@@ -47,6 +50,7 @@ export function RunOnMenu({
   onOpenChange,
   machines,
   chosen,
+  refusal,
   isLoading,
   isError,
   onSelectCloud,
@@ -141,40 +145,51 @@ export function RunOnMenu({
           ) : null}
         </DropdownMenuRadioGroup>
         <MenuNote
+          refusal={refusal}
           isLoading={isLoading}
           isError={isError}
           hasSharedNames={hasSharedNames}
         />
-        <DropdownMenuSeparator />
-        <DropdownMenuItem inset onSelect={onConnect}>
-          <ItemRow
-            icon={PlusSignIcon}
-            name={
-              machines.length > 0
-                ? "Connect another computer"
-                : "Connect a computer"
-            }
-          />
-        </DropdownMenuItem>
+        {refusal ? null : (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem inset onSelect={onConnect}>
+              <ItemRow
+                icon={PlusSignIcon}
+                name={
+                  machines.length > 0
+                    ? "Connect another computer"
+                    : "Connect a computer"
+                }
+              />
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 interface MenuNoteProps {
+  refusal: string | null;
   isLoading: boolean;
   isError: boolean;
   hasSharedNames: boolean;
 }
 
-function MenuNote({ isLoading, isError, hasSharedNames }: MenuNoteProps) {
+function MenuNote({
+  refusal,
+  isLoading,
+  isError,
+  hasSharedNames,
+}: MenuNoteProps) {
   const note = isLoading
     ? "Looking for your computers…"
     : isError
       ? "Could not check your computers. Trying again…"
       : hasSharedNames
         ? "Some of your computers have the same name. To tell them apart, set display_name in each one's config.toml and start it again. The steps under Connect another computer list where that file is."
-        : null;
+        : refusal;
   if (!note) return null;
   return (
     <div className="py-1.5 pr-2 pl-8">

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from time import monotonic
@@ -191,10 +192,10 @@ class PublicCloudExecutionTargetMetadata(BaseModel):
 class PublicLocalExecutionTargetMetadata(BaseModel):
     kind: Literal["local"]
     machine_id: str
-    # The first folder.
+    # The first folder. Empty for anyone but the chat's creator, whose it is.
     allowed_root: str
     revision: int
-    # Every folder of the chat, the first one first.
+    # Every folder of the chat, the first one first. None for anyone else.
     folders: list[PublicLocalFolder] = Field(default_factory=list)
 
 
@@ -262,6 +263,10 @@ class ChatSessionMetadata(BaseModel):
     # would lose what they show. Not the same as ``origin="automation"``: a
     # scheduled follow-up is machine-authored, and a person reads it.
     text_only_result: bool = False
+    # A workflow's Otto block opened it, or a chat it opened did: the prompt can
+    # come from outside the organization, and the answer goes where the workflow
+    # sends it.
+    for_workflow: bool = False
 
     # ``None`` means the row was persisted before this field existed, and is
     # NOT a synonym for either value: session metadata is immutable after
@@ -282,6 +287,25 @@ class ChatSessionMetadata(BaseModel):
     # chat is given and shown; whether its person may still work with the expert
     # is asked for every turn (``integrations.expert_connections``).
     team_expert: bool = False
+
+    # The routine of a team's expert that this chat is one run of. Set by the server
+    # where the chat is made. It takes no person's message, not of whoever is
+    # responsible for the routine either (``chats/sessions.py``), and no turn but the
+    # routine's (the executor). The server still writes in it, as when a workflow the
+    # run started has a result.
+    team_routine_id: str | None = None
+    # Which of the expert's connections that run may use, as the routine said when the
+    # run started.
+    team_routine_connection_ids: list[str] = []
+    # Whether that run has read with a connection, or the result of a run that had
+    # (`copilot/unwatched_run.py`). False from its start, and never again once True;
+    # None where nobody kept it, which counts as having read.
+    team_routine_has_read: bool | None = None
+
+    @property
+    def run_connection_ids(self) -> list[str] | None:
+        """Those connections, or None for a chat that isn't such a run."""
+        return self.team_routine_connection_ids if self.team_routine_id else None
 
     # Session kind — distinguishes regular chats from dream-pass and
     # daydream artifacts so the frontend can render them differently
@@ -339,6 +363,11 @@ class ChatSessionMetadata(BaseModel):
     onboarding_interview_first_task: str | None = None
 
 
+def is_routine_run(metadata: ChatSessionMetadata) -> bool:
+    """Whether the chat is a run of a team expert's routine."""
+    return bool(metadata.team_expert and metadata.team_routine_id)
+
+
 def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
     """Origin for a fresh session a tool opens on *parent*'s behalf.
 
@@ -350,6 +379,22 @@ def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
     cannot prove a human drove it, the child must not claim one did.
     """
     return parent.origin or "automation"
+
+
+def _public_folders(
+    metadata: ChatSessionMetadata, target: LocalExecutionTargetMetadata
+) -> list[PublicLocalFolder]:
+    return [
+        PublicLocalFolder(
+            folder_id=PRIMARY_FOLDER_ID, allowed_root=target.allowed_root
+        ),
+        *(
+            PublicLocalFolder(
+                folder_id=folder.folder_id, allowed_root=folder.allowed_root
+            )
+            for folder in metadata.local_folders
+        ),
+    ]
 
 
 class PublicChatSessionMetadata(BaseModel):
@@ -372,6 +417,9 @@ class PublicChatSessionMetadata(BaseModel):
     autopilot_mode: AutopilotMode | None = None
     # The chat's expert is one a team owns, not the person's own.
     team_expert: bool = False
+    # It is a run of a routine of that expert's, which nobody writes in. Left out of
+    # the answer about any other chat.
+    team_routine_run: bool = Field(default=False, exclude_if=lambda run: not run)
     kind: str = "normal"
     dream_pass_id: str | None = None
     delegated_by_expert_id: str | None = None
@@ -388,27 +436,17 @@ class PublicChatSessionMetadata(BaseModel):
     onboarding_interview_first_task: str | None = None
 
     @classmethod
-    def from_internal(cls, metadata: ChatSessionMetadata) -> Self:
+    def from_internal(cls, metadata: ChatSessionMetadata, *, for_creator: bool) -> Self:
+        """*metadata* as the chat's creator sees it, or anyone else in the chat."""
         target = metadata.execution_target
         public_target: PublicExecutionTargetMetadata
         if target.kind == "local":
             public_target = PublicLocalExecutionTargetMetadata(
                 kind="local",
                 machine_id=target.machine_id,
-                allowed_root=target.allowed_root,
+                allowed_root=target.allowed_root if for_creator else "",
                 revision=target.revision,
-                folders=[
-                    PublicLocalFolder(
-                        folder_id=PRIMARY_FOLDER_ID, allowed_root=target.allowed_root
-                    ),
-                    *(
-                        PublicLocalFolder(
-                            folder_id=folder.folder_id,
-                            allowed_root=folder.allowed_root,
-                        )
-                        for folder in metadata.local_folders
-                    ),
-                ],
+                folders=_public_folders(metadata, target) if for_creator else [],
             )
         else:
             public_target = PublicCloudExecutionTargetMetadata(kind="cloud")
@@ -423,6 +461,7 @@ class PublicChatSessionMetadata(BaseModel):
             origin=metadata.origin,
             autopilot_mode=metadata.autopilot_mode,
             team_expert=metadata.team_expert,
+            team_routine_run=is_routine_run(metadata),
             kind=metadata.kind,
             dream_pass_id=metadata.dream_pass_id,
             delegated_by_expert_id=metadata.delegated_by_expert_id,
@@ -741,12 +780,26 @@ class ChatSessionInfo(BaseModel):
         """The team's expert this chat's own computer is made for."""
         return self.expert_id if self.metadata.team_expert else None
 
+    def is_on_someone_elses_computer(self, user_id: str | None) -> bool:
+        """Whether this chat works on a computer that *user_id* may not use: it is
+        for the person who started the chat, whoever else is in it."""
+        return (
+            self.metadata.execution_target.kind == "local" and user_id != self.user_id
+        )
+
     @property
     def has_private_memory(self) -> bool:
         """Whether the chat reads its person's memory, or their expert's, and is
         learned from. Not one that others read too, nor one with a team's expert:
         what it knew would reach every member."""
         return not self.is_multiplayer and not self.metadata.team_expert
+
+    @property
+    def company_organization_id(self) -> str | None:
+        """The organization whose text about itself the chat starts with
+        (``company_context.py``). None for a chat a workflow opened, whose
+        answer can leave the organization."""
+        return None if self.metadata.for_workflow else self.organization_id
 
     @classmethod
     def from_db(cls, prisma_session: PrismaChatSession) -> Self:
@@ -894,6 +947,7 @@ class ChatSession(ChatSessionInfo):
         handed_off_from_expert_id: str | None = None,
         autopilot_mode: AutopilotMode | None = None,
         text_only_result: bool = False,
+        for_workflow: bool = False,
     ) -> Self:
         return cls(
             session_id=session_id or str(uuid.uuid4()),
@@ -917,6 +971,7 @@ class ChatSession(ChatSessionInfo):
                 handed_off_from_expert_id=handed_off_from_expert_id,
                 autopilot_mode=autopilot_mode,
                 text_only_result=text_only_result,
+                for_workflow=for_workflow,
             ),
             organization_id=organization_id,
             team_id=team_id,
@@ -2012,6 +2067,9 @@ async def create_chat_session(
     autopilot_mode: AutopilotMode | None = None,
     inherited_autopilot_mode: AutopilotMode | None = None,
     text_only_result: bool = False,
+    for_workflow: bool = False,
+    team_routine_id: str | None = None,
+    team_routine_connection_ids: Sequence[str] = (),
 ) -> ChatSession:
     """Create a new chat session and persist it.
 
@@ -2047,6 +2105,8 @@ async def create_chat_session(
             target expert (``gate.child_autopilot_mode``). Stored
             as-is: it is a constraint rather than a pick, so the flag does
             not drop it and the expert is not read a second time.
+        for_workflow: Whether a workflow opened it, itself or through a chat it
+            opened. A tool that opens a chat for its own passes its chat's on.
 
     Returns:
         The session as the database stores it, which a resend of the write,
@@ -2101,8 +2161,15 @@ async def create_chat_session(
         handed_off_from_expert_id=handed_off_from_expert_id,
         autopilot_mode=autopilot_mode,
         text_only_result=text_only_result,
+        for_workflow=for_workflow,
     )
     session.metadata.team_expert = team_expert is not None
+    if team_routine_id is not None:
+        if team_expert is None or origin != "automation":
+            raise ValueError("Only a team's expert, unattended, runs a team's routine")
+        session.metadata.team_routine_id = team_routine_id
+        session.metadata.team_routine_connection_ids = list(team_routine_connection_ids)
+        session.metadata.team_routine_has_read = False
 
     # Create in database first - fail fast if this fails
     try:

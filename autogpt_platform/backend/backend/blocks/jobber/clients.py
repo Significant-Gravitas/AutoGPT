@@ -36,6 +36,14 @@ from ._records import (
 )
 
 MAX_PAGE_SIZE = 100
+# National numbers have 9 digits in some of Jobber's countries and 10 in others.
+_NATIONAL_DIGITS = 9
+# The country codes of two and three digits, none of which starts another:
+# https://www.itu.int/pub/T-SP-E.164D. "+44 (0)20" keeps the zero after the code.
+_COUNTRY_CODE = re.compile(
+    r"(?:2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]"
+    r"|(?:2[1-69]|3[578]|42|5[09]|6[7-9]|8[057-9]|9[679])\d)0?"
+)
 
 _TEST_CLIENT = JobberClient(
     id="Z2lkOi8vSm9iYmVyL0NsaWVudC8x",
@@ -235,7 +243,9 @@ class JobberCreateClientBlock(Block):
                 "Add a client to Jobber, with their service address as a "
                 "property. It first looks for an active client with the same "
                 "email or phone, and returns that one instead of adding a "
-                "duplicate, adding the address to them if they lack it."
+                "duplicate. It adds the address to them if they lack it, and "
+                "leaves their name and contact details as they are. The match is "
+                "on the email or phone given, which nobody has confirmed is theirs."
             ),
             categories={BlockCategory.CRM},
             input_schema=JobberCreateClientBlock.Input,
@@ -671,13 +681,30 @@ def _same_phone(phone: str, client: _Candidate) -> bool:
 
 
 def _same_number(phone: str, other: str) -> bool:
-    if phone.startswith("+") and other.strip().startswith("+"):
-        return re.sub(r"\D", "", phone) == re.sub(r"\D", "", other)
-    return bool(_digits(phone)) and _digits(phone) == _digits(other)
+    """Whether two numbers match when one may lack its country code: the 1 of the
+    US and Canada, or one that a leading zero stands in for, as in
+    "+44 20 7946 0958" and "020 7946 0958"."""
+    given, stored = _whole_number(phone), _whole_number(other)
+    if given == stored:
+        return bool(given)
+    full, local = sorted((given, stored), key=lambda number: number.startswith("0"))
+    national = local.removeprefix("0")
+    code = full.removesuffix(national)
+    return (
+        local.startswith("0")
+        and len(national) >= _NATIONAL_DIGITS
+        and code != full
+        and _COUNTRY_CODE.fullmatch(code) is not None
+    )
+
+
+def _whole_number(phone: str) -> str:
+    digits = re.sub(r"\D", "", phone).removeprefix("00")
+    return digits[1:] if len(digits) == 11 and digits.startswith("1") else digits
 
 
 def _digits(phone: str) -> str:
-    # The last ten digits, so "+1 (555) 010-0100" matches "555-010-0100".
+    # The last ten digits, so searching for "+1 (555) 010-0100" finds "555-010-0100".
     return re.sub(r"\D", "", phone)[-10:]
 
 

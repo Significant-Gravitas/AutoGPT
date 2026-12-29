@@ -202,8 +202,10 @@ def mock_model(monkeypatch):
         delegated_by_session_id: str | None = None,
         inherited_autopilot_mode: str | None = None,
         text_only_result: bool = False,
+        for_workflow: bool = False,
     ):
         sess = MagicMock()
+        sess.metadata.for_workflow = for_workflow
         sess.session_id = f"inner-{len(created) + 1}"
         sess.inherited_autopilot_mode = inherited_autopilot_mode
         sess.metadata.origin = origin
@@ -340,6 +342,18 @@ class TestRunSubSession:
         )
         assert mock_model["created"], "create_chat_session was never awaited"
         assert mock_model["created"][0].metadata.origin == "automation"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("for_workflow", [True, False])
+    async def test_fresh_sub_of_a_workflows_chat_is_one_too(
+        self, for_workflow, mock_queue, mock_waiter, mock_model
+    ):
+        parent = _session("alice")
+        parent.metadata.for_workflow = for_workflow
+        await RunSubSessionTool()._execute(
+            user_id="alice", session=parent, prompt="hi", wait_for_result=0
+        )
+        assert mock_model["created"][0].metadata.for_workflow is for_workflow
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -868,6 +882,19 @@ class TestGetSubSessionResult:
             ({"wait_for_result": 25}, 25),
             ({"wait_for_result": 25, "wait_if_running": 10}, 10),
             ({"wait_for_result": 0}, 0),
+            # As text, which a model may send.
+            ({"wait_for_result": "25"}, 25),
+            ({"wait_if_running": "0", "wait_for_result": "25"}, 0),
+            ({"wait_for_result": "a minute"}, 60),
+            ({"wait_for_result": ""}, 60),
+            ({"wait_for_result": "nan"}, 60),
+            ({"wait_if_running": [], "wait_for_result": 25}, 25),
+            ({"wait_if_running": {"seconds": 5}}, 60),
+            # Too large for a float, or for the limits.
+            ({"wait_if_running": 10**400}, None),
+            ({"wait_if_running": -(10**400)}, 0),
+            ({"wait_if_running": "1e400"}, None),
+            ({"wait_if_running": "-1e400"}, 0),
             ({"wait_for_result": MAX_SUB_SESSION_WAIT_SECONDS + 999}, None),
         ],
     )
@@ -1103,7 +1130,9 @@ class TestGetSubSessionResult:
 
         assert result.success is True
         assert looked_up == ["inner-7"]
-        assert "sub_session_id is required" not in result.output
+        assert isinstance(result.output, str)
+        answer = SubSessionStatusResponse.model_validate_json(result.output)
+        assert (answer.status, answer.sub_session_id) == ("running", "inner-7")
 
     @pytest.mark.asyncio
     async def test_a_poll_can_use_both_of_run_sub_sessions_own_names(
@@ -1642,11 +1671,13 @@ class TestGetSubSessionResult:
         assert turn_queue.TURN_CANCELLED not in (r.message or "")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("wait", [{}, {"wait_if_running": []}])
     async def test_cancel_publishes_cancel_event(
-        self, monkeypatch, mock_queue, mock_waiter
+        self, monkeypatch, mock_queue, mock_waiter, wait
     ):
         """cancel=true fans out a CancelCoPilotEvent and returns 'cancelled'
-        without waiting for the sub to finish (the worker will finalise)."""
+        without waiting for the sub to finish (the worker will finalise). A wait
+        it can't read doesn't stand in the way."""
         sub = MagicMock(
             user_id="alice",
             organization_id=None,
@@ -1670,6 +1701,7 @@ class TestGetSubSessionResult:
             session=_session("alice"),
             sub_session_id="inner-5",
             cancel=True,
+            **wait,
         )
         assert isinstance(r, SubSessionStatusResponse)
         assert r.status == "cancelled"

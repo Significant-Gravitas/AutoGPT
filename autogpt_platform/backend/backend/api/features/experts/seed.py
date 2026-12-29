@@ -538,20 +538,31 @@ async def _sync_hired_routines(template_id: str, entry: RosterEntry) -> int:
     New roster routines are not added to existing hires either. A hire's
     routine list is what that expert arrived with; growing it behind the
     owner's back would put unasked-for standing work on their team page.
+
+    A team's hire has each run in a new chat, whatever the roster says.
     """
     if not entry["routines"]:
         return 0
     refreshed = 0
     for routine in entry["routines"]:
-        refreshed += await prisma.models.ExpertRoutine.prisma().update_many(
-            where={
-                "key": routine["key"],
-                "enabledAt": None,
-                "customizedAt": None,
-                "Expert": {"is": {"sourceTemplateId": template_id}},
-            },
-            data=_routine_fields(routine),
-        )
+        for owner_type in (prisma.enums.OwnerType.USER, prisma.enums.OwnerType.TEAM):
+            fields = _routine_fields(routine)
+            if owner_type == prisma.enums.OwnerType.TEAM:
+                fields["sessionMode"] = prisma.enums.ExpertRoutineSession.FRESH
+            refreshed += await prisma.models.ExpertRoutine.prisma().update_many(
+                where={
+                    "key": routine["key"],
+                    "enabledAt": None,
+                    "customizedAt": None,
+                    "Expert": {
+                        "is": {
+                            "sourceTemplateId": template_id,
+                            "ownerType": owner_type,
+                        }
+                    },
+                },
+                data=fields,
+            )
     return refreshed
 
 
