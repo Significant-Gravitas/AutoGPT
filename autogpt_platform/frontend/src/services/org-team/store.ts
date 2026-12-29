@@ -10,6 +10,7 @@ export interface Org {
   avatarUrl: string | null;
   isPersonal: boolean;
   memberCount: number;
+  createdAt?: Date | string;
 }
 
 export interface Team {

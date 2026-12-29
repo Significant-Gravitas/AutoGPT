@@ -1,0 +1,450 @@
+import {
+  getGetV2GetOrganizationPlanMockHandler,
+  getGetV2GetPersonalOrganizationContextMockHandler,
+  getGetV2GetPersonalOrganizationContextResponseMock,
+  getGetV2ListOrganizationMembersMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import { getAccountMenuItems } from "@/components/layout/Navbar/helpers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { server } from "@/mocks/mock-server";
+import { type Org, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { AccountMenu } from "../AccountMenu";
+
+const ACME: Org = {
+  id: "org-acme",
+  name: "Acme",
+  slug: "acme",
+  avatarUrl: null,
+  isPersonal: false,
+  memberCount: 12,
+};
+const NORTHWIND: Org = {
+  ...ACME,
+  id: "org-northwind",
+  name: "Northwind",
+  slug: "northwind",
+  memberCount: 7,
+};
+const OWN: Org = {
+  ...ACME,
+  id: "org-own",
+  name: "nicholas's organization",
+  slug: "nicholas",
+  isPersonal: true,
+  memberCount: 1,
+};
+const ME = "user-nicholas";
+const TODAY = new Date("2026-12-23T12:00:00Z");
+
+function inPlaces(active: Org | null, orgs: Org[], isLoaded = true) {
+  useOrgTeamStore.setState({
+    activeOrgID: active?.id ?? null,
+    personalOrgID: null,
+    orgs,
+    isLoaded,
+  });
+}
+
+function iAm(role: Partial<OrgMemberResponse>) {
+  server.use(
+    getGetV2ListOrganizationMembersMockHandler([
+      {
+        id: "m-1",
+        user_id: ME,
+        email: "nicholas@acme.com",
+        name: "Nicholas",
+        is_owner: false,
+        is_admin: false,
+        is_billing_manager: false,
+        joined_at: TODAY,
+        ...role,
+      },
+    ]),
+  );
+}
+
+// As the server answers someone who can renew the plan, or a member, whom it
+// tells neither the seats nor the coming last day.
+function planIs(plan: Partial<OrgPlanResponse>) {
+  server.use(
+    getGetV2GetOrganizationPlanMockHandler({
+      org_id: ACME.id,
+      state: "active",
+      tier: "BUSINESS",
+      ends_at: null,
+      full_access_until: null,
+      seats: null,
+      owner_name: "Nicholas",
+      can_renew: false,
+      seats_in_use: null,
+      ...plan,
+    }),
+  );
+}
+
+function mayCreate(can_create_organization: boolean) {
+  server.use(
+    getGetV2GetPersonalOrganizationContextMockHandler(
+      getGetV2GetPersonalOrganizationContextResponseMock({
+        can_create_organization,
+      }),
+    ),
+  );
+}
+
+async function openMenu() {
+  render(
+    <AccountMenu
+      userName="Nicholas"
+      userHandle="nicholas"
+      userEmail="nicholas@acme.com"
+      menuItemGroups={getAccountMenuItems("user")}
+    />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Open profile menu" }),
+  );
+  return screen.findByTestId("account-menu-popover");
+}
+
+function card() {
+  return screen.getByTestId("account-menu-place");
+}
+
+function rows() {
+  return within(screen.getByRole("group", { name: "Switch to" }))
+    .getAllByRole("button")
+    .map((row) => row.textContent);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(TODAY);
+  vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+  useAuthStore.setState({
+    user: { id: ME, email: "nicholas@acme.com" } as never,
+    hasLoadedUser: true,
+    isUserLoading: false,
+  });
+  server.use(getGetPlatformConfigMockHandler({ payment_enabled: true }));
+  iAm({ is_owner: true });
+  planIs({ can_renew: true, seats: 15, seats_in_use: 14 });
+  mayCreate(true);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+  useAuthStore.setState({ user: null });
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+  window.localStorage.clear();
+});
+
+test("an owner sees their organization first, then where else they can go, then what is their own", async () => {
+  inPlaces(ACME, [OWN, ACME, NORTHWIND]);
+  const menu = await openMenu();
+
+  expect(await within(card()).findByText("You're the owner")).toBeDefined();
+  expect(
+    await within(card()).findByText("Team plan · 14 of 15 seats taken"),
+  ).toBeDefined();
+  expect(
+    within(card())
+      .getByRole("link", { name: "Acme settings" })
+      .getAttribute("href"),
+  ).toBe("/settings/organization?tab=members");
+  expect(
+    within(card())
+      .getByRole("link", { name: "Invite people" })
+      .getAttribute("href"),
+  ).toBe("/settings/organization?tab=invitations");
+
+  await screen.findByRole("button", { name: "Create organization" });
+  expect(rows()).toEqual([
+    "NNorthwind7 members",
+    expect.stringMatching(/NicholasPersonal · just you$/),
+    "Create organization",
+  ]);
+  expect(
+    within(menu).getByText("Nicholas · nicholas@acme.com"),
+  ).toBeDefined();
+  for (const name of ["Profile", "Settings", "Billing"]) {
+    expect(within(menu).getByRole("link", { name })).toBeDefined();
+  }
+  // The list no longer flies out beside the menu.
+  expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
+});
+
+const MEMBERS_PLAN = "Team plan · 12 members";
+const SEATS = "Team plan · 14 of 15 seats taken";
+
+test.each([
+  {
+    who: "an admin",
+    role: { is_admin: true },
+    renews: true,
+    says: "You're an admin",
+    line: SEATS,
+    links: ["Acme settings", "Invite people"],
+  },
+  {
+    who: "an admin who also manages billing",
+    role: { is_admin: true, is_billing_manager: true },
+    renews: true,
+    says: "You're an admin and billing manager",
+    line: SEATS,
+    links: ["Acme settings", "Invite people"],
+  },
+  {
+    who: "a billing manager",
+    role: { is_billing_manager: true },
+    renews: true,
+    says: "You're a billing manager",
+    line: SEATS,
+    links: ["Acme settings", "Billing"],
+  },
+  {
+    who: "a member",
+    role: {},
+    renews: false,
+    says: "You're a member",
+    line: MEMBERS_PLAN,
+    links: ["Acme settings"],
+  },
+])(
+  "$who reads what they are, and gets the buttons that go with it",
+  async ({ role, renews, says, line, links }) => {
+    iAm(role);
+    planIs(renews ? { can_renew: true, seats: 15, seats_in_use: 14 } : {});
+    inPlaces(ACME, [OWN, ACME]);
+    await openMenu();
+
+    expect(await within(card()).findByText(says)).toBeDefined();
+    expect(await within(card()).findByText(line)).toBeDefined();
+    expect(
+      within(card())
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(links);
+  },
+);
+
+test.each([
+  {
+    plan: { state: "active", ends_at: new Date("2027-01-01T00:00:00Z") },
+    line: "Team plan, last day Thu, Dec 31 · 12 members",
+    canInvite: true,
+  },
+  {
+    plan: { state: "ended", ends_at: new Date("2026-12-21T00:00:00Z") },
+    line: "Plan ended Dec 20 · 12 members",
+    canInvite: false,
+  },
+  {
+    plan: { state: "none", tier: null },
+    line: "No plan yet · 12 members",
+    canInvite: false,
+  },
+  {
+    plan: { state: "canceled" },
+    line: "Plan canceled · 12 members",
+    canInvite: false,
+  },
+  {
+    plan: { state: "not_required", tier: null },
+    line: "12 members",
+    canInvite: true,
+  },
+] as const)(
+  "says '$line', and invites only where the server lets it",
+  async ({ plan, line, canInvite }) => {
+    planIs({ can_renew: true, ...plan });
+    inPlaces(ACME, [OWN, ACME]);
+    await openMenu();
+
+    expect(await within(card()).findByText(line)).toBeDefined();
+    await within(card()).findByText("You're the owner");
+    if (canInvite) {
+      expect(
+        within(card()).getByRole("link", { name: "Invite people" }),
+      ).toBeDefined();
+      expect(within(card()).queryByText("Needs a plan")).toBeNull();
+    } else {
+      expect(
+        within(card())
+          .getByRole("button", { name: "Invite people" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(within(card()).getByText("Needs a plan")).toBeDefined();
+    }
+  },
+);
+
+test("the way to settings stays when the role and the plan can't be read", async () => {
+  server.use(
+    http.get("*/api/orgs/:id/members", () =>
+      HttpResponse.json({ detail: "down" }, { status: 500 }),
+    ),
+    http.get("*/api/orgs/:id/plan", () =>
+      HttpResponse.json({ detail: "down" }, { status: 500 }),
+    ),
+  );
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  expect(await within(card()).findByText("12 members")).toBeDefined();
+  await waitFor(() =>
+    expect(
+      within(card())
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Acme settings"]),
+  );
+  expect(within(card()).queryByText(/^You're/)).toBeNull();
+});
+
+test("in their own place the card is the person, and every organization is one press away", async () => {
+  inPlaces(OWN, [OWN, ACME, NORTHWIND]);
+  await openMenu();
+
+  expect(within(card()).getByText("Nicholas")).toBeDefined();
+  expect(within(card()).getByText("Personal · just you")).toBeDefined();
+  expect(within(card()).queryByRole("link")).toBeNull();
+  await screen.findByRole("button", { name: "Create organization" });
+  expect(rows()).toEqual([
+    "AAcme12 members",
+    "NNorthwind7 members",
+    "Create organization",
+  ]);
+});
+
+test("picking a place opens it and closes the menu", async () => {
+  inPlaces(ACME, [OWN, ACME, NORTHWIND]);
+  await openMenu();
+
+  await userEvent.click(screen.getByRole("button", { name: /Northwind/ }));
+
+  expect(useOrgTeamStore.getState().activeOrgID).toBe(NORTHWIND.id);
+  await waitFor(() =>
+    expect(screen.queryByTestId("account-menu-popover")).toBeNull(),
+  );
+});
+
+test("names that start alike get two letters, and namesakes say when each was made", async () => {
+  inPlaces(ACME, [
+    OWN,
+    ACME,
+    { ...ACME, id: "org-ae", name: "Acme Europe", memberCount: 9 },
+    { ...ACME, id: "org-b", name: "Brightbooks", memberCount: 3 },
+    { ...NORTHWIND, createdAt: "2026-03-09T12:00:00Z" },
+    {
+      ...NORTHWIND,
+      id: "org-n2",
+      memberCount: 1,
+      createdAt: "2025-11-12T12:00:00Z",
+    },
+  ]);
+  await openMenu();
+
+  expect(rows().slice(0, 4)).toEqual([
+    "AEAcme Europe9 members",
+    "BBrightbooks3 members",
+    "NONorthwind7 members · created Mar 9",
+    "NONorthwind1 member · created Nov 12, 2025",
+  ]);
+  expect(within(card()).getByText("AC")).toBeDefined();
+});
+
+test("offers no organization to somebody the server would refuse one", async () => {
+  let isAsked = false;
+  server.use(
+    http.get("*/api/orgs/default", () => {
+      isAsked = true;
+      return HttpResponse.json(
+        getGetV2GetPersonalOrganizationContextResponseMock({
+          can_create_organization: false,
+        }),
+      );
+    }),
+  );
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  await waitFor(() => expect(isAsked).toBe(true));
+  await within(card()).findByText("You're the owner");
+  expect(
+    screen.queryByRole("button", { name: "Create organization" }),
+  ).toBeNull();
+});
+
+test("Create organization opens its dialog", async () => {
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Create organization" }),
+  );
+
+  expect(
+    await screen.findByRole("dialog", { name: "Create organization" }),
+  ).toBeDefined();
+});
+
+test("shows rows on their way while the organizations load", async () => {
+  inPlaces(null, [], false);
+  await openMenu();
+
+  expect(
+    screen.getByRole("status", { name: "Loading your organizations" }),
+  ).toBeDefined();
+  expect(within(card()).getByText("Nicholas")).toBeDefined();
+  expect(within(card()).queryByText("Personal · just you")).toBeNull();
+});
+
+test("says when the organizations couldn't load, and asks again", async () => {
+  inPlaces(null, []);
+  const retries = useOrgTeamStore.getState().lookupRetries;
+  await openMenu();
+
+  expect(screen.getByText("Couldn't load your organizations.")).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+  expect(useOrgTeamStore.getState().lookupRetries).toBe(retries + 1);
+  expect(
+    screen.getByRole("status", { name: "Loading your organizations" }),
+  ).toBeDefined();
+});
+
+test("someone in no organization keeps today's menu", async () => {
+  inPlaces(OWN, [OWN]);
+  const menu = await openMenu();
+
+  expect(within(menu).getByTestId("account-menu-org-trigger")).toBeDefined();
+  expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
+  expect(screen.queryByText("Switch to")).toBeNull();
+  expect(screen.queryByText("Personal · just you")).toBeNull();
+});
+
+test("with organizations off, nothing about them shows", async () => {
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+  inPlaces(OWN, [OWN]);
+  const menu = await openMenu();
+
+  expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
+  expect(screen.queryByText("Switch to")).toBeNull();
+  expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
+});
