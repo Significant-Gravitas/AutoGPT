@@ -163,14 +163,15 @@ export function useOrgTeamProvider() {
     }
 
     async function openListedOrg() {
-      const store = useOrgTeamStore.getState();
       // Not at the start, where the saved organization opens without it. A
       // retry may be for the person's own place, which the list can't name.
-      if (store.lookupRetries > 0 && store.personalOrgID === null) {
+      const { lookupRetries, personalOrgID } = useOrgTeamStore.getState();
+      if (lookupRetries > 0 && personalOrgID === null) {
         void lookUpPersonalWorkspace(lookupKey);
       }
       const list = await fetchOrgList();
       if (cancelled) return;
+      const store = useOrgTeamStore.getState();
       if (!list.ok || list.value.length === 0) {
         if (list.ok) store.setOrgs([]);
         store.setLoaded(true);
