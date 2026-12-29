@@ -149,6 +149,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "google",
         "gusto",
         "hubspot",
+        "instagram",
         "jobber",
         "linear",
         "medium",
