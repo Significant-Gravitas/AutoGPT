@@ -34,6 +34,11 @@ export function teamNameProblem(
     : null;
 }
 
+/** The same at the start of a sentence. */
+export function teamAtStart(name: string) {
+  return isLongTeamName(name) ? "This team" : name;
+}
+
 /** What General is for, until somebody says something else. */
 export function generalPurpose(orgName: string) {
   return `The team everyone at ${orgName} is in`;
