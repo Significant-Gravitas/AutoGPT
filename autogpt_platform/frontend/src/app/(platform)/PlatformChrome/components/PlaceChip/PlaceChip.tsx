@@ -13,7 +13,6 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { useIsChatSession } from "../../useIsChatSession";
 import { PlaceSheet } from "./components/PlaceSheet";
-import { TeamCount } from "./components/TeamCount";
 import { getPageName } from "./helpers";
 import { useIsHomeScrolled } from "./useIsHomeScrolled";
 
@@ -101,7 +100,6 @@ function Chip({ pathname }: { pathname: string }) {
           />
         </button>
       )}
-      {pathname === "/teams" ? <TeamCount orgID={active.id} /> : null}
       <PlaceSheet
         title={placeName}
         organization={isInOrganization ? active : null}
