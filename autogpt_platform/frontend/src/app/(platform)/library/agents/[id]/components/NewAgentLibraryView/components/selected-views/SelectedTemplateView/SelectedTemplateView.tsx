@@ -113,7 +113,10 @@ export function SelectedTemplateView({
         <SelectedViewLayout agent={agent} banner={banner}>
           <div className="flex flex-col gap-4">
             <RunDetailHeader agent={agent} run={undefined} />
-            <PlanLine organizationID={agent.organization_id ?? null} />
+            <PlanLine
+              organizationID={agent.organization_id ?? null}
+              className="px-4"
+            />
 
             {hasWebhook && agent.trigger_setup_info && (
               <WebhookTriggerCard

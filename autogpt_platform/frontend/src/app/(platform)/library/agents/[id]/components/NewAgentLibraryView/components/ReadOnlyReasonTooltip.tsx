@@ -12,13 +12,17 @@ interface Props {
 }
 
 // A disabled control takes no pointer events, so the reason it is off shows
-// on hovering or focusing a wrapper around it.
+// on hovering or focusing a wrapper around it, which also greys an icon button.
 export function ReadOnlyReasonTooltip({ reason, children }: Props) {
   if (!reason) return children;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span tabIndex={0} className="flex" data-testid="read-only-reason">
+        <span
+          tabIndex={0}
+          className="flex opacity-40"
+          data-testid="read-only-reason"
+        >
           {children}
         </span>
       </TooltipTrigger>

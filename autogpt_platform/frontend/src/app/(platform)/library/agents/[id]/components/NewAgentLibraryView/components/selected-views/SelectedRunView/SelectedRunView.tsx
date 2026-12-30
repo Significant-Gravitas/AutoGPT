@@ -104,6 +104,7 @@ export function SelectedRunView({
           <div className="flex flex-col gap-4">
             <RunDetailHeader agent={agent} run={run} />
             <PlanLine
+              className="px-4"
               organizationID={
                 run?.organization_id ?? agent.organization_id ?? null
               }

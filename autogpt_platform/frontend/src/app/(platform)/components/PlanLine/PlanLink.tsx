@@ -13,17 +13,23 @@ import { usePlanWriter } from "../../settings/billing/components/PlanContact/use
 interface Props {
   plan: OrgPlanResponse;
   organizationID?: string | null;
+  // Not underlined, where it stands apart from the sentence.
+  isQuiet?: boolean;
 }
 
 // The reader's own fix: a written email to AutoGPT for those who can renew the
 // plan, and to its owner for everyone else.
-export function PlanLink({ plan, organizationID }: Props) {
-  if (plan.can_renew)
-    return <EmailLink plan={plan} organizationID={organizationID} />;
-  return <AskOwner organizationID={organizationID} look="link" />;
+export function PlanLink({ isQuiet = false, ...plan }: Props) {
+  if (plan.plan.can_renew) return <EmailLink {...plan} isQuiet={isQuiet} />;
+  return (
+    <AskOwner
+      organizationID={plan.organizationID}
+      look={isQuiet ? "quiet-link" : "link"}
+    />
+  );
 }
 
-function EmailLink({ plan, organizationID }: Props) {
+function EmailLink({ plan, organizationID, isQuiet }: Props) {
   const { orgName } = useOrgPlan(organizationID);
   const [need, setNeed] = useState<EmailNeed | null>(null);
   const { isReady, ...writer } = usePlanWriter({
@@ -34,7 +40,7 @@ function EmailLink({ plan, organizationID }: Props) {
   return (
     <>
       <Button
-        variant="link"
+        variant={isQuiet ? "link-quiet" : "link"}
         size="inline-xs"
         className="whitespace-nowrap"
         onClick={() => setNeed(email.need)}

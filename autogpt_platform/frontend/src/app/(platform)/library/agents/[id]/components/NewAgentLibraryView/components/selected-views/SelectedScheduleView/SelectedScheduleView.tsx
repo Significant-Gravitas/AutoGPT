@@ -122,7 +122,11 @@ export function SelectedScheduleView({
               ) : null}
             </div>
 
-            <PlanLine organizationID={organizationID} place="schedule" />
+            <PlanLine
+              organizationID={organizationID}
+              place="schedule"
+              className="px-4"
+            />
 
             {schedule.skipped_runs ? (
               <SkippedRunsNotice
