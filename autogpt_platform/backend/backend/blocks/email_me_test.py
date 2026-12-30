@@ -43,6 +43,7 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
 )
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 REFUSED = ClientError("[406] Recipient is marked inactive", error_code=406)
 OWNER = "owner-user"
@@ -253,6 +254,37 @@ async def test_workflow_email_uses_only_its_own_expert(
         lookup.assert_awaited_once_with(OWNER, expert_id)
     else:
         lookup.assert_not_awaited()
+
+
+async def test_a_cancel_dropped_by_the_expert_lookup_still_stops_the_email(
+    postmark, monkeypatch
+):
+    rpc = DroppedCancel()
+
+    async def lookup(*_):
+        await rpc.call()
+        return CHECK
+
+    db = SimpleNamespace(check_private_expert=lookup)
+    monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+    monkeypatch.setattr(email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 60)
+    context = ExecutionContext(
+        user_id=OWNER,
+        graph_id="workflow",
+        expert_id=CHECK.expert.id,
+        organization_id=CHECK.organization_id,
+        team_id=CHECK.team_id,
+    )
+    task = asyncio.create_task(_run_email_block(context))
+    try:
+        await asyncio.wait_for(rpc.in_flight.wait(), 10)
+        task.cancel()
+        await asyncio.wait([task], timeout=10)
+        assert rpc.dropped
+        postmark.emails.send.assert_not_called()
+        assert task.cancelled()
+    finally:
+        await cancel_left_running(task)
 
 
 async def test_image_failure_cancels_the_sender_lookup(monkeypatch):

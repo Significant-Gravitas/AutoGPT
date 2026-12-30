@@ -24,6 +24,7 @@ from backend.notifications.owner_email_body import (
 )
 from backend.notifications.owner_email_images import fetch_images
 from backend.util.clients import get_notification_manager_client
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
@@ -106,6 +107,9 @@ class SendEmailToMeBlock(Block):
                 lookup.cancel()
                 await asyncio.gather(lookup, return_exceptions=True)
                 raise
+            sender_name = await lookup
+            # A service call can consume the run's cancellation and still return.
+            raise_a_dropped_cancel()
             await self.send_to_owner(
                 user_id,
                 input_data.subject,
@@ -113,7 +117,7 @@ class SendEmailToMeBlock(Block):
                 input_data.link or None,
                 input_data.body_format,
                 images,
-                sender_name=await lookup,
+                sender_name=sender_name,
             )
         except (ValueError, RuntimeError, TimeoutError) as e:
             yield "error", str(e)
