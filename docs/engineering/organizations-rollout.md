@@ -305,10 +305,10 @@ and converting a personal organization, drop the cached copy at once.
   expired invitation takes a seat again, since expiring gave its seat back.
 - Only the owner makes someone an admin or billing manager, or takes that away,
   on a member or on an invitation. Admins still invite and remove plain members.
-- The owner, admins and billing managers list who is invited, expired
-  invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting, sending an
-  invitation again and taking it back stay with the owner and admins, and the
-  list never carries an invitation's link or token.
+- The owner, admins and billing managers list who is invited, and to which
+  teams, expired invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting,
+  sending an invitation again and taking it back stay with the owner and admins,
+  and the list never carries an invitation's link or token.
 - One invitation to an address is pending at a time; creating another is
   refused. The exception: the owner's invitation of a plain member revokes a
   pending one that makes the same address an admin or billing manager, and takes
