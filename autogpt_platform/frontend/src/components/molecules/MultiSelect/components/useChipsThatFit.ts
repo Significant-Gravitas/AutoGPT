@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const MAX_LINES = 2;
-const ROOM_FOR_COUNT = 40;
+// The count's button is 36px wide on a phone, a little more from 100 on, after
+// a gap of 6px.
+const ROOM_FOR_COUNT = 44;
 
 /** How many chips to show so that they, and the "+{n}" after them, take two
  *  lines at most. Everything is drawn once to be measured, then cut, before

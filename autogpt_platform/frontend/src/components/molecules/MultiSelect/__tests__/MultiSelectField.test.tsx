@@ -429,6 +429,16 @@ describe("MultiSelector as a field", () => {
     expect(screen.getByRole("button", { name: "and 1 more" })).toBeDefined();
   });
 
+  it.each([
+    // In a box 200px wide, the count needs its 36px on a phone and the gap.
+    [156, 2],
+    [159, 1],
+  ])("beside a chip %ipx wide, shows %i", (width, shown) => {
+    mockChips({ perLine: 1, width });
+    render(<HireFor initial={["t-1", "t-2", "t-3"]} />);
+    expect(getChips()).toHaveLength(shown);
+  });
+
   it("counts the chips past two lines, and shows them to the arrow keys", async () => {
     mockChips({ perLine: 1 });
     const { container } = render(<HireFor initial={["t-1", "t-2", "t-3"]} />);
