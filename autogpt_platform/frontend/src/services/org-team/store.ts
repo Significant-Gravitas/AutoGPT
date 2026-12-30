@@ -57,6 +57,8 @@ interface OrgTeamState {
   // Goes up each time someone asks to load the organizations again.
   lookupRetries: number;
   // Goes up each time someone asks to load the open organization's teams again.
+  // `useMemberTeams`, which loads them, also says that they are loading: where
+  // it is off, nothing would ever end that.
   teamRetries: number;
   // The caller's own personal organization, as the server names it (`GET
   // /api/orgs/default`), once it has answered. Never picked from the list,
@@ -248,7 +250,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   retryTeams() {
-    set((state) => ({ teamRetries: state.teamRetries + 1, isLoaded: false }));
+    set((state) => ({ teamRetries: state.teamRetries + 1 }));
   },
 
   setOrgOpen(orgID: string) {

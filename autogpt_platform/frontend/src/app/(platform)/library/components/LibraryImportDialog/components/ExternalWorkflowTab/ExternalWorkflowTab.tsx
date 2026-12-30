@@ -4,6 +4,7 @@ import { FileInput } from "@/components/atoms/FileInput/FileInput";
 import { Input } from "@/components/atoms/Input/Input";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { TabsLineContent } from "@/components/molecules/TabsLine/TabsLine";
+import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
 import { useExternalWorkflowTab } from "./useExternalWorkflowTab";
 
 const N8N_EXAMPLES = [
@@ -34,11 +35,18 @@ export default function ExternalWorkflowTab({
         showStorageNote={false}
         className="mt-2 mb-4"
       />
+      {importWorkflow.teamsFailed && (
+        <TeamsNotLoaded onRetry={importWorkflow.retryTeams} className="mb-4" />
+      )}
       <Button
         type="button"
         variant="primary"
         className="w-full"
-        disabled={!importWorkflow.fileValue || importWorkflow.isSubmitting}
+        disabled={
+          !importWorkflow.fileValue ||
+          importWorkflow.isSubmitting ||
+          !importWorkflow.isReady
+        }
         onClick={() => importWorkflow.submitWithMode("file")}
       >
         {importWorkflow.submittingMode === "file" ? (
@@ -84,7 +92,11 @@ export default function ExternalWorkflowTab({
         type="button"
         variant="primary"
         className="w-full"
-        disabled={!importWorkflow.urlValue || importWorkflow.isSubmitting}
+        disabled={
+          !importWorkflow.urlValue ||
+          importWorkflow.isSubmitting ||
+          !importWorkflow.isReady
+        }
         onClick={() => importWorkflow.submitWithMode("url")}
       >
         {importWorkflow.submittingMode === "url" ? (

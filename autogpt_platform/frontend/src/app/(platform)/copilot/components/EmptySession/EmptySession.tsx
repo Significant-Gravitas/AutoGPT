@@ -38,6 +38,7 @@ import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
 import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
 import { useTeamsFailed } from "@/components/contextual/TeamPicker/useTeamsFailed";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
@@ -144,6 +145,7 @@ export function EmptySession({
   // A message goes to a team, so it waits while the teams can't be loaded, and
   // the draft stays editable.
   const teamsFailed = useTeamsFailed() && !isTeamContextReady;
+  const retryTeams = useOrgTeamStore((state) => state.retryTeams);
   const isSendPaused = isUsagePaused || teamsFailed;
   const atReset = teamsFailed ? undefined : atUsageReset;
   const isComposerDisabled =
@@ -332,7 +334,9 @@ export function EmptySession({
                     )
                   }
                 />
-                {teamsFailed && <TeamsNotLoaded className="px-2 pt-3" />}
+                {teamsFailed && (
+                  <TeamsNotLoaded onRetry={retryTeams} className="px-2 pt-3" />
+                )}
                 {teamChip.organization && (
                   <ChatOwnerLine
                     id={OWNER_LINE_ID}
