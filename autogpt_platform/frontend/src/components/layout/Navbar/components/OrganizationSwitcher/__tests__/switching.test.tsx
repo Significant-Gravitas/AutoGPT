@@ -4,7 +4,11 @@ import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
-import { type Org, type Team, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  type Org,
+  type Team,
+  useOrgTeamStore,
+} from "@/services/org-team/store";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
