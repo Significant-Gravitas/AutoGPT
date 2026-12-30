@@ -260,13 +260,14 @@ async def test_only_staff_read_it(shop: Shop, customers: Customers) -> None:
 SEARCHED = "maya@bakery.example"
 
 
+@pytest.mark.parametrize("failure", [ConnectionError, ValueError])
 async def test_the_report_of_a_failed_search_holds_nothing_of_it(
-    shop: Shop, monkeypatch: pytest.MonkeyPatch
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
 ) -> None:
     """Of the whole request: every frame of the app, down to the query that fails."""
 
     async def fails(*args: object, **_: object) -> None:
-        raise ConnectionError(f"no answer to {args}")
+        raise failure(f"no answer to {args}")
 
     async def receive() -> dict[str, object]:
         body = json.dumps({"name_or_email": SEARCHED}).encode()
@@ -303,7 +304,7 @@ async def test_the_report_of_a_failed_search_holds_nothing_of_it(
     assert all(f'"{name}"' in before for name in ("body", "body_bytes", "json_body"))
     assert "maya" in before
     assert "maya" not in after and "bakery" not in after
-    assert "ConnectionError" in after
+    assert failure.__name__ in after
 
 
 async def _organization(
