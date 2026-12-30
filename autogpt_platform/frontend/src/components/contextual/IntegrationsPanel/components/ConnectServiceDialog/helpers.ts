@@ -6,7 +6,7 @@ import {
   matchesSearchDescription,
   matchesSearchTerms,
   serviceSearchAliases,
-} from "../../serviceSearch";
+} from "../../service-search";
 import { POPULAR_SERVICE_IDS } from "./popularity";
 
 export type AuthMethod = (typeof AuthType)[keyof typeof AuthType];

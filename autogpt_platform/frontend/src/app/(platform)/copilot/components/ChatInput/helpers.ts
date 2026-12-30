@@ -9,7 +9,7 @@ import {
 import {
   matchesSearchTerms,
   serviceSearchAliases,
-} from "@/components/contextual/IntegrationsPanel/serviceSearch";
+} from "@/components/contextual/IntegrationsPanel/service-search";
 
 // Browsers name clipboard screenshots "image.png"; rename so multiple
 // pasted images stay distinguishable in the composer and workspace.

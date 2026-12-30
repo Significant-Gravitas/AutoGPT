@@ -4,12 +4,13 @@ import {
   matchesSearchDescription,
   matchesSearchTerms,
   serviceSearchAliases,
-} from "../serviceSearch";
+} from "../service-search";
 
 describe("serviceSearchAliases", () => {
-  test("normalizes mcp_ prefixes and legacy microsoft_365_copilot", () => {
-    expect(serviceSearchAliases("mcp_highlevel")).toContain("gohighlevel");
-    expect(serviceSearchAliases("microsoft_365_copilot")).toContain("outlook");
+  test("looks a service's other names up by its service id", () => {
+    expect(serviceSearchAliases("highlevel")).toContain("leadconnector");
+    expect(serviceSearchAliases("microsoft")).toContain("outlook");
+    expect(serviceSearchAliases("github")).toEqual([]);
   });
 
   test("ignores Object.prototype keys", () => {

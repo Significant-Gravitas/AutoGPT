@@ -6,7 +6,7 @@ import {
   matchesSearchTerms,
   normalizeSearchText,
   serviceSearchAliases,
-} from "./serviceSearch";
+} from "./service-search";
 
 export type CredentialType = CredentialsMetaResponseType;
 

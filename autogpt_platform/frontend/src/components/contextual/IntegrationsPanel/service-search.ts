@@ -1,11 +1,13 @@
 const COMBINING_MARKS_RE = /[\u0300-\u036f]/g;
 const SEPARATOR_RE = /[\s._/-]+/g;
 
+// Other names a service goes by, keyed by the service id the backend sends.
+// Spacing and punctuation need no entry: "go high level" and "samgov" match
+// through the matcher.
 const SERVICE_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  highlevel: ["gohighlevel", "go high level", "ghl", "leadconnector"],
+  highlevel: ["gohighlevel", "ghl", "leadconnector"],
   microsoft: ["outlook", "microsoft 365", "office 365", "m365"],
   quickbooks: ["qbo", "intuit", "quickbooks online"],
-  sam_gov: ["samgov", "sam gov"],
 };
 
 export function normalizeSearchText(text: string): string {
@@ -16,15 +18,9 @@ function compactSearchText(text: string): string {
   return normalizeSearchText(text).replace(SEPARATOR_RE, "");
 }
 
-function canonicalAliasKey(serviceId: string): string {
-  const slug = serviceId.toLowerCase().replace(/^mcp_(?=.)/, "");
-  return slug === "microsoft_365_copilot" ? "microsoft" : slug;
-}
-
 export function serviceSearchAliases(serviceId: string): readonly string[] {
-  const key = canonicalAliasKey(serviceId);
-  return Object.hasOwn(SERVICE_SEARCH_ALIASES, key)
-    ? SERVICE_SEARCH_ALIASES[key]
+  return Object.hasOwn(SERVICE_SEARCH_ALIASES, serviceId)
+    ? SERVICE_SEARCH_ALIASES[serviceId]
     : [];
 }
 
