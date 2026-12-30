@@ -107,7 +107,8 @@ async def move_setup(
         return CustomerSetupResult(choice=place)
     # A closed or banned account gets nothing, its stop lifted included. Nor does one
     # that may be who the setup was stopped for, which an unclaimed one doesn't say:
-    # staff give it again.
+    # staff give it again. An address without an account takes the setup without its
+    # stop: staff chose it, whoever comes has to prove it, and staff can stop them again.
     refused = user_id is not None and await is_user_refused(user_id)
     may_be_who_was_stopped = before_id is None and user_id is not None
     switched: list[str] = []
@@ -118,7 +119,8 @@ async def move_setup(
             before = await hold_setup(tx, setup_id)
             if before is None:
                 raise NotFoundError(GONE)
-            # All that is written below was worked out from it as it was read.
+            # What was sold goes along as it was read, so any change of it counts, not
+            # only another address or account as when staff save the terms anew.
             if before != setup:
                 raise ConflictError(
                     "This setup changed while it was being moved: the customer signed "

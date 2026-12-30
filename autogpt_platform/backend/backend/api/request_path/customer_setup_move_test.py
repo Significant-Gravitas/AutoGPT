@@ -3,10 +3,10 @@ Postgres and Redis: all or nothing, asked and refused as in a new setup."""
 
 import asyncio
 from typing import Any
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from prisma.enums import AccountDeletionSource
 from prisma.models import OrgCustomerSetup
 
 from backend.api.features.orgs import customer_setup_admin, customer_setup_move
@@ -25,6 +25,7 @@ from backend.api.request_path.customer_setup_test import (
     _until,
     shop,
 )
+from backend.data.account_deletion import close_account
 from backend.data.db import prisma
 
 __all__ = ["shop"]
@@ -178,6 +179,20 @@ async def test_what_refuses_a_new_setup_refuses_the_move_and_leaves_all_as_it_wa
     await shop.send(shop.staff, "DELETE", f"{SETUPS}/{setup['id']}")
     gone = await _move(shop, setup, shop.buyer())
     assert gone.status_code == 404
+
+
+async def test_the_account_there_can_be_given_another_organization(shop: Shop) -> None:
+    first, owner = shop.buyer(), await _team_owner(shop, "Acme")
+    setup = (await shop.saved(first, organization_name="Globex"))["pending"]
+    confirmed = {"confirmed_account_id": owner}
+    asked = (await _move(shop, setup, owner, **confirmed)).json()
+    assert asked["choice"]["named"] == "Globex"
+
+    given = (await _move(shop, setup, owner, create_another=True, **confirmed)).json()
+
+    assert given["organization_created"] is True
+    orgs = [(org["name"], _plan(org)) for org in await shop.orgs(owner)]
+    assert orgs == [("Acme", BARE), ("Globex", WHOLE)]
 
 
 async def test_one_whose_last_day_passed_isnt_moved(shop: Shop) -> None:
@@ -437,23 +452,26 @@ async def test_a_move_gives_the_same_account_no_access_back(
     assert again.json()["organization_created"] is True
 
 
-@pytest.mark.parametrize("banned", [True, False])
+@pytest.mark.parametrize("state", ["banned", "closed", "open"])
 async def test_a_stop_stays_for_an_account_that_gets_nothing(
-    shop: Shop, monkeypatch: pytest.MonkeyPatch, banned: bool
+    shop: Shop, real_ban_lookup: None, state: str
 ) -> None:
     first, buyer = shop.buyer(), shop.buyer()
     setup = (await shop.saved(first))["pending"]
     await shop.sign_in(first)
     await shop.switch_access(first, on=False)
     await shop.sign_in(buyer)
-    monkeypatch.setattr(
-        customer_setup_move, "is_user_refused", AsyncMock(return_value=banned)
-    )
+    if state == "banned":
+        await prisma.authuser.update(where={"id": buyer}, data={"banned": True})
+    elif state == "closed":
+        await close_account(buyer, AccountDeletionSource.SETTINGS)
 
     moved = await _move(shop, setup, buyer, confirmed_account_id=buyer)
 
-    state = "access_revoked" if banned else "organization"
-    assert moved.json()["pending"]["state"] == state
+    is_open = state == "open"
+    waits = "organization" if is_open else "account_unavailable"
+    assert moved.json()["pending"]["state"] == waits
+    assert (await _row(setup)).accessRevoked is not is_open
 
 
 @pytest.mark.parametrize("claimed", [True, False])

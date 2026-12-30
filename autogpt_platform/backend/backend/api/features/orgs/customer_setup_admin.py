@@ -224,6 +224,8 @@ async def change_setup(
         if not is_claimed:
             await refuse_another_account(tx, setup.email, account)
         before = await hold_setup(tx, setup_id)
+        # Every term is written anew, so another save's terms may be replaced. Only
+        # whom they are for was read, and confirmed, before.
         if before is not None and (before.email, before.claimedByUserId) != (
             setup.email,
             setup.claimedByUserId,
