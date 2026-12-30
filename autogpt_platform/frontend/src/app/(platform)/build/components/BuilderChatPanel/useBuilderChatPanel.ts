@@ -27,6 +27,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useNewWorkScope } from "@/components/contextual/TeamPicker/useNewWorkScope";
 import { isKey } from "@/lib/keyboard";
 import { retryUnlessClientError } from "../../helpers/graphLoadError";
 import {
@@ -97,6 +98,7 @@ export function useBuilderChatPanel({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const tenantScope = useBuilderTenantScope();
+  const newWork = useNewWorkScope(tenantScope.organizationId);
 
   // Checked before anything is created: with no model the chat can never
   // answer, so neither the blank agent nor the session below is worth making.
@@ -164,13 +166,7 @@ export function useBuilderChatPanel({
     ),
   });
   const { mutateAsync: createNewGraph, isPending: isBootstrappingGraph } =
-    usePostV1CreateNewGraph({
-      request: getTenantRequestInit(
-        tenantScope.organizationId,
-        tenantScope.teamId,
-        tenantScope.isReady,
-      ),
-    });
+    usePostV1CreateNewGraph({ request: newWork.request });
   const { mutateAsync: setActiveVersion } = usePutV1SetActiveGraphVersion({
     request: getTenantRequestInit(
       tenantScope.organizationId,
@@ -361,7 +357,7 @@ export function useBuilderChatPanel({
   // return value) so the user can recover without closing the panel.
   const isBootstrappingRef = useRef(false);
   useEffect(() => {
-    if (!isOpen || !tenantScope.isReady || flowID || isBootstrappingRef.current)
+    if (!isOpen || !newWork.isReady || flowID || isBootstrappingRef.current)
       return;
     if (!canCreateAgent) return;
     // Likewise, a failed attempt waits for Retry.
@@ -407,6 +403,7 @@ export function useBuilderChatPanel({
     isOpen,
     flowID,
     bootstrapRetryToken,
+    newWork.isReady,
     canCreateAgent,
     bootstrapError,
     createNewGraph,
@@ -577,11 +574,13 @@ export function useBuilderChatPanel({
   // false in that case.  Without this, a bind / create-graph failure would
   // still render "Preparing builder chat…" forever.
   const hasNoModel = modelStatus === "missing";
+  const isMissingTeams = isOpen && !flowID && newWork.teamsFailed;
   const isBootstrapping =
     !hasNoModel &&
     !transportCheckError &&
     !bindError &&
     !bootstrapError &&
+    !isMissingTeams &&
     (isBootstrappingGraph ||
       (!flowID && isOpen) ||
       (isOpen && !!flowID && !sessionId));
@@ -592,6 +591,7 @@ export function useBuilderChatPanel({
   }
 
   function retryBootstrap() {
+    if (isMissingTeams) newWork.retryTeams();
     setBootstrapError(null);
     setBootstrapRetryToken((t) => t + 1);
   }
@@ -620,7 +620,8 @@ export function useBuilderChatPanel({
     revertTargetVersion,
     handleRevert,
     bindError,
-    bootstrapError,
+    bootstrapError:
+      bootstrapError ?? (isMissingTeams ? "failed_to_load_teams" : null),
     retryBind,
     retryBootstrap,
     tenantScope,
