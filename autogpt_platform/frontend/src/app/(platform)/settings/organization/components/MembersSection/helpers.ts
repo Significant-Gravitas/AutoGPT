@@ -115,11 +115,17 @@ export function splitInvitations(invitations: InvitationResponse[]) {
 
 // The teams an invitation leads to: General, which everyone joins, then those
 // it names. One deleted since is left out, as joining skips it. Empty while
-// the organization's teams aren't known.
+// the organization's teams aren't known, and where one of them may be a
+// private team the viewer isn't told about.
 export function invitedTeamNames(
   invitation: InvitationResponse,
   teams: TeamResponse[],
+  seesEveryTeam: boolean,
 ) {
+  const isKnown = invitation.team_ids.every((id) =>
+    teams.some((team) => team.id === id),
+  );
+  if (!isKnown && !seesEveryTeam) return [];
   const general = teams.find((team) => team.is_default);
   const named = invitation.team_ids
     .map((id) => teams.find((team) => team.id === id))
@@ -129,14 +135,15 @@ export function invitedTeamNames(
 
 export function invitedLine(
   invitation: InvitationResponse,
-  teams: TeamResponse[],
+  teamNames: string[],
 ) {
   const isToday = daysUntil(invitation.created_at) === 0;
   const invited = isToday
     ? "Invited today"
     : `Invited ${formatDay(invitation.created_at)}`;
-  const names = invitedTeamNames(invitation, teams);
-  return names.length > 0 ? `${invited}, to join ${joinNames(names)}` : invited;
+  return teamNames.length > 0
+    ? `${invited}, to join ${joinNames(teamNames)}`
+    : invited;
 }
 
 export function matchesSearch(

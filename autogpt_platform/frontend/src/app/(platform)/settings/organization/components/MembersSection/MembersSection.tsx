@@ -135,7 +135,7 @@ export function MembersSection({
       <InvitationGroups
         waiting={list.waiting}
         expired={list.expired}
-        teams={list.teams}
+        teamNamesOf={list.teamNamesOf}
         isLoading={list.isLoadingInvitations}
         hasFailed={list.hasInvitationsFailed}
         isRetrying={list.isRetryingInvitations}
@@ -198,10 +198,12 @@ export function MembersSection({
           key={`invitation-${invitationPanel.key}`}
           org={org}
           invitation={invitationPanel.item}
-          teams={list.teams}
+          teamNames={list.teamNamesOf(invitationPanel.item)}
           plan={plan}
           isOwner={isOwner}
+          isAdmin={isAdmin}
           ownerName={list.ownerName}
+          whoInvites={list.whoInvites}
           isOpen={invitationPanel.isOpen}
           onClose={invitationPanel.close}
         />

@@ -8,14 +8,12 @@ import {
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
 import { flagsToRole, getRole } from "../../../../roleAccess";
 import {
   daysUntil,
   endsSoon,
   formatDay,
-  invitedTeamNames,
   isExpired,
   joinNames,
 } from "../../helpers";
@@ -54,20 +52,19 @@ export function isPlanGone(plan: OrgPlanResponse | undefined) {
 
 interface FactsArgs {
   invitation: InvitationResponse;
-  teams: TeamResponse[];
+  teamNames: string[];
   plan: OrgPlanResponse | undefined;
   orgName: string;
 }
 
 export function invitationFacts({
   invitation,
-  teams,
+  teamNames,
   plan,
   orgName,
 }: FactsArgs): Fact[] {
   const isOver = isExpired(invitation);
   const seats = seatCount(plan);
-  const names = invitedTeamNames(invitation, teams);
   const facts: Fact[] = [];
   if (isPlanGone(plan))
     facts.push({
@@ -87,10 +84,10 @@ export function invitationFacts({
         ? "Holds no seat now"
         : `Holds 1 of your ${seats.total} seats until then`,
     });
-  if (names.length > 0)
+  if (teamNames.length > 0)
     facts.push({
       icon: UserMultiple02Icon,
-      text: `${isOver ? "Would join" : "Joins"} ${joinNames(names)}`,
+      text: `${isOver ? "Would join" : "Joins"} ${joinNames(teamNames)}`,
     });
   if (flagsToRole(invitation) !== "member")
     facts.push({

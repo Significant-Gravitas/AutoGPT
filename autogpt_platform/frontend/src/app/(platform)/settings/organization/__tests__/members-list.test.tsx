@@ -524,23 +524,36 @@ describe("Who sees what", () => {
     expect(asked).not.toHaveBeenCalled();
   });
 
-  it("a billing manager reads the count and the seats, and no invitations", async () => {
+  it("a billing manager reads who is invited, and which teams they may know of", async () => {
     mockOrg({
       members: membersViewedAs(BILLING_MEMBER),
       plan: { ...TEAM_PLAN, seats: 4, seats_in_use: 4 },
     });
-    const asked = listInvitations();
+    server.use(
+      // The server leaves out private teams they aren't in.
+      getGetV2ListWorkspacesMockHandler([DEFAULT_TEAM, MARKETING_TEAM]),
+      getGetV2ListPendingInvitationsMockHandler([
+        { ...MEI, team_ids: [MARKETING_TEAM.id] },
+        { ...LEO, team_ids: [MARKETING_TEAM.id, "team-private"] },
+        LAPSED,
+      ]),
+    );
     const section = await openMembers();
 
     expect(
       await section.findByRole("heading", { name: "2 members, 2 invited" }),
     ).toBeDefined();
+    await section.findByText("Invited today, to join General and Marketing");
+    expect(rowsOf(section, "Invited")).toEqual([
+      "leo@acme.testInvited Thu, Dec 17MemberEnds tomorrow",
+      "mei@acme.testInvited today, to join General and MarketingMember5 days left",
+    ]);
+    expect(rowsOf(section, "Expired")).toHaveLength(1);
     const more = section.getByRole("link", { name: "Ask for more seats" });
     expect(more.parentElement?.textContent).toBe(
-      "That takes all 4 of your seats. Ask for more seats",
+      "That takes all 4 of your seats. One comes back tomorrow if an invitation isn't accepted. Ask for more seats",
     );
     expect(section.queryByRole("button", { name: "Invite" })).toBeNull();
-    expect(asked).not.toHaveBeenCalled();
   });
 
   it("an admin sees the invitations and may invite", async () => {

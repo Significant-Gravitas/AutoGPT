@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import OrganizationSettingsPage from "../page";
 import {
   ADMIN_MEMBER,
+  BILLING_MEMBER,
   DEFAULT_TEAM,
   ENGINEERING_TEAM,
   MARKETING_TEAM,
@@ -923,6 +924,37 @@ describe("An invitation, opened", () => {
         "Sending it again emails a new link, but they still can't join until the plan is renewed.",
       ),
     ).toBeDefined();
+  });
+
+  it.each([
+    [
+      MEI,
+      [ADMIN_MEMBER],
+      "Olivia and the admins can send it again or take it back.",
+    ],
+    [MEI, [], "Olivia can send it again or take it back."],
+    [LAPSED, [ADMIN_MEMBER], "Olivia and the admins can send it again."],
+    [
+      { ...MEI, is_admin: true },
+      [ADMIN_MEMBER],
+      "Only Olivia can send this again or take it back, because it gives a role.",
+    ],
+    [
+      LAPSED_BILLING,
+      [ADMIN_MEMBER],
+      "Only Olivia can send this again, because it gives a role.",
+    ],
+  ])("is only read by a billing manager", async (opened, admins, line) => {
+    mockOrg({
+      members: membersViewedAs(BILLING_MEMBER, admins),
+      orgInvitations: [opened],
+    });
+    const panel = await openInvitation(opened.email);
+    expect(panel.getByText(line)).toBeDefined();
+    expect(panel.queryByText(/seat/)).not.toBeNull();
+    expect(
+      panel.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Close"]);
   });
 
   it("names the day it was sent again", async () => {
