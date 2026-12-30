@@ -51,7 +51,8 @@ export function TeamBox({
   const aboutID = useId();
   const { offReason } = useOrgWork(orgID);
   // Under the faces when they are off, which come first on the page.
-  const isLineElsewhere = useChatWork(orgID).offReason !== null;
+  const chats = useChatWork(orgID);
+  const isLineElsewhere = chats.offReason !== null || chats.isLoading;
   const {
     now,
     mayChange,
