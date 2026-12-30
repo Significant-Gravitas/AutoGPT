@@ -7,7 +7,6 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
-import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
@@ -385,19 +384,12 @@ describe("Turning organizations on without a plan", () => {
 describe("Coming from Admin > Users to set an account up", () => {
   function open(setUp: string) {
     serve(() => []);
-    const urls: string[] = [];
-    render(
-      <NuqsTestingAdapter
-        hasMemory
-        // Else it drops an update made while the page mounts.
-        resetUrlUpdateQueueOnMount={false}
-        searchParams={{ "set-up": setUp }}
-        onUrlUpdate={({ queryString }) => urls.push(queryString)}
-      >
-        <TeamCustomers />
-      </NuqsTestingAdapter>,
+    window.history.replaceState(
+      null,
+      "",
+      `/admin/organizations?set-up=${setUp}`,
     );
-    return urls;
+    render(<TeamCustomers />);
   }
 
   it("opens the panel for the account with that id", async () => {
@@ -412,14 +404,14 @@ describe("Coming from Admin > Users to set an account up", () => {
         }),
       ),
     );
-    const urls = open("kai");
+    open("kai");
     const panel = await findDialog("Set up a customer");
 
     expect(panel.getByLabelText("Buyer's email")).toHaveProperty(
       "value",
       KAI.email,
     );
-    await waitFor(() => expect(urls.at(-1)).toBe(""));
+    expect(window.location.search).toBe("");
   });
 
   it("opens it empty for an address that no account has", async () => {
