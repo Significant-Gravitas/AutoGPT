@@ -100,9 +100,67 @@ async def test_a_billing_manager_reads_who_is_invited_as_an_admin_does(
         "expires_at",
         "created_at",
         "team_ids",
+        "invited_by",
+        "teams",
     }
     for row in await _rows(company):
         assert row.token not in by_billing.text
+
+
+async def test_each_says_who_sent_it_and_names_its_teams(
+    api: httpx.AsyncClient, accounts: Accounts, company: Company
+) -> None:
+    open_team = await accounts.team(company.org_id, company.owner)
+    board = await accounts.team(company.org_id, company.admin)
+    deleted = await accounts.team(company.org_id, company.owner)
+    for team_id, name in ((open_team, "Sales"), (board, "Board"), (deleted, "Old")):
+        await prisma.team.update(where={"id": team_id}, data={"name": name})
+    await prisma.team.update(where={"id": board}, data={"joinPolicy": "PRIVATE"})
+    await prisma.team.update(
+        where={"id": deleted}, data={"archivedAt": datetime.now(UTC)}
+    )
+    elsewhere, _ = await accounts.team_org(company.stranger)
+    other = await accounts.team(elsewhere, company.stranger)
+    await prisma.user.update(
+        where={"id": company.owner.user_id}, data={"name": "Olive Owner"}
+    )
+    by_admin = await _invitation(company.org_id, board, company.admin, days=2)
+    await prisma.orginvitation.update(
+        where={"id": by_admin.id}, data={"teamIds": [board, deleted, other, open_team]}
+    )
+
+    async def told(person: Account) -> dict[str, tuple[str | None, list[object]]]:
+        answered = await api.get(
+            company.path(), params=EVERYTHING, headers=company.headers(person)
+        )
+        assert answered.status_code == 200, answered.text
+        return {
+            row["id"]: (
+                row["invited_by"],
+                [(t["id"], t["name"], t["is_private"]) for t in row["teams"]],
+            )
+            for row in answered.json()
+        }
+
+    general = await prisma.team.find_unique_or_raise(where={"id": company.general})
+    in_general = [(general.id, general.name, False)]
+    # The admin gave no name, so goes by the address the member list shows.
+    address = f"{company.admin.user_id}@example.com"
+    # Board is private, and only the admin is in it.
+    in_two = [(board, "Board", True), (open_team, "Sales", False)]
+    expected = {
+        company.waiting: ("Olive Owner", in_general),
+        company.expired: ("Olive Owner", in_general),
+        by_admin.id: (address, in_two),
+    }
+    for person in (company.owner, company.admin, company.billing):
+        assert await told(person) == expected
+
+    # As an erased account leaves it. One whose sender only left is taken back.
+    await prisma.orginvitation.update(
+        where={"id": by_admin.id}, data={"invitedByUserId": "erased"}
+    )
+    assert (await told(company.billing))[by_admin.id] == (None, in_two)
 
 
 async def test_a_billing_manager_does_nothing_with_an_invitation(

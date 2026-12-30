@@ -26,6 +26,7 @@ from . import general_team
 from .db import check_membership_count, lock_org_membership
 from .invitation_email import invitation_join_url, send_invitation_email
 from .invitation_limits import check_invitation_rate
+from .invitation_list import described
 from .model import (
     CreateInvitationRequest,
     InvitationAcceptResponse,
@@ -326,7 +327,8 @@ async def list_invitations(
     ] = False,
 ) -> list[InvitationResponse]:
     """Who is invited and hasn't answered, for the owner, admins and billing
-    managers. An invitation's link and its token are never in it."""
+    managers, with who sent each and the names of its teams, private ones too. An
+    invitation's link and its token are never in it."""
     await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     where: OrgInvitationWhereInput = {
@@ -340,7 +342,7 @@ async def list_invitations(
         where=where,
         order={"createdAt": "desc"},
     )
-    return [InvitationResponse.from_db(inv) for inv in invitations]
+    return await described(invitations, org_id)
 
 
 @org_router.delete(

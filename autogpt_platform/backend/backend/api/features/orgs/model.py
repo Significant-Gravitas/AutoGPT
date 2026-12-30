@@ -347,6 +347,14 @@ def _one_address(email: str) -> bool:
     )
 
 
+class InvitedTeam(BaseModel):
+    """A team an invitation is for, also to a reader who isn't in it."""
+
+    id: str
+    name: str
+    is_private: bool
+
+
 class InvitationResponse(BaseModel):
     id: str
     email: str
@@ -356,6 +364,15 @@ class InvitationResponse(BaseModel):
     expires_at: datetime
     created_at: datetime
     team_ids: list[str]
+    invited_by: str | None = Field(
+        default=None,
+        description="Who sent it, in the list, as the member list names them. Null "
+        "once their account is gone.",
+    )
+    teams: list[InvitedTeam] = Field(
+        default=[],
+        description="The teams it is for, in the list, without those deleted since.",
+    )
 
     @staticmethod
     def from_db(inv) -> "InvitationResponse":
