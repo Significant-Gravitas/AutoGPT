@@ -1,8 +1,6 @@
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { Badge } from "@/components/atoms/Badge/Badge";
-import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
-import { RENEW_PLAN_URL } from "@/services/org-team/plan-status";
 
 import { describePlan, lastDayText, seatsText } from "../helpers";
 
@@ -43,24 +41,6 @@ export function TeamPlanCard({ plan, orgName }: Props) {
           {seats ? <Fact name="Seats" value={seats} /> : null}
           {lastDay ? <Fact name="Last day" value={lastDay} /> : null}
         </dl>
-      ) : null}
-
-      {view.manage ? (
-        <div className="border-t border-separator pt-4">
-          <Text variant="body" tone="secondary" className="break-words">
-            {plan.can_renew ? (
-              <>
-                AutoGPT sets up your organization&apos;s plan.{" "}
-                <Link href={RENEW_PLAN_URL} variant="secondary">
-                  Contact us
-                </Link>{" "}
-                {view.manage.contactFor}
-              </>
-            ) : (
-              `Your organization's owner${plan.owner_name ? ` (${plan.owner_name})` : ""}, admins and billing managers look after its plan. Ask one of them ${view.manage.askFor}.`
-            )}
-          </Text>
-        </div>
       ) : null}
     </section>
   );

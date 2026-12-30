@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { getCopilotExpertHref } from "@/services/org-team/builder";
 import { roleFor } from "./components/CategoryStep/helpers";
+import { getExpertWords } from "@/services/experts/experts-label";
 import {
   failedAttachmentMessage,
   toRaiseAttachments,
@@ -111,10 +112,10 @@ function reportFailure(error: unknown, name: string) {
       });
       return;
     }
+    const words = getExpertWords();
     toast({
-      title: "Your team is full",
-      description:
-        "You've reached the limit of active experts. Archive one from your team page to create another.",
+      title: words.limitTitle,
+      description: words.limitDetail,
       variant: "destructive",
     });
     return;

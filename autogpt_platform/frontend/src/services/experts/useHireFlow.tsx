@@ -30,7 +30,7 @@ function celebrate(result: HireResult) {
     action: (
       <Button
         as="NextLink"
-        href="/team"
+        href="/experts"
         variant="outline"
         size="small"
         className="border-surface text-foreground-on-color hover:border-surface hover:bg-surface/15 hover:text-foreground-on-color"
