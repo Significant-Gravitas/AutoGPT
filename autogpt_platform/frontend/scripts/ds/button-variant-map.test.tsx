@@ -226,6 +226,11 @@ function withAdditions(props: Record<string, unknown>) {
   return { ...props, className: cn(added, props.className as string) };
 }
 
+// The classes of the first element drawn.
+function classesOf(markup: string) {
+  return classSet(/class="([^"]*)"/.exec(markup)?.[1] ?? "");
+}
+
 function lightTriplet(role: string) {
   const css = readFileSync(
     path.resolve(__dirname, "../../src/app/tokens/theme.css"),
@@ -268,8 +273,6 @@ describe("ADDED_SINCE", () => {
       expect(added.split(" ").every((name) => /^disabled:/.test(name))).toBe(
         true,
       );
-      const classesOf = (html: string) =>
-        classSet(/class="([^"]*)"/.exec(html)?.[1] ?? "");
       const before = classesOf(
         html(
           <OldButton {...({ variant, children: "Label" } as OldButtonProps)} />,
