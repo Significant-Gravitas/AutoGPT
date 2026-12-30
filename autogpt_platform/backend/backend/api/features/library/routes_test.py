@@ -495,6 +495,7 @@ async def test_get_library_agents_success(
         is_hidden=None,
         organization_id="test-org",
         team_id_restriction="test-team",
+        exact_place=False,
     )
 
 

@@ -5,6 +5,7 @@ import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 
+import { useTeamRights } from "../../../useTeamRights";
 import { TEAM_TABS, isTeamUnavailable } from "../../helpers";
 import { useRecordTeamUse } from "./useRecordTeamUse";
 
@@ -29,6 +30,8 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isMember = team?.is_member === true;
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
+  const { canChange } = useTeamRights(orgID);
+
   useRecordTeamUse({ orgID, teamID, isMember });
 
   return {
@@ -40,5 +43,6 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     isUnavailable,
     isError: teamQuery.isError && !isUnavailable,
     refetch: teamQuery.refetch,
+    canChange: team !== null && canChange(team),
   };
 }

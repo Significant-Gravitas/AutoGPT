@@ -767,6 +767,7 @@ export const ChatContainer = ({
                           disabled:
                             isInputDisabled ||
                             isSendLocked ||
+                            !isTeamContextReady ||
                             isCreatingSession,
                         }
                       : undefined

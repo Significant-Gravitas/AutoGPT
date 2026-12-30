@@ -3293,7 +3293,7 @@
       "post": {
         "tags": ["admin", "admin"],
         "summary": "Set up a customer",
-        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. When the email belongs to an account\nthat has only a password, or the account created team organizations without a\nplan and the request doesn't say it is for one of them, nothing is saved and\nthe answer is what to confirm or choose. Admin-only.",
+        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. When the email belongs to an account the\nrequest doesn't confirm, or the account created team organizations without a\nplan and the request doesn't say it is for one of them, nothing is saved and\nthe answer is what to confirm or choose. Admin-only.",
         "operationId": "postAdminSet up a customer",
         "security": [{ "HTTPBearerJWT": [] }],
         "requestBody": {
@@ -3360,7 +3360,7 @@
       "put": {
         "tags": ["admin", "admin"],
         "summary": "Change a waiting customer setup",
-        "description": "Replace everything but the email of a setup that isn't applied yet.\nAdmin-only.",
+        "description": "Replace everything but the email of a setup that isn't applied yet. Asks\nabout its account and its organization as setting one up does. Admin-only.",
         "operationId": "putAdminChange a waiting customer setup",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -8478,7 +8478,7 @@
       "get": {
         "tags": ["v1", "credits"],
         "summary": "Get credit history",
-        "description": "The active wallet's history. In a team organization every member reads\nit, each seeing the charges their role covers, unlike its balance; a\npersonal wallet's history is its owner's.",
+        "description": "The active wallet's history. In a team organization every member reads\nit, each seeing the charges their role covers, unlike its balance; a\npersonal wallet's history is its owner's.\n\nA team or person leaves the charges that aren't theirs out, and credits\nadded, of those the caller's role covers: one whose charges the caller\ncan't see gives an empty list, as one that doesn't exist does. Only a team\norganization's charges have either.",
         "operationId": "getV1Get credit history",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -8521,6 +8521,60 @@
               "anyOf": [{ "type": "string" }, { "type": "null" }],
               "title": "Cursor"
             }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "format": "date-time" },
+                { "type": "null" }
+              ],
+              "description": "Only charges whose latest entry is from then on",
+              "title": "From"
+            },
+            "description": "Only charges whose latest entry is from then on"
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 100 },
+                { "type": "null" }
+              ],
+              "description": "Only charges for work in this team",
+              "title": "Team Id"
+            },
+            "description": "Only charges for work in this team"
+          },
+          {
+            "name": "in_no_team",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only charges for the organization's own work, in no team",
+              "default": false,
+              "title": "In No Team"
+            },
+            "description": "Only charges for the organization's own work, in no team"
+          },
+          {
+            "name": "initiated_by_user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 100 },
+                { "type": "null" }
+              ],
+              "description": "Only charges for this person's work",
+              "title": "Initiated By User Id"
+            },
+            "description": "Only charges for this person's work"
           }
         ],
         "responses": {
@@ -13689,6 +13743,18 @@
               "title": "Is Hidden"
             },
             "description": "Filter by hidden status. True = only hidden, False = only non-hidden, omit = all agents."
+          },
+          {
+            "name": "company_wide",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only return the organization's own agents, which are in none of its teams, whichever team the request names.",
+              "default": false,
+              "title": "Company Wide"
+            },
+            "description": "Only return the organization's own agents, which are in none of its teams, whichever team the request names."
           }
         ],
         "responses": {
@@ -43784,6 +43850,26 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "shared_by_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Shared By Name",
+            "description": "Who shared it, as the members list names them; for someone who has left, only by a name they gave."
+          },
+          "from_team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team Id",
+            "description": "The team that owns it, if the caller may see that team. Null for a person's own workflow too."
+          },
+          "from_team_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team Name"
+          },
+          "has_external_trigger": {
+            "type": "boolean",
+            "title": "Has External Trigger",
+            "description": "Whether it starts by itself, from a trigger.",
+            "default": false
           }
         },
         "type": "object",
@@ -45563,7 +45649,7 @@
         },
         "type": "object",
         "title": "SetupChoice",
-        "description": "What the admin has to settle before the setup is saved, one thing at a\ntime. Either the email belongs to an account that has only a password\n(``account``), and they save it again with ``confirmed_account_id``. Or the\naccount created team organizations that have no plan, and the setup doesn't\nsay it is for one of them: they save it again with the id of one of them, or\nwith ``create_another``."
+        "description": "What the admin has to settle before the setup is saved, one thing at a\ntime. Either the email belongs to an account they haven't confirmed\n(``account``), and they save it again with ``confirmed_account_id``. Or the\naccount created team organizations that have no plan, and the setup doesn't\nsay it is for one of them: they save it again with the id of one of them, or\nwith ``create_another``."
       },
       "SetupInfo": {
         "properties": {
@@ -48697,6 +48783,12 @@
           "team_name": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Name"
+          },
+          "team_is_private": {
+            "type": "boolean",
+            "title": "Team Is Private",
+            "description": "Whether the team it names is private, also for a reader who isn't in it and finds it in no list of teams.",
+            "default": false
           },
           "includes_everyone": {
             "type": "boolean",
