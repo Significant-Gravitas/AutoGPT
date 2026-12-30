@@ -110,7 +110,7 @@ function seedTeams(
   });
 }
 
-function renderButton(queryClient?: QueryClient) {
+function renderButton() {
   return render(
     <AddToLibraryButton
       creatorSlug="creator"
@@ -145,7 +145,12 @@ function captureAddHeader() {
   return state;
 }
 
+let queryClient: QueryClient;
+
 beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   toastMocks.toast.mockClear();
   toastMocks.dismiss.mockClear();
@@ -169,7 +174,10 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  queryClient.clear();
+  vi.unstubAllEnvs();
+});
 
 describe("AddToLibraryButton", () => {
   it("keeps personal Add working without team choices or remembered team selection when disabled", async () => {
@@ -366,8 +374,7 @@ describe("AddToLibraryButton", () => {
       );
       seedTeams([GENERAL, TEAM_A]);
       const add = captureAddHeader();
-      const queryClient = new QueryClient();
-      renderButton(queryClient);
+      renderButton();
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
       fireEvent.pointerDown(
@@ -431,7 +438,6 @@ describe("AddToLibraryButton", () => {
       ),
     );
     const openCard = vi.fn();
-    const queryClient = new QueryClient();
     render(
       <div onKeyDown={openCard} onClick={openCard}>
         <AddToLibraryButton
