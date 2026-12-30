@@ -7,15 +7,21 @@ import { useWorkCard } from "./SpendCard/useWorkCard";
 interface Props {
   orgName: string;
   scrollsIntoView: boolean;
+  // Off where nobody has a plan, and so no allowance.
+  hasAllowance?: boolean;
 }
 
 // What the viewer's own work used, and their charges of the same days.
-export function WorkAndCharges({ orgName, scrollsIntoView }: Props) {
+export function WorkAndCharges({
+  orgName,
+  scrollsIntoView,
+  hasAllowance = true,
+}: Props) {
   const card = useWorkCard(orgName);
   const viewerID = useAuthStore((state) => state.user?.id);
   return (
     <>
-      <WorkCard card={card} orgName={orgName} />
+      <WorkCard card={card} orgName={orgName} hasAllowance={hasAllowance} />
       {viewerID ? (
         <ChargesCard
           heading="Your charges"

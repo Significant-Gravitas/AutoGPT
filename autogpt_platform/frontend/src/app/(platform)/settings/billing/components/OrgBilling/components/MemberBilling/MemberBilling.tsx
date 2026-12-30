@@ -44,7 +44,12 @@ export function MemberBilling({ billing }: Props) {
       ) : !isManagingKnown ? (
         <Skeleton className="h-72 w-full rounded-2xl" />
       ) : managedTeams ? (
-        <BillingSides billing={billing} label={teamTabLabel(managedTeams)}>
+        <BillingSides
+          side={billing.side}
+          onSideChange={billing.setSide}
+          own={<OwnSide billing={billing} />}
+          label={teamTabLabel(managedTeams)}
+        >
           <TeamSide billing={billing} teams={managedTeams} />
         </BillingSides>
       ) : (

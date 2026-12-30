@@ -10,10 +10,11 @@ import type { useWorkCard } from "./useWorkCard";
 interface Props {
   card: ReturnType<typeof useWorkCard>;
   orgName: string;
+  hasAllowance: boolean;
 }
 
 // The viewer's own use, by team.
-export function WorkCard({ card, orgName }: Props) {
+export function WorkCard({ card, orgName, hasAllowance }: Props) {
   const { spendDays, describeTeam, usage, rows } = card;
   const cents = usage.cents ?? 0;
   const { days } = spendDays;
@@ -22,7 +23,7 @@ export function WorkCard({ card, orgName }: Props) {
     return (
       <NothingUsedCard
         title="You haven't used any credits yet"
-        message={`When a workflow you start runs, what it used shows here, by team. ${orgName} pays for it, not you. Chats use your allowance instead.`}
+        message={`When a workflow you start runs, what it used shows here, by team. ${orgName} pays for it, not you.${hasAllowance ? " Chats use your allowance instead." : ""}`}
       />
     );
 
