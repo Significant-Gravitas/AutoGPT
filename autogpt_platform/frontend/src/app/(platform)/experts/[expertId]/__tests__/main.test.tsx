@@ -111,7 +111,7 @@ vi.mock("next/navigation", () => ({
     forward: vi.fn(),
     refresh: vi.fn(),
   }),
-  usePathname: () => "/team/expert-maria",
+  usePathname: () => "/experts/expert-maria",
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({ expertId: "expert-maria" }),
   notFound: () => {
@@ -268,7 +268,7 @@ function attentionItem(
       role: "Marketing Strategist",
       avatar_url: null,
     },
-    primary_action: { label: "Review budget", href: `/team/${expertId}` },
+    primary_action: { label: "Review budget", href: `/experts/${expertId}` },
   };
 }
 
@@ -1175,7 +1175,7 @@ describe("ExpertDetailPage", () => {
     fireEvent.click(confirm);
 
     await waitFor(() => expect(archiveSpy).toHaveBeenCalled());
-    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/team"));
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/experts"));
   });
 
   test("installs one of the user's own agents as a workflow", async () => {
@@ -1902,7 +1902,7 @@ describe("ExpertDetailPage", () => {
       within(section)
         .getByRole("link", { name: "Review budget" })
         .getAttribute("href"),
-    ).toBe("/team/expert-maria");
+    ).toBe("/experts/expert-maria");
   });
 
   test("a held read's card gives its reason in plain words and quotes the passage", async () => {
@@ -1953,7 +1953,7 @@ describe("ExpertDetailPage", () => {
               ),
               kind: "setup",
               priority: "normal",
-              primary_action: { label: "Finish setup", href: "/team" },
+              primary_action: { label: "Finish setup", href: "/experts" },
             },
           ],
         }),

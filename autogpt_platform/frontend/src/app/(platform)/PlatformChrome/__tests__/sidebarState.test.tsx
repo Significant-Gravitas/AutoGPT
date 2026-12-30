@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
-import { usePanelSidebarCollapse } from "@/app/(platform)/team/components/ExpertSidePanel/usePanelSidebarCollapse";
+import { usePanelSidebarCollapse } from "@/app/(platform)/experts/components/ExpertSidePanel/usePanelSidebarCollapse";
 import { Sidebar, useSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { SIDEBAR_COOKIE_NAME } from "@/components/molecules/Sidebar/sidebar-cookie";
 import { PlatformChrome } from "../PlatformChrome";
