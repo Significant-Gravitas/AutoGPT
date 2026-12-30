@@ -414,10 +414,10 @@ describe("Leaving", () => {
       ),
     ).toBeDefined();
     expect(lines(dialog)).toEqual([
-      "Your chats, files and experts in Acme IncDeleted",
+      "Your chats, files and experts in Acme IncWith what Otto remembers of you there.Deleted",
       "Your runs, schedules, triggers and templatesDeleted",
       "Your own connections and API keys in Acme IncAnything built on the keys stops working.Deleted",
-      "Workflows only you can openDeleted",
+      "Workflows only you can openTheir Marketplace listings go too.Deleted",
       "Workflows other people useThey go to the owner or a teammateStay at Acme Inc",
       "Your personal account, and everything in itStay yours",
     ]);
@@ -438,6 +438,26 @@ describe("Leaving", () => {
       dialog.getByRole("button", { name: "Stay at Acme Inc" }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("leaves a long name out of the button and the mark", async () => {
+    const org = { ...TEAM_ORG, name: "Northwind Trading Company" };
+    seedActiveOrg(org);
+    serveOrg(membersViewedAs(PLAIN_MEMBER), { org });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Bob");
+    await userEvent.click(
+      panel.getByRole("button", { name: /^Leave Northwind/ }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", {
+        name: "Leaving Northwind Trading Company",
+      }),
+    );
+    expect(dialog.getByRole("button", { name: "Stay" })).toBeDefined();
+    expect(lines(dialog)).toContain(
+      "Workflows other people useThey go to the owner or a teammateStay there",
+    );
   });
 
   it.each([

@@ -60,7 +60,11 @@ export function HandoverDialog({
 
   return (
     <Dialog
-      title={`Make ${name} the owner of ${org.name}?`}
+      title={
+        <span className="block lg:pr-10">
+          Make {name} the owner of {org.name}?
+        </span>
+      }
       styling={{ maxWidth: "35rem" }}
       forceOpen={isOpen && isHandingOver}
       controlled={{
