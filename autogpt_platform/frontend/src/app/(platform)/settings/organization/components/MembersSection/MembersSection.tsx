@@ -1,6 +1,7 @@
 "use client";
 
 import { UserAdd01Icon } from "@hugeicons/core-free-icons";
+import { useId } from "react";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -44,6 +45,7 @@ export function MembersSection({
   const removal = useOpened<OrgMemberResponse>();
   const openedMember = members.find((member) => member.user_id === panel.item);
   const { plan } = list;
+  const lineID = useId();
   const canInviteNow = canTakeInvitations(plan);
   const isAlone =
     members.length === 1 &&
@@ -61,7 +63,7 @@ export function MembersSection({
             {list.isPlanLoading ? (
               <Skeleton className="h-4 w-56" />
             ) : (
-              <Text variant="small" as="div" tone="secondary">
+              <Text id={lineID} variant="small" as="div" tone="secondary">
                 <MembersLine
                   plan={plan}
                   orgName={org.name}
@@ -79,6 +81,7 @@ export function MembersSection({
               size="small"
               leadingIcon={UserAdd01Icon}
               disabled={!canInviteNow}
+              aria-describedby={canInviteNow ? undefined : lineID}
               onClick={onInvite}
             >
               Invite

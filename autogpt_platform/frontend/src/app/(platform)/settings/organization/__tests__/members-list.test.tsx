@@ -13,6 +13,7 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { server } from "@/mocks/mock-server";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -236,6 +237,36 @@ describe("The members list", () => {
     expect(rowsOf(section, "Expired")).toHaveLength(7);
   });
 
+  it("moves an invitation to the expired ones when its time is up", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout"],
+      now: NOW,
+      shouldAdvanceTime: true,
+    });
+    const soon = new Date(new Date(NOW).getTime() + 30_000).toISOString();
+    mockOrg({ orgInvitations: [invitation("soon@acme.test", soon)] });
+    const section = await openMembers();
+    expect(rowsOf(section, "Invited")).toHaveLength(1);
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(rowsOf(section, "Expired")).toHaveLength(1);
+    expect(section.queryByRole("list", { name: "Invited" })).toBeNull();
+  });
+
+  it("has no empty heading over the members when nobody is invited", async () => {
+    mockOrg();
+    const section = await openMembers();
+    expect(rowsOf(section, "Members").length).toBeGreaterThan(0);
+    expect(
+      section
+        .getAllByRole("heading")
+        .filter((heading) => heading.textContent === ""),
+    ).toEqual([]);
+  });
+
   it("searches names and addresses once there are more than twenty people", async () => {
     mockOrg({
       members: [OWNER_MEMBER, ...people(20)],
@@ -336,7 +367,18 @@ describe("Seats", () => {
     expect(more.parentElement?.textContent).toBe(
       "That takes all 4 of your seats. One comes back tomorrow if an invitation isn't accepted. To invite sooner, take back an invitation or ask AutoGPT for more seats.",
     );
-    expect(inviteButton(section).disabled).toBe(true);
+    const invite = inviteButton(section);
+    expect(invite.disabled).toBe(true);
+    // Read out with the button: why it is off.
+    const why = invite.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(why)?.textContent).toContain(
+      "That takes all 4 of your seats.",
+    );
+    expect(
+      section
+        .getByRole("link", { name: "take back an invitation" })
+        .getAttribute("href"),
+    ).toBe("/settings/organization?tab=invitations");
   });
 
   it("names the day a seat comes back when it is further off", async () => {
@@ -594,6 +636,21 @@ describe("When something doesn't load", () => {
     await userEvent.click(section.getByRole("button", { name: "Try again" }));
     expect(await section.findByText("leo@acme.test")).toBeDefined();
     expect(section.queryByText("Couldn't load invitations.")).toBeNull();
+  });
+
+  it("doesn't say that nobody matches while invitations are missing", async () => {
+    mockOrg({ members: [OWNER_MEMBER, ...people(20)] });
+    server.use(
+      http.get("*/api/orgs/:orgId/invitations", () =>
+        HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    const section = await openMembers();
+    await section.findByText("Couldn't load invitations.");
+    await userEvent.type(section.getByRole("searchbox"), "marek");
+    expect(section.queryByRole("list", { name: "Members" })).toBeNull();
+    expect(section.queryByText(/Nobody matches/)).toBeNull();
+    expect(section.getByText("Couldn't load invitations.")).toBeDefined();
   });
 
   it("shows the members while the invitations are on their way", async () => {
