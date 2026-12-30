@@ -6,7 +6,6 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
-import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
@@ -77,19 +76,9 @@ function serve(
 }
 
 function renderPage(account?: string) {
-  const urls: string[] = [];
-  render(
-    <NuqsTestingAdapter
-      hasMemory
-      // Else it drops an update made while the page mounts.
-      resetUrlUpdateQueueOnMount={false}
-      searchParams={account ? { account } : ""}
-      onUrlUpdate={({ queryString }) => urls.push(queryString)}
-    >
-      <TeamCustomers />
-    </NuqsTestingAdapter>,
-  );
-  return urls;
+  const query = account ? `?${new URLSearchParams({ account })}` : "";
+  window.history.replaceState(null, "", `/admin/organizations${query}`);
+  render(<TeamCustomers />);
 }
 
 async function openAcme(org = acme(), setups: (typeof SETUP)[] = []) {
@@ -137,7 +126,7 @@ afterEach(() => {
 describe("Find a customer", () => {
   it("opens the record of the only organization, and keeps the address out of the page's own", async () => {
     serve(() => acme());
-    const urls = renderPage();
+    renderPage();
     fireEvent.change(screen.getByLabelText("Owner or member email"), {
       target: { value: EMAIL },
     });
@@ -145,15 +134,16 @@ describe("Find a customer", () => {
 
     const record = await findDialog("Acme");
     expect(await record.findByText(`Owner: ${EMAIL}`)).toBeDefined();
-    expect(urls.join()).not.toContain("acme.test");
+    expect(window.location.href).not.toContain("acme");
   });
 
   it("looks up the address it was opened with, and takes it out of the page's own", async () => {
     serve(() => acme());
-    const urls = renderPage(EMAIL);
+    renderPage(EMAIL);
 
     expect(await findDialog("Acme")).toBeDefined();
-    await waitFor(() => expect(urls.at(-1)).toBe(""));
+    expect(window.location.pathname).toBe("/admin/organizations");
+    expect(window.location.search).toBe("");
   });
 
   it("lists several organizations, and opens the one that is chosen", async () => {
