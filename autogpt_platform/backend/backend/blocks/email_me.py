@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from backend.api.features.experts.models import EXPERT_NAME_MAX_LENGTH
+from backend.api.features.experts.models import EXPERT_NAME_MAX_LENGTH, CheckedExpert
 from backend.blocks._base import (
     Block,
     BlockCategory,
@@ -24,6 +24,7 @@ from backend.notifications.owner_email_body import (
     image_sources,
 )
 from backend.notifications.owner_email_images import fetch_images
+from backend.util.background import spawn_background_task
 from backend.util.clients import get_notification_manager_client
 from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import (
@@ -155,18 +156,7 @@ async def _sender_name(user_id: str, context: ExecutionContext) -> str | None:
     # A chat turn already checked its expert. A workflow runs outside that turn.
     check = checked_expert(user_id, context.expert_id)
     if check is None:
-        try:
-            async with asyncio.timeout(_SENDER_LOOKUP_TIMEOUT_SECONDS):
-                check = await expert_check_db().check_private_expert(
-                    user_id, context.expert_id
-                )
-        except (ExpertNotFoundError, ExpertPrivateTenancyNotFoundError):
-            logger.debug("The expert for an owner email is no longer available")
-        except Exception:
-            # A missing name must not cost the user the email.
-            logger.warning(
-                "Could not identify the expert for an owner email", exc_info=True
-            )
+        check = await _lookup_expert(user_id, context.expert_id)
     if check is None or (check.organization_id, check.team_id) != (
         context.organization_id,
         context.team_id,
@@ -174,3 +164,32 @@ async def _sender_name(user_id: str, context: ExecutionContext) -> str | None:
         return fallback
     name = check.expert.name.strip()
     return name if 0 < len(name) <= EXPERT_NAME_MAX_LENGTH else fallback
+
+
+async def _lookup_expert(user_id: str, expert_id: str) -> CheckedExpert | None:
+    """Bound the wait for a name even if the database call drops a cancel."""
+
+    async def read() -> CheckedExpert | None:
+        try:
+            return await expert_check_db().check_private_expert(user_id, expert_id)
+        except (ExpertNotFoundError, ExpertPrivateTenancyNotFoundError):
+            logger.debug("The expert for an owner email is no longer available")
+        except Exception:
+            logger.warning(
+                "Could not identify the expert for an owner email", exc_info=True
+            )
+        return None
+
+    # Only this read can outlive the block. It cannot send an email.
+    task = spawn_background_task(read(), name="owner-email-expert")
+    try:
+        done, _ = await asyncio.wait([task], timeout=_SENDER_LOOKUP_TIMEOUT_SECONDS)
+        if done:
+            return task.result()
+        logger.warning("Timed out identifying the expert for an owner email")
+        return None
+    finally:
+        if not task.done():
+            task.cancel()
+            # Give cleanup a turn, then stop a call that lost its first cancel.
+            task.get_loop().call_later(1, task.cancel)

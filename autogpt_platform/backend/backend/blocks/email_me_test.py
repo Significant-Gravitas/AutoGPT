@@ -234,8 +234,8 @@ async def test_workflow_with_an_unusable_expert_name(postmark, name):
         (CHECK.expert.id, CHECK.organization_id, CHECK.team_id, "A&B <News>"),
         (CHECK.expert.id, CHECK.organization_id, "another-team", "your workflow"),
         (CHECK.expert.id, "another-org", CHECK.team_id, "your workflow"),
-        ("timeout", CHECK.organization_id, CHECK.team_id, "your workflow"),
         ("missing", CHECK.organization_id, CHECK.team_id, "your workflow"),
+        ("unavailable", CHECK.organization_id, CHECK.team_id, "your workflow"),
     ],
 )
 async def test_workflow_email_uses_only_its_own_expert(
@@ -246,15 +246,10 @@ async def test_workflow_email_uses_only_its_own_expert(
             update={"expert": CHECK.expert.model_copy(update={"name": "A&B\n<News>"})}
         )
     )
-    if expert_id == "timeout":
-
-        async def stalled_lookup(*_):
-            await asyncio.Event().wait()
-
-        monkeypatch.setattr(email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 0.01)
-        lookup.side_effect = stalled_lookup
-    elif expert_id == "missing":
+    if expert_id == "missing":
         lookup.side_effect = ExpertNotFoundError(expert_id)
+    elif expert_id == "unavailable":
+        lookup.side_effect = RuntimeError("Database manager unavailable")
     db = SimpleNamespace(check_private_expert=lookup)
     monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
     context = ExecutionContext(
@@ -309,26 +304,59 @@ async def test_a_cancel_dropped_by_the_expert_lookup_still_stops_the_email(
         await cancel_left_running(task)
 
 
-async def test_image_failure_cancels_the_sender_lookup(monkeypatch):
-    started = asyncio.Event()
-    pending = asyncio.get_running_loop().create_future()
+@pytest.mark.parametrize("image_error", [False, True])
+async def test_a_stalled_lookup_cannot_delay_the_email_or_an_image_error(
+    postmark, monkeypatch, image_error
+):
+    rpc = DroppedCancel()
+    release = asyncio.Event()
+    stopped = asyncio.Event()
 
     async def lookup(*_):
-        started.set()
-        return await pending
+        try:
+            await rpc.call()
+            await release.wait()
+            return CHECK
+        finally:
+            stopped.set()
 
-    async def fail_after_lookup_starts(*_):
-        await started.wait()
-        raise ValueError("Image failed")
+    async def images(*_):
+        await rpc.in_flight.wait()
+        if image_error:
+            raise ValueError("Image failed")
+        return []
 
-    monkeypatch.setattr(email_me, "_sender_name", lookup)
-    monkeypatch.setattr(email_me, "fetch_images", fail_after_lookup_starts)
+    db = SimpleNamespace(check_private_expert=lookup)
+    monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+    monkeypatch.setattr(email_me, "fetch_images", images)
+    monkeypatch.setattr(
+        email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 60 if image_error else 0.01
+    )
+    context = ExecutionContext(
+        user_id=OWNER,
+        graph_id="workflow",
+        expert_id=CHECK.expert.id,
+        organization_id=CHECK.organization_id,
+        team_id=CHECK.team_id,
+    )
+    task = asyncio.create_task(_run_email_block(context))
     try:
-        results = await _run_email_block(ExecutionContext(graph_id="workflow"))
-        assert results == [("error", "Image failed")]
-        assert pending.cancelled()
+        await asyncio.wait([task], timeout=10)
+        assert rpc.dropped
+        assert task.done()
+        if image_error:
+            assert task.result() == [("error", "Image failed")]
+            postmark.emails.send.assert_not_called()
+        else:
+            assert task.result() == [("status", "Email sent to your account address")]
+            sent = _sent(postmark)
+            for body in (sent["HtmlBody"], sent["TextBody"]):
+                assert "FROM YOUR WORKFLOW" in body
+                assert "You requested this email from your workflow." in body
+        await asyncio.wait_for(stopped.wait(), 10)
     finally:
-        pending.cancel()
+        release.set()
+        await cancel_left_running(task)
 
 
 @pytest.mark.parametrize(
