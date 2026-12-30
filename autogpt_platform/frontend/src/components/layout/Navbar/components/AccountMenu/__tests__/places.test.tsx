@@ -144,7 +144,7 @@ async function openMenu({ isPhone = false } = {}) {
   // The person's rows need their profile.
   await screen.findByTestId("wallet");
   await userEvent.click(
-    screen.getByRole("button", { name: "Open profile menu" }),
+    screen.getByRole("button", { name: /^Open profile menu/ }),
   );
   return screen.findByTestId("account-menu-popover");
 }
@@ -663,4 +663,49 @@ test("with organizations off, nothing about them shows", async () => {
 
   expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
   expect(screen.queryByText("Switch to")).toBeNull();
+});
+
+async function menuButton() {
+  render(
+    <SidebarProvider>
+      <SidebarUserActions />
+    </SidebarProvider>,
+  );
+  await screen.findByTestId("wallet");
+  return screen.getByRole("button", { name: /^Open profile menu/ });
+}
+
+test.each([
+  ["an organization", ACME, [OWN, ACME], "Open profile menu: Acme, Nicholas"],
+  [
+    "their own place",
+    OWN,
+    [OWN, ACME],
+    "Open profile menu: Nicholas, Personal",
+  ],
+])(
+  "the button says that the person is in %s",
+  async (_, active, orgs, name) => {
+    inPlaces(active, orgs);
+    const button = await menuButton();
+
+    await waitFor(() => expect(button.getAttribute("aria-label")).toBe(name));
+    const [, words] = name.split(": ");
+    for (const word of words.split(", ")) {
+      expect(within(button).getByText(word)).toBeDefined();
+    }
+  },
+);
+
+test.each([
+  ["somebody in no organization", OWN, [OWN], true],
+  ["an account with organizations off", ACME, [OWN, ACME], false],
+  ["somebody whose organizations haven't loaded", null, [], true],
+])("the button is the picture alone for %s", async (_, active, orgs, isOn) => {
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = String(isOn);
+  inPlaces(active, orgs, orgs.length > 0);
+  const button = await menuButton();
+
+  expect(button.getAttribute("aria-label")).toBe("Open profile menu");
+  expect(button.textContent).toBe("");
 });
