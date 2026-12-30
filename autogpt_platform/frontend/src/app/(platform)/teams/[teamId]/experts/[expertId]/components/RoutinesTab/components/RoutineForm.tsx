@@ -1,0 +1,174 @@
+import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
+import { CronScheduler } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/ScheduleAgentModal/components/CronScheduler/CronScheduler";
+import { Button } from "@/components/atoms/Button/Button";
+import { DateTimeInput } from "@/components/atoms/DateTimeInput/DateTimeInput";
+import { Input } from "@/components/atoms/Input/Input";
+import { Text } from "@/components/atoms/Text/Text";
+import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import {
+  TabsLine,
+  TabsLineContent,
+  TabsLineList,
+  TabsLineTrigger,
+} from "@/components/molecules/TabsLine/TabsLine";
+import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
+
+import type { RoutineRequests } from "../useRoutineRequests";
+import type { ShownRoutine } from "../useRoutinesTab";
+import { useRoutineForm } from "../useRoutineForm";
+import { Part } from "./Part";
+
+interface Props {
+  /** The routine to change; none to add one. */
+  shown: ShownRoutine | null;
+  expertName: string;
+  timeZone: string;
+  requests: RoutineRequests;
+  onClose: () => void;
+  /** The new routine is off until it is switched on. */
+  onAdded: (routine: TeamExpertRoutine) => void;
+  /** Changed, and theirs from now on. */
+  onNewNotice: (id: string, notice: string) => void;
+}
+
+export function RoutineForm({
+  shown,
+  expertName,
+  timeZone,
+  requests,
+  onClose,
+  onAdded,
+  onNewNotice,
+}: Props) {
+  const form = useRoutineForm({
+    shown,
+    timeZone,
+    requests,
+    onClose,
+    onAdded,
+    onNewNotice,
+  });
+
+  return (
+    <Dialog
+      title={shown ? `Change “${shown.routine.title}”` : "Add a routine"}
+      className="max-w-[36rem] min-w-0"
+      controlled={{
+        isOpen: true,
+        set: (open) => {
+          if (!open) onClose();
+        },
+      }}
+    >
+      <Dialog.Content>
+        <form onSubmit={form.save} className="flex flex-col gap-4">
+          <Input
+            id="routine-title"
+            label="Name"
+            value={form.title}
+            maxLength={200}
+            required
+            wrapperClassName="mb-0"
+            onChange={(event) => form.setTitle(event.target.value)}
+          />
+          <div className="flex flex-col gap-1.5">
+            <Input
+              id="routine-prompt"
+              label={`What should ${expertName} do?`}
+              type="textarea"
+              rows={6}
+              value={form.prompt}
+              maxLength={20000}
+              required
+              wrapperClassName="mb-0"
+              onChange={(event) => form.setPrompt(event.target.value)}
+            />
+            <Text variant="small" tone="muted">
+              Say what to look at and what to give back. A routine reads and
+              writes its result. It sends and changes nothing.
+            </Text>
+          </div>
+          <Part title="When">
+            {form.isTimeOpen ? (
+              <TimeFields form={form} />
+            ) : (
+              <div className="flex items-center gap-3">
+                <Text as="span" variant="body" tone="secondary">
+                  {shown?.words.times}
+                </Text>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="inline-xs"
+                  onClick={form.openTime}
+                >
+                  Change the time
+                </Button>
+              </div>
+            )}
+            <Text variant="small" tone="muted">
+              Times are in your time zone, {timeZone}. A routine can run once an
+              hour at most.
+            </Text>
+          </Part>
+          {form.makesResponsible ? (
+            <Part title="What you take on">
+              <Text variant="body" tone="secondary">
+                Saving makes you responsible for it.
+              </Text>
+              <Text variant="small" tone="muted">
+                This is for how it is now. The note for your change shows as
+                soon as it is saved.
+              </Text>
+              <RoutineNotice notice={shown?.routine.notice ?? ""} />
+            </Part>
+          ) : null}
+          <Dialog.Footer>
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              onClick={onClose}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="small"
+              loading={requests.isPending}
+              disabled={!form.canSave}
+            >
+              {shown ? "Save changes" : "Add routine"}
+            </Button>
+          </Dialog.Footer>
+        </form>
+      </Dialog.Content>
+    </Dialog>
+  );
+}
+
+function TimeFields({ form }: { form: ReturnType<typeof useRoutineForm> }) {
+  return (
+    <TabsLine
+      variant="pill"
+      value={form.isOnce ? "once" : "repeats"}
+      onValueChange={(value) => form.setIsOnce(value === "once")}
+    >
+      <TabsLineList aria-label="When">
+        <TabsLineTrigger value="repeats">Repeats</TabsLineTrigger>
+        <TabsLineTrigger value="once">Once</TabsLineTrigger>
+      </TabsLineList>
+      <TabsLineContent value="repeats">
+        <CronScheduler onCronExpressionChange={form.setCron} />
+      </TabsLineContent>
+      <TabsLineContent value="once">
+        <DateTimeInput
+          id="routine-once"
+          label="Day and time"
+          value={form.at}
+          onChange={(value) => form.setAt(value ?? "")}
+        />
+      </TabsLineContent>
+    </TabsLine>
+  );
+}

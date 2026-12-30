@@ -1,13 +1,18 @@
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 
 import { TabHeading } from "../TabHeading";
+import { RoutineDialogs } from "./components/RoutineDialogs";
 import { RoutineRow } from "./components/RoutineRow";
 import { RoutineSheet } from "./components/RoutineSheet";
+import { useRoutineManaging } from "./useRoutineManaging";
 import { useRoutinesTab } from "./useRoutinesTab";
 
 interface Props {
@@ -26,7 +31,15 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
     orgName,
     canManage,
   });
+  const { isReadOnly } = useOrgPlanStatus(expert.organization_id);
+  const managing = useRoutineManaging({ expert, openRoutine: tab.openRoutine });
+  // Null for somebody who only reads.
+  const manage = canManage ? { ...managing, isReadOnly } : null;
   const { routines } = tab;
+  const { dialog } = managing;
+  // Not about one that somebody else removed meanwhile.
+  const isDialogOpen =
+    dialog !== null && (dialog.kind === "add" || tab.find(dialog.id) !== null);
 
   return (
     <section
@@ -37,6 +50,19 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
         title="Routines"
         count={routines?.length}
         line={`Work ${name} does at set times`}
+        action={
+          manage ? (
+            <Button
+              variant="secondary"
+              size="small"
+              leadingIcon={PlusSignIcon}
+              disabled={isReadOnly}
+              onClick={managing.add}
+            >
+              <span className="max-sm:sr-only">Add a routine</span>
+            </Button>
+          ) : null
+        }
       />
       {routines === null && !tab.isError ? (
         <Skeleton className="h-40 w-full rounded-2xl" />
@@ -78,6 +104,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
                 key={shown.routine.id}
                 shown={shown}
                 expertName={name}
+                manage={manage}
                 onOpen={() => tab.openRoutine(shown.routine.id)}
               />
             ))}
@@ -85,11 +112,16 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
         </div>
       ) : null}
       <RoutineSheet
-        shown={tab.open}
+        // A dialog about it takes its place, and gives it back.
+        shown={isDialogOpen ? null : tab.open}
         expert={expert}
         timeZone={tab.timeZone}
+        manage={manage}
         onClose={tab.closeRoutine}
       />
+      {manage ? (
+        <RoutineDialogs tab={tab} managing={managing} expertName={name} />
+      ) : null}
     </section>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDay, formatWhen, isThisWeek, sayWhen } from "./dates";
+import { formatDay, formatWhen, isThisWeek, readZoned, sayWhen } from "./dates";
 
 // A Wednesday.
 const now = new Date("2026-12-30T15:00:00Z");
@@ -32,5 +32,15 @@ describe("days on the page", () => {
     // Still Sunday evening in Chicago.
     const chicago = { timeZone: "America/Chicago", now };
     expect(isThisWeek(at("2026-12-28T00:30:00Z"), chicago)).toBe(false);
+  });
+
+  it.each([
+    ["2026-12-31T09:00", "Europe/London", "2026-12-31T09:00:00.000Z"],
+    ["2026-07-01T09:00", "Europe/London", "2026-07-01T08:00:00.000Z"],
+    ["2026-12-31T09:00", "America/Chicago", "2026-12-31T15:00:00.000Z"],
+    // The clocks go forward that night.
+    ["2026-03-29T09:00", "Europe/Berlin", "2026-03-29T07:00:00.000Z"],
+  ])("reads %s in %s", (local, timeZone, at) => {
+    expect(readZoned(local, timeZone)?.toISOString()).toBe(at);
   });
 });

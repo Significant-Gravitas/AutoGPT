@@ -1,0 +1,463 @@
+import { getListTeamExpertConnectionsMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { server } from "@/mocks/mock-server";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import TeamExpertPage from "../page";
+import {
+  EXPERT_URL,
+  MANAGER,
+  MEMBER,
+  routine,
+  serveExpert,
+  serveTeam,
+} from "./fixtures";
+
+const ROUTINES_URL = `${EXPERT_URL}/routines`;
+const NOTICE =
+  "It runs on your usage in Acme. It may use Design wiki (notion).";
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => ({ push: vi.fn(), prefetch: vi.fn(), replace: vi.fn() }),
+  usePathname: () => "/teams/design/experts/maria",
+  useParams: () => ({ teamId: "design", expertId: "maria" }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-lee" },
+    isLoggedIn: true,
+    isUserLoading: false,
+  }),
+}));
+
+const plan = vi.hoisted(() => ({ isReadOnly: false }));
+vi.mock("@/services/org-team/useOrgPlanStatus", () => ({
+  useOrgPlanStatus: () => plan,
+}));
+
+let routines: TeamExpertRoutine[];
+let sent: { what: string; body: unknown }[];
+
+const off = (title: string, over: Partial<TeamExpertRoutine> = {}) =>
+  routine(title, {
+    enabled: false,
+    responsible_user_id: null,
+    notice: NOTICE,
+    ...over,
+  });
+
+function put(id: unknown, over: Partial<TeamExpertRoutine>) {
+  routines = routines.map((one) => (one.id === id ? { ...one, ...over } : one));
+  return routines.find((one) => one.id === id);
+}
+
+async function note(
+  what: string,
+  request: Request,
+): Promise<Partial<TeamExpertRoutine>> {
+  const text = await request.text();
+  const body = text ? JSON.parse(text) : null;
+  sent.push({ what, body });
+  return body;
+}
+
+function connection(id: string, title: string, service: string) {
+  return {
+    id,
+    title,
+    provider: service.toLowerCase(),
+    type: "oauth2" as const,
+    service: service.toLowerCase(),
+    service_name: service,
+    service_icon: null,
+    owner: "team" as const,
+  };
+}
+
+function renderPage(search = "?tab=routines") {
+  render(
+    <NuqsTestingAdapter searchParams={search} hasMemory>
+      <TeamExpertPage />
+      <Toaster />
+    </NuqsTestingAdapter>,
+  );
+}
+
+beforeEach(() => {
+  openCompany();
+  plan.isReadOnly = false;
+  routines = [];
+  sent = [];
+  serveExpert();
+  serveTeam();
+  server.use(
+    http.get(`${EXPERT_URL}/runs`, () =>
+      HttpResponse.json({ runs: [], has_more: false, next_before: null }),
+    ),
+    getListTeamExpertConnectionsMockHandler({
+      connections: [
+        connection("c1", "Design wiki", "Notion"),
+        connection("c2", "Acme site", "GitHub"),
+      ],
+      permissions: MANAGER,
+    }),
+    http.get(ROUTINES_URL, () =>
+      HttpResponse.json({ routines, permissions: MANAGER }),
+    ),
+    http.post(ROUTINES_URL, async ({ request }) => {
+      const wanted = await note("add", request);
+      const added = off("New", { ...wanted, id: "new" });
+      routines = [...routines, added];
+      return HttpResponse.json(added);
+    }),
+    http.post(`${ROUTINES_URL}/:id/enable`, async ({ request, params }) => {
+      await note("on", request);
+      const on = put(params.id, {
+        enabled: true,
+        stopped_by: null,
+        responsible_user_id: "user-lee",
+      });
+      return HttpResponse.json({
+        routine: on,
+        notice: "It runs on your usage in Acme. It may use Acme site (github).",
+      });
+    }),
+    http.post(`${ROUTINES_URL}/:id/disable`, async ({ request, params }) => {
+      await note("off", request);
+      return HttpResponse.json(
+        put(params.id, { enabled: false, responsible_user_id: null }),
+      );
+    }),
+    http.patch(`${ROUTINES_URL}/:id`, async ({ request, params }) => {
+      const wanted = await note("change", request);
+      const before = routines.find(({ id }) => id === params.id);
+      const isTheirs =
+        !!before?.enabled &&
+        before.responsible_user_id !== "user-lee" &&
+        !("title" in wanted);
+      const changed = put(params.id, {
+        ...wanted,
+        ...(isTheirs ? { responsible_user_id: "user-lee" } : {}),
+      });
+      return HttpResponse.json({
+        routine: changed,
+        notice: isTheirs ? "It runs on your usage from now on." : null,
+      });
+    }),
+    http.delete(`${ROUTINES_URL}/:id`, async ({ request, params }) => {
+      await note("remove", request);
+      routines = routines.filter(({ id }) => id !== params.id);
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+});
+
+afterEach(leaveCompany);
+
+const findSwitch = (title: string) =>
+  screen.findByRole("switch", { name: `${title} is on` });
+const findDialog = (name: string) => screen.findByRole("dialog", { name });
+
+describe("Managing the routines of a team's expert", () => {
+  it("switches one off at once", async () => {
+    routines = [routine("Posts check")];
+    renderPage();
+    await userEvent.click(await findSwitch("Posts check"));
+    expect(await screen.findByText("“Posts check” is off")).toBeDefined();
+    expect(sent).toEqual([{ what: "off", body: null }]);
+    expect((await findSwitch("Posts check")).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+  });
+
+  it("asks before one runs on your usage, with what it had", async () => {
+    routines = [off("Report", { connection_ids: ["c1"] })];
+    renderPage();
+    await userEvent.click(await findSwitch("Report"));
+
+    const dialog = await findDialog("Switch on “Report”?");
+    expect(within(dialog).getByText("Do the report.")).toBeDefined();
+    expect(
+      within(dialog)
+        .getAllByRole("listitem")
+        .slice(-2)
+        .map((item) => item.textContent),
+    ).toEqual([
+      "It runs on your usage in Acme.",
+      "It may use Design wiki (notion).",
+    ]);
+    const wiki = await within(dialog).findByRole("checkbox", {
+      name: "Notion, Design wiki",
+    });
+    expect(wiki.getAttribute("aria-checked")).toBe("true");
+    expect(sent).toEqual([]);
+
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Switch it on" }),
+    );
+    expect(await screen.findByText("“Report” is on")).toBeDefined();
+    expect(screen.getByText("You're responsible for it.")).toBeDefined();
+    expect(sent).toEqual([
+      { what: "on", body: { version: "v1", connection_ids: ["c1"] } },
+    ]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("shows what another choice means once it is on, and can undo it", async () => {
+    routines = [off("Report", { connection_ids: ["c1"] })];
+    renderPage();
+    await userEvent.click(await findSwitch("Report"));
+    const dialog = await findDialog("Switch on “Report”?");
+    await userEvent.click(
+      await within(dialog).findByRole("checkbox", {
+        name: "Notion, Design wiki",
+      }),
+    );
+    await userEvent.click(
+      within(dialog).getByRole("checkbox", { name: "GitHub, Acme site" }),
+    );
+    expect(
+      within(dialog).getByText(/^This is for what it may use now\./),
+    ).toBeDefined();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Switch it on" }),
+    );
+
+    const after = await findDialog("“Report” is on");
+    expect(
+      within(after).getByText("It may use Acme site (github)."),
+    ).toBeDefined();
+    await userEvent.click(
+      within(after).getByRole("button", { name: "Switch it off" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent).toEqual([
+      { what: "on", body: { version: "v1", connection_ids: ["c2"] } },
+      { what: "off", body: null },
+    ]);
+  });
+
+  it("shows the routine as it is now when it changed meanwhile", async () => {
+    routines = [off("Report")];
+    server.use(
+      http.post(`${ROUTINES_URL}/:id/enable`, () => {
+        put("Report", { version: "v2", prompt: "Something else." });
+        return HttpResponse.json({ detail: "Changed." }, { status: 409 });
+      }),
+    );
+    renderPage();
+    await userEvent.click(await findSwitch("Report"));
+    const dialog = await findDialog("Switch on “Report”?");
+    await waitFor(() =>
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Switch it on" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Switch it on" }),
+    );
+    expect((await within(dialog).findByRole("status")).textContent).toBe(
+      "It has changed since you opened this. Here is how it is now.",
+    );
+    expect(within(dialog).getByText("Something else.")).toBeDefined();
+  });
+
+  it("opens one with a question instead of switching it on", async () => {
+    routines = [off("Digest", { asks: ["Which pages matter?"] })];
+    renderPage();
+    await userEvent.click(await findSwitch("Digest"));
+    const sheet = await findDialog("Digest");
+    expect(within(sheet).getByText("Which pages matter?")).toBeDefined();
+    expect(sent).toEqual([]);
+  });
+
+  it("takes over one that nobody is responsible for", async () => {
+    routines = [
+      routine("Orphan", {
+        responsible_user_id: null,
+        stopped_by: "nobody_responsible",
+        connection_ids: ["c1"],
+        notice: NOTICE,
+      }),
+    ];
+    renderPage("?tab=routines&routine=Orphan");
+    const sheet = await findDialog("Orphan");
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Take it over" }),
+    );
+    const dialog = await findDialog("Take over “Orphan”?");
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Take it over" }),
+    );
+    expect(await screen.findByText("It's yours now")).toBeDefined();
+    expect(sent).toEqual([{ what: "on", body: { version: "v1" } }]);
+    // The opened routine comes back.
+    expect(await findDialog("Orphan")).toBeDefined();
+  });
+
+  it("adds one, which then asks to be switched on", async () => {
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a routine" }),
+    );
+    const dialog = await findDialog("Add a routine");
+    const add = within(dialog).getByRole("button", { name: "Add routine" });
+    expect(add.hasAttribute("disabled")).toBe(true);
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Weekly look");
+    await userEvent.type(
+      within(dialog).getByLabelText("What should Maria do?"),
+      "Read the site.",
+    );
+    await userEvent.click(add);
+    expect(await findDialog("Switch on “Weekly look”?")).toBeDefined();
+    expect(sent).toEqual([
+      {
+        what: "add",
+        body: {
+          title: "Weekly look",
+          prompt: "Read the site.",
+          crons: ["0 9 * * *"],
+        },
+      },
+    ]);
+  });
+
+  it("renames one that is on without making anybody new responsible", async () => {
+    routines = [routine("Links", { responsible_user_id: "nadia" })];
+    renderPage("?tab=routines&routine=Links");
+    await userEvent.click(
+      within(await findDialog("Links")).getByRole("button", { name: "Change" }),
+    );
+    const dialog = await findDialog("Change “Links”");
+    await userEvent.type(within(dialog).getByLabelText("Name"), " check");
+    expect(within(dialog).queryByText("What you take on")).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    expect(
+      await screen.findByText(
+        "It has a new name and goes on as before, for whoever is responsible for it.",
+      ),
+    ).toBeDefined();
+    expect(sent).toEqual([{ what: "change", body: { title: "Links check" } }]);
+  });
+
+  it("says before saving that other instructions make you responsible", async () => {
+    routines = [
+      routine("Links", { responsible_user_id: "nadia", notice: NOTICE }),
+    ];
+    renderPage("?tab=routines&routine=Links");
+    await userEvent.click(
+      within(await findDialog("Links")).getByRole("button", { name: "Change" }),
+    );
+    const dialog = await findDialog("Change “Links”");
+    await userEvent.type(
+      within(dialog).getByLabelText("What should Maria do?"),
+      " Twice.",
+    );
+    expect(
+      within(dialog).getByText("Saving makes you responsible for it."),
+    ).toBeDefined();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    const after = await findDialog("“Links” is on");
+    expect(
+      within(after).getByText("It runs on your usage from now on."),
+    ).toBeDefined();
+    expect(sent).toEqual([
+      { what: "change", body: { prompt: "Do the links. Twice." } },
+    ]);
+  });
+
+  it("removes one after a warning that it can't come back", async () => {
+    routines = [routine("Posts check", { from_roster: true }), routine("Two")];
+    renderPage("?tab=routines&routine=Posts%20check");
+    await userEvent.click(
+      within(await findDialog("Posts check")).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+    const dialog = await findDialog("Remove “Posts check”?");
+    expect(
+      within(dialog).getByText(
+        "It came with Maria. Once removed, it can't be brought back.",
+      ),
+    ).toBeDefined();
+    expect(
+      within(dialog).getByRole("button", { name: "Switch it off instead" }),
+    ).toBeDefined();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Remove" }),
+    );
+    expect(await screen.findByText("“Posts check” was removed")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("switch", { name: /Posts check/ })).toBeNull();
+    expect(await findSwitch("Two")).toBeDefined();
+  });
+
+  it("switches off but not on once the plan has ended", async () => {
+    plan.isReadOnly = true;
+    routines = [routine("Posts check"), off("Report")];
+    renderPage();
+    const report = await findSwitch("Report");
+    expect(report.hasAttribute("disabled")).toBe(true);
+    expect(
+      screen
+        .getByRole("button", { name: "Add a routine" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    await userEvent.click(await findSwitch("Posts check"));
+    expect(await screen.findByText("“Posts check” is off")).toBeDefined();
+  });
+
+  it("says in the server's words why it was refused", async () => {
+    routines = [off("Report")];
+    server.use(
+      http.post(`${ROUTINES_URL}/:id/enable`, () =>
+        HttpResponse.json(
+          { detail: "Acme has no plan, so nothing can run." },
+          { status: 402 },
+        ),
+      ),
+    );
+    renderPage();
+    await userEvent.click(await findSwitch("Report"));
+    const dialog = await findDialog("Switch on “Report”?");
+    await within(dialog).findByRole("checkbox", {
+      name: "Notion, Design wiki",
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Switch it on" }),
+    );
+    expect(
+      await screen.findByText("Acme has no plan, so nothing can run."),
+    ).toBeDefined();
+  });
+
+  it("offers a member nothing to manage", async () => {
+    serveExpert(MEMBER);
+    routines = [routine("Posts check")];
+    renderPage("?tab=routines&routine=Posts%20check");
+    const sheet = await findDialog("Posts check");
+    expect(within(sheet).queryByRole("switch")).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: "Change" })).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(screen.queryByText("Add a routine")).toBeNull();
+  });
+});

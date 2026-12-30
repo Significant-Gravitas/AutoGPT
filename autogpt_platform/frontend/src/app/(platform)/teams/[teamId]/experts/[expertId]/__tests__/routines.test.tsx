@@ -17,6 +17,7 @@ import {
   EXPERT_URL,
   MANAGER,
   MEMBER,
+  routine,
   serveExpert,
   serveTeam,
 } from "./fixtures";
@@ -37,30 +38,6 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
     isUserLoading: false,
   }),
 }));
-
-function routine(
-  title: string,
-  over: Partial<TeamExpertRoutine> = {},
-): TeamExpertRoutine {
-  return {
-    id: title,
-    expert_id: "maria",
-    created_at: new Date("2026-12-01T00:00:00Z"),
-    title,
-    prompt: `Do the ${title.toLowerCase()}.`,
-    crons: ["0 9 * * 1-5"],
-    timezone: "Europe/London",
-    run_at: null,
-    asks: [],
-    from_roster: false,
-    enabled: true,
-    responsible_user_id: "user-lee",
-    connection_ids: [],
-    stopped_by: null,
-    version: "v1",
-    ...over,
-  };
-}
 
 let routines: TeamExpertRoutine[];
 let runs: object[];
@@ -115,6 +92,7 @@ async function findRows() {
 
 describe("The Routines tab of a team's expert", () => {
   it("says when each runs, who is responsible, and whether it is on", async () => {
+    serveExpert(MEMBER);
     routines = [
       routine("Posts check"),
       routine("Links check", { responsible_user_id: "nadia" }),

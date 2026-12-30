@@ -1,8 +1,9 @@
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { type ReactNode, useState } from "react";
+import { ArrowRight01Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { IntegrationIcons } from "@/app/(platform)/experts/components/ExpertTeamCard/components/IntegrationIcons";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
@@ -17,18 +18,29 @@ import { sayWhen } from "../../../dates";
 import { useTeamExpertTab } from "../../../useTeamExpertTab";
 import { useLastRun } from "../../../useTeamRuns";
 import { listServices, nameService } from "../services";
+import type { Manage } from "../useRoutineManaging";
 import type { ShownRoutine } from "../useRoutinesTab";
+import { Part } from "./Part";
+import { RoutineSwitch } from "./RoutineSwitch";
 
 interface Props {
   /** Null while none is open. */
   shown: ShownRoutine | null;
   expert: TeamExpert;
   timeZone: string;
+  /** Null for somebody who only reads. */
+  manage: Manage | null;
   onClose: () => void;
 }
 
 /** A routine, opened: from the side on a computer, from the bottom on a phone. */
-export function RoutineSheet({ shown, expert, timeZone, onClose }: Props) {
+export function RoutineSheet({
+  shown,
+  expert,
+  timeZone,
+  manage,
+  onClose,
+}: Props) {
   const isLarge = isLargeScreen(useBreakpoint());
   // What was open stays drawn while it slides away.
   const [last, setLast] = useState(shown);
@@ -40,7 +52,12 @@ export function RoutineSheet({ shown, expert, timeZone, onClose }: Props) {
 
   const title = drawn.routine.title;
   const content = (
-    <RoutineDetails shown={drawn} expert={expert} timeZone={timeZone} />
+    <RoutineDetails
+      shown={drawn}
+      expert={expert}
+      timeZone={timeZone}
+      manage={manage}
+    />
   );
   const isOpen = shown !== null;
   const setIsOpen = (next: boolean) => {
@@ -75,20 +92,26 @@ interface DetailsProps {
   shown: ShownRoutine;
   expert: TeamExpert;
   timeZone: string;
+  manage: Manage | null;
 }
 
-function RoutineDetails({ shown, expert, timeZone }: DetailsProps) {
+function RoutineDetails({ shown, expert, timeZone, manage }: DetailsProps) {
   const expertName = expert.name;
   const { routine, words, uses } = shown;
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
-        <Text variant="body" tone="secondary">
-          <Text as="span" variant="body" weight="medium" tone="primary">
-            {words.state}
+        <div className="flex items-center gap-2">
+          {manage && !words.isStopped ? (
+            <RoutineSwitch routine={routine} manage={manage} />
+          ) : null}
+          <Text variant="body" tone="secondary">
+            <Text as="span" variant="body" weight="medium" tone="primary">
+              {words.state}
+            </Text>
+            {` · ${words.times}`}
           </Text>
-          {` · ${words.times}`}
-        </Text>
+        </div>
         {words.responsibility ? (
           <Text
             variant="small"
@@ -96,6 +119,17 @@ function RoutineDetails({ shown, expert, timeZone }: DetailsProps) {
           >
             {words.responsibility}
           </Text>
+        ) : null}
+        {manage && words.isStopped ? (
+          <Button
+            variant="secondary"
+            size="small"
+            className="mt-1 self-start"
+            disabled={manage.isReadOnly}
+            onClick={() => manage.takeOver(routine.id)}
+          >
+            Take it over
+          </Button>
         ) : null}
         {routine.from_roster ? (
           <Text variant="small" tone="secondary">
@@ -147,9 +181,34 @@ function RoutineDetails({ shown, expert, timeZone }: DetailsProps) {
               </Text>
             ))}
           </ul>
+          {manage ? (
+            <Text variant="small" tone="muted">
+              Change the instructions or the time to answer them.
+            </Text>
+          ) : null}
         </Part>
       ) : null}
       <ItsRuns expert={expert} routineID={routine.id} timeZone={timeZone} />
+      {manage ? (
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="secondary"
+            size="small"
+            tone="danger"
+            onClick={() => manage.remove(routine.id)}
+          >
+            Remove
+          </Button>
+          <Button
+            variant="secondary"
+            size="small"
+            leadingIcon={PencilEdit02Icon}
+            onClick={() => manage.change(routine.id)}
+          >
+            Change
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -185,16 +244,5 @@ function ItsRuns({ expert, routineID, timeZone }: ItsRunsProps) {
       </span>
       <Icon icon={ArrowRight01Icon} size={16} tone="muted" />
     </button>
-  );
-}
-
-function Part({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-1.5">
-      <Text as="h3" variant="body" weight="medium" tone="primary">
-        {title}
-      </Text>
-      {children}
-    </section>
   );
 }

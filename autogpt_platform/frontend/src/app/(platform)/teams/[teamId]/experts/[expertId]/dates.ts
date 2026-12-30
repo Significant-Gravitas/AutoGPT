@@ -65,3 +65,19 @@ export function isThisWeek(date: Date, { timeZone, now }: ReaderClock = {}) {
 function dayKey(date: Date, timeZone?: string) {
   return date.toLocaleDateString("en-CA", { timeZone });
 }
+
+/** The moment that "2026-12-31T09:00" is in a time zone, which need not be the
+ *  browser's. Null for what isn't a time. */
+export function readZoned(local: string, timeZone: string) {
+  const asUTC = Date.parse(`${local}Z`);
+  if (Number.isNaN(asUTC)) return null;
+  // Twice, since the zone's distance can change between the two moments.
+  const first = asUTC - distanceOf(new Date(asUTC), timeZone);
+  return new Date(asUTC - distanceOf(new Date(first), timeZone));
+}
+
+// How far the zone's clock is ahead of UTC at a moment.
+function distanceOf(at: Date, timeZone: string) {
+  const clock = at.toLocaleString("sv-SE", { timeZone }).replace(" ", "T");
+  return Date.parse(`${clock}Z`) - Math.floor(at.getTime() / 1000) * 1000;
+}

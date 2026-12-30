@@ -5,6 +5,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { RoutineNotice } from "@/components/molecules/RoutineNotice/RoutineNotice";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
 import { useState } from "react";
 
@@ -93,9 +94,7 @@ export function TakeOverDialog({
               <Text variant="body" weight="medium" className="mt-3">
                 What you take on
               </Text>
-              <Text variant="body" tone="secondary" className="break-words">
-                {routine.notice}
-              </Text>
+              <RoutineNotice notice={routine.notice ?? ""} />
             </div>
           ) : query.isLoading ? (
             <Skeleton className="h-24 w-full" />

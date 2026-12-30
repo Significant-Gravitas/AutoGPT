@@ -16,6 +16,8 @@ import { describeRoutine, type RoutineWords } from "./helpers";
 export interface ShownRoutine {
   routine: TeamExpertRoutine;
   words: RoutineWords;
+  /** The reader is responsible for it. */
+  isReaders: boolean;
   /** The connections its runs may use. */
   uses: TeamExpertConnection[];
 }
@@ -41,22 +43,20 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     expert.team_id,
     { query: { enabled: isEmpty && !canManage, select: okData } },
   );
-  const { data: connections } = useListTeamExpertConnections(
-    orgID,
-    expert.team_id,
-    expert.id,
-    {
+  const { data: connections, isError: isConnectionsError } =
+    useListTeamExpertConnections(orgID, expert.team_id, expert.id, {
       query: { select: (response) => okData(response)?.connections },
       request: getTenantRequestInit(orgID, null),
-    },
-  );
+    });
 
   function show(routine: TeamExpertRoutine): ShownRoutine {
+    const who = nameOf(routine.responsible_user_id);
     return {
       routine,
+      isReaders: who === "you",
       words: describeRoutine({
         routine,
-        who: nameOf(routine.responsible_user_id),
+        who,
         teamName,
         orgName,
         readerTimezone: timeZone,
@@ -67,14 +67,21 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     };
   }
 
-  const open = routines?.find(({ id }) => id === openID);
+  function find(id: string | null) {
+    const routine = routines?.find((one) => one.id === id);
+    return routine ? show(routine) : null;
+  }
+
   return {
     routines: routines?.map(show) ?? null,
     timeZone,
     isError,
     retry,
     managers: teamMembers ? whoManages({ name: teamName }, teamMembers) : null,
-    open: open ? show(open) : null,
+    connections: connections ?? null,
+    isConnectionsError,
+    open: find(openID),
+    find,
     openRoutine: (id: string) => void setOpenID(id),
     closeRoutine: () => void setOpenID(null),
   };

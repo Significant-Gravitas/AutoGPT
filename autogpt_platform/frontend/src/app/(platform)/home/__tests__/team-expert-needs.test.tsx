@@ -250,7 +250,12 @@ test("a routine is taken over once its instructions have been shown", async () =
   await within(dialog).findByText("Take over “Digest”?");
   expect(within(dialog).getByText(/Sum up the week/).textContent).toBe(PROMPT);
   // The accounts it uses and the addresses it opens stand there as well.
-  expect(dialog.textContent).toContain(NOTICE);
+  // A sentence to a line.
+  expect(
+    within(dialog)
+      .getAllByRole("listitem")
+      .map((sentence) => sentence.textContent),
+  ).toEqual(NOTICE.split(/(?<=\.) (?=It)/));
   expect(dialog.textContent).toContain("Europe/Berlin");
   expect(calls).toHaveLength(0);
 
