@@ -29942,6 +29942,14 @@
               { "type": "null" }
             ]
           },
+          "llm_endpoint_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Llm Endpoint Id"
+          },
+          "llm_endpoint_model": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Llm Endpoint Model"
+          },
           "id": { "type": "string", "title": "Id" },
           "name": { "type": "string", "title": "Name" },
           "next_run_time": { "type": "string", "title": "Next Run Time" },
