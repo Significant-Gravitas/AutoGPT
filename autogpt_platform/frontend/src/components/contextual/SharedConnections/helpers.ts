@@ -1,4 +1,5 @@
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import { teamInSentence } from "@/app/(platform)/teams/helpers";
 import { formatCredentialName } from "@/components/contextual/IntegrationsPanel/helpers";
 
 type Account = Pick<
@@ -39,4 +40,10 @@ export function whoUsesIt(expertNames: string[], nobody: string) {
     default:
       return `${expertNames.length} experts use it`;
   }
+}
+
+/** "Design's team admins, and Acme's owner and admins in this team": they
+ *  "can connect one". */
+export function whoConnects(teamName: string, orgName: string) {
+  return `${teamInSentence(teamName, "The team")}'s team admins, and ${orgName}'s owner and admins in this team`;
 }

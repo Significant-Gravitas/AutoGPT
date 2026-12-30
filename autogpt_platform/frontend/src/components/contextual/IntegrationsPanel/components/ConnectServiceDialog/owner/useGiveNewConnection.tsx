@@ -1,6 +1,7 @@
 "use client";
 
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { Button } from "@/components/atoms/Button/Button";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { useGiveConnection } from "@/components/contextual/SharedConnections/useGiveConnection";
@@ -12,7 +13,7 @@ interface Args {
   credential: CredentialsMetaResponse;
   orgID: string;
   owner: ConnectOwner;
-  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
+  onGiven?: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
 }
 
 /** For a form that can't say which connection it just made. */
@@ -21,6 +22,31 @@ export function sayStillYours() {
     title: "Connected, but it is still only yours",
     description: "It is on your own list.",
     variant: "destructive",
+    duration: Infinity,
+  });
+}
+
+/** "Finance has Stripe". A sign-in says whose it is, for somebody who took
+ *  their own account by habit. */
+export function whatItHas(
+  connection: SharedCredentialMeta,
+  owner: ConnectOwner,
+) {
+  const account =
+    connection.type === "oauth2" && connection.username
+      ? `, signed in as ${connection.username}`
+      : "";
+  return `${owner.name} has ${serviceName(connection)}${account}`;
+}
+
+export function sayGiven(
+  connection: SharedCredentialMeta,
+  owner: ConnectOwner,
+) {
+  toast({
+    title: whatItHas(connection, owner),
+    description: `All ${owner.memberCount} members can use it.${owner.kind === "team" ? " Choose which experts do." : ""}`,
+    variant: "success",
   });
 }
 
@@ -31,16 +57,16 @@ export function useGiveNewConnection() {
 
   return async function giveNewConnection(args: Args) {
     const { credential, orgID, owner, onGiven } = args;
-    const service = serviceName(credential);
+    let connection: SharedCredentialMeta;
     try {
-      await give(credential, {
+      connection = await give(credential, {
         orgID,
         teamID: owner.kind === "team" ? owner.id : null,
       });
     } catch {
       const { dismiss } = toast({
         title: "Connected, but it is still only yours",
-        description: `${credential.username || credential.title || service} couldn't be given to ${owner.name}. It is on your own list.`,
+        description: `${credential.username || credential.title || serviceName(credential)} couldn't be given to ${owner.name}. It is on your own list.`,
         variant: "destructive",
         dismissable: false,
         action: (
@@ -58,14 +84,6 @@ export function useGiveNewConnection() {
       });
       return;
     }
-    if (onGiven) {
-      onGiven(credential, owner);
-      return;
-    }
-    toast({
-      title: `${owner.name} has ${service}`,
-      description: `All ${owner.memberCount} members can use it.${owner.kind === "team" ? " Choose which experts do." : ""}`,
-      variant: "success",
-    });
+    (onGiven ?? sayGiven)(connection, owner);
   };
 }

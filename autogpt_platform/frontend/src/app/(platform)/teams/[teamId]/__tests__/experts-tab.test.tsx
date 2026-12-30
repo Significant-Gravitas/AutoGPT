@@ -67,8 +67,12 @@ describe("A team's Experts tab", () => {
       await screen.findByRole("region", { name: "Design's experts" }),
     );
     expect(await rows()).toEqual([
-      expect.stringMatching(/MariaSEO Content ManagerChat not ready yet$/),
-      expect.stringMatching(/QuinnBookkeeper· PausedChat not ready yet$/),
+      expect.stringMatching(
+        /MariaSEO Content ManagerNo connections yetChat not ready yet$/,
+      ),
+      expect.stringMatching(
+        /QuinnBookkeeper· PausedNo connections yetChat not ready yet$/,
+      ),
     ]);
     expect(
       section.getByRole("heading", { name: "Design's experts" }),
@@ -76,7 +80,7 @@ describe("A team's Experts tab", () => {
     expect(section.getByText("2")).toBeDefined();
     expect(
       section.getByText(
-        "Everyone in Design sees these. They work with Design's connections.",
+        /^Everyone in Design sees these\. They work with Design's connections\./,
       ),
     ).toBeDefined();
     expect(section.queryByText(/manages/)).toBeNull();
@@ -145,7 +149,7 @@ describe("A team's Experts tab", () => {
     ).toBeDefined();
     expect(
       await screen.findByText(
-        "Everyone in the team sees these. They work with the team's connections.",
+        /^Everyone in the team sees these\. They work with the team's connections\./,
       ),
     ).toBeDefined();
     expect(

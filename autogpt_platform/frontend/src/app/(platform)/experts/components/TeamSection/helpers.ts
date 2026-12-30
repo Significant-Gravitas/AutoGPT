@@ -26,7 +26,7 @@ export function whoManages(team: Team, members: TeamMemberResponse[]) {
 }
 
 /** Whose spending a limit counts. */
-export function describeShare(team: Team) {
+export function describeShare(team: Pick<Team, "name" | "memberCount">) {
   const name = nameInSentence(team.name);
   const count = team.memberCount ?? 0;
   return count > 1

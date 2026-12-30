@@ -12,10 +12,9 @@ import {
   whoUsesIt,
 } from "@/components/contextual/SharedConnections/helpers";
 import type { ConnectionOwner } from "@/components/contextual/SharedConnections/RemoveConnectionDialog";
+import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
-import { formatPlanDay } from "@/services/org-team/plan-status";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 
 import { useTeamRights } from "../../../useTeamRights";
 import { NAMES } from "./helpers";
@@ -46,7 +45,7 @@ export function useConnectionsColumn({
   const connections = useTeamConnections({ orgID, teamID: team.id, experts });
   const { ofTeam, ofOrg } = connections;
   const { canChange, isOrgAdmin } = useTeamRights(orgID);
-  const { status, isReadOnly } = useOrgPlanStatus(orgID);
+  const stopped = useStoppedConnecting({ orgID, orgName });
   const orgSize = useOrgTeamStore(
     (state) => state.orgs.find((org) => org.id === orgID)?.memberCount ?? 0,
   );
@@ -106,9 +105,7 @@ export function useConnectionsColumn({
     isLoading: connections.isLoading,
     isError: connections.isError,
     refetch: connections.refetch,
-    stopped: isReadOnly
-      ? `${orgName}'s plan ended${status?.ends_at ? ` on ${formatPlanDay(status.ends_at)}` : ""}, so nothing new can be connected until it's renewed. Removing still works.`
-      : null,
+    stopped,
     preset,
     isConnecting,
     setIsConnecting,

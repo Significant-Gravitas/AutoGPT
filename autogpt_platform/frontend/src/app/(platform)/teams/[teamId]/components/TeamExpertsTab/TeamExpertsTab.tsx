@@ -1,12 +1,10 @@
 "use client";
 
-import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { okData } from "@/app/api/helpers";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
+import { ExpertConnectionsSheet } from "@/components/contextual/ExpertConnections/ExpertConnectionsSheet";
 import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
-import { useTeamExperts } from "@/services/experts/useTeamExperts";
 
 import { LoadFailed } from "../TeamChatsTab/components/RowList";
 import { ColumnHeading } from "./components/ColumnHeading";
@@ -15,7 +13,8 @@ import { NoExperts } from "./components/NoExperts";
 import { RowsSkeleton } from "./components/RowsSkeleton";
 import { TeamExpertRow } from "./components/TeamExpertRow";
 import { WhoUsesThem } from "./components/WhoUsesThem";
-import { expertsHeading, whoManages } from "./helpers";
+import { expertsHeading } from "./helpers";
+import { useTeamExpertsTab } from "./useTeamExpertsTab";
 
 // More than these push the connections off a phone's screen.
 const FIT_ON_A_PHONE = 3;
@@ -28,20 +27,8 @@ interface Props {
 
 // A computer shows both at once; a phone, the experts first.
 export function TeamExpertsTab({ orgID, orgName, team }: Props) {
-  const section = useTeamExperts(orgID, team.id);
-  const { permissions, isLoading, isError, retry } = section;
-  const experts = section.experts ?? [];
-  const isReader = permissions?.can_manage === false;
-  const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
-    query: { select: okData, enabled: isReader },
-  });
-  const managed =
-    isReader && members
-      ? whoManages(
-          team.name,
-          members.filter((member) => member.is_admin),
-        )
-      : null;
+  const tab = useTeamExpertsTab({ orgID, team });
+  const { experts, permissions, managed, opened } = tab;
 
   return (
     <KnownPicturesOnly>
@@ -65,21 +52,26 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
               }
             />
           ) : null}
-          {isLoading ? (
+          {tab.isLoading ? (
             <RowsSkeleton label="Loading experts" rows={1} />
-          ) : isError && !permissions ? (
+          ) : tab.isError && !permissions ? (
             <LoadFailed
               message={`Couldn't load ${team.name}'s experts.`}
-              onRetry={retry}
+              onRetry={tab.retry}
             />
-          ) : experts.length > 0 ? (
+          ) : permissions && experts.length > 0 ? (
             <>
               <ul className="divide-y divide-separator rounded-2xl bg-surface smooth-shadow-ring-sm">
                 {experts.map((expert) => (
                   <TeamExpertRow
                     key={expert.id}
                     expert={expert}
-                    canChat={permissions?.can_chat ?? false}
+                    team={team}
+                    permissions={permissions}
+                    {...tab.neededBy(expert)}
+                    adminNames={tab.adminNames}
+                    isReadOnly={tab.isReadOnly}
+                    onOpenConnections={() => tab.open(expert)}
                   />
                 ))}
               </ul>
@@ -102,8 +94,21 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
           team={team}
           experts={experts}
           areExpertsKnown={permissions !== null}
+          canChoose={permissions?.can_manage ?? false}
         />
       </div>
+      {opened && permissions ? (
+        <ExpertConnectionsSheet
+          key={tab.openings}
+          orgID={orgID}
+          orgName={orgName}
+          team={team}
+          expert={opened}
+          canChoose={permissions.can_manage}
+          isOpen={tab.isOpen}
+          onClose={tab.close}
+        />
+      ) : null}
     </KnownPicturesOnly>
   );
 }

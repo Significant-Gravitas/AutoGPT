@@ -127,15 +127,16 @@ export function ConnectOwnerField({ isSignIn }: Props) {
           </Button>
         </div>
       )}
-      {meaning && isSignIn ? (
+      {meaning ? (
         <div className="rounded-xl bg-surface-muted p-3">
           <Text variant="small" tone="secondary">
             {meaning}
           </Text>
         </div>
-      ) : meaning ? (
+      ) : null}
+      {meaning && !isSignIn ? (
         <Text variant="small" tone="muted">
-          {meaning}
+          Nobody can read the key once it is saved.
         </Text>
       ) : null}
     </div>

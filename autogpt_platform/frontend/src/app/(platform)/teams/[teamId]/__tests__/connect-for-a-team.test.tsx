@@ -20,6 +20,7 @@ import {
   QUINN,
   SLACK,
   STRIPE,
+  connection,
   renderExpertsTab,
   serveTeamExperts,
 } from "./experts";
@@ -65,6 +66,8 @@ const MINE = {
   title: "Sales pipeline",
 };
 
+const GIVEN = connection(MINE.id, MINE.provider, { title: MINE.title });
+
 function openTab(
   served: Parameters<typeof serveTeamExperts>[0] = {},
   team = RUN_BY_ME,
@@ -91,7 +94,7 @@ function serveConnecting(canGive: () => boolean = () => true) {
       async ({ request, params }) => {
         sent.push([params.id, await request.json()]);
         return canGive()
-          ? HttpResponse.json({ given: true, credential: STRIPE })
+          ? HttpResponse.json({ given: true, credential: GIVEN })
           : HttpResponse.json({ detail: "No" }, { status: 409 });
       },
     ),
@@ -122,6 +125,11 @@ describe("Connecting for a team", () => {
     const sent = serveConnecting();
     const dialog = await openForm("Connect for Design");
     expect(dialog.getByText("For Design")).toBeDefined();
+    expect(
+      dialog.getByText(
+        "Everyone in Design can use this key, and the experts you choose. It is Design's from then on, and you can't take it back.",
+      ),
+    ).toBeDefined();
     expect(
       dialog.getByText("Nobody can read the key once it is saved."),
     ).toBeDefined();
@@ -206,6 +214,11 @@ describe("Connecting for a team", () => {
       "All 12 members of Acme, and any team's expert that is given it.",
     );
     await userEvent.click(acme);
+    expect(
+      dialog.getByText(
+        "Everyone at Acme can use this key, and any team's expert that is given it. It is Acme's from then on, and you can't take it back.",
+      ),
+    ).toBeDefined();
     expect(
       dialog.getByRole("button", { name: "Connect for Acme" }),
     ).toBeDefined();
@@ -371,8 +384,12 @@ describe("Removing a connection", () => {
         expect.objectContaining({
           description:
             "We couldn't sign it out at Google. Take away AutoGPT's access there too.",
+          duration: Infinity,
         }),
       ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("listitem", { name: "Google" })).toBeNull(),
     );
   });
 
@@ -403,10 +420,8 @@ describe("Removing a connection", () => {
     await userEvent.click(
       dialog.getByRole("button", { name: "Remove for everyone in Design" }),
     );
-    await waitFor(() =>
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Couldn't remove Google" }),
-      ),
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "Couldn't remove Google. Please try again.",
     );
     expect(dialog.getByRole("button", { name: "Keep it" })).toBeDefined();
   });

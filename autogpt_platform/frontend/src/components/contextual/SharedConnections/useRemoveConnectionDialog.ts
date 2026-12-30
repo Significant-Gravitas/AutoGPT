@@ -28,6 +28,7 @@ export function useRemoveConnectionDialog({
 }: Args) {
   const queryClient = useQueryClient();
   const [isInUse, setIsInUse] = useState(false);
+  const [hasFailed, setHasFailed] = useState(false);
   const { mutateAsync: remove, isPending: isRemoving } =
     useDeleteV1RemoveSharedCredential({
       request: getTenantRequestInit(orgID, null),
@@ -35,18 +36,14 @@ export function useRemoveConnectionDialog({
 
   async function handleRemove() {
     let revoked: boolean | null = null;
+    setHasFailed(false);
     try {
       const response = await remove({ credId: connection.id });
       if (response.status === 200) revoked = response.data.revoked;
     } catch (error) {
       // A trigger needs it: `HAS_TRIGGERS` in shared_credential_access.py.
       if (error instanceof ApiError && error.status === 409) setIsInUse(true);
-      else
-        toast({
-          title: `Couldn't remove ${service}`,
-          description: "Please try again.",
-          variant: "destructive",
-        });
+      else setHasFailed(true);
       return;
     }
     toast({
@@ -58,10 +55,12 @@ export function useRemoveConnectionDialog({
             ? `It is signed out at ${service}.`
             : `We couldn't sign it out at ${service}. Take away AutoGPT's access there too.`,
       variant: revoked === false ? "default" : "success",
+      // It asks for something, so it stays until it is closed.
+      duration: revoked === false ? Infinity : undefined,
     });
     onClose();
     void refreshConnections(queryClient);
   }
 
-  return { isRemoving, isInUse, handleRemove };
+  return { isRemoving, isInUse, hasFailed, handleRemove };
 }

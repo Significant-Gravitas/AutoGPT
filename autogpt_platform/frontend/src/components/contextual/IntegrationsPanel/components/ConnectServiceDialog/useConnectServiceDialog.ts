@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { useGetV1ListProviders } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { JUST_YOU, type ConnectOwner } from "./owner/ConnectOwner";
@@ -28,7 +29,7 @@ interface Args {
   /** Opens with the service search already filled in. */
   initialQuery?: string;
   askWhose?: { orgID: string; preset: ConnectOwner | null };
-  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
+  onGiven?: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
 }
 
 export function useConnectServiceDialog({
