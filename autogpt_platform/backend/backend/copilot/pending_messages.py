@@ -59,10 +59,13 @@ PENDING_BUFFER_FULL_REFUSAL = (
     "Wait for the queued messages to be processed, then try again."
 )
 
-# Ephemeral buffer: undrained messages are safe to drop at TTL expiry.
+# Ephemeral buffer: undrained messages are safe to drop at TTL expiry, except
+# ones the allowance holds back (see ``hold_pending_messages``).
 _PENDING_KEY_PREFIX = "copilot:pending:"
 _PENDING_CHANNEL_PREFIX = "copilot:pending:notify:"
 _PENDING_TTL_SECONDS = 3600  # 1 hour — matches stream_ttl default
+# Outlasts the longest allowance window, a week.
+_HELD_TTL_SECONDS = 8 * 24 * 3600
 # A last look pops again after a batch of nothing but malformed entries. One
 # pop takes the whole capped buffer, so this cap only stops a producer that
 # keeps writing them.
@@ -601,6 +604,15 @@ def _from_buffer(data: Any) -> PendingMessage:
     if isinstance(data, dict) and HeldResult.carried_by(data):
         return HeldResult.model_validate(data)
     return PendingMessage.model_validate(data)
+
+
+async def hold_pending_messages(session_id: str) -> None:
+    """Keep what waits until the allowance can have refilled. Best effort."""
+    try:
+        redis = await get_redis_async()
+        await redis.expire(_buffer_key(session_id), _HELD_TTL_SECONDS)
+    except Exception:
+        logger.warning(f"Could not keep what waits in {session_id}", exc_info=True)
 
 
 async def peek_pending_count(session_id: str) -> int:

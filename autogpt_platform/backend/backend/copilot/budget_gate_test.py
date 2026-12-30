@@ -22,6 +22,18 @@ _MOD = "backend.copilot.budget_gate"
 WEEKLY_RESET = datetime(2026, 10, 19, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def queue_redis():
+    """The Redis that holds queued messages."""
+    redis = AsyncMock()
+    redis.llen.return_value = 1
+    with patch(
+        "backend.copilot.pending_messages.get_redis_async",
+        AsyncMock(return_value=redis),
+    ):
+        yield redis
+
+
 @pytest.fixture
 def allowance():
     """The rate-limit reads; tests set what ``check_rate_limit`` does."""
@@ -227,3 +239,24 @@ async def test_queued_messages_wait_when_the_allowance_is_unreadable(allowance, 
     gate = await gate_auto_continue(session, "u-1", platform_billed=True)
     assert gate == AutoContinueGate(proceed=False)
     assert pause_of(session.messages[-1]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [RateLimitExceeded("weekly", WEEKLY_RESET), RateLimitUnavailable()],
+    ids=["used-up", "unreadable"],
+)
+async def test_messages_held_back_outlive_the_buffer_ttl(
+    allowance, queue_redis, failure
+):
+    _, check = allowance
+    check.side_effect = failure
+    session = _session()
+    with patch(f"{_MOD}.upsert_chat_session", AsyncMock()):
+        gate = await gate_auto_continue(session, "u-1", platform_billed=True)
+
+    assert not gate.proceed
+    queue_redis.expire.assert_awaited_once_with(
+        f"copilot:pending:{{{session.session_id}}}", 8 * 24 * 3600
+    )
