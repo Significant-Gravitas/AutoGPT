@@ -18,6 +18,7 @@ import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
 } from "@/services/org-team/header-names";
+import { startPendingOpen } from "@/services/org-team/pending-open";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { Key, storage } from "@/services/storage/local-storage";
@@ -521,6 +522,14 @@ describe("an organization the server stops letting the member use", () => {
       await openPage("/home");
       await openPage("/library");
       expect(router.replace).toHaveBeenCalledTimes(3);
+    });
+
+    it("gives way to an organization opened since, on a page of its own", async () => {
+      // An invitation accepted just before, whose "See {team}" goes on now.
+      startPendingOpen();
+      await openPage("/teams/design");
+
+      expect(router.replace).toHaveBeenCalledTimes(1);
     });
 
     it("is told from one pressed since, which is followed", async () => {

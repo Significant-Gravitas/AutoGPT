@@ -4,6 +4,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
 import {
   type Org,
@@ -327,3 +328,27 @@ test.each([
     expect(screen.queryByText("You're in Northwind now")).toBeNull();
   },
 );
+
+test("there, back and there again before the flags are read is one switch, from the last page", async () => {
+  let answerFlags = () => {};
+  const flags = new Promise<void>((resolve) => (answerFlags = resolve));
+  const refresh = vi
+    .spyOn(getQueryClient(), "invalidateQueries")
+    .mockReturnValue(flags);
+  onTestFinished(() => refresh.mockRestore());
+  const members = holdMembersOf(NORTHWIND.id);
+  members.release();
+
+  await switchFrom("/library", /^Northwind/);
+  await userEvent.click(screen.getByRole("button", { name: /^Sam Okafor/ }));
+  window.history.replaceState(null, "", "/artifacts");
+  await userEvent.click(screen.getByRole("button", { name: /^Northwind/ }));
+  arrive();
+  answerFlags();
+
+  expect(
+    await screen.findByRole("button", { name: "Open Files" }),
+  ).toBeDefined();
+  // The first switch would have read the role too.
+  expect(members.asked()).toBe(1);
+});

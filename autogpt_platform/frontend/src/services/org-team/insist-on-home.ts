@@ -1,6 +1,6 @@
 import { isKey } from "@/lib/keyboard";
 
-import { stopWithPendingOpen } from "./pending-open";
+import { stopWithNextOpen, stopWithPendingOpen } from "./pending-open";
 import { useOrgTeamStore } from "./store";
 
 const CHECK_MS = 100;
@@ -47,7 +47,8 @@ interface LostArgs {
  * For somebody who lost the organization they had open. A link they had
  * already pressed can still open its page in place of Home, and that page can
  * write to the URL in turn: this goes Home again after each, until it is
- * there or the person does something themselves. Answers how to stop it.
+ * there, another organization is opened, or the person does something
+ * themselves. Answers how to stop it.
  */
 export function insistOnHomeAfterLoss({ homePath, goHome }: LostArgs) {
   let { state } = window.history;
@@ -57,6 +58,7 @@ export function insistOnHomeAfterLoss({ homePath, goHome }: LostArgs) {
     state = window.history.state;
     goHome();
   });
+  stopWithNextOpen(stop);
   return stop;
 }
 
