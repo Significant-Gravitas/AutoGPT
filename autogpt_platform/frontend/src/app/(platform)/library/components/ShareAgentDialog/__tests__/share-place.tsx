@@ -5,6 +5,7 @@ import { server } from "@/mocks/mock-server";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { render } from "@/tests/integrations/test-utils";
+import type { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 
@@ -137,9 +138,15 @@ export class ShareServer {
   hold: Promise<void> | null = null;
   shares: Record<string, unknown>[] = [];
   stops: string[] = [];
+  /** Every request the box made. */
+  requests: string[] = [];
 
   listen() {
     server.use(
+      http.all(`${API}/*`, ({ request }) => {
+        if (/\/(orgs|graphs)\//.test(request.url))
+          this.requests.push(request.url);
+      }),
       http.get(`${API}/orgs/org-1/workspaces`, () => reply(this.teams)),
       http.get(`${API}/orgs/org-1/members`, () => reply(MEMBERS)),
       http.get(`${API}/graphs/graph-1/versions`, () => reply(this.versions)),
@@ -214,11 +221,15 @@ export function seedPerson(userId = "nicholas") {
   });
 }
 
-export function openBox(agent: LibraryAgent = WORKFLOW) {
+export function openBox(
+  agent: LibraryAgent = WORKFLOW,
+  queryClient?: QueryClient,
+) {
   return render(
     <>
       <ShareAgentDialog agent={agent} isOpen setIsOpen={() => {}} />
       <Toaster />
     </>,
+    { queryClient },
   );
 }

@@ -62,6 +62,7 @@ export function useShareActions({
 
   async function share(teamId: string, terms: Terms) {
     setFailedTeamId(null);
+    setFailedStopId(null);
     try {
       const response = await shareGraph({
         orgId,
