@@ -16,6 +16,7 @@ import { useSending } from "../../useSending";
 import { useAddressCheck } from "../AddressCheck/useAddressCheck";
 import { refreshSetups, toUnchangedTerms } from "../CustomerSetups/helpers";
 import { describeLost, hasEnded } from "./helpers";
+import { useNewPlace } from "./useNewPlace";
 
 interface Args {
   setup: PendingCustomerSetup;
@@ -40,10 +41,12 @@ export function useFixAddress({ setup, setups, onClose }: Args) {
   const check = useAddressCheck(
     isCanceled ? setups.filter((other) => other.id !== setup.id) : setups,
   );
+  const place = useNewPlace(setup, check.isSettled ? check.account : null);
   const terms = toUnchangedTerms(setup);
 
   function changeAddress(value: string) {
     check.change(value);
+    place.reset();
     setChoice(null);
     setAnswers({});
     setError(null);
@@ -75,6 +78,7 @@ export function useFixAddress({ setup, setups, onClose }: Args) {
             // It was one of the old account's.
             organization_id: null,
             confirmed_account_id: check.account?.user.id ?? null,
+            ...place.terms,
             ...patch,
             email,
           },
@@ -94,7 +98,7 @@ export function useFixAddress({ setup, setups, onClose }: Args) {
 
   function move(patch: Partial<ChangedCustomerSetup> = {}) {
     const email = check.checked;
-    if (!email || !check.isSettled) return;
+    if (!email || !check.isSettled || !place.isSettled) return;
     // The server refuses to save such terms, and would do so only once the old
     // setup is canceled.
     if (hasEnded(setup)) {
@@ -118,6 +122,7 @@ export function useFixAddress({ setup, setups, onClose }: Args) {
 
   return {
     check: { ...check, change: changeAddress },
+    place,
     isCanceled,
     isSending,
     error,

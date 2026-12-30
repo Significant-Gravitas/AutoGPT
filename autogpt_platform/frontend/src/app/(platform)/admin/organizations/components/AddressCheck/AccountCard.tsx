@@ -15,12 +15,13 @@ interface Fact {
 
 interface Props {
   email: string;
+  name?: string;
   image?: string | null;
   isBanned?: boolean;
   facts: Fact[];
 }
 
-export function AccountCard({ email, image, isBanned, facts }: Props) {
+export function AccountCard({ email, name, image, isBanned, facts }: Props) {
   return (
     <div className="rounded-xl border border-border-base">
       <div className="flex items-center gap-3 px-4 py-3">
@@ -32,8 +33,10 @@ export function AccountCard({ email, image, isBanned, facts }: Props) {
           <Text variant="body" weight="medium" className="break-all">
             {email}
           </Text>
-          <Text variant="small" tone="muted">
-            Has an account
+          <Text variant="small" tone="muted" className="break-words">
+            {name?.trim()
+              ? `${name.trim()} · Has an account`
+              : "Has an account"}
           </Text>
         </div>
       </div>

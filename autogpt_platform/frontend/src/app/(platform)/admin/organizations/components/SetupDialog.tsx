@@ -12,10 +12,17 @@ interface Props {
   setup: PendingCustomerSetup;
   job: Exclude<SetupFix, "open-account"> | SetupAction;
   setups: PendingCustomerSetup[];
+  onShowSetup: (setupID: string) => void;
   onClose: () => void;
 }
 
-export function SetupDialog({ setup, job, setups, onClose }: Props) {
+export function SetupDialog({
+  setup,
+  job,
+  setups,
+  onShowSetup,
+  onClose,
+}: Props) {
   switch (job) {
     case "change":
       return <ChangeSetupDialog setup={setup} onClose={onClose} />;
@@ -23,7 +30,12 @@ export function SetupDialog({ setup, job, setups, onClose }: Props) {
       return <CancelSetupDialog setup={setup} onClose={onClose} />;
     case "fix-address":
       return (
-        <FixAddressDialog setup={setup} setups={setups} onClose={onClose} />
+        <FixAddressDialog
+          setup={setup}
+          setups={setups}
+          onShowSetup={onShowSetup}
+          onClose={onClose}
+        />
       );
     default:
       return <SetupFixDialog setup={setup} fix={job} onClose={onClose} />;

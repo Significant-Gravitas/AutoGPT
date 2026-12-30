@@ -146,16 +146,13 @@ export function describeCredits(setup: PendingCustomerSetup) {
   return `${formatDollars(setup.credits)} for ${setup.credit_reference}`;
 }
 
-/** The setup's terms on one line, for the box that heads a dialog. */
+/** The plan on one line, for the box that heads a dialog. */
 export function describeTerms(setup: PendingCustomerSetup) {
   return [
     describeTier(setup.tier),
     pluralize(setup.seats, "seat"),
     setup.ends_at ? `through ${formatLastDay(setup.ends_at)}` : "no last day",
-    describeCredits(setup),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].join(" · ");
 }
 
 /** What a save sends to leave the setup as it is; null when this page doesn't

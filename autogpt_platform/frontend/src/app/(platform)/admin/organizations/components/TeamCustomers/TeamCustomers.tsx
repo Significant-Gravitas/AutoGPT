@@ -106,6 +106,7 @@ export function TeamCustomers() {
           setup={dialog.setup}
           job={dialog.job}
           setups={customers.setups ?? []}
+          onShowSetup={customers.showInstead}
           onClose={customers.closeDialog}
         />
       ) : null}

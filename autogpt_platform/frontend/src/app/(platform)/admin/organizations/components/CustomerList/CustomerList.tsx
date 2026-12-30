@@ -70,7 +70,7 @@ export function CustomerList({
         className="ph-no-capture flex flex-col gap-4"
       >
         <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between md:gap-6">
-          <div className="min-w-0 overflow-x-auto">
+          <div className="-m-1 min-w-0 overflow-x-auto p-1">
             {/* The underline is measured as the tabs appear, so they appear anew
                 once their counts are there. */}
             <TabsLineList key={tabs ? "counted" : "loading"}>

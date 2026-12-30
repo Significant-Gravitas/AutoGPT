@@ -59,13 +59,13 @@ export function CustomerPanel({
         aria-describedby={undefined}
         className={
           isWide
-            ? "w-[34rem] max-w-full overflow-y-auto sm:max-w-[34rem]"
-            : "w-[30rem] max-w-full overflow-y-auto sm:max-w-[30rem]"
+            ? "flex w-[34rem] max-w-full flex-col sm:max-w-[34rem]"
+            : "flex w-[30rem] max-w-full flex-col sm:max-w-[30rem]"
         }
       >
         {/* Keeps the customer's address out of what clicks and replays record. */}
-        <div className="ph-no-capture flex flex-col gap-5">
-          <div className="flex items-center gap-3 pr-8">
+        <div className="ph-no-capture flex min-h-0 flex-1 flex-col gap-5">
+          <div className="flex shrink-0 items-center gap-3 pr-8">
             {mark}
             <div className="flex min-w-0 flex-1 flex-col">
               <DialogTitle asChild>
@@ -76,7 +76,9 @@ export function CustomerPanel({
               {subtitle}
             </div>
           </div>
-          {children}
+          <div className="-mx-6 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6">
+            {children}
+          </div>
         </div>
       </SheetContent>
     </Sheet>

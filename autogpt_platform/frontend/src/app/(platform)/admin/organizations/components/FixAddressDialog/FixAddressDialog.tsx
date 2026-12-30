@@ -6,15 +6,23 @@ import { AddressCheck } from "../AddressCheck/AddressCheck";
 import { SetupQuestion } from "../SetupFixes/components/SetupQuestion";
 import { StaffDialog } from "../StaffDialog";
 import { hasEnded } from "./helpers";
+import { NewPlace } from "./NewPlace";
 import { useFixAddress } from "./useFixAddress";
+import { WholeSetup } from "./WholeSetup";
 
 interface Props {
   setup: PendingCustomerSetup;
   setups: PendingCustomerSetup[];
+  onShowSetup: (setupID: string) => void;
   onClose: () => void;
 }
 
-export function FixAddressDialog({ setup, setups, onClose }: Props) {
+export function FixAddressDialog({
+  setup,
+  setups,
+  onShowSetup,
+  onClose,
+}: Props) {
   const fix = useFixAddress({ setup, setups, onClose });
   const { check } = fix;
   const isTooLate = hasEnded(setup);
@@ -26,7 +34,12 @@ export function FixAddressDialog({ setup, setups, onClose }: Props) {
       error={fix.error}
       keepLabel={fix.isCanceled ? "Close" : "Keep it"}
       actionLabel={fix.isCanceled ? "Try again" : "Move it"}
-      isOff={!check.isSettled || isTooLate || fix.choice !== null}
+      isOff={
+        !check.isSettled ||
+        !fix.place.isSettled ||
+        isTooLate ||
+        fix.choice !== null
+      }
       isSending={fix.isSending}
       isHeld={fix.isCanceled}
       onAction={fix.move}
@@ -48,7 +61,12 @@ export function FixAddressDialog({ setup, setups, onClose }: Props) {
             label="New address"
             check={check}
             disabled={fix.isSending}
+            // Leaving would lose a setup that nothing holds any more.
+            onShowWaiting={fix.isCanceled ? undefined : onShowSetup}
           />
+          {check.isSettled && fix.place.isAsked && !fix.choice ? (
+            <NewPlace place={fix.place} disabled={fix.isSending} />
+          ) : null}
           {check.isSettled && !fix.isCanceled ? (
             <Text variant="body" tone="secondary" className="break-words">
               {[
@@ -76,6 +94,7 @@ export function FixAddressDialog({ setup, setups, onClose }: Props) {
           onAnswer={fix.answer}
         />
       ) : null}
+      {fix.error || fix.isCanceled ? <WholeSetup setup={setup} /> : null}
     </StaffDialog>
   );
 }

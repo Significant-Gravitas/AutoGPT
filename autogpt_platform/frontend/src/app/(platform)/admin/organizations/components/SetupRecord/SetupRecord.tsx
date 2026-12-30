@@ -77,24 +77,26 @@ export function SetupRecord({ setup, onFix, onAction, onClose }: Props) {
               Change
             </Button>
           )}
-          {setup.tier ? (
+          <div className="flex flex-wrap gap-2">
+            {setup.tier ? (
+              <Button
+                variant="ghost"
+                size="small"
+                tone="quiet"
+                onClick={() => onAction("fix-address")}
+              >
+                Fix the address
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               size="small"
               tone="quiet"
-              onClick={() => onAction("fix-address")}
+              onClick={() => onAction("cancel")}
             >
-              Fix the address
+              Cancel setup
             </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="small"
-            tone="quiet"
-            onClick={() => onAction("cancel")}
-          >
-            Cancel setup
-          </Button>
+          </div>
         </div>
       </div>
       <dl className="flex flex-col divide-y divide-separator border-y border-separator">

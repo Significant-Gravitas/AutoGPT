@@ -1,5 +1,10 @@
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +53,34 @@ function serve(...posts: Parameters<typeof answers>) {
     }),
   );
   return { steps, sent: saving.sent };
+}
+
+const ABOUT = "They bake bread.\nForty cafes buy it.";
+const HAD = [
+  ["Organization", "Acme"],
+  ["Plan", "Business, 15 seats"],
+  ["Last day", "Jun 30, 2027"],
+  ["Credits", "$2,500.00 for INV-1042"],
+  ["Note", "Annual plan"],
+  ["About", ABOUT],
+];
+
+function had(dialog: Awaited<ReturnType<typeof findDialog>>) {
+  return dialog
+    .getAllByRole("term")
+    .map((term) => [term.textContent, term.nextElementSibling?.textContent]);
+}
+
+function owned(name: string, hasPlan = false) {
+  return {
+    ...ORGANIZATION,
+    org_id: `org-${name}`,
+    name,
+    owner_user_id: "user-9",
+    plan: hasPlan
+      ? { tier: "PRO", seats: 2, status: "active", in_effect: true }
+      : null,
+  };
 }
 
 async function openFixAddress(setup = SETUP) {
@@ -206,7 +239,7 @@ describe("Fix the address", () => {
       },
       { body: { pending: SETUP } },
     );
-    const dialog = await openFixAddress();
+    const dialog = await openFixAddress({ ...SETUP, about: ABOUT });
     await check(dialog, NEW);
     await dialog.findByText(`No account uses ${NEW} yet`);
     press(dialog, "Move it");
@@ -217,10 +250,106 @@ describe("Fix the address", () => {
       ),
     ).toBeDefined();
     expect(dialog.getByLabelText("New address")).toHaveProperty("value", NEW);
+    // Nothing else holds what it had, so it is all here, and only the dialog's
+    // own buttons close it.
+    expect(had(dialog)).toEqual(HAD);
+    expect(dialog.getAllByRole("button", { name: "Close" })).toHaveLength(1);
     expect(mockToast).not.toHaveBeenCalled();
     press(dialog, "Try again");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(steps).toEqual(["cancel", "save", "save"]);
+  });
+
+  it("shows everything the setup had when it isn't known whether it was canceled", async () => {
+    accounts();
+    const { sent } = serve({ body: { pending: SETUP } });
+    server.use(
+      http.delete(`${SETUPS}/setup-1`, answers({ status: 0 }).handler),
+    );
+    const dialog = await openFixAddress({ ...SETUP, about: ABOUT });
+    await check(dialog, NEW);
+    await dialog.findByText(`No account uses ${NEW} yet`);
+    expect(dialog.queryAllByRole("term")).toEqual([]);
+    press(dialog, "Move it");
+
+    expect(
+      await dialog.findByText(/it isn't known whether the setup was canceled/),
+    ).toBeDefined();
+    expect(had(dialog)).toEqual(HAD);
+    expect(sent).toEqual([]);
+  });
+
+  it("asks which organization it is for before it cancels anything", async () => {
+    accounts({
+      email: NEW,
+      id: "user-9",
+      organizations: [owned("Acme"), owned("Lab")],
+    });
+    const { steps, sent } = serve({ body: { pending: SETUP } });
+    const dialog = await openFixAddress();
+    await check(dialog, NEW);
+    await dialog.findByText("Is this the buyer's account?");
+    press(dialog, "Yes, it's theirs");
+    const move = dialog.getByRole("button", { name: "Move it" });
+    expect(move).toHaveProperty("disabled", true);
+    fireEvent.click(dialog.getByRole("radio", { name: /A new one/ }));
+    // The setup's own name, which they use already.
+    expect(
+      dialog.getByText(
+        "They already have an organization called Acme, so this one needs another name.",
+      ),
+    ).toBeDefined();
+    expect(move).toHaveProperty("disabled", true);
+    fireEvent.click(dialog.getByRole("radio", { name: /Lab/ }));
+    expect(steps).toEqual([]);
+    fireEvent.click(move);
+
+    await waitFor(() => expect(steps).toEqual(["cancel", "save"]));
+    expect(sent[0]).toMatchObject({
+      email: NEW,
+      organization_id: "org-Lab",
+      organization_name: null,
+    });
+  });
+
+  it("asks for another name before it cancels when they have one of that name with a plan", async () => {
+    accounts({
+      email: NEW,
+      id: "user-9",
+      organizations: [owned("acme", true)],
+    });
+    const { steps, sent } = serve({ body: { pending: SETUP } });
+    const dialog = await openFixAddress();
+    await check(dialog, NEW);
+    await dialog.findByText("Is this the buyer's account?");
+    press(dialog, "Yes, it's theirs");
+    expect(
+      dialog.getByText(/^They already have an organization called Acme/),
+    ).toBeDefined();
+    type(dialog, "Organization", "Acme Two");
+    expect(steps).toEqual([]);
+    press(dialog, "Move it");
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      organization_id: null,
+      organization_name: "Acme Two",
+      create_another: true,
+    });
+  });
+
+  it("leads to the setup that waits for the new address already", async () => {
+    accounts();
+    const dialog = await openFixAddress();
+    await check(dialog, OTHER.email);
+    fireEvent.click(
+      await dialog.findByRole("button", { name: "Show that setup" }),
+    );
+
+    expect(await findDialog("Saltmarsh")).toBeDefined();
+    expect(
+      screen.queryByRole("dialog", { name: "Fix the address" }),
+    ).toBeNull();
   });
 
   it("doesn't claim to know what became of a save that wasn't answered", async () => {
