@@ -108,6 +108,7 @@ function openBilling(tier: string, organization: typeof ACME = PERSONAL) {
     answers("credits/invoices", []),
     answers("credits/manage", { url: null }),
     answers("orgs/:orgId/plan", ACME_PLAN),
+    answers("orgs/:orgId/members", []),
     answers("chat/usage", {
       tier,
       daily: { percent_used: 12, resets_at: "2099-01-01T00:00:00Z" },
@@ -245,7 +246,7 @@ describe("Billing while the trial's status can't be read", () => {
       screen.getByRole("region", { name: "Your organization's plan" }),
     ).toBeDefined();
     expect(screen.getByText("5 of 6 taken")).toBeDefined();
-    expect(screen.getByRole("link", { name: "Contact us" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Email AutoGPT" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
 
     goOffline();
