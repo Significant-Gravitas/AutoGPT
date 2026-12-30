@@ -56,9 +56,9 @@ afterEach(() => {
 // The email as "Open in my mail" hands it to the mail program.
 function sentEmail() {
   const link = screen.getByRole("link", { name: "Open in my mail" });
-  const [to, query] = (link.getAttribute("href") ?? "")
-    .replace("mailto:", "")
-    .split("?");
+  const href = link.getAttribute("href") ?? "";
+  expect(href).toMatch(/^mailto:/);
+  const [to, query] = href.replace("mailto:", "").split("?");
   const fields = new URLSearchParams(query);
   return {
     to,
