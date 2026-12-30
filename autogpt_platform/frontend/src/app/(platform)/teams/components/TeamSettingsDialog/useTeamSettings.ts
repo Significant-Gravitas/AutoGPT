@@ -37,7 +37,9 @@ export function useTeamSettings({ orgID, team, onClose }: Args) {
     expertManagers: (team.expert_managers ?? "ADMINS") as ExpertManagers,
   });
   const [values, setValues] = useState(saved);
-  const [question, setQuestion] = useState<"private" | "discard" | null>(null);
+  const [question, setQuestion] = useState<
+    "private" | "open" | "discard" | null
+  >(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const refreshTeams = useRefreshTeams(orgID);
 
@@ -108,12 +110,14 @@ export function useTeamSettings({ orgID, team, onClose }: Args) {
     isSaving,
     question,
     keepEditing: () => setQuestion(null),
-    keepOpen: () => {
+    // To going private and to opening up: the answer is no.
+    keepJoinPolicy: () => {
       setQuestion(null);
-      setValues((current) => ({ ...current, joinPolicy: "OPEN" }));
+      setValues((current) => ({ ...current, joinPolicy: saved.joinPolicy }));
     },
     handleSave: () => {
       if (changes.join_policy === "PRIVATE") setQuestion("private");
+      else if (changes.join_policy === "OPEN") setQuestion("open");
       else void save();
     },
     save,
