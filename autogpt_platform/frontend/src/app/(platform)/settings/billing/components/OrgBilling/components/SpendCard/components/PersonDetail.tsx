@@ -57,7 +57,7 @@ export function PersonDetail({ person, teams, orgName, describeTeam }: Props) {
       </Text>
       <ul className="flex flex-col divide-y divide-separator">
         {theirs.map(({ team, total_spent: cents }) => {
-          const { isGeneral, isPrivate } = describeTeam(team.team_id);
+          const { isGeneral, isPrivate } = describeTeam(team);
           return (
             <PanelRow
               key={teamKey(team)}

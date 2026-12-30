@@ -25,6 +25,7 @@ export function WorkAndCharges({ orgName, scrollsIntoView }: Props) {
           }}
           days={card.usage.isNeverUsed ? null : card.spendDays.days}
           scrollsIntoView={scrollsIntoView}
+          onShowEarlier={card.spendDays.showEarlier}
         />
       ) : null}
     </>

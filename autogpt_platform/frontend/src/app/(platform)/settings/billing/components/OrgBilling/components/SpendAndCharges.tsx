@@ -43,6 +43,7 @@ export function SpendAndCharges({ orgName, teams, scrollsIntoView }: Props) {
         teams={onlyTeam ? undefined : teams}
         scrollsIntoView={scrollsIntoView}
         onShowAll={picked ? () => setPicked(null) : undefined}
+        onShowEarlier={spendDays.showEarlier}
       />
     </>
   );

@@ -44,7 +44,7 @@ export function WorkCard({ card, orgName }: Props) {
       }
     >
       {rows.map(({ team, total_spent: used }) => {
-        const { isGeneral, isPrivate } = describeTeam(team.team_id);
+        const { isGeneral, isPrivate } = describeTeam(team);
         return (
           <SpendRow
             key={teamKey(team)}

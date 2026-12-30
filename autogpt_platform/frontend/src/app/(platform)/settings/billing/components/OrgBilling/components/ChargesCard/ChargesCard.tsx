@@ -24,6 +24,8 @@ interface Props {
   scrollsIntoView: boolean;
   // Back from a team's or a person's charges to all of them.
   onShowAll?: () => void;
+  // To the days before the ones shown. Left out when there are none.
+  onShowEarlier?: () => void;
 }
 
 // The charges the viewer's role covers, as the server answers them.
@@ -34,9 +36,17 @@ export function ChargesCard({
   teams,
   scrollsIntoView,
   onShowAll,
+  onShowEarlier,
 }: Props) {
   const card = useChargesCard({ scope, days, teams, scrollsIntoView });
   const { charges, view, isLoading, canShowMore } = card;
+  const showEarlier =
+    days && onShowEarlier && !isLoading && !canShowMore
+      ? () => {
+          onShowEarlier();
+          card.cardRef.current?.focus({ preventScroll: true });
+        }
+      : undefined;
 
   if (card.isError)
     return (
@@ -84,7 +94,10 @@ export function ChargesCard({
         <Skeleton className="my-4 h-64 w-full" />
       ) : charges.length === 0 ? (
         <div className="flex flex-col gap-1 py-4">
-          <Text variant="body">{nothing.title}</Text>
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <Text variant="body">{nothing.title}</Text>
+            {showEarlier ? <ShowEarlier onClick={showEarlier} /> : null}
+          </div>
           {nothing.detail ? (
             <Text variant="small" tone="secondary">
               {nothing.detail}
@@ -116,6 +129,14 @@ export function ChargesCard({
           </ul>
         </>
       )}
+      {showEarlier && charges.length > 0 ? (
+        <div className="flex flex-wrap items-baseline gap-x-2 border-t border-separator py-3">
+          <Text variant="small" tone="secondary">
+            {`That's all from ${days?.label}.`}
+          </Text>
+          <ShowEarlier onClick={showEarlier} />
+        </div>
+      ) : null}
       {card.isRefreshError ? (
         <div
           role="alert"
@@ -149,5 +170,13 @@ export function ChargesCard({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function ShowEarlier({ onClick }: { onClick: () => void }) {
+  return (
+    <Button variant="link" size="inline-xs" onClick={onClick}>
+      Show earlier
+    </Button>
   );
 }

@@ -371,12 +371,36 @@ describe("Where an organization's credits went", () => {
         ...part,
       });
 
+      await user.click(theirs.getByRole("button", { name: "Show earlier" }));
+      const earlier = await findCharges(heading);
+      expect(earlier.getByText("Mar 3 to Dec 23 · Newest first")).toBeDefined();
+      expect(Object.fromEntries(asked.at(-1) ?? [])).toEqual({
+        transaction_count_limit: "25",
+        ...part,
+      });
+
       await user.click(
-        theirs.getByRole("button", { name: "Show all charges" }),
+        earlier.getByRole("button", { name: "Show all charges" }),
       );
       expect(await findCharges("Latest charges")).toBeDefined();
     },
   );
+
+  it("marks a private team the reader isn't told of, once the row says so", async () => {
+    const legal = { ...spentIn("team-legal", "Legal", [used(SAM, 900)]) };
+    const { handler } = spendByDays({
+      month: spendOf("billing", [Object.assign(legal, { is_private: true })]),
+    });
+    openOrgBilling({
+      viewer: PRIYA,
+      plan: planOf(),
+      teams: TEAMS,
+      handlers: [handler],
+    });
+    expect(rowsOf(await card())).toEqual([
+      "LLegalPrivate1 person used credits$9.00",
+    ]);
+  });
 
   it("says what the company-wide row holds", async () => {
     const { user } = await openAsOwner();

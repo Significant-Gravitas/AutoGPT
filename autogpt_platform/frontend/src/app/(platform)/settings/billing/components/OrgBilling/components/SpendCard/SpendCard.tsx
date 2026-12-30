@@ -77,7 +77,7 @@ export function SpendCard({ card, orgName, onShowCharges }: Props) {
                 team={team}
                 orgName={orgName}
                 totalCents={cents}
-                {...describeTeam(team.team_id)}
+                {...describeTeam(team)}
                 onOpen={() => card.open({ team: teamKey(team), person: null })}
               />
             ))}
