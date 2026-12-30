@@ -69,7 +69,7 @@ export function CustomerActions({ org, onJob, onSetUp }: Props) {
               More
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
+          <DropdownMenuContent align="start" collisionPadding={16}>
             {org.access_enabled ? (
               <DropdownMenuItem onSelect={() => onJob("turn-off")}>
                 Turn organizations off…
