@@ -53,6 +53,16 @@ test("somebody else's personal organization is named too", async () => {
   );
 });
 
+test("with organizations off no organization is named, whatever was open", async () => {
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+  openIn(ACME.id);
+  render(<OrganizationTabTitle page="Workflows" otherwise="Library" />);
+
+  await waitFor(() =>
+    expect(document.title).toBe("Library – AutoGPT Platform"),
+  );
+});
+
 // The titles the route crawl checks for.
 test.each([
   ["/library", "Workflows", "Library"],
@@ -72,7 +82,7 @@ test("a page without a title of its own has the site's", async () => {
 });
 
 test("an account without the team pages reads the site's name in the tab, not the error", async () => {
-  openIn(PERSONAL.id);
+  openIn(ACME.id);
   render(<TeamsNotFound />);
 
   expect(screen.getByText("This page could not be found.")).toBeDefined();
