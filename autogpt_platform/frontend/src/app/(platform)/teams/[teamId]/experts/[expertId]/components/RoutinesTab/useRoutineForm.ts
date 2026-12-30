@@ -78,6 +78,7 @@ export function useRoutineForm({
     setPrompt,
     isTimeOpen,
     openTime: () => setIsTimeOpen(true),
+    keepTime: () => setIsTimeOpen(false),
     isOnce,
     setIsOnce,
     setCron,

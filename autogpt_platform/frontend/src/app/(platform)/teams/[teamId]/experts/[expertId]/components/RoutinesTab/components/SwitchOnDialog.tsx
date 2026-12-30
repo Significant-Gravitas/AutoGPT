@@ -108,9 +108,9 @@ export function SwitchOnDialog({
           )}
           <Part title="What you take on">
             {isOtherChoice ? (
-              <Text variant="small" tone="muted">
-                This is for what it may use now. The note for your choice shows
-                as soon as it is on.
+              <Text variant="body" tone="secondary">
+                This note is for what was ticked before. The one for your choice
+                shows once it is on, and you can switch it off there.
               </Text>
             ) : null}
             <RoutineNotice notice={routine.notice ?? ""} />

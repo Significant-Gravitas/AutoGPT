@@ -91,6 +91,21 @@ export function RoutineForm({
           <Part title="When" size="field">
             {form.isTimeOpen ? (
               <>
+                {shown ? (
+                  <div className="flex flex-wrap items-center gap-x-3">
+                    <Text as="span" variant="body" tone="secondary">
+                      Now: {shown.words.times}
+                    </Text>
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="inline-xs"
+                      onClick={form.keepTime}
+                    >
+                      Keep it
+                    </Button>
+                  </div>
+                ) : null}
                 <TimeFields form={form} />
                 <Text variant="small" tone="muted">
                   Times are in your time zone, {timeZone}. A routine can run
@@ -118,7 +133,7 @@ export function RoutineForm({
               <Text variant="body" tone="secondary">
                 Saving makes you responsible for it.
               </Text>
-              <Text variant="small" tone="muted">
+              <Text variant="body" tone="secondary">
                 This is for how it is now. The note for your change shows as
                 soon as it is saved.
               </Text>
