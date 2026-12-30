@@ -14,6 +14,7 @@ import { ViewMoreData } from "../ViewMoreData";
 
 const result = {
   node_exec_id: "exec-1",
+  status: "COMPLETED",
   input_data: { query: "hello" },
   output_data: { answer: ["world"] },
 } as unknown as NodeExecutionResult;
