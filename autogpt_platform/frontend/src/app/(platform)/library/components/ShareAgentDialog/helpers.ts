@@ -207,6 +207,9 @@ export function sortForSharing(teams: Team[]) {
 export interface SharedRow {
   grant: GrantResponse;
   isStopped: boolean;
+  /** Since when it has the workflow, as the box first showed it: a share made
+   *  again to undo a stop is new to the server. */
+  since: Date;
 }
 
 /** The teams that have the workflow, oldest first, and in their old places
@@ -215,19 +218,20 @@ export function shareRows(
   grants: GrantResponse[],
   stopped: GrantResponse[],
 ): SharedRow[] {
-  const placeOf = (grant: GrantResponse) =>
-    new Date(
-      (
-        stopped.find((old) => old.principal_id === grant.principal_id) ?? grant
-      ).created_at,
-    ).getTime();
+  const isOf = (teamId: string) => (grant: GrantResponse) =>
+    grant.principal_id === teamId;
   const gone = stopped.filter(
-    (old) => !grants.some((grant) => grant.principal_id === old.principal_id),
+    (grant) => !grants.some(isOf(grant.principal_id)),
   );
-  return [
-    ...grants.map((grant) => ({ grant, isStopped: false })),
-    ...gone.map((grant) => ({ grant, isStopped: true })),
-  ].sort((a, b) => placeOf(a.grant) - placeOf(b.grant));
+  return [...grants, ...gone]
+    .map((grant) => ({
+      grant,
+      isStopped: gone.includes(grant),
+      since: new Date(
+        (stopped.find(isOf(grant.principal_id)) ?? grant).created_at,
+      ),
+    }))
+    .sort((a, b) => a.since.getTime() - b.since.getTime());
 }
 
 const MOST_PILLS = 6;

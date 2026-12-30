@@ -19,6 +19,7 @@ import { TeamTerms } from "./TeamTerms/TeamTerms";
 interface Props {
   grant: GrantResponse;
   isStopped: boolean;
+  since: Date;
   /** Null for a private team the person can't see. */
   team: Team | null;
   versions: GraphModel[];
@@ -31,6 +32,7 @@ interface Props {
 export function GrantRow({
   grant,
   isStopped,
+  since,
   team,
   versions,
   organizationName,
@@ -97,10 +99,10 @@ export function GrantRow({
     );
   }
 
-  const kept = describeKept(grant, versions, now);
+  const kept = describeKept({ ...grant, created_at: since }, versions, now);
   const note = actions.notes[teamId];
-  const day = formatDayInSentence(grant.created_at, now);
-  const since = /^\w+$/.test(day) ? `shared ${day}` : `shared on ${day}`;
+  const day = formatDayInSentence(since, now);
+  const shared = /^\w+$/.test(day) ? `shared ${day}` : `shared on ${day}`;
 
   return (
     <SharedTeamRow
@@ -109,7 +111,7 @@ export function GrantRow({
       failure={failure}
       action={
         <TeamTerms
-          head={<SharedTeamWords team={team} detail={joined(size, since)} />}
+          head={<SharedTeamWords team={team} detail={joined(size, shared)} />}
           names={names}
           capability={grant.capability}
           kept={kept}

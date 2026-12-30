@@ -48,11 +48,12 @@ export function SharedWith({
       </div>
       <ul className="flex flex-col divide-y divide-separator">
         <OwnerRow owner={owner} organizationName={organizationName} />
-        {rows.map(({ grant, isStopped }) => (
+        {rows.map(({ grant, isStopped, since }) => (
           <GrantRow
             key={grant.principal_id}
             grant={grant}
             isStopped={isStopped}
+            since={since}
             team={teamOf(grant)}
             versions={versions}
             organizationName={organizationName}

@@ -134,8 +134,8 @@ describe.each([
     expect(acme.shares).toEqual([
       { ...SALES_AS_SHARED, capability: "EXECUTE" },
     ]);
-    // A new share, which began today, of a version the team had before.
-    await salesSays("as it was on Dec 1");
+    // A new share to the server; the row reads as it did before.
+    await salesSays("as it was on Dec 11");
     const names = within(await sharedWith())
       .getAllByRole("listitem")
       .map((row) => row.textContent?.slice(1, 7));
