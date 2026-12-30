@@ -79,10 +79,7 @@ beforeEach(() => {
   signInAs(GRACE);
 });
 
-afterEach(() => {
-  signOut();
-  vi.restoreAllMocks();
-});
+afterEach(signOut);
 
 describe("The Company-wide tab", () => {
   test("lists only what belongs to no team, those in folders too", async () => {
@@ -122,23 +119,38 @@ describe("The Company-wide tab", () => {
   });
 
   test("a link brings its list on screen, a press on the tab moves nothing", async () => {
-    const scrolled = vi
-      .spyOn(Element.prototype, "scrollIntoView")
-      .mockImplementation(() => {});
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
-      ...new DOMRect(),
-      top: window.innerHeight,
-    } as DOMRect);
+    let answer = () => {};
+    const isAsked = new Promise<void>((resolve) => (answer = resolve));
     serve([CHECKLIST]);
+    server.use(
+      http.get("/api/proxy/api/library/agents", async ({ request }) => {
+        if (new URL(request.url).searchParams.has("company_wide")) {
+          await isAsked;
+        }
+        return HttpResponse.json({
+          agents: [CHECKLIST],
+          pagination: { ...PAGE, total_items: 1 },
+        });
+      }),
+    );
     openPage("?tab=company-wide");
+    await screen.findByRole("tab", { name: "Company-wide" });
+    const tabs = document.querySelector('[data-slot="library-tabs"]')!;
+    const scrollIntoView = vi.fn();
+    Object.assign(tabs, {
+      scrollIntoView,
+      // Down at the bottom of the window, as on a phone.
+      getBoundingClientRect: () => ({ top: window.innerHeight }),
+    });
+    answer();
 
     expect(await screen.findByText("New starter checklist")).toBeDefined();
-    await waitFor(() => expect(scrolled).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
 
     await userEvent.click(screen.getByRole("tab", { name: /^All/ }));
     await userEvent.click(screen.getByRole("tab", { name: "Company-wide" }));
     expect(await screen.findByText("New starter checklist")).toBeDefined();
-    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
   test.each([

@@ -184,7 +184,7 @@ export function LibraryAgentList({
         )}
 
       {!selectedFolderId && (
-        <div ref={tabsRef} className="scroll-mt-20">
+        <div ref={tabsRef} data-slot="library-tabs" className="scroll-mt-20">
           <LibrarySubSection
             tabs={tabs}
             activeTab={activeTab}
