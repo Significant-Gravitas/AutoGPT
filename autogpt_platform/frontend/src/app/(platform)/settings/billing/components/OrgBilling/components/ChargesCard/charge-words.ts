@@ -3,9 +3,9 @@ import { differenceInCalendarDays } from "date-fns";
 
 import { formatCents } from "../../../../helpers";
 import {
-  DELETED_TEAM,
   COMPANY_WIDE,
   NOBODY,
+  teamName,
   withYou,
 } from "../../../../org-places";
 import type { SpendDays } from "../../../../spend-days";
@@ -78,7 +78,7 @@ export function chargedTo(
     : NOBODY;
   if (charge.transaction_type !== "USAGE")
     return charge.initiated_by_user_id ? person : "";
-  const team = charge.team_id ? charge.team_name || DELETED_TEAM : COMPANY_WIDE;
+  const team = charge.team_id ? teamName(charge) : COMPANY_WIDE;
   return [
     shows.person ? person : null,
     shows.team ? team : null,

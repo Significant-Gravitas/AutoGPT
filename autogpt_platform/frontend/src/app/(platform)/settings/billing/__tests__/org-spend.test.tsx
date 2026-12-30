@@ -389,7 +389,9 @@ describe("Where an organization's credits went", () => {
   it("marks a private team the reader isn't told of, once the row says so", async () => {
     const legal = { ...spentIn("team-legal", "Legal", [used(SAM, 900)]) };
     const { handler } = spendByDays({
-      month: spendOf("billing", [Object.assign(legal, { is_private: true })]),
+      month: spendOf("billing", [
+        Object.assign(legal, { team_is_private: true }),
+      ]),
     });
     openOrgBilling({
       viewer: PRIYA,
@@ -562,6 +564,58 @@ describe("The spend of someone who doesn't look after the plan", () => {
     expect(
       screen.queryByRole("region", { name: "Where the credits went" }),
     ).toBeNull();
+  });
+
+  it("doesn't name a private team a member has left, and opens nothing", async () => {
+    const unnamed = spentIn("team-legal", null, [used(SAM, 900, true)], false);
+    const { handler } = spendByDays({
+      month: spendOf("own", [
+        Object.assign(unnamed, { team_is_private: true }),
+        spentIn("team-gone", null, [used(SAM, 500, true)], false),
+      ]),
+    });
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      teams: TEAMS,
+      handlers: [
+        handler,
+        http.get("*/api/credits/transactions", () =>
+          HttpResponse.json({
+            view: "own",
+            transactions: [
+              {
+                id: "left",
+                transaction_key: "left",
+                transaction_time: "2026-12-22T15:05:00Z",
+                transaction_type: "USAGE",
+                activity_type: "agent_run",
+                amount: -900,
+                agent_name: "Contract check",
+                team_id: "team-legal",
+                team_name: null,
+                team_is_private: true,
+                initiated_by_user_id: SAM.user_id,
+                initiated_by_name: SAM.name,
+                initiated_by_you: true,
+                charges: [],
+              },
+            ],
+            next_cursor: null,
+          }),
+        ),
+      ],
+    });
+
+    const region = await card("What your work used");
+    expect(rowsOf(region)).toEqual([
+      "A private teamPrivate$9.00",
+      "A deleted team$5.00",
+    ]);
+    expect(region.queryByRole("link")).toBeNull();
+    expect(region.queryByRole("button", { name: /private team/ })).toBeNull();
+    const charges = await findCharges("Your charges");
+    expect(charges.getByText("A private team")).toBeDefined();
   });
 
   it("tells a member who used nothing what will show", async () => {

@@ -3,6 +3,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
 import { daysToLastDay, plural, roughSpan } from "../../../../org-dates";
+import { teamName } from "../../../../org-places";
 import type { CreditsPace } from "../../../../useCreditsPace";
 import { displayName } from "../../../PlanContact/owner-message";
 
@@ -42,7 +43,7 @@ export function mostUsedLine({ teams, total_spent: total }: OrgSpend) {
   if (total <= 0) return null;
   const [top] = teams;
   if (!top.team_id) return null;
-  const name = top.team_name ?? "A deleted team";
+  const name = teamName(top);
   return teams.length === 1 ? `All in ${name}` : `${name} used the most`;
 }
 
