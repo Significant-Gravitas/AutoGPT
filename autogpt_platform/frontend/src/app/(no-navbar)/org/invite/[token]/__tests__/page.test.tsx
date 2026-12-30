@@ -636,7 +636,7 @@ describe("one step before someone with a role joins", () => {
     );
     await heading("One step before you join Acme Inc");
     await userEvent.click(button("Email me a link"));
-    await screen.findByRole("button", { name: "I've confirmed it" });
+    await screen.findByRole("button", { name: "I've confirmed my address" });
   }
 
   it("asks the question once the link was opened, whatever this browser still remembers", async () => {
@@ -667,7 +667,7 @@ describe("one step before someone with a role joins", () => {
     openPage();
     await sendTheLink();
 
-    await userEvent.click(button("I've confirmed it"));
+    await userEvent.click(button("I've confirmed my address"));
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -678,7 +678,7 @@ describe("one step before someone with a role joins", () => {
     expect(screen.queryByRole("button", { name: "Join Acme Inc" })).toBeNull();
 
     isConfirmed = true;
-    await userEvent.click(button("I've confirmed it"));
+    await userEvent.click(button("I've confirmed my address"));
     expect(await heading("Join Acme Inc?")).toBeDefined();
   });
 
@@ -699,9 +699,11 @@ describe("one step before someone with a role joins", () => {
     answer = new Promise((resolve) => {
       finish = resolve;
     });
-    await userEvent.click(button("I've confirmed it"));
+    await userEvent.click(button("I've confirmed my address"));
     await waitFor(() =>
-      expect(button("I've confirmed it").hasAttribute("disabled")).toBe(true),
+      expect(button("I've confirmed my address").hasAttribute("disabled")).toBe(
+        true,
+      ),
     );
     finish();
 
@@ -710,7 +712,7 @@ describe("one step before someone with a role joins", () => {
         expect.objectContaining({ title: "We couldn't check your address" }),
       ),
     );
-    expect(button("I've confirmed it")).toBeDefined();
+    expect(button("I've confirmed my address")).toBeDefined();
   });
 
   it.each([

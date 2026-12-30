@@ -98,7 +98,7 @@ export function StepFirstView({
             disabled={isChecking}
             onClick={onCheck}
           >
-            I&apos;ve confirmed it
+            I&apos;ve confirmed my address
           </Button>
         </div>
       ) : (
