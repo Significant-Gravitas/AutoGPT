@@ -3,6 +3,7 @@ import { getGetV2ListGrantsSharedWithMyTeamsQueryKey } from "@/app/api/__generat
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -154,6 +155,9 @@ describe("SharedWithTeamsSection", () => {
     expect(rows).toHaveLength(4);
     expect(rows[0]).toContain("Ops Copilot");
     expect(rows[0]).toContain("Automates the ops runbook.");
+    expect(screen.getAllByTitle("Automates the ops runbook.")).not.toHaveLength(
+      0,
+    );
     expect(rows[0]).toContain("Growth can run it · shared today");
     expect(rows[1]).toContain("Growth can view it · shared yesterday");
     expect(rows[2]).toContain("General can run it · shared Dec 11");
@@ -246,6 +250,42 @@ describe("SharedWithTeamsSection", () => {
 
     expect(await screen.findByText("Ops Copilot")).toBeDefined();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes loaded workflows off the page once the server refuses the person", async () => {
+    answerWith([RECEIVED_GRANT]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<SharedWithTeamsSection />, { queryClient });
+    await screen.findByText("Ops Copilot");
+
+    server.use(
+      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 403 })),
+    );
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("shared-with-teams-section")).toBeNull(),
+    );
+    expect(screen.queryByText("Ops Copilot")).toBeNull();
+    expect(screen.queryByRole("link", { name: /^Run/ })).toBeNull();
+  });
+
+  it("keeps loaded workflows when a later refresh only fails", async () => {
+    answerWith([RECEIVED_GRANT]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<SharedWithTeamsSection />, { queryClient });
+    await screen.findByText("Ops Copilot");
+
+    server.use(
+      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 500 })),
+    );
+    await act(() => queryClient.invalidateQueries());
+
+    expect(screen.getByText("Ops Copilot")).toBeDefined();
   });
 
   it("shows nothing, and no Try again, to someone the server refuses", async () => {

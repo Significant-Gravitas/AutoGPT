@@ -28,9 +28,10 @@ export function useSharedWithTeamsSection() {
     },
   });
   const error: unknown = query.error;
-  // Refused, as after leaving the organization: asking again changes nothing.
+  // Refused, as after leaving the organization: what had loaded goes too, and
+  // asking again changes nothing.
   const isRefused = error instanceof ApiError && error.status === 403;
-  const grants = isShown ? (query.data ?? []) : [];
+  const grants = isShown && !isRefused ? (query.data ?? []) : [];
 
   return {
     orgId,
