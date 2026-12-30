@@ -36,6 +36,7 @@ function isExternalPickerOpen(): boolean {
 export function DialogWrap({
   children,
   title,
+  screenReaderTitle,
   variant,
   styling = {},
   className,
@@ -140,7 +141,7 @@ export function DialogWrap({
             </RXDialog.Title>
           ) : (
             <RXDialog.Title data-slot="dialog-title" className="sr-only">
-              Dialog
+              {screenReaderTitle}
             </RXDialog.Title>
           )}
 

@@ -55,7 +55,11 @@ async def test_every_member_reads_what_a_run_found_and_how(
         [run] = await _runs(api, scene, expert_id, person)
         assert (run["routine_id"], run["title"]) == (routine.id, "Digest")
         assert (run["status"], run["reason"]) == ("succeeded", None)
-        assert run["started_at"] <= run["ended_at"]
+        # As times: in text "…09Z" comes after "…09.083Z".
+        started, ended = [
+            datetime.fromisoformat(run[key]) for key in ("started_at", "ended_at")
+        ]
+        assert started <= ended
         assert run["responsible_user_id"] == scene.lead.user_id
         assert run["result"] == FOUND
         assert run["session_id"] == chat.session_id
