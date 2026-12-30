@@ -141,7 +141,7 @@ describe("All teams", () => {
     expect(words("Design")).toContain("Brand, product and launch work");
     expect(words("Design")).toContain("9 members");
     expect(words("Design")).toContain("6 workflows");
-    // Under the name, and in its own column.
+    // In its own column, and under the name on a phone.
     expect(words("Ops").filter((text) => text === "1 workflow")).toHaveLength(
       2,
     );
