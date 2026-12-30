@@ -6,12 +6,14 @@ import {
   getGetV1OnboardingStateResponseMock,
   getPatchV1UpdateOnboardingStateResponseMock,
 } from "@/app/api/__generated__/endpoints/onboarding/onboarding.msw";
+import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetV2GetPersonalOrganizationContextResponseMock } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { OnboardingStep } from "@/app/api/__generated__/models/onboardingStep";
 import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/onboardingWizardProgress";
 import type { UserOnboardingUpdate } from "@/app/api/__generated__/models/userOnboardingUpdate";
 import { Providers } from "@/app/providers";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { getQueryClient } from "@/lib/react-query/queryClient";
@@ -28,6 +30,7 @@ import {
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { render as renderTheApp } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
 import {
   afterEach,
@@ -179,6 +182,12 @@ vi.mock("../steps/PreparingStep", () => ({
 let stored: StoredDraft<OnboardingWizardProgress>;
 let completedSteps: OnboardingStep[];
 
+const TERMS = {
+  tier: "BUSINESS",
+  seats: 15,
+  ends_at: new Date("2027-07-01T00:00:00Z"),
+  credits: 250_000,
+} as const;
 const PERSONAL_ORG = "personal-org";
 const COMPANY_ORG = "company-org";
 let readsOfTheAccount = 0;
@@ -216,6 +225,7 @@ function serveAccount({
           team_plan_waiting: teamPlanWaiting,
           team_plan_organization_name: teamPlanName,
           team_plan_about: teamPlanAbout,
+          team_plan_terms: teamPlanWaiting ? TERMS : null,
         }),
       );
     }),
@@ -375,6 +385,83 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(shownPlanSteps).toEqual([]);
   });
 
+  it("says what the plan gives, credits too, and whom it was set up for", async () => {
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByText("Set up by AutoGPT for pat@example.com"),
+    ).toBeDefined();
+    for (const [term, value] of [
+      ["Seats", "15, one is yours"],
+      ["Last day", "Jun 30, 2027"],
+      ["Credits", "$2,500.00"],
+      ["Owner", "You"],
+    ]) {
+      const row = screen.getByText(term).parentElement;
+      expect(row?.textContent).toContain(value);
+    }
+    expect(screen.getByText("You can rename it later.")).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "Log out" }).getAttribute("href"),
+    ).toBe("/logout");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+    expect(await screen.findByText("Enter a name.")).toBeDefined();
+  });
+
+  it("offers a waiting invitation first, and keeps the welcome open after joining though the plan no longer waits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    server.use(
+      getGetV2ListPendingInvitationsForCurrentUserMockHandler([
+        {
+          id: "inv-northwind",
+          org_id: COMPANY_ORG,
+          org_name: "Northwind",
+          org_slug: "northwind",
+          is_admin: false,
+          is_billing_manager: false,
+          expires_at: new Date("2026-12-28T12:00:00Z"),
+          created_at: new Date("2026-12-21T12:00:00Z"),
+        },
+      ]),
+      http.post("*/api/invitations/by-id/inv-northwind/accept", () => {
+        serveAccount({ covered: true });
+        return HttpResponse.json({ message: "Invitation accepted" });
+      }),
+    );
+    render(
+      <NuqsTestingAdapter hasMemory>
+        <OnboardingPage />
+      </NuqsTestingAdapter>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "View the invitation to Northwind",
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join Northwind" }),
+    );
+    const welcome = { name: "You're in Northwind" };
+    expect(await screen.findByRole("dialog", welcome)).toBeDefined();
+    const looks = readsOfTheAccount;
+    await vi.advanceTimersByTimeAsync(2 * TEAM_PLAN_REFRESH_MS);
+    expect(readsOfTheAccount).toBe(looks);
+    expect(screen.getByRole("dialog", welcome)).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
+  });
+
   it.each([
     ["changes", " And cakes.", "We bake bread. And cakes."],
     ["empties", null, ""],
@@ -456,7 +543,12 @@ describe("onboarding for someone a team organization's plan covers", () => {
 
   it("follows the plan while they wait: a new name, a look that fails, then no plan, which lays out the wizard", async () => {
     serveAccount({ covered: false, teamPlanWaiting: true });
-    render(<OnboardingPage />);
+    render(
+      <>
+        <OnboardingPage />
+        <Toaster />
+      </>,
+    );
     fireEvent.change(await screen.findByLabelText("Organization name"), {
       target: { value: "Acme" },
     });
@@ -475,6 +567,9 @@ describe("onboarding for someone a team organization's plan covers", () => {
       teamPlanWaiting: true,
       teamPlanName: "Globex",
     });
+    expect(
+      await screen.findByText("Failed to create organization"),
+    ).toBeDefined();
     const globex = { name: "Create Globex" };
     expect(await screen.findByRole("button", globex)).toBeDefined();
     expect(
