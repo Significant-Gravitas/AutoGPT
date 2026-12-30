@@ -49,6 +49,8 @@ function workThere(
 const LONGEST_NAME_ON_A_BUTTON = 24;
 
 /** "Join Acme", or "Join" when the name is too long for a button. */
-export function buttonWithName(verb: string, name: string) {
-  return [...name].length > LONGEST_NAME_ON_A_BUTTON ? verb : `${verb} ${name}`;
+export function buttonWithName(verb: string, name: string, short = verb) {
+  return [...name].length > LONGEST_NAME_ON_A_BUTTON
+    ? short
+    : `${verb} ${name}`;
 }

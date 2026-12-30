@@ -6,12 +6,16 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 
 import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { AllTeamsView } from "./components/AllTeamsView/AllTeamsView";
+import { OwnPlaceTeams } from "./components/OwnPlaceTeams/OwnPlaceTeams";
+import { TeamPagesError } from "./components/TeamPagesError";
 import { useTeamPagesGate } from "./useTeamPagesGate";
 
 export default function AllTeamsPage() {
   const gate = useTeamPagesGate();
   if (gate.status === "hidden") notFound();
   if (gate.status === "loading") return <AllTeamsSkeleton />;
+  if (gate.status === "failed") return <TeamPagesError />;
+  if (gate.status === "own") return <OwnPlaceTeams />;
   return (
     <>
       <OrganizationTabTitle page="All teams" />

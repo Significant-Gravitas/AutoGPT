@@ -6,14 +6,20 @@ import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { MyInvitationsSection } from "./components/MyInvitationsSection/MyInvitationsSection";
-import { PersonalOrgSettings } from "./components/PersonalOrgSettings/PersonalOrgSettings";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
+import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
 import { useOrganizationSettingsPage } from "./useOrganizationSettingsPage";
 
 export default function OrganizationSettingsPage() {
   const { enabled, ready } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
   if (!ready) return <OrganizationSettingsSkeleton />;
   if (!enabled) notFound();
+  return <OrganizationSettingsGate />;
+}
+
+function OrganizationSettingsGate() {
+  const { isInOrganization } = useLeaveInOwnPlace();
+  if (!isInOrganization) return <OrganizationSettingsSkeleton />;
   return <OrganizationSettingsPageContent />;
 }
 
@@ -60,27 +66,18 @@ function OrganizationSettingsPageContent() {
         </Text>
         <Text variant="body" tone="muted">
           Manage {org.name}
-          {org.is_personal ? ", your personal organization" : ""}
         </Text>
       </div>
       <MyInvitationsSection />
-      {org.is_personal ? (
-        <PersonalOrgSettings
-          org={org}
-          isAdmin={isAdmin}
-          onOrgChanged={refetchOrg}
-        />
-      ) : (
-        <TeamOrgSettings
-          org={org}
-          members={members}
-          currentMember={currentMember}
-          isOwner={isOwner}
-          isAdmin={isAdmin}
-          onOrgChanged={refetchOrg}
-          onMembersChanged={refetchMembers}
-        />
-      )}
+      <TeamOrgSettings
+        org={org}
+        members={members}
+        currentMember={currentMember}
+        isOwner={isOwner}
+        isAdmin={isAdmin}
+        onOrgChanged={refetchOrg}
+        onMembersChanged={refetchMembers}
+      />
     </div>
   );
 }

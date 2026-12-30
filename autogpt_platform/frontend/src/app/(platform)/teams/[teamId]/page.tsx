@@ -4,7 +4,9 @@ import { notFound, useParams } from "next/navigation";
 
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 
+import { TeamPagesError } from "../components/TeamPagesError";
 import { useTeamPagesGate } from "../useTeamPagesGate";
+import { TeamElsewhere } from "./components/TeamElsewhere/TeamElsewhere";
 import { TeamPlaceView } from "./components/TeamPlaceView/TeamPlaceView";
 
 export default function TeamPlacePage() {
@@ -12,6 +14,8 @@ export default function TeamPlacePage() {
   const gate = useTeamPagesGate();
   if (gate.status === "hidden") notFound();
   if (gate.status === "loading") return <TeamPlaceSkeleton />;
+  if (gate.status === "failed") return <TeamPagesError />;
+  if (gate.status === "own") return <TeamElsewhere teamID={teamId} />;
   return (
     <TeamPlaceView
       key={`${gate.orgID}:${teamId}`}
