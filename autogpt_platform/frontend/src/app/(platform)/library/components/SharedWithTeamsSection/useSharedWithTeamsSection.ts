@@ -28,10 +28,17 @@ export function useSharedWithTeamsSection() {
       select: (res) => res.data as ReceivedGrantResponse[],
     },
   });
-  const error: unknown = query.error;
   // Refused, as after leaving the organization: what had loaded goes too, and
-  // asking again changes nothing.
-  const isRefused = error instanceof ApiError && error.status === 403;
+  // asking again changes nothing. Remembered until a refresh works, since the
+  // query keeps the old list and a later failure of another kind replaces the
+  // refusal.
+  const [refusedOrgId, setRefusedOrgId] = useState<string | null>(null);
+  const error: unknown = query.error;
+  const isRefusal = error instanceof ApiError && error.status === 403;
+  if (isRefusal && refusedOrgId !== orgId) setRefusedOrgId(orgId);
+  if (query.isSuccess && refusedOrgId === orgId && orgId !== null)
+    setRefusedOrgId(null);
+  const isRefused = isRefusal || (orgId !== null && refusedOrgId === orgId);
   const grants = isShown && !isRefused ? (query.data ?? []) : [];
 
   return {
