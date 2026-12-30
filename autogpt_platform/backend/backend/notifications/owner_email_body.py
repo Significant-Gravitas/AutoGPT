@@ -31,6 +31,10 @@ ImageType = Literal["image/png", "image/jpeg", "image/gif", "image/webp"]
 MAX_IMAGES = 8
 MAX_BODY_LENGTH = 50_000
 
+DEFAULT_SENDER = "AutoGPT"
+WORKFLOW_SENDER = "your workflow"
+EXPERT_SENDER = "your expert"
+
 
 class InlineImage(BaseModel):
     source: str

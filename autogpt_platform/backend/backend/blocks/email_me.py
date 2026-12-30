@@ -16,6 +16,8 @@ from backend.data.db_accessors import expert_check_db
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
 from backend.notifications.owner_email_body import (
+    EXPERT_SENDER,
+    WORKFLOW_SENDER,
     BodyFormat,
     InlineImage,
     image_sources,
@@ -93,7 +95,10 @@ class SendEmailToMeBlock(Block):
             sources = await asyncio.to_thread(
                 image_sources, input_data.body, input_data.body_format
             )
-            images = await fetch_images(sources, execution_context)
+            images, sender_name = await asyncio.gather(
+                fetch_images(sources, execution_context),
+                _sender_name(user_id, execution_context),
+            )
             await self.send_to_owner(
                 user_id,
                 input_data.subject,
@@ -101,7 +106,7 @@ class SendEmailToMeBlock(Block):
                 input_data.link or None,
                 input_data.body_format,
                 images,
-                sender_name=await _sender_name(user_id, execution_context),
+                sender_name=sender_name,
             )
         except (ValueError, RuntimeError, TimeoutError) as e:
             yield "error", str(e)
@@ -124,10 +129,16 @@ class SendEmailToMeBlock(Block):
 
 
 async def _sender_name(user_id: str, context: ExecutionContext) -> str | None:
+    """Prefer the verified expert's name, then the workflow or chat label.
+    None lets the renderer use its default when the run has no known source.
+    """
+    fallback = None
+    if context.graph_id and not is_copilot_synthetic_id(context.graph_id):
+        fallback = WORKFLOW_SENDER
+    elif context.session_id:
+        fallback = EXPERT_SENDER if context.expert_id else AUTOPILOT_NAME
     if not context.expert_id:
-        if context.graph_id and not is_copilot_synthetic_id(context.graph_id):
-            return "your workflow"
-        return AUTOPILOT_NAME if context.session_id else None
+        return fallback
 
     # A chat turn already checked its expert. A workflow runs outside that turn.
     check = checked_expert(user_id, context.expert_id)
@@ -142,10 +153,10 @@ async def _sender_name(user_id: str, context: ExecutionContext) -> str | None:
             logger.warning(
                 "Could not identify the expert for an owner email", exc_info=True
             )
-            return None
-    if (check.organization_id, check.team_id) != (
+            return fallback
+    if check is None or (check.organization_id, check.team_id) != (
         context.organization_id,
         context.team_id,
     ):
-        return None
-    return check.expert.name
+        return fallback
+    return check.expert.name.strip() or fallback

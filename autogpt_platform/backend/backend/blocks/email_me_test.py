@@ -179,31 +179,35 @@ async def test_chat_email_names_the_expert_from_the_turn(postmark):
 
 
 @pytest.mark.parametrize(
-    "expert_id, team_id, sender",
+    "expert_id, organization_id, team_id, sender",
     [
-        (None, CHECK.team_id, "your workflow"),
-        (CHECK.expert.id, CHECK.team_id, "A&B <News>"),
-        (CHECK.expert.id, "another-team", "AutoGPT"),
-        ("missing", CHECK.team_id, "AutoGPT"),
+        (None, CHECK.organization_id, CHECK.team_id, "your workflow"),
+        (CHECK.expert.id, CHECK.organization_id, CHECK.team_id, "A&B <News>"),
+        (CHECK.expert.id, CHECK.organization_id, "another-team", "your workflow"),
+        (CHECK.expert.id, "another-org", CHECK.team_id, "your workflow"),
+        ("timeout", CHECK.organization_id, CHECK.team_id, "your workflow"),
+        ("missing", CHECK.organization_id, CHECK.team_id, "your workflow"),
     ],
 )
 async def test_workflow_email_uses_only_its_own_expert(
-    postmark, monkeypatch, expert_id, team_id, sender
+    postmark, monkeypatch, expert_id, organization_id, team_id, sender
 ):
     lookup = AsyncMock(
         return_value=CHECK.model_copy(
             update={"expert": CHECK.expert.model_copy(update={"name": "A&B\n<News>"})}
         )
     )
-    if expert_id == "missing":
+    if expert_id == "timeout":
         lookup.side_effect = TimeoutError()
+    if expert_id == "missing":
+        lookup.return_value = None
     db = SimpleNamespace(check_private_expert=lookup)
     monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
     context = ExecutionContext(
         user_id=OWNER,
         graph_id="workflow",
         expert_id=expert_id,
-        organization_id=CHECK.organization_id,
+        organization_id=organization_id,
         team_id=team_id,
     )
     block = SendEmailToMeBlock()
@@ -220,9 +224,28 @@ async def test_workflow_email_uses_only_its_own_expert(
     sent = _sent(postmark)
     assert f"FROM {escape(sender.upper())}" in sent["HtmlBody"]
     assert f"You asked {escape(sender)} to email you this." in sent["HtmlBody"]
+    assert f"FROM {sender.upper()}" in sent["TextBody"]
     assert f"You asked {sender} to email you this." in sent["TextBody"]
     if expert_id:
         lookup.assert_awaited_once_with(OWNER, expert_id)
+    else:
+        lookup.assert_not_awaited()
+
+
+async def test_chat_with_an_unavailable_expert_keeps_the_expert_label(
+    postmark, monkeypatch
+):
+    db = SimpleNamespace(check_private_expert=AsyncMock(side_effect=TimeoutError()))
+    monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+    with patch(
+        "backend.copilot.tools.helpers._bills_own_wallet", AsyncMock(return_value=True)
+    ):
+        await run({"subject": "Digest", "body": "News"}, expert_id=CHECK.expert.id)
+
+    sent = _sent(postmark)
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM YOUR EXPERT" in body
+        assert "You asked your expert to email you this." in body
 
 
 @pytest.mark.parametrize(

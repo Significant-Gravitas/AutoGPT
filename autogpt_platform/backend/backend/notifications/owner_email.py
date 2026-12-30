@@ -17,6 +17,7 @@ from requests import RequestException
 from backend.data.redis_client import get_redis_async
 from backend.notifications.email import EmailSender
 from backend.notifications.owner_email_body import (
+    DEFAULT_SENDER,
     MAX_BODY_LENGTH,
     MAX_IMAGES,
     BodyFormat,
@@ -146,7 +147,7 @@ def render_owner_email(message: OwnerEmail) -> OwnerRenderedEmail:
         image.source: f"image-{n}" for n, image in enumerate(message.images, 1)
     }
     body = render_body(message.body, message.body_format, content_ids)
-    sender_name = message.sender_name or "AutoGPT"
+    sender_name = message.sender_name or DEFAULT_SENDER
     context = {
         "sender_name": sender_name,
         "footer": (
