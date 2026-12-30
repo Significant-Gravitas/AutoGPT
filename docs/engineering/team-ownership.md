@@ -67,7 +67,8 @@ a share decides, and if not, why: they must join the workflow's team (which
 it names), or the team was deleted. A library entry in another team (a
 marketplace add) never changes which team that is.
 Personal organizations have no such view. A billing manager is a member like
-any other here: the role adds billing and takes nothing away. Archived teams
+any other here: the role adds billing and the list of who is invited, and takes
+nothing away. Archived teams
 and deleted orgs grant nothing. Someone outside the org or team gets "not
 found", as their reads do.
 
@@ -186,12 +187,14 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   included. The spending limits and who hired it are left out for someone who
   only looks at the team, except the org's owner and admins. One team
   setting, `Team.expertManagers`, says who manages them, meaning hires, changes,
-  pauses, resumes and archives them: the team's admins (the default) or every
-  member. The team's settings are changed by its admins and by the org's owner
-  and admins. The org's owner and admins may also pause and archive a team's
-  expert without being in the team, and nothing else there; the audit row
-  then has `fromOutsideTheTeam`. Changing the setting is audit-logged as
-  `TEAM_EXPERT_MANAGERS_CHANGED`.
+  pauses, resumes and archives them, runs their routines and gives them
+  connections and workflows: the team's admins (the default) or every member.
+  The org's owner and admins who are in the team always do, whatever their role
+  there and the setting. The team's settings are changed by its admins and by the
+  org's owner and admins. Without being in the team, the org's owner and admins
+  may pause and archive its experts and switch their routines off, and nothing
+  else there; the audit row then has `fromOutsideTheTeam`. Changing the setting
+  is audit-logged as `TEAM_EXPERT_MANAGERS_CHANGED`.
 - **Plan.** The organization's plan decides, not the person's. Hiring, raising,
   adding a workflow and resuming need one. Reading, changing, pausing, archiving
   and removing don't.

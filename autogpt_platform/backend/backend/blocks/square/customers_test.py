@@ -249,8 +249,10 @@ async def test_a_customer_nobody_could_recognise_later_is_refused(
         ("0015550100100", "+15550100100", True),
         ("0015550100100", "+915550100100", False),
         ("555-010-0100", "555-010-0101", False),
-        ("0100", "0100", False),
+        ("030 123456", "030123456", True),
+        ("0100", "5550100100", False),
         ("5550100100", "", False),
+        ("", "", False),
     ],
 )
 def test_numbers_match_however_they_are_written(given, stored, same):

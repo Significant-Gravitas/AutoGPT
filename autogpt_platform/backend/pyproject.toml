@@ -1,6 +1,6 @@
 [project]
 name = "autogpt-platform-backend"
-version = "0.12.27"
+version = "0.12.28"
 description = "A platform for building AI-powered agentic workflows"
 authors = [{ name = "AutoGPT", email = "info@agpt.co" }]
 readme = "README.md"

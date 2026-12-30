@@ -10,6 +10,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatUsageOrganizationContext } from "../../../../ChatUsageOrganizationContext";
@@ -149,7 +150,10 @@ it("re-enables the option without a second message when the refusal was already 
     toast({ title: "A later notice" });
   });
   await screen.findByText("A later notice");
-  const shown = screen.getAllByRole("listitem").map((item) => item.textContent);
+  const notifications = screen.getByRole("region", { name: /^Notifications/ });
+  const shown = within(notifications)
+    .getAllByRole("listitem")
+    .map((item) => item.textContent);
   expect(shown).toEqual(["A later notice"]);
 });
 
