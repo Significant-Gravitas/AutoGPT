@@ -187,7 +187,10 @@ export function AddToLibraryButton({
       ),
   );
 
-  if (!isLibraryLoading && availableTargets.length === 0) return null;
+  // Without the teams, the places that lack the workflow aren't all known.
+  if (!isLibraryLoading && !teamsFailed && availableTargets.length === 0) {
+    return null;
+  }
   const isCheckingLibrary = isLibraryLoading || libraryLookupPending;
 
   async function handleAdd(
@@ -282,6 +285,7 @@ export function AddToLibraryButton({
     return (
       <span
         onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
         className="z-raised inline-flex flex-wrap items-center gap-2"
       >
         {addButton}

@@ -330,6 +330,29 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     );
   });
 
+  it("keeps what was typed over a prompt from the address once the teams are back", async () => {
+    useOrgTeamStore.setState({ teams: [] });
+    window.history.replaceState({}, "", "/copilot#prompt=Original");
+    renderHost({ newChat: true });
+
+    await screen.findByText("We couldn't load your teams.");
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.value).toBe("Original"));
+    fireEvent.change(composer, { target: { value: "Original, my way" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    act(() => {
+      useOrgTeamStore.getState().setTeams(TEAMS);
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await screen.findByRole("button", { name: /^Starting in/ });
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("Original, my way");
+    expect(scopes).toEqual([]);
+  });
+
   it("starts a chat with an expert without the teams, as the expert has its own", async () => {
     const user = userEvent.setup();
     useOrgTeamStore.setState({ teams: [] });
