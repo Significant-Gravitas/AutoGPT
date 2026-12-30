@@ -94,6 +94,18 @@ class OutgoingMessage(BaseModel):
         description="The chat's approval mode from this turn on; None keeps "
         "the mode it already has.",
     )
+    llm_endpoint_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The operator-registered endpoint (see ``GET /llm-endpoints``) "
+        "this chat runs on from this turn on. Leave it out to keep the chat's "
+        "current choice; send null to go back to the deployment's default.",
+    )
+    llm_endpoint_model: str | None = Field(
+        default=None,
+        max_length=200,
+        description="One of the endpoint's models. Defaults to the endpoint's first.",
+    )
 
 
 class SendOutcome(BaseModel):

@@ -956,9 +956,7 @@ async def _execute_copilot_turn(**kwargs):
                 if expert_status != "active":
                     await _skip_inactive_expert_scope(args, expert_status)
                     return
-            llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
-                args.user_id, organization_id=args.organization_id
-            )
+            llm_auth_provider, llm_credential_id = await _fresh_chat_route(args)
             admitted = await _admit_scheduled_turn(
                 args, llm_auth_provider, routine, args.organization_id
             )
@@ -981,6 +979,8 @@ async def _execute_copilot_turn(**kwargs):
                 # different one than the chat it follows up on.
                 llm_auth_provider=llm_auth_provider,
                 llm_credential_id=llm_credential_id,
+                llm_endpoint_id=args.llm_endpoint_id,
+                llm_endpoint_model=args.llm_endpoint_model,
             )
             if args.expert_id and new_session.expert_id is None:
                 # The scope check above passed, so the expert was archived or
@@ -1224,6 +1224,18 @@ async def _skip_fire_without_slot(args: "CopilotTurnJobArgs", e: Exception) -> N
     )
     if args.run_at is not None:
         await _reschedule_one_shot_after_cap(args)
+
+
+async def _fresh_chat_route(
+    args: "CopilotTurnJobArgs",
+) -> tuple[CopilotLlmAuthProvider, str | None]:
+    """The connection a follow-up's new chat opens on. One set from an LLM
+    endpoint chat is on the platform's route, which that pick needs."""
+    if args.llm_endpoint_id:
+        return "platform", None
+    return await resolve_default_chat_route(
+        args.user_id, organization_id=args.organization_id
+    )
 
 
 async def _admit_scheduled_turn(
@@ -1639,6 +1651,10 @@ async def _reschedule_one_shot(
             credential_pins=args.credential_pins,
             # And the filter the scheduling turn ran under.
             permissions=args.permissions,
+            # And the endpoint its new chat opens on, or the retry would
+            # send the message to the platform's model.
+            llm_endpoint_id=args.llm_endpoint_id,
+            llm_endpoint_model=args.llm_endpoint_model,
             plan_hold=retry_kind in _HOURLY_HOLDS,
             created_at=args.created_at if retry_kind is None else None,
         )
@@ -4582,6 +4598,8 @@ class Scheduler(AppService):
         replaces_schedule_ids: list[str] | None = None,
         permissions: CopilotPermissions | None = None,
         plan_hold: bool = False,
+        llm_endpoint_id: str | None = None,
+        llm_endpoint_model: str | None = None,
     ) -> CopilotTurnJobInfo:
         """Schedule a copilot turn at a future time.
 
@@ -4654,6 +4672,8 @@ class Scheduler(AppService):
             purpose=purpose,
             created_at=created_at or datetime.now(timezone.utc),
             permissions=permissions,
+            llm_endpoint_id=llm_endpoint_id,
+            llm_endpoint_model=llm_endpoint_model,
         )
         if purpose != "followup":
             default_name = AT_RESET_JOB_NAMES[purpose]

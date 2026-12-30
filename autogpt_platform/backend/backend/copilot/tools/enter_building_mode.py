@@ -83,7 +83,7 @@ class EnterAgentBuildingModeTool(BaseTool):
                 ),
                 session_id=session_id,
             )
-        if chat_config.transport.supports_sdk:
+        if chat_config.transport.supports_sdk and not session.metadata.llm_endpoint_id:
             # Baseline turn on an SDK-capable deployment: register the
             # switch — the baseline loop ends this turn at the next
             # iteration boundary and the processor dispatches an SDK
@@ -109,8 +109,11 @@ class EnterAgentBuildingModeTool(BaseTool):
                 ),
                 session_id=session_id,
             )
-        # SDK-less deployment (local LLM): no engine to switch to — degrade
-        # to serving the guide inline, exactly like get_agent_building_guide.
+        # SDK-less deployment (local LLM), or a chat set to an LLM endpoint
+        # (it runs on the baseline engine whatever the deployment offers, so
+        # a switch would drop it back onto the baseline and never load the
+        # guide): no engine to switch to — degrade to serving the guide
+        # inline, exactly like get_agent_building_guide.
         content = await load_guide_for_user(user_id)
         return BuildingModeResponse(
             message="Agent building guide loaded.",

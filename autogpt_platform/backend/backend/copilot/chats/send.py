@@ -14,6 +14,11 @@ from backend.copilot.briefing import scheduling as briefing_scheduling
 from backend.copilot.chats import admission
 from backend.copilot.chats.attempt import SendAttempt
 from backend.copilot.chats.dispatch import start_turn
+from backend.copilot.chats.llm_endpoint_pick import (
+    LlmEndpointPick,
+    check_llm_endpoint_pick,
+    save_llm_endpoint_pick,
+)
 from backend.copilot.chats.models import ChatCaller, OutgoingMessage, SendOutcome
 from backend.copilot.chats.sessions import get_writable_chat
 from backend.copilot.expert_kickoff import (
@@ -74,9 +79,14 @@ async def send_message(
         arrived_at = time.time()
     started = time.perf_counter()
     attempt = await _admit(caller, chat_id, request, arrived_at)
+    endpoint_pick = None
     if attempt.outcome is None:
+        await _ignore_answered_resend(attempt)
+        # Refused before anything is queued; saved only once the send is taken.
+        endpoint_pick = await _check_endpoint_pick(attempt)
         await _follow_running_turn(attempt)
     if attempt.outcome is not None:
+        await save_llm_endpoint_pick(attempt.session, caller.user_id, endpoint_pick)
         return attempt.outcome
 
     # Permission resolution is only needed below for the actual turn — keep
@@ -99,6 +109,7 @@ async def send_message(
         )
 
     await _attach_files(attempt)
+    await save_llm_endpoint_pick(attempt.session, caller.user_id, endpoint_pick)
     return await start_turn(attempt)
 
 
@@ -297,9 +308,8 @@ async def _read_running_turn(
         raise admission.chat_service_degraded() from exc
 
 
-async def _follow_running_turn(attempt: SendAttempt) -> None:
-    """Add the message to the running turn as a follow-up, or wait out a
-    turn the user just stopped so the message starts the next one."""
+async def _ignore_answered_resend(attempt: SendAttempt) -> None:
+    """A resend of a message that already has its reply joins no running turn."""
     if (
         attempt.turn_in_flight
         and attempt.message_id is not None
@@ -308,6 +318,31 @@ async def _follow_running_turn(attempt: SendAttempt) -> None:
         is not None
     ):
         attempt.turn_in_flight = False
+
+
+async def _check_endpoint_pick(attempt: SendAttempt) -> LlmEndpointPick | None:
+    request = attempt.request
+    turn_in_flight = attempt.turn_in_flight
+    # The early read covers a user message with text only; a change of
+    # endpoint must not redirect a running turn whatever carries it.
+    if "llm_endpoint_id" in request.model_fields_set and not (
+        request.is_user_message and request.message
+    ):
+        try:
+            turn_in_flight = await is_turn_in_flight(attempt.chat_id)
+        except StreamRegistryUnavailable as exc:
+            raise admission.chat_service_degraded() from exc
+    return check_llm_endpoint_pick(
+        attempt.session,
+        attempt.caller.user_id,
+        request,
+        turn_in_flight=turn_in_flight,
+    )
+
+
+async def _follow_running_turn(attempt: SendAttempt) -> None:
+    """Add the message to the running turn as a follow-up, or wait out a
+    turn the user just stopped so the message starts the next one."""
     try:
         if attempt.turn_in_flight:
             await _join_running_turn(attempt)

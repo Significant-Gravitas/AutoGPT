@@ -64,11 +64,42 @@ export const COMPACT_SEND_BUTTON_CLASS =
 export const CARD_SEND_BUTTON_CLASS =
   "size-9 rounded-pill border-transparent bg-fill-strong text-action-foreground transition-[background-color,transform] hover:border-transparent hover:bg-action active:scale-[0.98] disabled:border-transparent disabled:bg-fill-strong/[0.06] disabled:text-foreground-subtle";
 
+// The server answers a refused model pick with a short code.
+const LLM_ENDPOINT_REASONS: [string, string][] = [
+  [
+    "llm_endpoint_unsupported_with_",
+    "Chats on a linked account can't use a custom model source",
+  ],
+  ["llm_endpoint_model_not_found", "That model is no longer offered"],
+  ["llm_endpoint_not_found", "That model source is no longer set up"],
+  [
+    "llm_endpoint_change_while_turn_in_flight",
+    "The model source can't change while a reply is running",
+  ],
+  [
+    "llm_endpoint_owner_only",
+    "Only the chat's owner can change its model source",
+  ],
+];
+
+/** The plain wording for a refused model pick, or null for any other error.
+ *  Shared by the send path and the stream's own error handler. */
+export function describeLlmEndpointRefusal(reason: string): string | null {
+  const known = LLM_ENDPOINT_REASONS.find(([code]) => reason.includes(code));
+  return known ? known[1] : null;
+}
+
+function friendlyReason(reason: string) {
+  return describeLlmEndpointRefusal(reason) ?? reason;
+}
+
 /** Shared by every path that sends a message. `recovery` is the lowercase
  *  clause telling the user where their text went, e.g. "your message is
  *  back in the composer". */
 export function describeSendFailure(error: unknown, recovery: string) {
-  const reason = error instanceof Error ? error.message.trim() : "";
+  const reason = friendlyReason(
+    error instanceof Error ? error.message.trim() : "",
+  );
   return reason
     ? `${reason} — ${recovery}.`
     : `${recovery.charAt(0).toUpperCase()}${recovery.slice(1)}. Try again.`;

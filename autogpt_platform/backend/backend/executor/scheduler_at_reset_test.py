@@ -909,3 +909,18 @@ def test_a_put_back_with_nothing_newer_is_itself(live_scheduler):
     _add(live_scheduler, "send", "draft the launch post", created_at=set_at)
     args = _job_args(live_scheduler, "send")
     assert (args.message, args.created_at) == ("draft the launch post", set_at)
+
+
+def test_a_followup_keeps_the_endpoint_it_was_scheduled_with(live_scheduler):
+    live_scheduler.add_copilot_turn_schedule(
+        user_id=USER,
+        session_id=SESSION,
+        message="check CI",
+        run_at=datetime.now(UTC) + timedelta(hours=3),
+        user_timezone="UTC",
+        llm_endpoint_id="lmstudio",
+        llm_endpoint_model="qwen",
+    )
+    (job,) = live_scheduler.scheduler.get_jobs(jobstore=Jobstores.EXECUTION.value)
+    assert job.kwargs["llm_endpoint_id"] == "lmstudio"
+    assert job.kwargs["llm_endpoint_model"] == "qwen"

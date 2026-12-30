@@ -66,6 +66,8 @@ def _session(
     sess.team_id = team_id
     sess.metadata.llm_auth_provider = "platform"
     sess.metadata.llm_credential_id = None
+    sess.metadata.llm_endpoint_id = None
+    sess.metadata.llm_endpoint_model = None
     sess.metadata.origin = origin
     # Explicit: a bare MagicMock attribute is "not None", which would make a
     # legacy sub look like one with provenance and fail the creator check.
@@ -196,6 +198,8 @@ def mock_model(monkeypatch):
         team_id: str | None = None,
         llm_auth_provider: str = "platform",
         llm_credential_id: str | None = None,
+        llm_endpoint_id: str | None = None,
+        llm_endpoint_model: str | None = None,
         expert_id: str | None = None,
         origin: str = "interactive",
         delegated_by_expert_id: str | None = None,
@@ -218,6 +222,9 @@ def mock_model(monkeypatch):
         sess.team_id = team_id
         sess.metadata.llm_auth_provider = llm_auth_provider
         sess.metadata.llm_credential_id = llm_credential_id
+        sess.metadata.llm_endpoint_id = llm_endpoint_id
+        sess.metadata.llm_endpoint_model = llm_endpoint_model
+        sess.metadata.team_expert = False
         sess.expert_id = expert_id
         sess.messages = []
         created.append(sess)
@@ -2501,3 +2508,32 @@ async def _poll_own_sub(
     )
     assert isinstance(told, SubSessionStatusResponse)
     return told
+
+
+@pytest.mark.asyncio
+async def test_a_sub_on_the_chats_old_endpoint_is_not_resumed(
+    monkeypatch, mock_queue, mock_waiter
+):
+    sub = _session("alice", "other-session", origin="automation")
+    sub.metadata.delegated_by_session_id = "s1"
+    parent = _session("alice", "s1", origin="automation")
+    parent.metadata.llm_endpoint_id = "ollama"
+    parent.metadata.llm_endpoint_model = "llama3.1"
+
+    async def fake_get(_session_id: str):
+        return sub
+
+    monkeypatch.setattr(
+        "backend.copilot.tools.run_sub_session.get_chat_session", fake_get
+    )
+
+    result = await RunSubSessionTool()._execute(
+        user_id="alice",
+        session=parent,
+        prompt="continue",
+        sub_autopilot_session_id="other-session",
+    )
+
+    assert isinstance(result, ErrorResponse)
+    assert "codex_session_route_mismatch" in result.message
+    mock_queue["enqueue_turn"].assert_not_awaited()

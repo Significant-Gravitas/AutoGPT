@@ -268,6 +268,8 @@ class TestHireAndHandOffInOneApproval:
                 "team_id": None,
                 "llm_auth_provider": "platform",
                 "llm_credential_id": None,
+                "llm_endpoint_id": None,
+                "llm_endpoint_model": None,
                 "expert_id": "exp-james",
                 "delegated_by_expert_id": None,
                 "delegated_by_session_id": session.session_id,

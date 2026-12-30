@@ -19,7 +19,12 @@ from typing import Any
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
 from backend.copilot.context import get_current_permissions
 from backend.copilot.credential_selection import CredentialPins
-from backend.copilot.model import ChatSession, get_chat_session
+from backend.copilot.model import (
+    OTHER_ENDPOINT_REFUSAL,
+    ChatSession,
+    get_chat_session,
+    leaves_endpoint,
+)
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import experts_db
 from backend.util.exceptions import (
@@ -293,6 +298,16 @@ class ScheduleRoutineTool(BaseTool):
         pinned = await self._pinned_session(user_id, session, owner, kwargs)
         if isinstance(pinned, ErrorResponse):
             return pinned
+        if enabled and _runs_outside_endpoint(session, kwargs):
+            return ErrorResponse(
+                message=(
+                    "This chat runs on its own model endpoint, and a routine's "
+                    "other chats do not. Pass `session_mode` PINNED to run it "
+                    "in this chat, or leave it switched off."
+                ),
+                error="other_model_endpoint",
+                session_id=session_id,
+            )
         credential_pins = await self._credential_pins(
             user_id, session, owner, routine_id, enabled, kwargs
         )
@@ -395,6 +410,12 @@ class ScheduleRoutineTool(BaseTool):
                         "scope."
                     ),
                     error="session_not_found",
+                    session_id=current,
+                )
+            if leaves_endpoint(target, session):
+                return ErrorResponse(
+                    message=OTHER_ENDPOINT_REFUSAL,
+                    error="other_model_endpoint",
                     session_id=current,
                 )
             return requested
@@ -524,6 +545,15 @@ class ScheduleRoutineTool(BaseTool):
             grants_credentials=grant,
             credential_pins=credential_pins,
         )
+
+
+def _runs_outside_endpoint(session: ChatSession, kwargs: dict[str, Any]) -> bool:
+    """A routine's own thread and fresh chats open on the platform's model, so
+    from an LLM endpoint chat only a pinned one stays on the endpoint."""
+    return (
+        session.metadata.llm_endpoint_id is not None
+        and str(kwargs.get("session_mode") or "").upper() != "PINNED"
+    )
 
 
 def _only_switches_off(args: dict[str, Any]) -> bool:

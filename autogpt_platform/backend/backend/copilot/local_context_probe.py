@@ -91,7 +91,9 @@ def _server_root(base_url: str) -> str:
     return url.rstrip("/")
 
 
-async def probe_local_context_window(base_url: str, model: str) -> int:
+async def probe_local_context_window(
+    base_url: str, model: str, api_key: str | None = None
+) -> int:
     """Return the loaded context window (tokens) for ``model`` at ``base_url``.
 
     Cached per ``(base_url, model)`` for 5 minutes so it never fires on every
@@ -106,7 +108,7 @@ async def probe_local_context_window(base_url: str, model: str) -> int:
     if cached is not None:
         return cached
 
-    detected = await _detect_window(base_url, model)
+    detected = await _detect_window(base_url, model, api_key)
     if detected is None:
         return _last_window.get(key, LOCAL_CONTEXT_FALLBACK)
 
@@ -127,12 +129,17 @@ async def probe_local_context_window(base_url: str, model: str) -> int:
     return detected
 
 
-async def _detect_window(base_url: str, model: str) -> int | None:
+async def _detect_window(
+    base_url: str, model: str, api_key: str | None = None
+) -> int | None:
     root = _server_root(base_url)
     base = base_url.rstrip("/")
     model_base = model.split(":")[0]
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
 
-    async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S) as client:
+    async with httpx.AsyncClient(
+        timeout=_PROBE_TIMEOUT_S, headers=headers, follow_redirects=False
+    ) as client:
         # 1. Ollama — GET {root}/api/ps -> models[].context_length.
         # The window is a server-wide setting (OLLAMA_CONTEXT_LENGTH), so any
         # loaded model reflects it; prefer a name match, else the first model.

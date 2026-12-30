@@ -3,6 +3,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from time import monotonic
 from typing import (
@@ -68,6 +69,10 @@ from .expert_kickoff import is_hidden_chat_message
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
+
+_session_locks_held: ContextVar[frozenset[str]] = ContextVar(
+    "copilot_session_locks_held", default=frozenset()
+)
 
 
 # The routing layer that picked a turn's model. Defined here — on the
@@ -232,6 +237,11 @@ class ChatSessionMetadata(BaseModel):
     llm_auth_provider: CopilotLlmAuthProvider = "platform"
     llm_credential_id: str | None = None
     llm_provider_session_ids: dict[str, str] = Field(default_factory=dict)
+    # An operator-registered endpoint (``CHAT_LLM_ENDPOINTS``) and one of its
+    # models this chat runs on. ``None`` keeps the deployment's global chat
+    # transport. Only ever the id and model name: keys stay in config.
+    llm_endpoint_id: str | None = None
+    llm_endpoint_model: str | None = None
 
     # Executor locality is immutable for the lifetime of a chat. Sessions
     # created before this field existed validate as Cloud, preserving the
@@ -408,6 +418,8 @@ class PublicChatSessionMetadata(BaseModel):
     llm_auth_provider: CopilotLlmAuthProvider = "platform"
     llm_credential_id: str | None = None
     llm_provider_session_ids: dict[str, str] = Field(default_factory=dict)
+    llm_endpoint_id: str | None = None
+    llm_endpoint_model: str | None = None
     execution_target: PublicExecutionTargetMetadata = Field(
         default_factory=lambda: PublicCloudExecutionTargetMetadata(kind="cloud")
     )
@@ -455,6 +467,8 @@ class PublicChatSessionMetadata(BaseModel):
             llm_auth_provider=metadata.llm_auth_provider,
             llm_credential_id=metadata.llm_credential_id,
             llm_provider_session_ids=metadata.llm_provider_session_ids,
+            llm_endpoint_id=metadata.llm_endpoint_id,
+            llm_endpoint_model=metadata.llm_endpoint_model,
             execution_target=public_target,
             builder_graph_id=metadata.builder_graph_id,
             source_platform=metadata.source_platform,
@@ -941,6 +955,8 @@ class ChatSession(ChatSessionInfo):
         execution_target: ExecutionTargetMetadata | None = None,
         llm_auth_provider: CopilotLlmAuthProvider = "platform",
         llm_credential_id: str | None = None,
+        llm_endpoint_id: str | None = None,
+        llm_endpoint_model: str | None = None,
         expert_id: str | None = None,
         delegated_by_expert_id: str | None = None,
         delegated_by_session_id: str | None = None,
@@ -966,6 +982,8 @@ class ChatSession(ChatSessionInfo):
                 origin=origin,
                 llm_auth_provider=llm_auth_provider,
                 llm_credential_id=llm_credential_id,
+                llm_endpoint_id=llm_endpoint_id,
+                llm_endpoint_model=llm_endpoint_model,
                 delegated_by_expert_id=delegated_by_expert_id,
                 delegated_by_session_id=delegated_by_session_id,
                 handed_off_from_expert_id=handed_off_from_expert_id,
@@ -1236,19 +1254,22 @@ async def cache_chat_session(session: ChatSession) -> None:
     await async_redis.setex(redis_key, config.session_ttl, session.model_dump_json())
 
 
-async def invalidate_session_cache(session_id: str) -> None:
+async def invalidate_session_cache(session_id: str) -> bool:
     """Invalidate a chat session from Redis cache.
 
     Used by background tasks to ensure fresh data is loaded on next access.
     This is best-effort - Redis failures are logged but don't fail the operation.
+    Returns whether the cache entry was deleted.
     """
     try:
         redis_key = _get_session_cache_key(session_id)
         async_redis = await get_redis_async()
         await async_redis.delete(redis_key)
+        return True
     except Exception as e:
         # Best-effort: log but don't fail - cache will expire naturally
         logger.warning(f"Failed to invalidate session cache for {session_id}: {e}")
+        return False
 
 
 async def get_chat_session(
@@ -1289,36 +1310,54 @@ async def get_chat_session(
     except Exception as e:
         logger.warning(f"Unexpected cache error for session {session_id}: {e}")
 
-    # Fall back to database
+    # Fall back to database. Hold the session lock while filling the cache so
+    # a concurrent endpoint change cannot finish and then be overwritten by
+    # this read's older copy.
     logger.debug(f"Session {session_id} not in cache, checking database")
-    session = await _get_session_from_db(session_id)
+    async with _get_session_lock(session_id) as locked:
+        if locked:
+            try:
+                cached = await _get_session_from_cache(session_id)
+            except Exception:
+                cached = None
+            if cached and (
+                user_id is None
+                or await may_read_chat(cached, user_id, participants=participants)
+            ):
+                if participants:
+                    await refresh_multiplayer(cached)
+                return cached
+            if cached and not participants:
+                return None
 
-    if session is None:
-        logger.warning(f"Session {session_id} not found in cache or database")
-        return None
+        session = await _get_session_from_db(session_id)
 
-    if user_id is not None and not await may_read_chat(
-        session, user_id, participants=participants
-    ):
-        return None
+        if session is None:
+            logger.warning(f"Session {session_id} not found in cache or database")
+            return None
 
-    # Cache the session from DB
-    try:
-        await cache_chat_session(session)
-        logger.info(f"Cached session {session_id} from database")
-    except Exception as e:
-        logger.warning(f"Failed to cache session {session_id}: {e}")
-    else:
-        session = await _settle_folders_after_cache_fill(session)
+        if user_id is not None and not await may_read_chat(
+            session, user_id, participants=participants
+        ):
+            return None
 
-    return session
+        if locked:
+            try:
+                await cache_chat_session(session)
+                logger.info(f"Cached session {session_id} from database")
+            except Exception as e:
+                logger.warning(f"Failed to cache session {session_id}: {e}")
+            else:
+                session = await _settle_folders_after_cache_fill(session)
+
+        return session
 
 
 async def _settle_folders_after_cache_fill(session: ChatSession) -> ChatSession:
     """Make a cache fill from the database agree with a folder change that
     overlapped it.
 
-    This read takes no session lock, so a folder change can commit between the
+    A folder change does not wait for the fill, so it can commit between the
     database read and the cache write. That change refreshes the cache only
     when an entry exists, so it would have skipped the cache and left this
     older list in it. The list is read again after the write: the change
@@ -1588,6 +1627,8 @@ async def upsert_chat_session(
                 from_cache = {
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
+                    "llm_endpoint_id": cached_meta.llm_endpoint_id,
+                    "llm_endpoint_model": cached_meta.llm_endpoint_model,
                     "autopilot_mode": cached_meta.autopilot_mode,
                     "local_folders": cached_meta.local_folders,
                     "last_folder_number": cached_meta.last_folder_number,
@@ -2047,6 +2088,31 @@ def _next_sequence_held(messages: list[ChatMessage]) -> int | None:
     return max(saved, default=-1) + 1
 
 
+OTHER_ENDPOINT_REFUSAL = (
+    "That chat does not run on this chat's model endpoint, so sending there "
+    "would take this chat's content to another model."
+)
+
+
+def leaves_endpoint(target: ChatSessionInfo, source: ChatSessionInfo) -> bool:
+    """Whether text *source*'s model wrote would leave *source*'s LLM endpoint
+    by being sent into *target*. A chat on no endpoint has none to leave."""
+    return source.metadata.llm_endpoint_id is not None and is_on_another_endpoint(
+        target, source
+    )
+
+
+def is_on_another_endpoint(thread: ChatSessionInfo, parent: ChatSessionInfo) -> bool:
+    """Whether resuming *thread* from *parent* would leave *parent*'s endpoint.
+    A team's expert is on the platform's model whichever chat asks."""
+    if thread.metadata.team_expert:
+        return False
+    return (thread.metadata.llm_endpoint_id, thread.metadata.llm_endpoint_model) != (
+        parent.metadata.llm_endpoint_id,
+        parent.metadata.llm_endpoint_model,
+    )
+
+
 async def create_chat_session(
     user_id: str,
     *,
@@ -2060,6 +2126,8 @@ async def create_chat_session(
     origin: ChatSessionOrigin = "interactive",
     llm_auth_provider: CopilotLlmAuthProvider = "platform",
     llm_credential_id: str | None = None,
+    llm_endpoint_id: str | None = None,
+    llm_endpoint_model: str | None = None,
     expert_id: str | None = None,
     delegated_by_expert_id: str | None = None,
     delegated_by_session_id: str | None = None,
@@ -2130,6 +2198,7 @@ async def create_chat_session(
         # The platform's model, never a sign-in of the person's own, whoever
         # makes the chat: a subtask passes its parent's on.
         llm_auth_provider, llm_credential_id = "platform", None
+        llm_endpoint_id = llm_endpoint_model = None
     elif expert_id is not None:
         organization_id, team_id = await experts_db().resolve_private_expert_tenancy(
             user_id, expert_id
@@ -2155,6 +2224,8 @@ async def create_chat_session(
         execution_target=execution_target,
         llm_auth_provider=llm_auth_provider,
         llm_credential_id=llm_credential_id,
+        llm_endpoint_id=llm_endpoint_id,
+        llm_endpoint_model=llm_endpoint_model,
         expert_id=expert_id,
         delegated_by_expert_id=delegated_by_expert_id,
         delegated_by_session_id=delegated_by_session_id,
@@ -3074,6 +3145,44 @@ async def record_folder_notice_roots(
             await invalidate_session_cache(session_id)
 
 
+async def update_session_llm_endpoint(
+    session_id: str, user_id: str, endpoint_id: str | None, model: str | None
+) -> bool:
+    """Set (or, with ``None``, clear) the endpoint and model the chat runs on.
+
+    Written through the cache under the session lock, as the approval mode is,
+    so a stale cached copy cannot put the chat back on its old endpoint.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize endpoint update for session {session_id}"
+            )
+
+        updated = await chat_db().update_chat_session_llm_endpoint(
+            session_id, user_id, endpoint_id, model
+        )
+        if not updated:
+            return False
+
+        try:
+            cached = await _get_session_from_cache(session_id)
+            if cached:
+                cached.metadata.llm_endpoint_id = endpoint_id
+                cached.metadata.llm_endpoint_model = model
+                await cache_chat_session(cached)
+        except Exception as e:
+            logger.warning(
+                f"Cache endpoint update failed for session {session_id}; "
+                f"evicting so the next read takes the database's endpoint: {e}"
+            )
+            if not await invalidate_session_cache(session_id):
+                raise RedisError(
+                    f"Could not repair the cached endpoint for session {session_id}"
+                ) from e
+        return True
+
+
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
     """``session`` with the database's approval mode and interview stage,
     ending and first task, the metadata written outside a turn's own copy, or
@@ -3088,6 +3197,10 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
     if stored is None:
         return session
     update = {
+        # Written outside a turn too: a stale turn must not put back the
+        # endpoint the user has since changed.
+        "llm_endpoint_id": stored.metadata.llm_endpoint_id,
+        "llm_endpoint_model": stored.metadata.llm_endpoint_model,
         "autopilot_mode": stored.metadata.autopilot_mode,
         "local_folders": stored.metadata.local_folders,
         "last_folder_number": stored.metadata.last_folder_number,
@@ -3232,7 +3345,16 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool | None]:
     Uses redis-py's built-in Lock (Lua-script acquire/release) so lock acquisition
     is atomic and release is owner-verified. Blocks up to 2s for a concurrent
     writer to finish; the 10s TTL ensures a dead pod never holds the lock forever.
+
+    The lock is reentrant for the task that already holds it. A cache miss
+    inside ``append_and_save_message`` calls ``get_chat_session``, which would
+    otherwise wait on the lock that same append is holding.
     """
+    held = _session_locks_held.get()
+    if session_id in held:
+        yield True
+        return
+
     _lock_key = f"copilot:session_lock:{session_id}"
     lock = None
     acquired: bool | None = False
@@ -3248,9 +3370,14 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool | None]:
         acquired = None
         logger.warning("Redis unavailable for session lock on %s: %s", session_id, e)
 
+    token = None
+    if acquired:
+        token = _session_locks_held.set(held | {session_id})
     try:
         yield acquired
     finally:
+        if token is not None:
+            _session_locks_held.reset(token)
         if acquired and lock is not None:
             try:
                 await lock.release()

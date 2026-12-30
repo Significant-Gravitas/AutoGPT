@@ -26,7 +26,7 @@ import {
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import * as Sentry from "@sentry/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
-import { parseAsString, useQueryState, useQueryStates } from "nuqs";
+import { parseAsString, useQueryState } from "nuqs";
 import { v4 as uuidv4 } from "uuid";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -49,9 +49,9 @@ import {
   useAutopilotModeStore,
 } from "./autopilotModeStore";
 import { useCopilotStreamStore } from "./copilotStreamStore";
+import { useLlmEndpointStore } from "./llmEndpointStore";
 import { latestExpertSessionParams } from "./expertSessionQuery";
-import { decodeBuilderTenantScope } from "@/services/org-team/builder";
-import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import { useChatRequestScope } from "./useChatRequestScope";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -169,19 +169,12 @@ export function useChatSession({
   const setChatThatIsNoRun = useCopilotUIStore(
     (state) => state.setChatThatIsNoRun,
   );
-  const [{ organizationId, teamId }] = useQueryStates({
-    organizationId: parseAsString,
-    teamId: parseAsString,
-  });
-  const explicitScope = decodeBuilderTenantScope(organizationId, teamId);
-  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
-  const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isOrgTeamLoaded = useOrgTeamStore(isWorkspaceOpen);
-  const requestOrganizationId = explicitScope
-    ? explicitScope.organizationId
-    : activeOrgID;
-  const requestTeamId = explicitScope ? explicitScope.teamId : activeTeamID;
-  const isRequestScopeReady = explicitScope !== null || isOrgTeamLoaded;
+  const {
+    explicitScope,
+    requestOrganizationId,
+    requestTeamId,
+    isRequestScopeReady,
+  } = useChatRequestScope();
   const queryClient = useQueryClient();
   const setExecutionTargetPickerOpen = useCopilotUIStore(
     (state) => state.setExecutionTargetPickerOpen,
@@ -196,14 +189,20 @@ export function useChatSession({
   const clearNewChatChoice = useAutopilotModeStore(
     (state) => state.clearNewChatChoice,
   );
+  const clearNewChatEndpoint = useLlmEndpointStore(
+    (state) => state.clearNewChatChoice,
+  );
 
   // A mode picked in a new chat belongs to that composer and recipient. Once
   // the user moves on without sending (another new chat, a different expert)
   // the pick must not travel with them, or it would override the next
   // expert's own default.
   useEffect(() => {
-    if (!sessionId) clearNewChatChoice();
-  }, [sessionId, expertId, clearNewChatChoice]);
+    if (!sessionId) {
+      clearNewChatChoice();
+      clearNewChatEndpoint();
+    }
+  }, [sessionId, expertId, clearNewChatChoice, clearNewChatEndpoint]);
 
   const transportsScope = useOrgConnectionScope(
     "transports",
@@ -527,6 +526,7 @@ export function useChatSession({
         .getState()
         .bindPendingFirstSendToSession(newSessionId);
       useAutopilotModeStore.getState().bindNewChatToSession(newSessionId);
+      useLlmEndpointStore.getState().bindNewChatToSession(newSessionId);
       setChatBegunHere(newSessionId);
       setSessionId(newSessionId);
       // Taken on every new chat, so a source never outlives its send.

@@ -95,6 +95,7 @@ from backend.copilot.db import (
 from backend.copilot.executor.utils import enqueue_cancel_task
 from backend.copilot.expert_kickoff import scoped_client_message_id
 from backend.copilot.llm_attribution import is_impersonated_request
+from backend.copilot.llm_endpoints import PublicLlmEndpoint, list_llm_endpoints
 from backend.copilot.local_folders import (
     folder_session_id,
     local_folders,
@@ -1308,6 +1309,26 @@ def _session_summary(
         expert_id=session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+    )
+
+
+class LlmEndpointsResponse(BaseModel):
+    endpoints: list[PublicLlmEndpoint]
+
+
+@router.get(
+    "/llm-endpoints",
+    dependencies=[Security(auth.requires_user)],
+)
+async def list_chat_llm_endpoints() -> LlmEndpointsResponse:
+    """The extra OpenAI-compatible endpoints the operator registered.
+
+    Only labels and model names: base URLs and keys never leave the backend.
+    Empty when the deployment has none, in which case chats use the default
+    transport and the picker stays hidden.
+    """
+    return LlmEndpointsResponse(
+        endpoints=[PublicLlmEndpoint.from_endpoint(e) for e in list_llm_endpoints()]
     )
 
 

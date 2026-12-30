@@ -45,6 +45,7 @@ from backend.copilot.model import (
     create_chat_session,
     delete_chat_session,
     get_chat_session,
+    is_on_another_endpoint,
 )
 from backend.copilot.sdk.session_waiter import (
     SessionResult,
@@ -556,6 +557,7 @@ async def _resolve_session(
     if (
         prior.metadata.llm_auth_provider != session.metadata.llm_auth_provider
         or prior.metadata.llm_credential_id != session.metadata.llm_credential_id
+        or is_on_another_endpoint(prior, session)
     ):
         return _error(
             f"That delegation thread with {target.name} runs on a "
@@ -578,6 +580,8 @@ async def open_delegation_thread(
         team_id=session.team_id,
         llm_auth_provider=session.metadata.llm_auth_provider,
         llm_credential_id=session.metadata.llm_credential_id,
+        llm_endpoint_id=session.metadata.llm_endpoint_id,
+        llm_endpoint_model=session.metadata.llm_endpoint_model,
         expert_id=target.id,
         delegated_by_expert_id=session.expert_id,
         delegated_by_session_id=session.session_id,

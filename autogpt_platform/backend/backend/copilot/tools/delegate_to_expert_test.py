@@ -71,6 +71,8 @@ def _session(
     sess.team_id = team_id
     sess.metadata.llm_auth_provider = "platform"
     sess.metadata.llm_credential_id = None
+    sess.metadata.llm_endpoint_id = None
+    sess.metadata.llm_endpoint_model = None
     sess.metadata.delegated_by_session_id = None
     sess.metadata.team_expert = False
     sess.metadata.autopilot_mode = None
@@ -186,6 +188,8 @@ def mock_sessions(monkeypatch):
             team_id=kwargs.get("team_id"),
         )
         sess.dry_run = kwargs.get("dry_run", False)
+        sess.metadata.llm_endpoint_id = kwargs.get("llm_endpoint_id")
+        sess.metadata.llm_endpoint_model = kwargs.get("llm_endpoint_model")
         sess.metadata.delegated_by_expert_id = kwargs.get("delegated_by_expert_id")
         sess.metadata.delegated_by_session_id = kwargs.get("delegated_by_session_id")
         # Without this the MagicMock answers any origin assertion truthily, so
@@ -3249,3 +3253,55 @@ class TestASendThatFailed:
         with pytest.raises(TurnNotDispatched):
             await self._delegate(delegated_session_id="inner-1")
         deleted.assert_not_awaited()
+
+
+class TestDelegationEndpoint:
+    @pytest.mark.asyncio
+    async def test_the_thread_runs_on_the_chats_endpoint(
+        self, roster, mock_turn, mock_sessions
+    ):
+        parent = _session(session_id="s1")
+        parent.metadata.llm_endpoint_id = "ollama"
+        parent.metadata.llm_endpoint_model = "llama3.1"
+
+        await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="first",
+            wait_for_result=0,
+        )
+
+        thread = mock_sessions[0].metadata
+        assert (thread.llm_endpoint_id, thread.llm_endpoint_model) == (
+            "ollama",
+            "llama3.1",
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_thread_on_the_chats_old_endpoint_is_not_resumed(
+        self, roster, mock_turn, mock_sessions
+    ):
+        parent = _session(session_id="s1")
+        await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="first",
+            wait_for_result=0,
+        )
+        parent.metadata.llm_endpoint_id = "ollama"
+        parent.metadata.llm_endpoint_model = "llama3.1"
+
+        r = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="follow up",
+            delegated_session_id="inner-1",
+            wait_for_result=0,
+        )
+
+        assert isinstance(r, ErrorResponse)
+        assert "different model connection" in r.message
+        assert mock_turn.await_count == 1

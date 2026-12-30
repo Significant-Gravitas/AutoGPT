@@ -14,6 +14,7 @@ import {
 import { getBriefingsMock } from "@/app/api/__generated__/endpoints/briefings/briefings.msw";
 import {
   getChatMock,
+  getGetV2ListChatLlmEndpointsMockHandler200,
   getGetV2ListSessionGroupsMockHandler200,
   getGetV2ListTurnsAtBudgetResetMockHandler200,
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
@@ -109,6 +110,9 @@ export const mockHandlers = [
   // No chats in the sidebar unless a test sets some up; random groups would
   // fill every page's sidebar with experts nobody hired.
   getGetV2ListSessionGroupsMockHandler200({ groups: [], pinned: [] }),
+  // A stock install has no custom model sources; random ones would put a
+  // picker in every composer.
+  getGetV2ListChatLlmEndpointsMockHandler200({ endpoints: [] }),
   ...getChatMock(),
   ...getCreditsMock(),
   ...getDefaultMock(),

@@ -336,12 +336,15 @@ class TestMessageSessionDelivery:
             with patch(
                 f"{_MSG}.queue_user_message", new=AsyncMock(return_value=queued)
             ):
-                with patch(
-                    f"{_DB}.get_chat_session_status",
-                    new=AsyncMock(return_value="idle"),
-                ), patch(
-                    f"{_MSG}.try_enqueue_turn", new=AsyncMock(return_value=object())
-                ) as enqueue:
+                with (
+                    patch(
+                        f"{_DB}.get_chat_session_status",
+                        new=AsyncMock(return_value="idle"),
+                    ),
+                    patch(
+                        f"{_MSG}.try_enqueue_turn", new=AsyncMock(return_value=object())
+                    ) as enqueue,
+                ):
                     result = await MessageSessionTool()._execute(
                         OWNER,
                         _session(),
@@ -385,12 +388,15 @@ class TestMessageSessionDelivery:
             with patch(
                 f"{_MSG}.queue_user_message", new=AsyncMock(return_value=queued)
             ):
-                with patch(
-                    f"{_DB}.get_chat_session_status",
-                    new=AsyncMock(return_value="idle"),
-                ), patch(
-                    f"{_MSG}.try_enqueue_turn", new=AsyncMock(return_value=object())
-                ) as enqueue:
+                with (
+                    patch(
+                        f"{_DB}.get_chat_session_status",
+                        new=AsyncMock(return_value="idle"),
+                    ),
+                    patch(
+                        f"{_MSG}.try_enqueue_turn", new=AsyncMock(return_value=object())
+                    ) as enqueue,
+                ):
                     await MessageSessionTool()._execute(
                         OWNER,
                         _session(),
@@ -462,12 +468,15 @@ class TestEveryDeliveryCarriesTheSender:
             with patch(
                 f"{_MSG}.queue_user_message", new=AsyncMock(return_value=queued)
             ):
-                with patch(
-                    f"{_DB}.get_chat_session_status",
-                    new=AsyncMock(return_value="idle"),
-                ), patch(
-                    f"{_MSG}.try_enqueue_turn", new=AsyncMock(return_value=object())
-                ) as enqueue:
+                with (
+                    patch(
+                        f"{_DB}.get_chat_session_status",
+                        new=AsyncMock(return_value="idle"),
+                    ),
+                    patch(
+                        f"{_MSG}.try_enqueue_turn", new=AsyncMock(return_value=object())
+                    ) as enqueue,
+                ):
                     result = await MessageSessionTool()._execute(
                         OWNER, _session(), session_id=TARGET_SESSION, message="hi"
                     )
@@ -604,12 +613,15 @@ class TestMessageLimitsAndCaps:
             with patch(
                 f"{_MSG}.queue_user_message", new=AsyncMock(return_value=queued)
             ):
-                with patch(
-                    f"{_DB}.get_chat_session_status",
-                    new=AsyncMock(return_value="idle"),
-                ), patch(
-                    f"{_MSG}.try_enqueue_turn",
-                    new=AsyncMock(side_effect=InflightCapExceeded(used=15, cap=15)),
+                with (
+                    patch(
+                        f"{_DB}.get_chat_session_status",
+                        new=AsyncMock(return_value="idle"),
+                    ),
+                    patch(
+                        f"{_MSG}.try_enqueue_turn",
+                        new=AsyncMock(side_effect=InflightCapExceeded(used=15, cap=15)),
+                    ),
                 ):
                     result = await MessageSessionTool()._execute(
                         OWNER, _session(), session_id=TARGET_SESSION, message="hi"
@@ -905,3 +917,22 @@ def test_a_message_starts_with_what_tells_it_from_a_task():
 
     assert SESSION_MESSAGE_OPENING == "<session_message from_session_id="
     assert rendered.startswith(SESSION_MESSAGE_OPENING)
+
+
+async def test_an_endpoint_chat_cannot_message_another_providers_chat() -> None:
+    sender = _session()
+    sender.metadata.llm_endpoint_id = "lmstudio"
+    sender.metadata.llm_endpoint_model = "qwen"
+    db = MagicMock(
+        get_chat_session_metadata=AsyncMock(return_value=_info(TARGET_SESSION))
+    )
+    with (
+        patch(f"{_MSG}.chat_db", return_value=db),
+        patch(f"{_MSG}.queue_user_message", new=AsyncMock()) as queue,
+    ):
+        result = await MessageSessionTool()._execute(
+            OWNER, sender, session_id=TARGET_SESSION, message="the notes"
+        )
+    assert isinstance(result, ErrorResponse)
+    assert "model endpoint" in result.message
+    queue.assert_not_awaited()

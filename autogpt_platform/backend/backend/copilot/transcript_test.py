@@ -2097,3 +2097,36 @@ def test_cli_session_cost_usd_reads_what_the_cli_resumes_from(lines, expected):
         line if isinstance(line, str) else json.dumps(line) for line in lines
     )
     assert cli_session_cost_usd(content, _SID) == expected
+
+
+@pytest.mark.asyncio
+async def test_endpoint_turn_compacts_on_its_own_client_and_window():
+    from unittest.mock import AsyncMock, patch
+
+    from .transcript import (
+        CompactionOverride,
+        _run_compression,
+        set_compaction_override,
+    )
+
+    client = MagicMock()
+    compress = AsyncMock(return_value="compressed")
+    set_compaction_override(
+        CompactionOverride(client=client, model="qwen3", target_tokens=9_000)
+    )
+    try:
+        with (
+            patch("backend.copilot.transcript.compress_context", compress),
+            patch("backend.copilot.transcript.get_openai_client") as platform_client,
+        ):
+            await _run_compression([{"role": "user", "content": "hi"}], "claude", "t")
+            await _run_compression(
+                [{"role": "user", "content": "hi"}], "claude", "t", target_tokens=5_000
+            )
+    finally:
+        set_compaction_override(None)
+    platform_client.assert_not_called()
+    first, second = compress.await_args_list
+    assert first.kwargs["client"] is client and first.kwargs["model"] == "qwen3"
+    assert first.kwargs["target_tokens"] == 9_000
+    assert second.kwargs["target_tokens"] == 5_000

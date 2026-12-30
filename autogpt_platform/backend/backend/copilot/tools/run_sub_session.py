@@ -40,6 +40,7 @@ from backend.copilot.model import (
     create_chat_session,
     delete_chat_session,
     get_chat_session,
+    is_on_another_endpoint,
 )
 from backend.copilot.sdk.session_waiter import (
     SessionOutcome,
@@ -301,6 +302,7 @@ class RunSubSessionTool(BaseTool):
                 owned.metadata.llm_auth_provider != session.metadata.llm_auth_provider
                 or owned.metadata.llm_credential_id
                 != session.metadata.llm_credential_id
+                or is_on_another_endpoint(owned, session)
             ):
                 return ErrorResponse(
                     message="codex_session_route_mismatch",
@@ -316,6 +318,9 @@ class RunSubSessionTool(BaseTool):
                 team_id=session.team_id,
                 llm_auth_provider=session.metadata.llm_auth_provider,
                 llm_credential_id=session.metadata.llm_credential_id,
+                # Runs where its parent runs, on an endpoint chat's server.
+                llm_endpoint_id=session.metadata.llm_endpoint_id,
+                llm_endpoint_model=session.metadata.llm_endpoint_model,
                 expert_id=session.expert_id,
                 # Provenance doubles as the resume capability above and as
                 # the poll capability in get_sub_session_result. It also makes

@@ -1053,3 +1053,22 @@ class TestBuildSdkEnvStandInModel:
     def test_the_stand_in_must_be_an_http_url(self):
         with pytest.raises(ValueError, match="http"):
             build_sdk_env(stand_in_model_url="scripted-model:4010/api/v1")
+
+
+class TestBuildSdkEnvContextWindow:
+    def _env(self, **kwargs):
+        cfg = _make_config(use_openrouter=False)
+        with patch("backend.copilot.sdk.env.config", cfg):
+            from backend.copilot.sdk.env import build_sdk_env
+
+            return build_sdk_env(
+                codex_gateway_url="http://127.0.0.1:43210",
+                codex_gateway_token="loopback-capability",
+                **kwargs,
+            )
+
+    def test_context_window_override_sets_the_compaction_window(self):
+        pinned = self._env()["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]
+        small = self._env(context_window=16_000)["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]
+        assert small == "16000"
+        assert pinned != small
