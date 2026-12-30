@@ -42,9 +42,11 @@ import { DuplicateWorkflowDialog } from "./DuplicateWorkflowDialog";
 
 interface AgentCardMenuProps {
   agent: LibraryAgent;
+  /** On a team's own page, that team: a copy starts there. */
+  pageTeamId?: string;
 }
 
-export function AgentCardMenu({ agent }: AgentCardMenuProps) {
+export function AgentCardMenu({ agent, pageTeamId }: AgentCardMenuProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const router = useRouter();
@@ -91,6 +93,11 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
     },
     request: tenantRequest,
   });
+
+  function openDuplicateDialog() {
+    if (pageTeamId) newWork.setTeamId(pageTeamId);
+    setShowDuplicateDialog(true);
+  }
 
   async function handleDuplicateAgent() {
     if (!agent.id) return;
@@ -226,7 +233,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
           <DropdownMenuItem
             onClick={(e) => {
               e.stopPropagation();
-              if (asksForTeam) setShowDuplicateDialog(true);
+              if (asksForTeam) openDuplicateDialog();
               else handleDuplicateAgent();
             }}
             disabled={isDuplicatingAgent || !canPlaceCopy}

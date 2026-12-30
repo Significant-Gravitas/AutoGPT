@@ -269,6 +269,26 @@ describe("A member's team place", () => {
     expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
   });
 
+  it("offers to copy one of its workflows into the team first", async () => {
+    openTeam(DESIGN);
+
+    render(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+    expect(getLastUsedTeam(ORG_ID)).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Duplicate workflow" }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Duplicate to Design" }),
+    ).toBeDefined();
+  });
+
   it("says everyone is in General and offers no Leave there", async () => {
     openTeam(GENERAL);
     server.use(

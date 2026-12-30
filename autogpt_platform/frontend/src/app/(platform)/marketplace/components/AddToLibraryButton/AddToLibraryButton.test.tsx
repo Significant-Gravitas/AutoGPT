@@ -341,6 +341,37 @@ describe("AddToLibraryButton", () => {
     expect(add.teamHeader).toBe(TEAM_B.id);
   });
 
+  it("no longer offers the team that has just got the workflow", async () => {
+    seedTeams([GENERAL, TEAM_A, TEAM_B]);
+    setLastUsedTeam("org-1", TEAM_B.id);
+    const inLibrary: LibraryAgent[] = [];
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler(() =>
+        getGetV2ListLibraryAgentsResponseMock({ agents: inLibrary }),
+      ),
+      getPostV2AddMarketplaceAgentMockHandler(() => {
+        const added = { ...LIB_AGENT, team_id: TEAM_B.id };
+        inLibrary.push(added);
+        return added;
+      }),
+    );
+
+    renderButton();
+    const addToDesign = screen.getByRole("button", {
+      name: "Add Test Agent to Design",
+    });
+    await waitFor(() => expect(addToDesign).toHaveProperty("disabled", false));
+    await userEvent.click(addToDesign);
+
+    await screen.findByRole("button", { name: "Add Test Agent to General" });
+    fireEvent.click(screen.getByRole("button", { name: "Change the team" }));
+    const rows = await screen.findAllByRole("radio");
+    expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
+      "General",
+      "Growth",
+    ]);
+  });
+
   it("keeps the picked team when it has the workflow and the button adds elsewhere", async () => {
     seedTeams([GENERAL, TEAM_A, TEAM_B]);
     setLastUsedTeam("org-1", TEAM_B.id);

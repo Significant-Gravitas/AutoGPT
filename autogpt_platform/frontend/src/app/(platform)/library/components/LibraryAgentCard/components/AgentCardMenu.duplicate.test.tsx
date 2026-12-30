@@ -4,6 +4,9 @@ import {
   getLastUsedTeam,
   setLastUsedTeam,
 } from "@/components/contextual/TeamPicker/helpers";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -12,6 +15,7 @@ import {
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentCardMenu } from "./AgentCardMenu";
 
@@ -67,8 +71,13 @@ function openOrganization({ isPersonal = false, hasTeams = true } = {}) {
   });
 }
 
-async function openMenu(workflow: LibraryAgent) {
-  render(<AgentCardMenu agent={workflow} />);
+async function openMenu(workflow: LibraryAgent, pageTeamId?: string) {
+  render(
+    <>
+      <AgentCardMenu agent={workflow} pageTeamId={pageTeamId} />
+      <Toaster />
+    </>,
+  );
   fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), {
     button: 0,
   });
@@ -116,6 +125,40 @@ it("starts in General when no team was picked", async () => {
   expect(
     await screen.findByRole("button", { name: "Duplicate to General" }),
   ).toBeDefined();
+});
+
+it("starts on the team whose page it is on, as new work there does", async () => {
+  setLastUsedTeam("org-1", "team-design");
+  fireEvent.click(
+    await openMenu({ ...WORKFLOW, team_id: "team-finance" }, "team-finance"),
+  );
+
+  expect(
+    await screen.findByRole("button", { name: "Duplicate to Finance" }),
+  ).toBeDefined();
+});
+
+it("says that a company-wide copy is for the whole company", async () => {
+  useAuthStore.setState({ user: { id: "me" } as User });
+  server.use(
+    http.get("*/api/orgs/org-1/members", () =>
+      HttpResponse.json([
+        { id: "m-1", user_id: "me", is_owner: true, is_admin: false },
+      ]),
+    ),
+  );
+  const sent = noteCopies();
+  fireEvent.click(await openMenu({ ...WORKFLOW, team_id: "team-finance" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Change the team" }),
+  );
+  fireEvent.click(await screen.findByRole("radio", { name: /^Acme/ }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Duplicate to Acme" }),
+  );
+
+  expect(await screen.findByText("Duplicated for all of Acme")).toBeDefined();
+  expect(sent).toEqual([null]);
 });
 
 it("copies nothing while the teams can't be loaded, and says so", async () => {
