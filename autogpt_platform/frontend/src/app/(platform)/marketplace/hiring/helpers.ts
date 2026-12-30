@@ -41,13 +41,20 @@ export function nameHired({ isYou, teams }: HireTargets) {
   ]);
 }
 
+function countTeams(teams: HireTargets["teams"]) {
+  return teams.length === 1 ? teams[0].team.name : `${teams.length} teams`;
+}
+
 /** Who will have the expert, and whose connections it uses. */
 export function describeHire(expertName: string, targets: HireTargets) {
   const { isYou, teams } = targets;
   if (isYou && teams.length > 0) {
-    const others =
-      teams.length === 1 ? teams[0].team.name : `${teams.length} teams`;
-    return `You and ${others} each get your own ${expertName}, with your own connections and weekly limit.`;
+    const [{ team }] = teams;
+    const theirs =
+      teams.length === 1
+        ? `${team.name}'s with the team's`
+        : "each team's with its own";
+    return `You and ${countTeams(teams)} each get a ${expertName}: yours with your connections, ${theirs}. Each has its own weekly limit.`;
   }
   if (isYou) {
     return `Only you can use ${expertName}. ${expertName} uses your connections.`;
@@ -97,15 +104,19 @@ function isAnyone({ isYou, teams }: HireTargets) {
   return isYou || teams.length > 0;
 }
 
+function describeJoined(expertName: string, joined: HireTargets) {
+  if (!joined.isYou) return `${expertName} joined ${nameHired(joined)}`;
+  if (joined.teams.length === 0) return `${expertName} joined as your expert`;
+  return `You and ${countTeams(joined.teams)} each have a ${expertName} now`;
+}
+
 /** What to say after a hire that includes a team, and who to try again for. */
 export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
   const joined = pickTargets(outcomes, ["joined", "unfinished"]);
   const failed = pickTargets(outcomes, ["failed"]);
   const full = pickTargets(outcomes, ["full"]);
   const unfinished = pickTargets(outcomes, ["unfinished"]);
-  const names = isAnyone(joined)
-    ? `${expertName} joined ${nameHired(joined)}`
-    : "";
+  const names = isAnyone(joined) ? describeJoined(expertName, joined) : "";
 
   if (isAnyone(failed) || full.teams.length > 0) {
     const [first] = full.teams;
@@ -138,7 +149,7 @@ export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
     };
   }
   return {
-    title: names,
+    title: joined.isYou ? `${names}.` : names,
     detail: joined.teams.some(({ canChat }) => !canChat)
       ? "Chat with a team's expert is not ready yet."
       : undefined,

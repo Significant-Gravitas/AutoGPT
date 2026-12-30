@@ -71,11 +71,11 @@ describe("describeHire", () => {
     ],
     [
       who(true, DESIGN),
-      "You and Design each get your own Remy, with your own connections and weekly limit.",
+      "You and Design each get a Remy: yours with your connections, Design's with the team's. Each has its own weekly limit.",
     ],
     [
       who(true, DESIGN, PLATFORM),
-      "You and 2 teams each get your own Remy, with your own connections and weekly limit.",
+      "You and 2 teams each get a Remy: yours with your connections, each team's with its own. Each has its own weekly limit.",
     ],
   ])("%#", (targets, line) => {
     expect(describeHire("Remy", targets)).toBe(line);
@@ -118,6 +118,27 @@ describe("describeOutcome", () => {
       "Remy joined Design. Hiring for you and Platform didn't work.",
     );
     expect(retry).toEqual(who(true, PLATFORM));
+  });
+
+  it.each([
+    [[DESIGN], "You and Design each have a Remy now."],
+    [[DESIGN, PLATFORM], "You and 2 teams each have a Remy now."],
+  ])("counts the person in (%#)", (teams, title) => {
+    expect(
+      describeOutcome("Remy", [
+        outcome(who(true), "joined"),
+        ...teams.map((option) => outcome(who(false, option), "joined")),
+      ]).title,
+    ).toBe(title);
+  });
+
+  it("says when only the person got the expert", () => {
+    expect(
+      describeOutcome("Remy", [
+        outcome(who(true), "joined"),
+        outcome(who(false, PLATFORM), "failed"),
+      ]).title,
+    ).toBe("Remy joined as your expert. Hiring for Platform didn't work.");
   });
 
   it("names a full team, and doesn't try it again", () => {

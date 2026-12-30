@@ -65,6 +65,7 @@ function template(name: string): Expert {
     source_template_id: null,
     is_archived: false,
     workflows: [],
+    weekly_budget: 1000,
   };
 }
 
@@ -201,11 +202,17 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     const [button] = await screen.findAllByRole("button", {
       name: "Hire for Platform",
     });
-    await userEvent.click(button);
+    // An impatient person presses twice.
+    fireEvent.click(button);
+    fireEvent.click(button);
 
     expect(await screen.findByText("Remy joined Platform")).toBeDefined();
-    expect(asked).toEqual(["Platform"]);
     expect(await screen.findByText("Platform's")).toBeDefined();
+    // Only the other expert can still be hired for it.
+    expect(
+      screen.getAllByRole("button", { name: "Hire for Platform" }),
+    ).toHaveLength(1);
+    expect(asked).toEqual(["Platform"]);
     // A team's hire doesn't lead into a chat, which isn't ready.
     expect(push).not.toHaveBeenCalled();
   });
@@ -299,7 +306,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       within(panel).getByRole("button", { name: "Hire for you and Platform" }),
     );
     expect(
-      await screen.findByText("Remy joined you and Platform"),
+      await screen.findByText("You and Platform each have a Remy now."),
     ).toBeDefined();
     expect(own).toHaveBeenCalledOnce();
     expect(asked).toEqual(["Platform"]);
@@ -405,6 +412,11 @@ describe("Hiring for teams, on an expert's own page", () => {
     const field = await screen.findByRole("combobox", { name: "Hire for" });
     expect(
       screen.getByText(
+        "Hiring Remy costs nothing extra. Remy's work draws on Acme's balance, capped at $10 a week for each team. The limit can be changed after hiring.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
         "All 4 members of Platform will see Remy. Chat with a team's expert is not ready yet. Remy uses Platform's connections.",
       ),
     ).toBeDefined();
@@ -425,6 +437,10 @@ describe("Hiring for teams, on an expert's own page", () => {
       await screen.findByText("Remy joined Platform, Design and Finance"),
     ).toBeDefined();
     expect(await screen.findByText("3 teams'")).toBeDefined();
+    // Nobody is ticked any more, and who has the expert can't be again.
+    expect(screen.queryByRole("button", { name: /^Hire for/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    expect(asked).toHaveLength(3);
   });
 
   it("opens a drawer on a phone, and takes a chip off without it", async () => {

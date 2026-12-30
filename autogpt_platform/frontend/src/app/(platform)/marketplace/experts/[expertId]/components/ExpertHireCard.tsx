@@ -4,6 +4,7 @@ import { creditsToUsdLabel } from "@/lib/credits";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import { CheckmarkCircle02Icon, Coins01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
+import { useHireFor } from "../../../hiring/useHireFor";
 
 interface Props {
   expert: Expert;
@@ -18,6 +19,15 @@ export function ExpertHireCard({ expert, firstName, actions }: Props) {
   const weeklyBudget = expert.weekly_budget ?? null;
   const workflowCount = expert.workflows.length;
   const words = useExpertsLabels();
+  const { company, targets } = useHireFor({
+    templateID: expert.id,
+    isYours: false,
+  });
+  const cap = weeklyBudget ? creditsToUsdLabel(weeklyBudget) : null;
+  const drawsOn =
+    company && targets.teams.length > 0
+      ? `${firstName}'s work draws on ${company.name}'s balance${cap ? `, capped at ${cap} a week for each team` : ""}. The limit can be changed after hiring.`
+      : `${words.drawsOn(firstName)}${cap ? `, capped at ${cap} a week${words.changeLimitLater}` : "."}`;
 
   return (
     <aside className="rounded-2xl bg-surface p-5 smooth-shadow-ring-sm">
@@ -42,10 +52,7 @@ export function ExpertHireCard({ expert, firstName, actions }: Props) {
           Included with your plan
         </h2>
         <p className="mt-1.5 text-body leading-6 text-foreground-secondary">
-          {`Hiring ${firstName} costs nothing extra. ${words.drawsOn(firstName)}`}
-          {weeklyBudget
-            ? `, capped at ${creditsToUsdLabel(weeklyBudget)} a week${words.changeLimitLater}`
-            : "."}
+          {`Hiring ${firstName} costs nothing extra. ${drawsOn}`}
         </p>
       </div>
     </aside>
