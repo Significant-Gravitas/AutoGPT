@@ -39,13 +39,15 @@ function Form({ plan, refusal }: FormProps) {
   return (
     <form
       noValidate
-      className="flex w-full flex-col gap-5 text-left"
+      className="flex w-full flex-col gap-2 text-left"
       onSubmit={organization.handleSubmit}
     >
-      <PlanFacts terms={plan.terms} isLoading={false} hasCredits />
-      <OrganizationFields organization={organization} />
+      <div className="flex flex-col gap-5">
+        <PlanFacts terms={plan.terms} isLoading={false} hasCredits />
+        <OrganizationFields organization={organization} />
+      </div>
       <PinnedFoot>
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3 pt-3 pb-2">
           <Button type="submit" className="w-full" loading={isCreating}>
             {createLabel(lockedName ?? name)}
           </Button>
