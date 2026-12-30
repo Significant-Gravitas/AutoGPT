@@ -64,7 +64,7 @@ export function StaffDialog({
         >
           {children}
           {/* Stays in view at the foot of a dialog that scrolls. */}
-          <div className="sticky bottom-0 z-raised -mx-1 flex flex-col bg-surface px-1">
+          <div className="sticky -bottom-1 z-raised -mx-1 -mb-1 flex flex-col bg-surface px-1 pb-1">
             {error ? (
               <Alert variant="error">
                 <AlertDescription className="break-words">

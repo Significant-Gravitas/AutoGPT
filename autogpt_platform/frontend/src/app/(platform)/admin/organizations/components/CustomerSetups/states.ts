@@ -85,12 +85,18 @@ export function describeState(setup: PendingCustomerSetup): StateView {
           "Their account is closed or banned, so nothing is given while it is.",
         fix: { kind: "open-account", label: "Open account" },
       };
-    default:
+    case PendingCustomerSetupState.ended:
       return {
         word: "Last day passed",
         sentence:
           "The plan's last day passed before they signed up, so nothing was given.",
         fix: { kind: "last-day", label: "Change last day" },
+      };
+    default:
+      return {
+        word: "Waiting",
+        sentence:
+          "This page doesn't know what the setup waits for. Load the page again.",
       };
   }
 }
@@ -99,13 +105,18 @@ export function needsStaff(setup: PendingCustomerSetup) {
   return describeState(setup).fix !== undefined;
 }
 
+const WAITS_ON_THE_BUYER = new Set<PendingCustomerSetup["state"]>([
+  PendingCustomerSetupState.no_account,
+  PendingCustomerSetupState.email_not_verified,
+  PendingCustomerSetupState.next_sign_in,
+  PendingCustomerSetupState.organization,
+]);
+
 /** The state word, with how long the setup has waited when it waits on the
  * buyer: "Hasn't signed up, 54 days". */
 export function getStateWord(setup: PendingCustomerSetup, now = new Date()) {
-  const { word, fix } = describeState(setup);
-  if (fix || setup.state === PendingCustomerSetupState.tier_unknown) {
-    return word;
-  }
+  const { word } = describeState(setup);
+  if (!WAITS_ON_THE_BUYER.has(setup.state)) return word;
   const days = countDaysSince(setup.created_at, now);
   return `${word}, ${days === 0 ? "saved today" : pluralize(days, "day")}`;
 }

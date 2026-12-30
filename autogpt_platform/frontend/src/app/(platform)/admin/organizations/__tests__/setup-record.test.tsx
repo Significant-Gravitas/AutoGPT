@@ -125,6 +125,12 @@ describe("A setup's record", () => {
       "Their account is closed or banned, so nothing is given while it is.",
       "Open account",
     ],
+    [
+      "one_from_a_newer_server",
+      "Waiting",
+      "This page doesn't know what the setup waits for. Load the page again.",
+      null,
+    ],
   ])("says what %s means and names its fix", async (state, word, why, fix) => {
     waiting(() => [{ ...SETUP, state }]);
     render(<TeamCustomers />);
@@ -138,7 +144,9 @@ describe("A setup's record", () => {
     } else {
       expect(record.getByRole("button", { name: "Change" })).toBeDefined();
     }
-    const canCopy = fix === null && state !== "tier_unknown";
+    const canCopy =
+      fix === null &&
+      !["tier_unknown", "one_from_a_newer_server"].includes(state);
     expect(
       record.queryAllByRole("button", { name: "Copy message" }),
     ).toHaveLength(canCopy ? 1 : 0);
@@ -385,27 +393,34 @@ Dana, AutoGPT`,
     expect(mockToast).not.toHaveBeenCalled();
   });
 
-  it("gives the focus back to the row that opened it, or to the page's header once that is gone", async () => {
-    let isCanceled = false;
-    waiting(() => (isCanceled ? [] : [SETUP]));
-    server.use(
-      http.delete(`${SETUPS}/setup-1`, () => {
-        isCanceled = true;
-        return new HttpResponse(null, { status: 204 });
-      }),
-    );
-    render(<TeamCustomers />);
-    const row = await screen.findByRole("button", { name: "Open Acme" });
-    row.focus();
-    press(await openRecord("Acme"), "Close");
-    await waitFor(() => expect(document.activeElement).toBe(row));
+  it.each([
+    ["a computer", 1440],
+    ["a phone", 390],
+  ])(
+    "gives the focus back on %s to the row, or to the page's header once that is gone",
+    async (_, width) => {
+      vi.stubGlobal("innerWidth", width);
+      let isCanceled = false;
+      waiting(() => (isCanceled ? [] : [SETUP]));
+      server.use(
+        http.delete(`${SETUPS}/setup-1`, () => {
+          isCanceled = true;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      render(<TeamCustomers />);
+      const row = await screen.findByRole("button", { name: "Open Acme" });
+      row.focus();
+      press(await openRecord("Acme"), "Close");
+      await waitFor(() => expect(document.activeElement).toBe(row));
 
-    press(await openRecord("Acme"), "Cancel setup");
-    press(await findDialog("Cancel this setup?"), "Cancel setup");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("banner")),
-    );
-  });
+      press(await openRecord("Acme"), "Cancel setup");
+      press(await findDialog("Cancel this setup?"), "Cancel setup");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("banner")),
+      );
+    },
+  );
 
   it("keeps the address out of what clicks and replays record", async () => {
     waiting(() => [SETUP]);
