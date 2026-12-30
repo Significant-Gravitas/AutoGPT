@@ -1,10 +1,17 @@
 import { getV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
-import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import {
+  getLastUsedTeam,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
-import type { Org } from "@/services/org-team/store";
+import {
+  type Org,
+  type Team,
+  useOrgTeamStore,
+} from "@/services/org-team/store";
 import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 import { useRouter } from "next/navigation";
 import { roleOf } from "./helpers";
@@ -45,14 +52,18 @@ export function useSwitchPlace() {
     });
   }
 
-  async function switchToOrganization({ id, name }: Org) {
+  async function switchToOrganization(org: Org) {
+    const { id, name } = org;
     const { pathname } = window.location;
     if (!(await openOrganization(id))) return;
-    const role = await readRole(id);
+    const [role, destination] = await Promise.all([
+      readRole(id),
+      readDestination(org),
+    ]);
     say(
       pathname,
       `You're in ${name} now`,
-      `${role ? `You're ${role} here. ` : ""}New work belongs to ${name}.`,
+      `${role ? `You're ${role} here. ` : ""}New work belongs to ${destination}.`,
     );
   }
 
@@ -68,6 +79,28 @@ export function useSwitchPlace() {
   }
 
   return { switchToOrganization, switchToOwnPlace };
+}
+
+// Where new work goes there: the team last picked, if the person is still in
+// it, else the organization.
+async function readDestination({ id, name }: Org) {
+  const teamID = getLastUsedTeam(id);
+  if (!teamID) return name;
+  const teams = await whenTeamsLoad(id);
+  return teams.find((team) => team.id === teamID)?.name ?? name;
+}
+
+function whenTeamsLoad(orgID: string) {
+  return new Promise<Team[]>((resolve) => {
+    function check() {
+      const { activeOrgID, isLoaded, teams } = useOrgTeamStore.getState();
+      if (activeOrgID === orgID && !isLoaded) return;
+      unsubscribe();
+      resolve(activeOrgID === orgID ? teams : []);
+    }
+    const unsubscribe = useOrgTeamStore.subscribe(check);
+    check();
+  });
 }
 
 async function readRole(orgID: string) {

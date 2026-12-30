@@ -1,9 +1,10 @@
 import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
-import { type Org, useOrgTeamStore } from "@/services/org-team/store";
+import { type Org, type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -67,8 +68,10 @@ async function switchFrom(path: string, name: RegExp) {
 }
 
 // What the provider does once Home is there and the organization has loaded.
-function arrive() {
-  act(() => useOrgTeamStore.setState({ isLoaded: true, leavingPath: null }));
+function arrive(teams: Team[] = []) {
+  act(() =>
+    useOrgTeamStore.setState({ teams, isLoaded: true, leavingPath: null }),
+  );
 }
 
 beforeEach(() => {
@@ -144,6 +147,39 @@ test("says what you are there by the role you have", async () => {
   expect(
     await screen.findByText(
       "You're an admin and billing manager here. New work belongs to Northwind.",
+    ),
+  ).toBeDefined();
+});
+
+const MARKETING: Team = {
+  id: "team-marketing",
+  name: "Marketing",
+  slug: "marketing",
+  isDefault: false,
+  joinPolicy: "OPEN",
+  orgId: NORTHWIND.id,
+};
+
+test("names the team new work goes to there, when you last picked one", async () => {
+  setLastUsedTeam(NORTHWIND.id, MARKETING.id);
+  await switchFrom("/library", /^Northwind/);
+  arrive([MARKETING]);
+
+  expect(
+    await screen.findByText(
+      "You're a member here. New work belongs to Marketing.",
+    ),
+  ).toBeDefined();
+});
+
+test("names the organization once you have left that team", async () => {
+  setLastUsedTeam(NORTHWIND.id, "team-gone");
+  await switchFrom("/library", /^Northwind/);
+  arrive([MARKETING]);
+
+  expect(
+    await screen.findByText(
+      "You're a member here. New work belongs to Northwind.",
     ),
   ).toBeDefined();
 });
