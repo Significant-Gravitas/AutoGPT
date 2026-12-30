@@ -37,7 +37,7 @@ export function NewOwnerCard({
   plan,
   onDone,
 }: Props) {
-  const isCounted = plan !== undefined && hasBilling(plan);
+  const isCounted = hasBilling(plan);
   const balance = useOrgBalance({ orgId: org.id, isEnabled: isCounted });
   const previousName = previousOwner && firstName(previousOwner);
 

@@ -1,8 +1,12 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
-import { usePostV2TransferOrganizationOwnership } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import {
+  getV2ListOrganizationMembers,
+  usePostV2TransferOrganizationOwnership,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 
@@ -16,25 +20,51 @@ interface Args {
 
 export function useHandoverDialog({ org, member, onHandedOver }: Args) {
   const queryClient = useQueryClient();
-  const { mutate, isPending, isError, isSuccess } =
-    usePostV2TransferOrganizationOwnership({
-      mutation: {
-        // The page changes with it, the reader's own rights first of all, so
-        // it is ready before the dialog goes.
-        onSuccess: async () => {
-          await refreshPeople(queryClient, org.id);
-          onHandedOver();
-        },
-        // It may have gone through though its answer was lost.
-        onError: () => void refreshPeople(queryClient, org.id),
-      },
-    });
+  const [state, setState] = useState<
+    "asking" | "busy" | "unchanged" | "unknown" | "done"
+  >("asking");
+  const { mutateAsync: transfer } = usePostV2TransferOrganizationOwnership();
 
-  return {
-    isHandingOver: isPending,
-    hasFailed: isError,
-    isDone: isSuccess,
-    handOver: () =>
-      mutate({ orgId: org.id, data: { new_owner_id: member.user_id } }),
-  };
+  async function handOver() {
+    setState("busy");
+    try {
+      await transfer({ orgId: org.id, data: { new_owner_id: member.user_id } });
+    } catch {
+      await check();
+      return;
+    }
+    await finish();
+  }
+
+  // A failure can be an answer that got lost, so who owns it now is read
+  // before anything is said about it.
+  async function check() {
+    setState("busy");
+    const ownerId = await readOwnerId(org.id);
+    if (ownerId === member.user_id) {
+      await finish();
+      return;
+    }
+    setState(ownerId ? "unchanged" : "unknown");
+  }
+
+  // The page changes with it, the reader's own rights first of all, so it is
+  // ready before the dialog goes.
+  async function finish() {
+    await refreshPeople(queryClient, org.id);
+    setState("done");
+    onHandedOver();
+  }
+
+  return { state, handOver, check };
+}
+
+async function readOwnerId(orgId: string) {
+  try {
+    const response = await getV2ListOrganizationMembers(orgId);
+    if (response.status !== 200) return undefined;
+    return response.data.find((member) => member.is_owner)?.user_id;
+  } catch {
+    return undefined;
+  }
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -13,6 +14,8 @@ import { RemoveMemberDialog } from "./RemoveMemberDialog/RemoveMemberDialog";
 interface Props {
   org: OrgResponse;
   members: OrgMemberResponse[];
+  // Undefined where the viewer can't read them.
+  invitations: InvitationResponse[] | undefined;
   currentMember: OrgMemberResponse;
   ownerName: string;
   plan: OrgPlanResponse | undefined;
@@ -25,6 +28,7 @@ interface Props {
 export function PersonDialogs({
   org,
   members,
+  invitations,
   currentMember,
   ownerName,
   plan,
@@ -97,6 +101,7 @@ export function PersonDialogs({
           leaver={currentMember}
           owner={owner}
           members={members}
+          invitations={invitations}
           isOpen={leaving.isOpen}
           onClose={leaving.close}
         />

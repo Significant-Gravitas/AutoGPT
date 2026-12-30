@@ -212,6 +212,7 @@ export function MembersSection({
         <PersonDialogs
           org={org}
           members={members}
+          invitations={list.hasInvitations ? list.invitations : undefined}
           currentMember={currentMember}
           ownerName={list.ownerName}
           plan={plan}
