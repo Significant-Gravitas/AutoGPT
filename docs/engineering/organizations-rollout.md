@@ -55,7 +55,13 @@ It works before or after the buyer signs up, and they never hold an organization
   plan, seats and credits, in the same transaction. Until then onboarding and
   the paywall ask them to create it rather than to buy a personal plan
   (`team_plan_waiting` in `GET /api/orgs/default`). With payments off neither
-  page shows, so they create it from the account menu.
+  page shows, so they create it from the account menu. `team_plan_ready` in the
+  same answer says that a plan waits to every account that may create an
+  organization, also to one no paywall would stop: it has a plan of its own, or
+  another organization's covers it. `team_plan_terms` gives them its tier,
+  seats, last day and credits, never the note or the payment reference. This
+  costs one read by an indexed column per call, and none for an account that may
+  not create.
 - **With a name,** the organization is made for them, ready the first time they
   sign in.
 - **An account that created one team organization without a plan** gets
@@ -209,7 +215,9 @@ The organization never disappears, and nothing in it is removed
 
 - **From 14 days before the end date,** its owners, admins and billing managers
   see a banner in the organization: "Acme's plan ends on Jan 15. Contact us to
-  renew." Members don't.
+  renew." Members don't see that banner, but
+  `GET /api/orgs/{org_id}/plan-status` tells every member the last day from then
+  on (`state` is `ending`, with `ends_at`).
 - **At the end date, plus the grace days,** it turns read-only. The grace days
   are one installation setting, `ORG_PLAN_GRACE_DAYS` (0 by default). During
   them everyone keeps full access under a banner: "The plan ended on Jan 15.
@@ -267,8 +275,9 @@ plan or upgrade. `backend/data/org_plan_details.py` decides who sees what:
   canceled or was never set up, their own usage, and who to ask for a change.
   With payments off, that no plan is needed.
 - **Owners, admins and billing managers:** also the seats, how many are taken,
-  and the last day, with a link that emails sales. Members are told a date only
-  once it has passed, as in the banner. The roles are those the live check
+  and the last day, with a link that emails sales. This call tells members a
+  date only once it has passed; from two weeks before it, `plan-status` tells
+  them. The roles are those the live check
   reads, so someone demoted while their request waits gets a member's answer.
 
 The page says only what the server refuses: without a plan, running workflows

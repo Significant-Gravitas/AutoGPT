@@ -31,7 +31,9 @@ export function CompanyAboutField({
         rows={5}
         size={size}
         textSize="body-lg"
-        hint={countCharacters(value)}
+        hint={
+          <span className="whitespace-nowrap">{countCharacters(value)}</span>
+        }
         placeholder="What you do, who your customers are, the tools you use"
         aria-describedby={noteID}
         value={value}

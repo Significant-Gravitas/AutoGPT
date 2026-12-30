@@ -1075,6 +1075,7 @@ async def test_someone_their_own_plan_lets_in_is_not_sent_to_create_one(
 
     assert default["can_create_organization"] is True
     assert default["team_plan_waiting"] is False
+    assert default["team_plan_ready"] is True
 
 
 async def test_access_a_creation_gave_counts_at_once(
@@ -1167,7 +1168,7 @@ async def test_a_setup_that_waits_for_an_admin_waits_at_every_door(
     assert {org_id: after.pop(org_id) for org_id in before} == before
     assert list(after.values()) == ([BARE] if door == "create" else [])
     default = (await shop.send(buyer, "GET", "/api/orgs/default")).json()
-    assert default["team_plan_waiting"] is False
+    assert default["team_plan_waiting"] is default["team_plan_ready"] is False
 
 
 @pytest.mark.parametrize(
@@ -1200,6 +1201,7 @@ async def test_they_are_asked_to_create_one_only_when_the_plan_would_start_there
     assert waiting and waiting["state"] == (why or "next_sign_in")
     assert default["can_create_organization"] is True
     assert default["team_plan_waiting"] is (why is None)
+    assert default["team_plan_ready"] is (why is None)
 
 
 @pytest.mark.parametrize("door", ["sign_in", "save", "create"])
@@ -1357,6 +1359,7 @@ async def test_a_waiting_plan_that_cannot_be_read_is_not_said_to_be_gone(
 
     assert default.status_code == 200
     assert default.json()["team_plan_waiting"] is None
+    assert default.json()["team_plan_ready"] is None
 
 
 async def test_a_buyer_whose_organization_is_gone_carries_on(
