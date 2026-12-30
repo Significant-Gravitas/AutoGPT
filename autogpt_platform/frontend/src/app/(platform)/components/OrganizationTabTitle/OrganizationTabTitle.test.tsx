@@ -1,6 +1,6 @@
 import { metadata as artifactsMetadata } from "@/app/(platform)/artifacts/layout";
 import { metadata as libraryMetadata } from "@/app/(platform)/library/layout";
-import { metadata as teamMetadata } from "@/app/(platform)/team/layout";
+import { metadata as expertsMetadata } from "@/app/(platform)/experts/layout";
 import { metadata as teamsMetadata } from "@/app/(platform)/teams/layout";
 import TeamsNotFound from "@/app/(platform)/teams/not-found";
 import { PAGE_TITLES } from "@/playwright/journeys/route-table";
@@ -54,7 +54,7 @@ test("an account without the team pages reads the site's name in the tab, not th
 test.each([
   ["/library", libraryMetadata],
   ["/artifacts", artifactsMetadata],
-  ["/team", teamMetadata],
+  ["/experts", expertsMetadata],
   ["/teams", teamsMetadata],
 ])("Next gives %s no title to race it", (_route, metadata) => {
   expect(metadata.title).toBeNull();

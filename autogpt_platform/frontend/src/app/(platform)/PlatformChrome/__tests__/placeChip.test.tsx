@@ -168,7 +168,7 @@ afterEach(() => {
 test.each([
   ["/library", "Workflows in"],
   ["/artifacts", "Files in"],
-  ["/team", "Experts in"],
+  ["/experts", "Experts in"],
   ["/teams", "All teams in"],
 ])("%s says which organization it shows", (path, words) => {
   openPage(path);
@@ -177,15 +177,18 @@ test.each([
   expect(screen.getByRole("button", { name: /Acme$/ })).toBeDefined();
 });
 
-test.each(["/home", "/marketplace", "/build", "/teams/team-1", "/team/expert"])(
-  "%s has the chip alone",
-  (path) => {
-    openPage(path);
+test.each([
+  "/home",
+  "/marketplace",
+  "/build",
+  "/teams/team-1",
+  "/experts/expert",
+])("%s has the chip alone", (path) => {
+  openPage(path);
 
-    expect(screen.getByRole("button", { name: /Acme$/ })).toBeDefined();
-    expect(screen.queryByText(/ in$/)).toBeNull();
-  },
-);
+  expect(screen.getByRole("button", { name: /Acme$/ })).toBeDefined();
+  expect(screen.queryByText(/ in$/)).toBeNull();
+});
 
 test("an open chat has no chip", () => {
   openPage("/home?sessionId=chat-1");

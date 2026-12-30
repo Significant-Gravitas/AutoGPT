@@ -794,6 +794,7 @@ describe("OrgTeamProvider", () => {
       isDefault: true,
       joinPolicy: "OPEN",
       orgId: PERSONAL_ORG.id,
+      memberCount: 3,
       // A plain fetch leaves the time a string; the store keeps milliseconds.
       lastUsedAt: Date.parse("2026-12-14T11:00:00Z"),
     });
