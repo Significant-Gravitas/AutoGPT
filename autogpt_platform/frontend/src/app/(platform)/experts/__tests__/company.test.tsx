@@ -21,6 +21,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ExpertsPage from "../page";
@@ -122,15 +123,18 @@ describe("The Experts page in a company", () => {
   });
 
   it("says nothing about leaving to the owner", async () => {
-    let answered = false;
-    serveRole(true);
-    server.events.on("response:mocked", ({ request }) => {
-      if (request.url.endsWith("/members")) answered = true;
-    });
-    render(<ExpertsPage />);
+    const queryClient = new QueryClient();
+    render(<ExpertsPage />, { queryClient });
+    // Read as a member first: until the server says who you are, the line is
+    // the owner's, and proves nothing.
+    await screen.findByText(
+      "Only you can use these. They are deleted if you leave Acme.",
+    );
 
-    await screen.findByText("Only you can use these.");
-    await waitFor(() => expect(answered).toBe(true));
+    serveRole(true);
+    await act(() => queryClient.invalidateQueries());
+
+    expect(await screen.findByText("Only you can use these.")).toBeDefined();
     expect(screen.queryByText(/deleted if you leave/)).toBeNull();
   });
 

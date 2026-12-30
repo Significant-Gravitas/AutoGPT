@@ -24,10 +24,8 @@ import { asObject, str } from "./resultHelpers";
 import { RowIcon } from "./RowIcon";
 import { SwapText } from "./SwapText";
 import { getCatalogLabel } from "./toolCatalog";
-import {
-  type ExpertsLabels,
-  useExpertsLabels,
-} from "@/services/experts/experts-label";
+import { type ExpertsLabels } from "@/services/experts/experts-label";
+import { useChatExpertsLabels } from "@/app/(platform)/copilot/useChatExpertsLabels";
 import {
   getBackgroundOutcome,
   isSessionLive,
@@ -78,7 +76,7 @@ export function SubSessionLive({
     active,
     background,
   );
-  const labels = useExpertsLabels();
+  const labels = useChatExpertsLabels();
   if (!active) return null;
 
   const turn = session ? collectCurrentTurn(session) : null;

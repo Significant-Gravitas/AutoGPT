@@ -1,6 +1,6 @@
 "use client";
 
-import { useExpertsLabels } from "@/services/experts/experts-label";
+import { useChatExpertsLabels } from "@/app/(platform)/copilot/useChatExpertsLabels";
 import { useGetExpert } from "@/services/experts/scoped-queries";
 import { okData } from "@/app/api/helpers";
 import { swatchClassFor } from "@/app/(platform)/raise/components/ColorStep/helpers";
@@ -69,7 +69,7 @@ function useCharterFallback(artifact: ExpertArtifact): ExpertArtifact {
  *  the chat shows one line, this is everything the model wrote for them. */
 export function ExpertArtifactContent({ expert: artifact }: Props) {
   const expert = useCharterFallback(artifact);
-  const { isHired } = useExpertsLabels();
+  const { isHired } = useChatExpertsLabels();
   // Resolved here, not when Details opened, so the panel follows the card
   // when the roster answers after it opened.
   const title = useCardExpertTitle({
