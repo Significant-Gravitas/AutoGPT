@@ -274,7 +274,7 @@ export function AddToLibraryButton({
   // While the org/team store is still loading we render the same control but
   // disable it, so a team member can't click the solo button during the async
   // load window and accidentally add to org context instead of a team.
-  if (!isLoaded || currentTeams.length === 0) {
+  if (!isLoaded || teamsFailed || currentTeams.length === 0) {
     const addButton = (
       <Button
         variant={variant}

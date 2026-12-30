@@ -400,6 +400,26 @@ describe("AddToLibraryButton", () => {
     },
   );
 
+  it("adds nowhere while General is missing, as the teams then didn't load", async () => {
+    seedTeams([TEAM_A, TEAM_B]);
+    renderButton();
+
+    await screen.findByRole("button", { name: /Try again$/ });
+    await waitFor(() =>
+      expect(
+        queryClient.isFetching({
+          queryKey: getGetV2ListLibraryAgentsQueryKey(),
+        }),
+      ).toBe(0),
+    );
+    expect(
+      screen.getByRole("button", { name: "Add Test Agent to library" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      screen.queryByRole("button", { name: "Choose where to add Test Agent" }),
+    ).toBeNull();
+  });
+
   it("offers only destinations that do not already contain the graph", async () => {
     seedTeams([GENERAL, TEAM_A, TEAM_B], TEAM_A.id);
     server.use(
