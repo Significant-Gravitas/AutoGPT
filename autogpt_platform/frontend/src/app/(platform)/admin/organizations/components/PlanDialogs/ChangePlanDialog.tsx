@@ -58,6 +58,8 @@ export function ChangePlanDialog({ org, onCancelPlan, onClose }: Props) {
   const [only] = changes.length === 1 ? changes : [];
   const it = fitsButton(org.name) ? ` ${org.name}` : "";
   const tooFew = next && describeTooFewSeats(org, next.seats);
+  // The warning says it already when fewer seats is all that changes.
+  const summary = tooFew && only ? null : describeChanges(changes);
   const hasPassed = !!next?.endsAt && next.endsAt <= new Date();
 
   function getNextPlan(): NextPlan | null {
@@ -246,9 +248,9 @@ export function ChangePlanDialog({ org, onCancelPlan, onClose }: Props) {
           </AlertDescription>
         </Alert>
       ) : null}
-      {describeChanges(changes) ? (
+      {summary ? (
         <Text variant="body" tone="secondary">
-          {describeChanges(changes)}
+          {summary}
         </Text>
       ) : null}
     </StaffDialog>
