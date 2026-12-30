@@ -17,12 +17,15 @@ export function PlaceTile({ place, isOnDark = false }: PlaceTileProps) {
     return <OrganizationTile name={name} size="row" isOnDark={isOnDark} />;
   }
   return (
-    <TeamTile
-      teamId={team.id}
-      name={name}
-      isDefault={team.isDefault}
-      size="row"
-    />
+    // A team's tint is see-through, so a dark button needs a ground for it.
+    <span className={cn("flex shrink-0 rounded", isOnDark && "bg-surface")}>
+      <TeamTile
+        teamId={team.id}
+        name={name}
+        isDefault={team.isDefault}
+        size="row"
+      />
+    </span>
   );
 }
 

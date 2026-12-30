@@ -109,6 +109,25 @@ export function getSavedLine({ name, team }: WorkPlace) {
     : `In ${name}. Its ${countMembers(count)} can run and change it.`;
 }
 
+/** Under the marketplace's button. What is added there is the person's own
+ *  entry, in a team too, and goes when they leave. */
+export function getAddedLine(
+  { name, team }: WorkPlace,
+  organizationName: string,
+  role: { isOwner: boolean } | null,
+) {
+  const onlyYou = "Only you can run it.";
+  if (team && !team.isDefault) {
+    const left =
+      [...name].length > LONGEST_NAME_IN_SENTENCE ? "this team" : name;
+    return `${onlyYou} It's deleted if you leave ${left}.`;
+  }
+  // An owner can't leave.
+  return role && !role.isOwner
+    ? `${onlyYou} It's deleted if you leave ${organizationName}.`
+    : onlyYou;
+}
+
 /** The message once it is made, such as "Saved to Design". */
 export function getDoneMessage(
   verb: "Saved" | "Imported" | "Uploaded" | "Added",

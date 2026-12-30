@@ -387,9 +387,7 @@ describe("AddToLibraryButton", () => {
         ...(offered ? ["Acme"] : []),
       ]);
       if (!offered) return;
-      expect(rows[2].textContent).toContain(
-        "Not kept in one team.",
-      );
+      expect(rows[2].textContent).toContain("In no team.");
 
       fireEvent.click(rows[2]);
       await waitFor(() => expect(add.called).toBe(1));
@@ -400,6 +398,44 @@ describe("AddToLibraryButton", () => {
       expect(
         screen.getByRole("button", { name: "Add Test Agent to General" }),
       ).toBeDefined();
+    },
+  );
+
+  it.each([
+    ["Design", false, "Only you can run it. It's deleted if you leave Design."],
+    [
+      "Customer onboarding and renewals, Europe",
+      true,
+      "Only you can run it. It's deleted if you leave this team.",
+    ],
+    ["General", false, "Only you can run it. It's deleted if you leave Acme."],
+    ["General", true, "Only you can run it."],
+  ])(
+    "says whose the workflow is in %s, to the owner: %s",
+    async (name, isOwner, line) => {
+      useAuthStore.setState({ user: { id: "me" } as User });
+      server.use(
+        http.get("*/api/orgs/org-1/members", () =>
+          HttpResponse.json([
+            { id: "m-1", user_id: "me", is_owner: isOwner, is_admin: false },
+          ]),
+        ),
+      );
+      const picked = name === "General" ? GENERAL : { ...TEAM_B, name };
+      setLastUsedTeam("org-1", picked.id);
+      seedTeams([GENERAL, picked]);
+      render(
+        <AddToLibraryButton
+          creatorSlug="creator"
+          agentSlug="agent"
+          agentName="Test Agent"
+          agentGraphID="graph-1"
+          hasLine
+        />,
+        { queryClient },
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.getByText(line)).toBeDefined();
     },
   );
 

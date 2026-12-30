@@ -11,6 +11,7 @@ import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LibraryAgentResponse } from "@/app/api/__generated__/models/libraryAgentResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import type { ButtonProps } from "@/components/atoms/Button/helpers";
+import { Text } from "@/components/atoms/Text/Text";
 import { SplitButton } from "@/components/atoms/SplitButton/SplitButton";
 import {
   getTeamScopedQueryKey,
@@ -18,12 +19,16 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { sortTeams } from "@/components/contextual/TeamPicker/listedTeams";
 import {
+  getAddedLine,
   getDoneMessage,
 } from "@/components/contextual/TeamPicker/teamActions";
 import { TeamMenu } from "@/components/contextual/TeamPicker/TeamMenu";
-import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
+import {
+  findWorkPlace,
+  getWorkPlace,
+} from "@/components/contextual/TeamPicker/workPlace";
 import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
-import { useCanAddCompanyWide } from "@/components/contextual/TeamPicker/useCanAddCompanyWide";
+import { useOrganizationRole } from "@/components/contextual/TeamPicker/useOrganizationRole";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
@@ -97,6 +102,9 @@ interface Props {
   className?: string;
   variant?: ButtonProps["variant"];
   size?: ButtonProps["size"];
+  /** Says under the button who gets the workflow: a line of its own in the
+   *  caller's wrapping row, for a page with room for it. */
+  hasLine?: boolean;
 }
 
 export function AddToLibraryButton({
@@ -108,6 +116,7 @@ export function AddToLibraryButton({
   className,
   variant = "ghost",
   size = "small",
+  hasLine = false,
 }: Props) {
   const { isLoggedIn } = useAuth();
   const { toast } = useToast();
@@ -126,10 +135,10 @@ export function AddToLibraryButton({
   // Only a team organization has teams to pick between; a personal workspace
   // offers one Add, like its other create screens.
   const picksTeam = showOrgSettings && isTeamOrg;
-  const canAddCompanyWide = useCanAddCompanyWide(picksTeam);
-  const orgName = useOrgTeamStore(
-    (s) => s.orgs.find((org) => org.id === s.activeOrgID)?.name ?? "",
-  );
+  const role = useOrganizationRole(picksTeam);
+  const canAddCompanyWide = Boolean(role?.isOwner || role?.isAdmin);
+  const orgs = useOrgTeamStore((s) => s.orgs);
+  const orgName = orgs.find((org) => org.id === activeOrgID)?.name ?? "";
   const listedTeamIDs = useOrgTeamStore((s) => s.listedTeamIDs);
   const currentTeams = picksTeam
     ? sortTeams(
@@ -330,38 +339,52 @@ export function AddToLibraryButton({
     availableTargets[0];
   const primaryTeamId = primaryTarget?.id ?? null;
   const primaryLabelName = primaryTarget?.name ?? "";
+  const primaryPlace = findWorkPlace(
+    { orgs, teams },
+    activeOrgID,
+    primaryTeamId,
+  );
 
   return (
-    <span
-      onClick={stopPropagation}
-      onKeyDown={stopPropagation}
-      className="z-raised inline-flex"
-    >
-      <SplitButton
-        variant={variant}
-        size={size}
-        loading={isPending}
-        disabled={isCheckingLibrary}
-        leftIcon={<Icon icon={PlusSignIcon} size={14} />}
-        primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
-        primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
-        menuAriaLabel={`Choose where to add ${agentName}`}
-        onPrimaryClick={(event) => handleAdd(primaryTeamId, { event })}
-        buttonClassName={buttonClassName}
-        menu={(caret) => (
-          <TeamMenu
-            title="Add to"
-            teams={currentTeams.filter(({ id }) => canAddTo(id))}
-            selectedId={primaryTeamId}
-            organizationName={orgName}
-            organizationDetail={
-              canAddTo(null) ? "Not kept in one team." : undefined
-            }
-            onSelect={(teamId) => void handleAdd(teamId, { isPick: true })}
-            trigger={caret}
-          />
-        )}
-      />
-    </span>
+    <>
+      <span
+        onClick={stopPropagation}
+        onKeyDown={stopPropagation}
+        className="z-raised inline-flex"
+      >
+        <SplitButton
+          variant={variant}
+          size={size}
+          loading={isPending}
+          disabled={isCheckingLibrary}
+          leftIcon={<Icon icon={PlusSignIcon} size={14} />}
+          primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
+          primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
+          menuAriaLabel={`Choose where to add ${agentName}`}
+          onPrimaryClick={(event) => handleAdd(primaryTeamId, { event })}
+          buttonClassName={buttonClassName}
+          menu={(caret) => (
+            <TeamMenu
+              title="Add to"
+              teams={currentTeams.filter(({ id }) => canAddTo(id))}
+              selectedId={primaryTeamId}
+              organizationName={orgName}
+              organizationDetail={canAddTo(null) ? "In no team." : undefined}
+              onSelect={(teamId) => void handleAdd(teamId, { isPick: true })}
+              trigger={caret}
+            />
+          )}
+        />
+      </span>
+      {hasLine && primaryPlace && (
+        <Text
+          variant="small"
+          tone="secondary"
+          className="order-last w-full break-words"
+        >
+          {getAddedLine(primaryPlace, orgName, role)}
+        </Text>
+      )}
+    </>
   );
 }
