@@ -13,7 +13,7 @@ import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 // The tab and its balance card read this one query (one request): in a team
 // organization it is the organization's wallet, and a 403 means the viewer
 // isn't its owner or a billing manager.
-export function useAutomationCreditsBalance() {
+export function useAutomationCreditsBalance({ enabled = true } = {}) {
   const wallet = useActiveOrgWallet();
   const scoped = getOrgWalletQueryOptions(
     getGetV1GetUserCreditsQueryKey(),
@@ -24,6 +24,7 @@ export function useAutomationCreditsBalance() {
     request: scoped.request,
     query: {
       ...scoped.query,
+      enabled,
       select: (res) => {
         const raw = res.data as { credits?: number } | undefined;
         return typeof raw?.credits === "number" ? raw.credits : null;
