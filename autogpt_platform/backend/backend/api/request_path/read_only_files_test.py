@@ -107,6 +107,45 @@ async def test_only_its_own_reader_opens_it(
     assert answered.status_code == 403, answered.text
 
 
+async def test_a_plan_called_off_did_not_end(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    headers = company.headers(company.member)
+    file_id = await _uploaded(api, headers)
+    await _plan(company, days=-1, status="canceled")
+
+    refused = await _preview(api, file_id, headers)
+    assert refused.status_code == 402, refused.text
+
+
+@pytest.mark.parametrize("closed", ["deletedAt", "archivedAt", "left the team"])
+async def test_the_ended_plan_opens_nothing_that_is_closed(
+    api: httpx.AsyncClient, accounts: Accounts, company: Company, closed: str
+) -> None:
+    """An organization that is gone or archived, and a team the person has left."""
+    member = company.member
+    team = await accounts.team(company.org_id, member)
+    headers = member.headers(company.org_id, team)
+    file_id = await _uploaded(api, headers)
+    await _plan(company, days=-1)
+    assert (await _preview(api, file_id, headers)).status_code == 200
+
+    if closed == "deletedAt":
+        await prisma.organization.update(
+            where={"id": company.org_id}, data={"deletedAt": datetime.now(UTC)}
+        )
+    elif closed == "archivedAt":
+        await prisma.organization.update(
+            where={"id": company.org_id}, data={"archivedAt": datetime.now(UTC)}
+        )
+    else:
+        await prisma.teammember.delete_many(where={"teamId": team})
+    forget_org_plan(company.org_id)
+
+    refused = await _preview(api, file_id, headers)
+    assert refused.status_code == 403, refused.text
+
+
 async def test_without_a_plan_that_ended_there_is_no_preview(
     api: httpx.AsyncClient, company: Company
 ) -> None:
@@ -131,13 +170,13 @@ async def test_without_a_plan_that_ended_there_is_no_preview(
     assert refused.status_code == 402, refused.text
 
 
-async def _plan(company: Company, *, days: int) -> None:
+async def _plan(company: Company, *, days: int, status: str = "active") -> None:
     """*company*'s plan, with *days* until its end date, or since."""
     await _no_plan(company)
     plan: OrganizationSubscriptionCreateInput = {
         "organizationId": company.org_id,
         "planTier": "BUSINESS",
-        "status": "active",
+        "status": status,
         "seats": 6,
         "endsAt": datetime.now(UTC) + timedelta(days=days),
     }
