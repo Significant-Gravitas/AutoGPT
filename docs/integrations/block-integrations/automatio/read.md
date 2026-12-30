@@ -1,3 +1,10 @@
+---
+description: Blocks that read web pages with Automatio.
+layout:
+  description:
+    visible: false
+---
+
 # Automatio Read
 <!-- MANUAL: file_description -->
 Blocks that read web pages with Automatio.

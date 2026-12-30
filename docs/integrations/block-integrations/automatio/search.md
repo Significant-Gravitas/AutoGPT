@@ -1,3 +1,10 @@
+---
+description: Blocks that search the web with Automatio.
+layout:
+  description:
+    visible: false
+---
+
 # Automatio Search
 <!-- MANUAL: file_description -->
 Blocks that search the web with Automatio.
