@@ -230,7 +230,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               className="flex-col items-start gap-0"
             >
               <Text as="span" variant="small" tone="secondary">
-                We couldn't load your teams.
+                We couldn&apos;t load your teams.
               </Text>
               Try again
             </DropdownMenuItem>
