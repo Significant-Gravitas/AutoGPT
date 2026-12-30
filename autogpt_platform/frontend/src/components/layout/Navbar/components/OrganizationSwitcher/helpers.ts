@@ -23,10 +23,8 @@ export function roleOf(member: OrgMemberResponse) {
 
 const LONGEST_NAME_ON_A_BUTTON = 16;
 
-export function settingsLabel(name: string) {
-  return [...name].length > LONGEST_NAME_ON_A_BUTTON
-    ? "Organization settings"
-    : `${name} settings`;
+export function fitsOnButton(name: string) {
+  return [...name].length <= LONGEST_NAME_ON_A_BUTTON;
 }
 
 // The number stays on its word's line.
