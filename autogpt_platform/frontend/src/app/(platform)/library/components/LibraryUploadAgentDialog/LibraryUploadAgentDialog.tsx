@@ -16,7 +16,6 @@ import { useLibraryUploadAgentDialog } from "./useLibraryUploadAgentDialog";
 import { Upload03Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 export const uploadAgentFormSchema = z.object({
   agentFile: z.string().min(1, "Workflow file is required"),
@@ -127,7 +126,6 @@ export default function LibraryUploadAgentDialog() {
           />
 
           <TeamPicker
-            surfaceKey={CreateSurface.LibraryUpload}
             hasTeams={hasTeams}
             value={teamId}
             onChange={setTeamId}

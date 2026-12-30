@@ -36,9 +36,11 @@ export function SharedTeamRow({
         <div className="shrink-0">{action}</div>
       </div>
       {failure ? (
-        <Text variant="small" tone="error-strong" role="alert" className="pl-9">
-          {failure}
-        </Text>
+        <div className="pl-9">
+          <Text variant="small" tone="error-strong" role="alert">
+            {failure}
+          </Text>
+        </div>
       ) : null}
       {children}
     </li>

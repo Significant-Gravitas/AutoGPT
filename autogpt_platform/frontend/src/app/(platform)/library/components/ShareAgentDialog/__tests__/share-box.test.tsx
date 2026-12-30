@@ -32,7 +32,7 @@ vi.mock("@/components/molecules/Dialog/Dialog", async () => ({
 }));
 
 const CONNECTIONS =
-  "They run it with their own connections, or their team's. Never yours.";
+  "They run it with their own connections, their team's or Acme's. Never yours.";
 
 let acme: ShareServer;
 
@@ -243,6 +243,24 @@ describe("the share box, first", () => {
     acme.listing = null;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await pillNames()).toContain("Add Design, 5 members");
+  });
+});
+
+describe("whose connections a run uses", () => {
+  it.each([
+    ["Northwind Trading Company", "the organization's"],
+    ["Northwind Trading Compan", "Northwind Trading Compan's"],
+  ])("names %s as %s", async (name, words) => {
+    useOrgTeamStore.setState((state) => ({
+      orgs: state.orgs.map((org) => ({ ...org, name })),
+    }));
+    openBox();
+
+    expect(
+      await screen.findByText(
+        `They run it with their own connections, their team's or ${words}. Never yours.`,
+      ),
+    ).toBeDefined();
   });
 });
 

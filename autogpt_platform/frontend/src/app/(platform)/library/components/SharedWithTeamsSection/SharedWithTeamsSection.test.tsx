@@ -146,7 +146,7 @@ describe("SharedWithTeamsSection", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "Workflows shared with a team you're in. They run with your own connections, or your team's.",
+        "Workflows shared with a team you're in. They run with your own connections, your team's or Acme's.",
       ),
     ).toBeDefined();
     const rows = screen

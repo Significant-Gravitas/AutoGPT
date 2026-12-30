@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
 import {
+  activeOrganizationName,
   cannotShareCopy,
   shareRows,
   sortForSharing,
@@ -35,9 +36,7 @@ export function ShareBox({ agent, orgId }: Props) {
     refresh: box.refresh,
     refreshTeams: box.refreshTeams,
   });
-  const organizationName = useOrgTeamStore(
-    (state) => state.orgs.find((org) => org.id === orgId)?.name ?? "",
-  );
+  const organizationName = useOrgTeamStore(activeOrganizationName);
   const { view, owner, teams } = box;
   const rows = shareRows(box.grants, actions.stopped);
   const { failure, busyTeamId } = actions;
@@ -121,7 +120,7 @@ export function ShareBox({ agent, orgId }: Props) {
           })}
         </Text>
       ) : null}
-      <OwnConnections />
+      <OwnConnections organizationName={organizationName} />
     </div>
   );
 }

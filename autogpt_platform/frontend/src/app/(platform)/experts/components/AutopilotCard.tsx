@@ -9,9 +9,10 @@ import {
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { cn } from "@/lib/utils";
+import { useExpertWords } from "@/services/experts/experts-label";
 import Link from "next/link";
 import { useId } from "react";
-import { AUTOPILOT_BLURB, AUTOPILOT_ROLE } from "../helpers";
+import { AUTOPILOT_ROLE } from "../helpers";
 import {
   CHIP_SHAPE,
   CHIP_SIZE,
@@ -38,6 +39,7 @@ export function AutopilotCard({
   onChat,
 }: Props) {
   const totalsID = useId();
+  const words = useExpertWords();
   const hasTotals = skillCount + scheduleCount + workflowCount > 0;
 
   return (
@@ -48,7 +50,7 @@ export function AutopilotCard({
       {/* The aria-label replaces the link's content, so the totals and
           their label reach a screen reader as its description. */}
       <Link
-        href="/team/autopilot"
+        href="/experts/autopilot"
         aria-label={`View ${AUTOPILOT_NAME}`}
         aria-describedby={hasTotals ? totalsID : undefined}
         className="flex flex-1 flex-col items-start p-2 pb-4"
@@ -88,7 +90,7 @@ export function AutopilotCard({
             tone="muted"
             className="mt-1 line-clamp-2 min-h-[2lh]"
           >
-            {AUTOPILOT_BLURB}
+            {words.ottoBlurb}
           </Text>
         </div>
 
