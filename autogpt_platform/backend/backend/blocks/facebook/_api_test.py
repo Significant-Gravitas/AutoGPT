@@ -161,6 +161,15 @@ async def test_a_page_on_the_second_page_of_pages_is_found():
     )
 
 
+async def test_no_page_is_picked_from_a_list_that_never_ends():
+    more = {"cursors": {"after": "x"}, "next": "https://x"}
+    with fake_facebook() as facebook:
+        facebook.serve(PAGES, lambda request: {"data": [PAGE], "paging": more})
+        with pytest.raises(BlockExecutionError, match="more Pages than can be read"):
+            await run(FacebookSendMessageBlock(), person_id="7", text="Hi")
+    assert {name for name, _ in facebook.calls} == {PAGES}
+
+
 @pytest.mark.parametrize(
     "pages, wanted, says",
     [

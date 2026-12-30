@@ -21,7 +21,7 @@ Looks at the Page's newest posts, or at one post, and returns the comments and r
 
 A comment on a post older than the newest `posts_to_check` is not found. The posts behind ads may not be among a Page's own posts; use `post_id` to check one.
 
-Save `checkpoint` with Persist Information in a step that runs after the comments are handled, and give it to the next check. Until it is saved the same comments come again, so a run that stops halfway loses none. Pass the `comment_id`s it did handle as `handled_ids` to leave them out.
+Save `checkpoint` with Persist Information in a step that runs after the comments are handled, and give it to the next check. Until it is saved the same comments come again, so a run that stops halfway loses none. Pass the `comment_id`s it did handle as `handled_ids` to leave them out. The very first check has no checkpoint: it looks back `first_check_hours` from the moment it runs, so if that run stops, a comment at the far end of that time can be missed by the next one. Set `first_check_hours` a little longer than you need.
 <!-- END MANUAL -->
 
 ### Inputs

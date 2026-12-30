@@ -21,7 +21,7 @@ Returns the conversations in which a person wrote since the last check, the long
 
 `answered` is true when your Page wrote last, by hand or with an automatic answer. `reply_by` is when Facebook's 24-hour window closes.
 
-Save `checkpoint` with Persist Information after the conversations are handled, in a step that runs after the answers, and give it to the next check. Until it is saved the same conversations come again, so a run that stops halfway loses none. Check `answered` before writing, so nobody gets two answers.
+Save `checkpoint` with Persist Information after the conversations are handled, in a step that runs after the answers, and give it to the next check. Until it is saved the same conversations come again, so a run that stops halfway loses none. Check `answered` before writing, so nobody gets two answers. The very first check has no checkpoint: it looks back `first_check_hours` from the moment it runs, so if that run stops, a message at the far end of that time can be missed by the next one. Set `first_check_hours` a little longer than you need.
 
 Facebook shows apps only the newest 20 messages of a conversation. If more came at once, `older_messages_missing` says so. Photos and files are not included, but `has_attachment` says there was one.
 <!-- END MANUAL -->

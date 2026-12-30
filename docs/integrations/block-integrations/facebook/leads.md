@@ -26,7 +26,7 @@ Reads the Page's lead forms, or the one you name, and returns the leads that cam
 - Several leads in the same second, or one that Facebook shows a few minutes late, are still returned once each.
 - When `has_more` is true, the limit left some out. The next check returns them.
 
-The first check, without a checkpoint, looks back `first_check_hours`. If there are more leads than one check can read, it fails and returns nothing rather than leave some out.
+The first check, without a checkpoint, looks back `first_check_hours` from the moment it runs. If that run stops before it saves one, a lead at the far end of that time can be missed by the next check, so set it a little longer than you need. If there are more leads than one check can read, it fails and returns nothing rather than leave some out.
 
 `ad_id` is empty for leads that didn't come from an ad, and when the connection can't see the ad account. If a business limits who may see its leads, it has to allow this app in Meta Business settings, under Leads access. Facebook allows using a lead only to answer what the person asked for.
 <!-- END MANUAL -->

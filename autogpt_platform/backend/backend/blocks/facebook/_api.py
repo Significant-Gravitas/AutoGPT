@@ -138,9 +138,12 @@ async def connected_pages(token: SecretStr) -> list[ConnectedPage]:
         listing = await get(Listing[ConnectedPage], "me/accounts", params, token)
         pages += listing.data
         if listing.next_cursor is None:
-            break
+            return pages
         params = {**params, "after": listing.next_cursor}
-    return pages
+    raise ValueError(
+        "This Facebook connection covers more Pages than can be read. Connect "
+        "Facebook again and share only the Pages you need."
+    )
 
 
 async def open_page(token: SecretStr, wanted: str) -> PageClient:
