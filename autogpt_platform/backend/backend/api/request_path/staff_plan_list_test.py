@@ -186,6 +186,24 @@ async def test_a_search_is_for_the_name_or_the_owners_address_as_typed(
         assert (await _search(shop, name_or_email=pattern))["total"] == 0
 
 
+async def test_a_search_no_text_can_hold_is_refused(shop: Shop) -> None:
+    refused = await shop.send(
+        shop.staff, "POST", URL, json={"name_or_email": "maya\x00bakery"}
+    )
+    assert refused.status_code == 400, refused.text
+
+
+async def test_a_canceled_plan_past_its_last_day_was_canceled(
+    shop: Shop, customers: Customers
+) -> None:
+    await prisma.organizationsubscription.update(
+        where={"organizationId": customers.ids["Last year"]},
+        data={"status": "canceled"},
+    )
+    listed = await _search(shop, name_or_email=f"Last year {customers.word}")
+    assert [plan["state"] for plan in listed["plans"]] == ["canceled"]
+
+
 async def test_the_pages_hold_each_once(shop: Shop, customers: Customers) -> None:
     pages = [
         await _search(shop, name_or_email=customers.word, page=page, page_size=3)
@@ -281,8 +299,9 @@ async def test_the_report_of_a_failed_search_holds_nothing_of_it(
     before = json.dumps(event, default=str)
     after = json.dumps(_before_send(event, hint), default=str)
 
-    # The frame that holds the body is there, so this can fail.
-    assert "body_bytes" in before and "maya" in before
+    # The frame that holds the body is there, raw and read, so this can fail.
+    assert all(f'"{name}"' in before for name in ("body", "body_bytes", "json_body"))
+    assert "maya" in before
     assert "maya" not in after and "bakery" not in after
     assert "ConnectionError" in after
 

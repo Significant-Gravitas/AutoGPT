@@ -92,10 +92,10 @@ async def list_org_plans(asked: OrgPlanSearch) -> OrgPlanPage:
         ValueError: the search holds a NUL character (the API answers 400).
         OrgPlansUnreadableError: the database couldn't answer.
     """
+    # Only its refusal: a variable here would be in the report below.
+    escape_like(asked.name_or_email)
     try:
         return await _listed(asked)
-    except ValueError:
-        raise
     except Exception as error:
         # Reported without its frames, whose variables hold what was searched for.
         failure = type(error).__name__
