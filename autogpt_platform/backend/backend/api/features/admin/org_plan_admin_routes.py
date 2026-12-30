@@ -22,6 +22,7 @@ from backend.data.org_plan_admin import (
     list_account_team_orgs,
     set_org_plan,
 )
+from backend.data.org_plan_list import OrgPlanPage, OrgPlanSearch, list_org_plans
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
 from backend.data.payment_reference import typed_reference
 from backend.util.background import spawn_background_task
@@ -65,6 +66,13 @@ async def list_team_orgs(
     if user_id is None:
         raise HTTPException(status_code=422, detail="Give a user_id or an email")
     return await list_account_team_orgs(user_id)
+
+
+@router.post("/search", summary="List team organizations with a plan")
+async def search_org_plans(request: OrgPlanSearch) -> OrgPlanPage:
+    """Every live team organization that has a plan, by its last day, with how many
+    are in each state. Admin-only."""
+    return await list_org_plans(request)
 
 
 @router.get("/orgs/{org_id}", summary="Get a team organization's plan")

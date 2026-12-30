@@ -1,0 +1,242 @@
+"""The list of every team organization with a plan that AutoGPT's staff read, end to end
+through the real app and Postgres. The database is shared with other tests, so each search
+is for a word of its own."""
+
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+from pydantic import BaseModel
+
+from backend.api.request_path import customer_setup_test
+from backend.api.request_path.conftest import Accounts
+from backend.api.request_path.customer_setup_test import Shop, shop
+from backend.data import org_plan
+from backend.data.db import prisma
+from backend.data.org_plan import OrgPlan
+
+__all__ = ["shop"]
+
+pytestmark = [
+    pytest.mark.asyncio(loop_scope="session"),
+    pytest.mark.real_org_access,
+]
+payments_on = customer_setup_test.payments_on
+
+URL = "/api/admin/org-plans/search"
+# Days until the last day (None: none), and the status.
+PLANS: dict[str, tuple[float | None, str]] = {
+    "Runs on": (None, "active"),
+    "Next year": (300, "active"),
+    "In 31 days": (31, "active"),
+    "In 29 days": (29, "active"),
+    "Tomorrow": (1, "active"),
+    "Yesterday": (-1, "active"),
+    "Last year": (-300, "active"),
+    "Called off": (100, "canceled"),
+}
+
+
+class Customers(BaseModel):
+    word: str
+    # By the first part of its name.
+    ids: dict[str, str]
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def customers(shop: Shop) -> AsyncIterator[Customers]:
+    word = uuid.uuid4().hex[:10]
+    ids = {}
+    for name, (days, status) in PLANS.items():
+        ids[name] = await _organization(shop.accounts, f"{name} {word}", days, status)
+    yield Customers(word=word, ids=ids)
+
+
+async def test_the_soonest_last_day_comes_first_and_each_state_is_counted(
+    shop: Shop, customers: Customers
+) -> None:
+    listed = await _search(shop, search=customers.word)
+
+    assert _names(listed) == [
+        "Last year",
+        "Yesterday",
+        "Tomorrow",
+        "In 29 days",
+        "In 31 days",
+        "Called off",
+        "Next year",
+        "Runs on",
+    ]
+    assert [plan["state"] for plan in listed["plans"]] == [
+        "ended",
+        "ended",
+        "ending",
+        "ending",
+        "active",
+        "canceled",
+        "active",
+        "active",
+    ]
+    counts = {"active": 3, "ending": 2, "grace": 0, "ended": 2, "canceled": 1}
+    assert (listed["counts"], listed["total"]) == (counts, 8)
+
+    over = await _search(
+        shop, search=customers.word, states=["ended", "canceled"], latest_first=True
+    )
+    assert _names(over) == ["Called off", "Yesterday", "Last year"]
+    # Every tab's number, whichever one is open.
+    assert (over["counts"], over["total"]) == (counts, 3)
+
+
+async def test_grace_days_keep_a_plan_that_is_past_its_last_day(
+    shop: Shop, customers: Customers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(org_plan.settings.config, "org_plan_grace_days", 7)
+    listed = await _search(shop, search=customers.word, states=["grace"])
+
+    assert _names(listed) == ["Yesterday"]
+    (plan,) = listed["plans"]
+    ends, until = [
+        datetime.fromisoformat(plan[key]) for key in ("ends_at", "full_access_until")
+    ]
+    assert until - ends == timedelta(days=7)
+
+
+async def test_a_state_says_what_the_plan_counts_for(
+    shop: Shop, customers: Customers
+) -> None:
+    """A row can't say active where the organization's own record says it isn't in
+    effect, or name other seats, another owner or another switch."""
+    member = await shop.accounts.personal()
+    org_id = customers.ids["Next year"]
+    general = await prisma.team.find_first_or_raise(
+        where={"orgId": org_id, "isDefault": True}
+    )
+    await shop.accounts.join(member, org_id, general.id)
+    for days in (3, -3):
+        await prisma.orginvitation.create(
+            data={
+                "orgId": org_id,
+                "email": f"{uuid.uuid4().hex}@example.com",
+                "invitedByUserId": member.user_id,
+                "expiresAt": datetime.now(UTC) + timedelta(days=days),
+            }
+        )
+    await prisma.organizationaccess.create(
+        data={"organizationId": org_id, "grantedByUserId": shop.staff}
+    )
+
+    listed = await _search(shop, search=customers.word)
+    for row in listed["plans"]:
+        answered = await shop.send(
+            shop.staff, "GET", f"/api/admin/org-plans/orgs/{row['org_id']}"
+        )
+        record = answered.json()
+        plan = OrgPlan(**record["plan"])
+        assert record["plan"]["in_effect"] is (row["state"] in ("active", "ending"))
+        assert plan.has_ended() is (row["state"] == "ended")
+        assert {key: row[key] for key in ("tier", "seats", "ends_at")} == {
+            key: record["plan"][key] for key in ("tier", "seats", "ends_at")
+        }
+        for key in ("name", "owner_user_id", "owner_email", "seats_in_use"):
+            assert row[key] == record[key]
+        assert row["access_enabled"] is record["access_enabled"]
+    (busy,) = [row for row in listed["plans"] if row["org_id"] == org_id]
+    # The owner, the member and the invitation that hasn't run out.
+    assert (busy["seats_in_use"], busy["access_enabled"]) == (3, True)
+
+
+async def test_a_search_is_for_the_name_or_the_owners_address_as_typed(
+    shop: Shop, customers: Customers
+) -> None:
+    owner = await prisma.orgmember.find_first_or_raise(
+        where={"orgId": customers.ids["Tomorrow"], "isOwner": True}
+    )
+    address = f"{owner.userId}@EXAMPLE.com"
+    assert _names(await _search(shop, search=f" {address} ")) == ["Tomorrow"]
+    assert _names(await _search(shop, search=f"TOMORROW {customers.word}")) == [
+        "Tomorrow"
+    ]
+    # Not a pattern.
+    for pattern in (
+        f"%{customers.word}",
+        customers.word.replace(customers.word[3], "_"),
+    ):
+        assert (await _search(shop, search=pattern))["total"] == 0
+
+
+async def test_the_pages_hold_each_once(shop: Shop, customers: Customers) -> None:
+    pages = [
+        await _search(shop, search=customers.word, page=page, page_size=3)
+        for page in (1, 2, 3, 4)
+    ]
+    assert [len(page["plans"]) for page in pages] == [3, 3, 2, 0]
+    assert {page["total"] for page in pages} == {8}
+    listed = [plan["org_id"] for page in pages for plan in page["plans"]]
+    assert sorted(listed) == sorted(customers.ids.values())
+
+
+async def test_only_live_team_organizations_with_a_plan_are_in_it(
+    shop: Shop, customers: Customers
+) -> None:
+    gone, own, planless = [customers.ids[name] for name in list(PLANS)[:3]]
+    await prisma.organization.update(
+        where={"id": gone}, data={"deletedAt": datetime.now(UTC)}
+    )
+    await prisma.organization.update(
+        where={"id": own}, data={"isPersonal": True, "bootstrapUserId": None}
+    )
+    await prisma.organizationsubscription.update(
+        where={"organizationId": planless}, data={"planTier": None}
+    )
+    listed = await _search(shop, search=customers.word)
+    assert {gone, own, planless}.isdisjoint(p["org_id"] for p in listed["plans"])
+    assert listed["total"] == 5
+
+
+async def test_only_staff_read_it(shop: Shop, customers: Customers) -> None:
+    owner = await prisma.orgmember.find_first_or_raise(
+        where={"orgId": customers.ids["Tomorrow"], "isOwner": True}
+    )
+    answered = await shop.send(
+        owner.userId,
+        "POST",
+        URL,
+        org_id=customers.ids["Tomorrow"],
+        json={"search": customers.word},
+    )
+    assert answered.status_code == 403, answered.text
+    assert customers.word not in answered.text
+
+
+async def _organization(
+    accounts: Accounts, name: str, days: float | None, status: str
+) -> str:
+    org_id, _ = await accounts.team_org(await accounts.personal())
+    await prisma.organization.update(where={"id": org_id}, data={"name": name})
+    await prisma.organizationsubscription.create(
+        data={
+            "organizationId": org_id,
+            "planTier": "BUSINESS",
+            "status": status,
+            "seats": 6,
+            "endsAt": (
+                None if days is None else datetime.now(UTC) + timedelta(days=days)
+            ),
+        }
+    )
+    return org_id
+
+
+async def _search(shop: Shop, **asked: Any) -> dict[str, Any]:
+    answered: httpx.Response = await shop.send(shop.staff, "POST", URL, json=asked)
+    assert answered.status_code == 200, answered.text
+    return answered.json()
+
+
+def _names(listed: dict[str, Any]) -> list[str]:
+    return [plan["name"].rsplit(" ", 1)[0] for plan in listed["plans"]]
