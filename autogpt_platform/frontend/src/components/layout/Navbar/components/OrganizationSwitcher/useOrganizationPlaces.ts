@@ -3,9 +3,9 @@ import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 
 /**
  * The places an account can work in: the person's own, which is a personal
- * organization, and every other organization. `isAlone` is a person in no
- * other, or an account organizations are off for: nothing about organizations
- * shows for them.
+ * organization, and every other organization. `isAlone` is a person known to
+ * be in no other, or an account organizations are off for: nothing about
+ * organizations shows for them.
  */
 export function useOrganizationPlaces() {
   const isOn = useGetFlag(Flag.SHOW_ORG_SETTINGS) === true;
@@ -23,7 +23,9 @@ export function useOrganizationPlaces() {
 
   const organizations = orgs.filter(isOther);
   const active = orgs.find((org) => org.id === activeOrgID) ?? null;
-  const isAlone = !isOn || (orgs.length > 0 && organizations.length === 0);
+  const isAlone =
+    !isOn ||
+    (orgs.length > 0 && ownPlaceID !== null && organizations.length === 0);
   return {
     isOn,
     isAlone,

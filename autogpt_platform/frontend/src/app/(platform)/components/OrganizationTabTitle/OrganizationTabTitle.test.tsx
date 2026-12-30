@@ -7,14 +7,31 @@ import { PAGE_TITLES } from "@/playwright/journeys/route-table";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { OrganizationTabTitle } from "./OrganizationTabTitle";
 
+const THEIRS = { ...PERSONAL, id: "org-theirs", name: "Priya's organization" };
+
 function openIn(orgID: string) {
-  useOrgTeamStore.setState({ activeOrgID: orgID, orgs: [PERSONAL, ACME] });
+  useOrgTeamStore.setState({
+    activeOrgID: orgID,
+    personalOrgID: PERSONAL.id,
+    orgs: [PERSONAL, THEIRS, ACME],
+  });
 }
 
-afterEach(() => useOrgTeamStore.setState({ activeOrgID: null, orgs: [] }));
+beforeEach(() => {
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+});
+
+afterEach(() => {
+  delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+  useOrgTeamStore.setState({
+    activeOrgID: null,
+    personalOrgID: null,
+    orgs: [],
+  });
+});
 
 test("the tab says which organization the page shows", async () => {
   openIn(ACME.id);
@@ -22,6 +39,17 @@ test("the tab says which organization the page shows", async () => {
 
   await waitFor(() =>
     expect(document.title).toBe("Workflows · Acme – AutoGPT Platform"),
+  );
+});
+
+test("somebody else's personal organization is named too", async () => {
+  openIn(THEIRS.id);
+  render(<OrganizationTabTitle page="Workflows" otherwise="Library" />);
+
+  await waitFor(() =>
+    expect(document.title).toBe(
+      "Workflows · Priya's organization – AutoGPT Platform",
+    ),
   );
 });
 
