@@ -1,14 +1,24 @@
 "use client";
 
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { useRouter } from "next/navigation";
+
 import { LibraryAgentCard } from "@/app/(platform)/library/components/LibraryAgentCard/LibraryAgentCard";
 import { FavoriteAnimationProvider } from "@/app/(platform)/library/context/FavoriteAnimationContext";
+import {
+  getAgentStatus,
+  useAgentStatusMap,
+} from "@/app/(platform)/library/hooks/useAgentStatus";
+import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { InfiniteScroll } from "@/components/contextual/InfiniteScroll/InfiniteScroll";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
-import { useTeamWorkflowsTab } from "./useTeamWorkflowsTab";
+import { teamInSentence } from "../../../helpers";
+import { newWorkflowInTeam } from "../../startInTeam";
+import { useTeamWorkflows } from "../../useTeamWorkflows";
 
 interface Props {
   orgID: string;
@@ -17,56 +27,69 @@ interface Props {
 }
 
 export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
+  const router = useRouter();
   const {
-    agents,
-    statusFor,
+    workflows,
     hasNextPage,
     isFetchingNextPage,
     fetchNextPage,
     isLoading,
     isError,
     refetch,
-  } = useTeamWorkflowsTab({ orgID, teamID });
-
-  if (isError) {
-    return (
-      <ErrorCard
-        context="workflows"
-        responseError={{
-          message: `We couldn't load ${teamName}'s workflows.`,
-        }}
-        onRetry={() => refetch()}
-      />
-    );
-  }
-  if (isLoading) return <Skeleton className="h-40 w-full" />;
-  if (!agents.length) {
-    return (
-      <Text variant="body" tone="secondary">
-        {teamName} has no workflows yet. Make one with New workflow.
-      </Text>
-    );
-  }
+  } = useTeamWorkflows({ orgID, teamID });
+  const statusMap = useAgentStatusMap(workflows);
 
   return (
-    <FavoriteAnimationProvider>
-      <InfiniteScroll
-        isFetchingNextPage={isFetchingNextPage}
-        fetchNextPage={fetchNextPage}
-        hasNextPage={hasNextPage}
-        loader={<LoadingSpinner size="medium" />}
-      >
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
-          {agents.map((agent) => (
-            <LibraryAgentCard
-              key={agent.id}
-              agent={agent}
-              statusInfo={statusFor(agent)}
-              draggable={false}
-            />
-          ))}
-        </div>
-      </InfiniteScroll>
-    </FavoriteAnimationProvider>
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-3">
+        <Text variant="small" tone="secondary">
+          {workflows.length
+            ? `Everyone in ${teamInSentence(teamName)} can use these.`
+            : isLoading || isError
+              ? null
+              : "No workflows yet"}
+        </Text>
+        <Button
+          variant="secondary"
+          size="small"
+          leadingIcon={PlusSignIcon}
+          className="shrink-0"
+          onClick={() => router.push(newWorkflowInTeam(orgID, teamID))}
+        >
+          New workflow
+        </Button>
+      </div>
+      {isError ? (
+        <ErrorCard
+          context="workflows"
+          responseError={{
+            message: `We couldn't load ${teamName}'s workflows.`,
+          }}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
+        <Skeleton className="h-40 w-full" />
+      ) : (
+        <FavoriteAnimationProvider>
+          <InfiniteScroll
+            isFetchingNextPage={isFetchingNextPage}
+            fetchNextPage={fetchNextPage}
+            hasNextPage={hasNextPage}
+            loader={<LoadingSpinner size="medium" />}
+          >
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
+              {workflows.map((workflow) => (
+                <LibraryAgentCard
+                  key={workflow.id}
+                  agent={workflow}
+                  statusInfo={getAgentStatus(statusMap, workflow)}
+                  draggable={false}
+                />
+              ))}
+            </div>
+          </InfiniteScroll>
+        </FavoriteAnimationProvider>
+      )}
+    </div>
   );
 }
