@@ -17,6 +17,7 @@ import {
 } from "../../helpers";
 import { JoinPolicyChoice } from "../JoinPolicyChoice/JoinPolicyChoice";
 import { GoingPrivate } from "./components/GoingPrivate";
+import { OpeningUp } from "./components/OpeningUp";
 import { type ExpertManagers, useTeamSettings } from "./useTeamSettings";
 
 interface Props {
@@ -40,7 +41,7 @@ export function TeamSettingsDialog({ orgID, orgName, team, onClose }: Props) {
     isSaving,
     question,
     keepEditing,
-    keepOpen,
+    keepJoinPolicy,
     handleSave,
     save,
     close,
@@ -51,6 +52,7 @@ export function TeamSettingsDialog({ orgID, orgName, team, onClose }: Props) {
   const isPurposeHidden = !team.is_member && team.join_policy !== "OPEN";
   const titles = {
     private: `Make ${teamName} private?`,
+    open: `Open ${teamName} to everyone at ${orgName}?`,
     discard: `Discard your changes to ${teamName}?`,
   };
 
@@ -71,7 +73,14 @@ export function TeamSettingsDialog({ orgID, orgName, team, onClose }: Props) {
           <GoingPrivate
             orgID={orgID}
             team={team}
-            onKeepOpen={keepOpen}
+            onKeepOpen={keepJoinPolicy}
+            onConfirm={() => void save()}
+          />
+        ) : question === "open" ? (
+          <OpeningUp
+            orgID={orgID}
+            team={team}
+            onKeepPrivate={keepJoinPolicy}
             onConfirm={() => void save()}
           />
         ) : question === "discard" ? (

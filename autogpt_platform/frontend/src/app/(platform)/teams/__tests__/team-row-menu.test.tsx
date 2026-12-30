@@ -164,6 +164,10 @@ describe("A team's three dots", () => {
     );
     await userEvent.click(dialog.getByRole("button", { name: "Save" }));
 
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Open Secret" }),
+    );
+
     await waitFor(() =>
       expect(sent).toEqual([`${SECRET.id} {"join_policy":"OPEN"}`]),
     );
