@@ -162,12 +162,16 @@ const MAX_DETAIL_LENGTH = 300;
 
 // The server's sentence can name a person for the one who asked ("already on
 // the setup waiting for ana@example.com"), and a log is read by others.
-const MAY_HOLD_ADDRESS = /\S@\S/;
+const ADDRESS =
+  /[^\s"<>()[\]{},;:=]+@[^\s"'<>()[\]{},;:]*[^\s"'<>()[\]{},;:.!?]/g;
+// Replaced before the cut, which could leave half of an address behind.
+const MAX_DETAIL_READ = 2000;
 
 function getLoggedDetail({ errorMessage }: RequestFailure) {
-  return MAY_HOLD_ADDRESS.test(errorMessage)
-    ? REDACTED
-    : errorMessage.slice(0, MAX_DETAIL_LENGTH);
+  return errorMessage
+    .slice(0, MAX_DETAIL_READ)
+    .replace(ADDRESS, REDACTED)
+    .slice(0, MAX_DETAIL_LENGTH);
 }
 
 function emit(failure: RequestFailure) {
