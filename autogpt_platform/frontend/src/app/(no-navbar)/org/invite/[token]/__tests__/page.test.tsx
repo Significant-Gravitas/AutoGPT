@@ -236,9 +236,14 @@ function refuseJoining(
   );
 }
 
+const addressChanged = vi.fn();
+
 function inviteLinksPage() {
   return (
-    <NuqsTestingAdapter hasMemory>
+    <NuqsTestingAdapter
+      hasMemory
+      onUrlUpdate={({ queryString }) => addressChanged(queryString)}
+    >
       <OrgInvitePage />
     </NuqsTestingAdapter>
   );
@@ -780,6 +785,26 @@ describe("one step before someone with a role joins", () => {
     expect(await heading("Join Acme Inc?")).toBeDefined();
   });
 
+  it("shows the step when the server refuses an address the session calls confirmed, until they come back from it", async () => {
+    isConfirmed = true;
+    answerDetails(detailsWith({ is_admin: true }));
+    refuseJoining(
+      "Verify your email address to accept an invitation that makes you an admin or billing manager.",
+      403,
+      "email_not_proven",
+    );
+    openPage();
+    await heading("Join Acme Inc?");
+    await userEvent.click(button("Join Acme Inc"));
+
+    expect(await heading("One step before you join Acme Inc")).toBeDefined();
+    expect(button("Email me a link")).toBeDefined();
+
+    comeBack();
+    expect(await heading("Join Acme Inc?")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("follows when only the server knows the address isn't confirmed", async () => {
     answerDetails(detailsWith({ is_admin: true }));
     refuseJoining(
@@ -937,6 +962,13 @@ describe("the page when the invitation can't be answered", () => {
 });
 
 describe("a link that was replaced while an invitation waits", () => {
+  // In the app, a change of the address cancels the way Home. The stand-in
+  // for the router can't show that; the organizations journey does.
+  async function expectAddressKept() {
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    expect(addressChanged).not.toHaveBeenCalled();
+  }
+
   beforeEach(() => {
     answerDetails(() =>
       HttpResponse.json({ detail: "Invitation not found" }, { status: 404 }),
@@ -973,8 +1005,38 @@ describe("a link that was replaced while an invitation waits", () => {
 
     await within(sheet).findByRole("heading", { name: "You're in Acme Inc" });
     expect(accepted).toHaveBeenCalledWith(WAITING.id);
+    addressChanged.mockClear();
     await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
     expect(mockPush).toHaveBeenCalledWith("/home");
+    await expectAddressKept();
+  });
+
+  it("goes Home after the last one is declined", async () => {
+    mockWaiting([WAITING]);
+    server.use(
+      http.post(
+        "/api/proxy/api/invitations/by-id/:invitationId/decline",
+        () => {
+          mockWaiting([]);
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+    openPage();
+    await heading("This link doesn't work, but an invitation is waiting");
+    await userEvent.click(button("Join Acme Inc"));
+    const sheet = await screen.findByRole("dialog", { name: "Join Acme Inc?" });
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Decline instead" }),
+    );
+    addressChanged.mockClear();
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Decline" }),
+    );
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/home"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await expectAddressKept();
   });
 
   it("counts several", async () => {

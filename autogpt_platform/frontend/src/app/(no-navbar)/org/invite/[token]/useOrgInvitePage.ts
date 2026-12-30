@@ -63,18 +63,12 @@ export function useOrgInvitePage() {
     },
   });
 
-  const isAddressInDoubt =
-    user?.email_verified === false || needsVerifiedEmail(refusal);
   const address = useConfirmedAddress({
     user,
-    isNeeded: isAddressInDoubt && !!details && hasRole(details),
+    isNeeded: !!details && hasRole(details),
+    isRefused: needsVerifiedEmail(refusal),
+    onConfirmed: () => setRefusal(null),
   });
-  // What the server said before the address was confirmed.
-  const [wasConfirmed, setWasConfirmed] = useState(false);
-  if (address.isConfirmed && !wasConfirmed) {
-    setWasConfirmed(true);
-    setRefusal(null);
-  }
 
   function forgetWaitingInvitations() {
     void queryClient.invalidateQueries({
@@ -87,8 +81,11 @@ export function useOrgInvitePage() {
   async function handleEnter(path?: string) {
     if (!details?.org_id) return;
     setIsEntering(true);
-    await enterJoinedOrganization(details.org_id, path);
-    setIsEntering(false);
+    try {
+      await enterJoinedOrganization(details.org_id, path);
+    } finally {
+      setIsEntering(false);
+    }
   }
 
   async function handleJoin() {
@@ -143,12 +140,11 @@ export function useOrgInvitePage() {
   return {
     view: resolveView({
       hasToken: Boolean(token),
-      isUserLoading:
-        isUserLoading || isRetrying || (address.isOpening && !refusal),
+      isUserLoading: isUserLoading || isRetrying || address.isOpening,
       isSignedIn: Boolean(user),
       details,
       detailsError: detailsQuery.error,
-      isAddressUnproven: isAddressInDoubt && !address.isConfirmed,
+      isAddressUnproven: address.isUnproven,
       hasJoined,
       hasDeclined,
     }),
