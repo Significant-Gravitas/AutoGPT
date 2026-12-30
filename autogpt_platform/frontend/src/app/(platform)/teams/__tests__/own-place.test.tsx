@@ -89,6 +89,7 @@ interface World {
   invitations?: UserInvitationResponse[];
   canCreate?: boolean;
   isPlanReady?: boolean;
+  hasPayments?: boolean;
 }
 
 function inOwnPlace({
@@ -96,6 +97,7 @@ function inOwnPlace({
   invitations = [],
   canCreate = false,
   isPlanReady = false,
+  hasPayments = true,
 }: World = {}) {
   useOrgTeamStore.setState({
     activeOrgID: OWN.id,
@@ -105,7 +107,7 @@ function inOwnPlace({
     isLoaded: true,
   });
   server.use(
-    getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    getGetPlatformConfigMockHandler({ payment_enabled: hasPayments }),
     getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => invitations),
     getGetV2ListOrganizationMembersMockHandler([]),
     getGetV2GetPersonalOrganizationContextMockHandler(
@@ -254,11 +256,7 @@ describe("All teams in your own place", () => {
       await screen.findByText("Invitation to Acme declined"),
     ).toBeDefined();
     expect(declined).toEqual(["inv-acme"]);
-    expect(
-      await screen.findByText(
-        "When an organization invites you, it shows on Home.",
-      ),
-    ).toBeDefined();
+    expect(await screen.findByText("Ask for a team plan")).toBeDefined();
   });
 
   it("says why an invitation couldn't be declined, and keeps it", async () => {
@@ -281,8 +279,8 @@ describe("All teams in your own place", () => {
     expect(screen.getByRole("link", { name: "Join Acme" })).toBeDefined();
   });
 
-  it("points somebody who has nothing waiting to Home", async () => {
-    inOwnPlace();
+  it("without payments, points somebody who may not create one to Home", async () => {
+    inOwnPlace({ hasPayments: false });
     render(<AllTeamsPage />);
 
     const home = await screen.findByRole("link", { name: "Go to Home" });
@@ -291,8 +289,8 @@ describe("All teams in your own place", () => {
     expect(screen.queryByRole("list")).toBeNull();
   });
 
-  it("lets somebody in no organization ask for a team plan", async () => {
-    inOwnPlace({ canCreate: true });
+  it("lets anybody in no organization ask for a team plan", async () => {
+    inOwnPlace();
     render(<AllTeamsPage />);
 
     const ask = await screen.findByRole("button", {
@@ -311,8 +309,7 @@ describe("All teams in your own place", () => {
   });
 
   it("offers to create an organization on a server without payments", async () => {
-    inOwnPlace({ canCreate: true });
-    server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
+    inOwnPlace({ canCreate: true, hasPayments: false });
     render(<AllTeamsPage />);
 
     await userEvent.click(

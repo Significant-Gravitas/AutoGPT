@@ -10,7 +10,7 @@ interface Props {
   offer: StartOffer;
 }
 
-/** The way into an organization for somebody in none who may make one. */
+/** The way into an organization for somebody in none. */
 export function AskRow({ offer }: Props) {
   const [isOpen, setIsOpen] = useState(false);
 
