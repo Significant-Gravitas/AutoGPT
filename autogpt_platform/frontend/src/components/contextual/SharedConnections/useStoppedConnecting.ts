@@ -1,4 +1,7 @@
-import { nothingNew } from "@/app/(platform)/components/PlanLine/plan-line-words";
+import {
+  planLineSentence,
+  type PlanLinePlace,
+} from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 /** Why nothing new can be connected for the organization or its teams, nor
@@ -6,9 +9,7 @@ import { useOrgWork } from "@/services/org-team/useOrgWork";
  *  while it can. */
 export function useStoppedConnecting(orgID: string) {
   const { stoppedPlan: plan, orgName } = useOrgWork(orgID);
-  if (!plan) return { stopped: null, stoppedSwitching: null };
-  return {
-    stopped: `${nothingNew(plan, orgName, "connected")} Removing still works.`,
-    stoppedSwitching: `${nothingNew(plan, orgName, "turned on")} Turning one off still works.`,
-  };
+  const say = (place: PlanLinePlace) =>
+    plan && planLineSentence({ plan, orgName, place, doChatsWork: false });
+  return { stopped: say("connect"), stoppedSwitching: say("switches") };
 }
