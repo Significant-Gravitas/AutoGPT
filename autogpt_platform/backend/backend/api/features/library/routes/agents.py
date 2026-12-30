@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 import autogpt_libs.auth as autogpt_auth_lib
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, status
@@ -66,13 +66,15 @@ async def list_library_agents(
             "False = only non-hidden, omit = all agents."
         ),
     ),
-    company_wide: bool = Query(
-        False,
-        description=(
-            "Only return the organization's own agents, which are in none of its "
-            "teams, whichever team the request names."
+    company_wide: Annotated[
+        bool,
+        Query(
+            description=(
+                "Only return the organization's own agents, which are in none of its "
+                "teams, whichever team the request names."
+            ),
         ),
-    ),
+    ] = False,
 ) -> library_model.LibraryAgentResponse:
     """
     Get all agents in the user's library (both created and saved).
