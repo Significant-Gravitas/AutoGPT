@@ -18,9 +18,8 @@ _TOKEN_REFUSED = {102, 190}
 _RATE_LIMITED = {4, 17, 32, 341, 613, *range(80000, 80015)}
 _TEMPORARY = {1, 2}
 _WINDOW_CLOSED = {2018065, 2018278, 2534022}
-_NOT_PRIVATELY_REPLIABLE = {2534025}
-# Not in Meta's Instagram list; its Facebook twin answers this for a second reply.
-_ALREADY_REPLIED = 10900
+# 2534023 is the live answer to a second private reply; it comes with code -1.
+_NOT_PRIVATELY_REPLIABLE = {2534023, 2534025}
 _UNREACHABLE_PERSON = {1545041, 2018001, 2018108, 2534014}
 _MESSAGE_ACCESS_OFF = 2534041
 _OBJECT_MISSING = 33
@@ -86,10 +85,7 @@ def _refusal(error: GraphError, status: int) -> tuple[str, int] | None:
             "message must be sent within 24 hours of their last message.",
             400,
         )
-    if (
-        error.error_subcode in _NOT_PRIVATELY_REPLIABLE
-        or error.code == _ALREADY_REPLIED
-    ):
+    if error.error_subcode in _NOT_PRIVATELY_REPLIABLE:
         return (
             "Instagram does not allow a private reply to this comment. Each comment "
             "can get one, within 7 days of being posted; it may already have had "

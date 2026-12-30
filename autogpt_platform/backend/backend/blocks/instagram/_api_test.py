@@ -323,7 +323,7 @@ async def test_comment_to_dm_from_keyword_to_public_reply():
         (refusal(190, 463), 401, "Connect Instagram again"),
         (reply(b"", 401), 401, "Connect Instagram again"),
         (refusal(100, 2534025), 400, "within 7 days"),
-        (refusal(10900), 400, "within 7 days"),
+        (refusal(-1, 2534023), 400, "may already have had one"),
         (refusal(10, 2534022), 400, "within 24 hours"),
         (refusal(100, 2534014), 400, "not a username"),
         (refusal(200, 2534041), 400, "allow access to messages"),
