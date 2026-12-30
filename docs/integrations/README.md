@@ -473,6 +473,9 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Get Subreddit Rules](block-integrations/misc.md#get-subreddit-rules) | Get the rules for a subreddit to ensure compliance before posting |
 | [Get Telegram File](block-integrations/telegram/blocks.md#get-telegram-file) | Download a file from Telegram using its file_id |
 | [Get User Posts](block-integrations/misc.md#get-user-posts) | Fetch posts by a specific Reddit user |
+| [Instagram Get Media Comments](block-integrations/instagram/comments.md#instagram-get-media-comments) | Get the comments on one of your Instagram posts or reels, with who wrote each one and when |
+| [Instagram List Media](block-integrations/instagram/media.md#instagram-list-media) | List the recent posts and reels of your Instagram business or creator account, with each one's ID, caption, link, time and comment count |
+| [Instagram Reply To Comment](block-integrations/instagram/comments.md#instagram-reply-to-comment) | Post a public reply under a comment on one of your Instagram posts or reels, such as 'Sent! Check your DMs' |
 | [Linkedin Person Lookup](block-integrations/enrichlayer/linkedin.md#linkedin-person-lookup) | Look up LinkedIn profiles by person information using Enrichlayer |
 | [Linkedin Role Lookup](block-integrations/enrichlayer/linkedin.md#linkedin-role-lookup) | Look up LinkedIn profiles by role in a company using Enrichlayer |
 | [Lock Reddit Post](block-integrations/misc.md#lock-reddit-post) | Locks or unlocks a Reddit post or comment to prevent or allow replies |
@@ -625,6 +628,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
+| [Instagram Send Private Reply](block-integrations/instagram/messages.md#instagram-send-private-reply) | Send a direct message to somebody who commented on your Instagram post or reel |
 | [Outlook Create Draft](block-integrations/outlook/write_mail.md#outlook-create-draft) | Save an email in your Outlook Drafts folder, with files if you like, for you to check and send yourself |
 | [Outlook Draft Reply](block-integrations/outlook/answer_mail.md#outlook-draft-reply) | Write a reply to an email and save it in your Outlook Drafts folder, in the same conversation and with the original quoted below, for you to check and send yourself |
 | [Outlook Find Emails](block-integrations/outlook/read_mail.md#outlook-find-emails) | Find and read Outlook emails by words, sender, folder, date or unread status |
