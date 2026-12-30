@@ -4,7 +4,6 @@ import { http, HttpResponse } from "msw";
 import { Key, storage } from "@/services/storage/local-storage";
 import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
 import { AccountMenu } from "@/components/layout/Navbar/components/AccountMenu/AccountMenu";
-import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
