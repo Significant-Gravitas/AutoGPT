@@ -21,41 +21,75 @@ export function roleOf(member: OrgMemberResponse) {
   return "a member";
 }
 
+const LONGEST_NAME_ON_A_BUTTON = 16;
+
+export function fitsOnButton(name: string) {
+  return [...name].length <= LONGEST_NAME_ON_A_BUTTON;
+}
+
 // The number stays on its word's line.
 export function membersText(count: number) {
   return count === 1 ? "1\u00a0member" : `${count}\u00a0members`;
 }
 
-/** The plan and who fills it: its seats for those the server tells of them,
- *  the members for everybody else. `endsSoonAt` is its end while the server
- *  warns of it, which it tells every member. */
-export function planLine(
-  plan: OrgPlanResponse | undefined,
-  count: number,
-  endsSoonAt: Date | null,
+interface Standing {
+  plan: OrgPlanResponse | undefined;
+  /** The plan's end while the server warns of it, which it tells every member. */
+  endsSoonAt: Date | null;
+  memberCount: number;
+}
+
+/** The menu's line: the plan and its seats, or its members for those the
+ *  server doesn't tell of seats. */
+export function planLine({ plan, endsSoonAt, memberCount }: Standing) {
+  const { words, hasDay } = planWords(plan, endsSoonAt);
+  const hasSeats = !hasDay && plan?.seats != null && plan.seats_in_use != null;
+  return joined([
+    words,
+    hasSeats
+      ? `${plan.seats_in_use} of ${plan.seats} seats taken`
+      : membersText(memberCount),
+  ]);
+}
+
+/** The phone's line, which has no other for the role. A day takes its room. */
+export function sheetLine(
+  { plan, endsSoonAt, memberCount }: Standing,
+  member: OrgMemberResponse | undefined,
 ) {
-  const members = membersText(count);
-  if (!plan) return members;
-  const name = `${formatTierLabel(plan.tier) ?? "Team"} plan`;
-  switch (plan.state) {
-    case "active":
-      if (endsSoonAt) {
-        return `${name}, last day ${formatPlanWeekday(endsSoonAt)} · ${members}`;
-      }
-      return plan.seats != null && plan.seats_in_use != null
-        ? `${name} · ${plan.seats_in_use} of ${plan.seats} seats taken`
-        : `${name} · ${members}`;
+  const { words, hasDay } = planWords(plan, endsSoonAt);
+  const role = member?.is_owner
+    ? "you own it"
+    : member && `you're ${roleOf(member)}`;
+  return joined([words, membersText(memberCount), hasDay ? null : role]);
+}
+
+function joined(parts: (string | null | undefined)[]) {
+  return parts.filter(Boolean).join(" · ");
+}
+
+function planWords(plan: OrgPlanResponse | undefined, endsSoonAt: Date | null) {
+  switch (plan?.state) {
+    case "active": {
+      const name = `${formatTierLabel(plan.tier) ?? "Team"} plan`;
+      return endsSoonAt
+        ? {
+            words: `${name}, last day ${formatPlanWeekday(endsSoonAt)}`,
+            hasDay: true,
+          }
+        : { words: name, hasDay: false };
+    }
     case "grace":
     case "ended":
       return plan.ends_at
-        ? `Plan ended ${formatPlanDay(plan.ends_at)} · ${members}`
-        : `Plan ended · ${members}`;
+        ? { words: `Plan ended ${formatPlanDay(plan.ends_at)}`, hasDay: true }
+        : { words: "Plan ended", hasDay: false };
     case "canceled":
-      return `Plan canceled · ${members}`;
+      return { words: "Plan canceled", hasDay: false };
     case "none":
-      return `No plan yet · ${members}`;
-    case "not_required":
-      return members;
+      return { words: "No plan yet", hasDay: false };
+    default:
+      return { words: null, hasDay: false };
   }
 }
 

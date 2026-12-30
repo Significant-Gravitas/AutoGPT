@@ -5,11 +5,14 @@ import {
 } from "@/components/molecules/Popover/Popover";
 import { environment } from "@/services/environment";
 import * as React from "react";
+import { useIsPlaceChipShown } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
 import { cn } from "@/lib/utils";
 import { MenuItemGroup } from "../../helpers";
+import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
+import { AccountMenuCreateRow } from "./components/AccountMenuCreateRow";
 import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
 import { AccountMenuPlaces } from "./components/AccountMenuPlaces";
@@ -42,7 +45,14 @@ export function AccountMenu({
 }: Props) {
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
-  const { isAlone } = useOrganizationPlaces();
+  const isPhone = useOptionalSidebar()?.isMobile ?? false;
+  const { isOn, isAlone, listState } = useOrganizationPlaces();
+  const isChipShown = useIsPlaceChipShown();
+  // On a phone the chip on the page holds them, while it is there.
+  const showsPlaces =
+    isOn && (!isPhone || (!isChipShown && !isAlone && listState !== "loading"));
+  // With no other place there is no chip.
+  const isAloneOnPhone = isOn && isPhone && isAlone;
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
@@ -77,16 +87,17 @@ export function AccountMenu({
         collisionPadding={{ top: 16 }}
         variant="menu"
         className={cn(
-          isAlone
+          !showsPlaces
             ? "w-72 overflow-hidden"
             : "max-h-[var(--radix-popover-content-available-height)] w-80 overflow-y-auto",
         )}
         data-testid="account-menu-popover"
       >
         <div className="py-2">
-          {isAlone ? (
+          {!showsPlaces ? (
             <div className="px-2">
               <AccountMenuHeader
+                isInOwnPlace={isAloneOnPhone}
                 userName={userName}
                 userHandle={userHandle}
                 userEmail={userEmail}
@@ -100,6 +111,7 @@ export function AccountMenu({
               onSwitch={() => setIsOpen(false)}
             />
           )}
+          {isAloneOnPhone ? <AccountMenuCreateRow /> : null}
 
           {menuItemGroups.map((group, groupIndex) => {
             const isLogoutGroup = group.items.some(
@@ -112,7 +124,7 @@ export function AccountMenu({
                 {showDivider && (
                   <div className="mx-3 my-1 h-px bg-surface-active" />
                 )}
-                {groupIndex === 0 && !isAlone && (
+                {groupIndex === 0 && showsPlaces && (
                   <AccountMenuYourLine person={person} email={userEmail} />
                 )}
                 <div className="px-2 py-1">
