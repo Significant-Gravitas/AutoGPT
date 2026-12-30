@@ -14,6 +14,7 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import {
   MAX_TEAM_NAME_LENGTH,
   MAX_TEAM_PURPOSE_LENGTH,
+  NO_PLACEHOLDER,
   teamInSentence,
 } from "../../helpers";
 import { JoinPolicyChoice } from "../JoinPolicyChoice/JoinPolicyChoice";
@@ -80,7 +81,7 @@ export function NewTeamDialog({ orgID, orgName, onClose }: Props) {
               label="Name"
               size="small"
               textSize="body-lg"
-              placeholder=""
+              placeholder={NO_PLACEHOLDER}
               value={name}
               onChange={(event) => setName(event.target.value)}
               maxLength={MAX_TEAM_NAME_LENGTH}
@@ -93,7 +94,7 @@ export function NewTeamDialog({ orgID, orgName, onClose }: Props) {
               hint="One line. It shows under the team's name."
               size="small"
               textSize="body-lg"
-              placeholder=""
+              placeholder={NO_PLACEHOLDER}
               value={purpose}
               onChange={(event) => setPurpose(event.target.value)}
               maxLength={MAX_TEAM_PURPOSE_LENGTH}
