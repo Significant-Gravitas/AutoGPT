@@ -246,7 +246,7 @@ describe("All teams", () => {
     openPage();
 
     expect(
-      await screen.findByText("We couldn't load the teams."),
+      await screen.findByText("Couldn't load the teams."),
     ).toBeDefined();
     expect(
       screen.getByRole("heading", { level: 1, name: "Acme" }),
