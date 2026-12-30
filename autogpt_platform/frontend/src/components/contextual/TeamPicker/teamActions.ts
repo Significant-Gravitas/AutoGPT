@@ -130,7 +130,7 @@ export function getAddedLine(
 
 /** The message once it is made, such as "Saved to Design". */
 export function getDoneMessage(
-  verb: "Saved" | "Imported" | "Uploaded" | "Added",
+  verb: "Saved" | "Imported" | "Uploaded" | "Duplicated" | "Added",
   { name, team }: WorkPlace,
 ) {
   // What is added from the marketplace is the person's own, there too.

@@ -1,6 +1,9 @@
 import { getPostV2ForkLibraryAgentMockHandler } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import {
+  getLastUsedTeam,
+  setLastUsedTeam,
+} from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -72,27 +75,7 @@ async function openMenu(workflow: LibraryAgent) {
   return await screen.findByRole("menuitem", { name: "Duplicate workflow" });
 }
 
-it.each([
-  {
-    what: "a team's workflow",
-    owner: "team-finance",
-    picked: "team-design",
-    goesTo: "team-finance",
-  },
-  {
-    what: "a company-wide workflow, with a team picked,",
-    owner: null,
-    picked: "team-design",
-    goesTo: "team-design",
-  },
-  {
-    what: "a company-wide workflow, with none picked,",
-    owner: null,
-    picked: null,
-    goesTo: "team-general",
-  },
-])("a copy of $what goes to $goesTo", async ({ owner, picked, goesTo }) => {
-  if (picked) setLastUsedTeam("org-1", picked);
+function noteCopies() {
   const sent: (string | null)[] = [];
   server.use(
     getPostV2ForkLibraryAgentMockHandler(({ request }) => {
@@ -100,28 +83,53 @@ it.each([
       return WORKFLOW;
     }),
   );
+  return sent;
+}
 
-  fireEvent.click(await openMenu({ ...WORKFLOW, team_id: owner }));
+it.each([
+  { what: "a team's workflow", owner: "team-finance" },
+  { what: "a company-wide workflow", owner: null },
+])("asks where a copy of $what goes, from the team picked last", async (at) => {
+  setLastUsedTeam("org-1", "team-design");
+  const sent = noteCopies();
+  fireEvent.click(await openMenu({ ...WORKFLOW, team_id: at.owner }));
+  await screen.findByRole("button", { name: "Duplicate to Design" });
+  expect(sent).toEqual([]);
 
-  await waitFor(() => expect(sent).toEqual([goesTo]));
+  fireEvent.click(screen.getByRole("button", { name: "Change the team" }));
+  fireEvent.click(await screen.findByRole("radio", { name: /^Finance/ }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Duplicate to Finance" }),
+  );
+
+  await waitFor(() => expect(sent).toEqual(["team-finance"]));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(getLastUsedTeam("org-1")).toBe("team-finance");
 });
 
-it("copies no company-wide workflow while the teams can't be loaded", async () => {
-  openOrganization({ hasTeams: false });
-  const item = await openMenu({ ...WORKFLOW, team_id: null });
+it("starts in General when no team was picked", async () => {
+  fireEvent.click(await openMenu({ ...WORKFLOW, team_id: "team-finance" }));
 
-  expect(item.getAttribute("aria-disabled")).toBe("true");
+  expect(
+    await screen.findByRole("button", { name: "Duplicate to General" }),
+  ).toBeDefined();
+});
+
+it("copies nothing while the teams can't be loaded, and says so", async () => {
+  openOrganization({ hasTeams: false });
+  const sent = noteCopies();
+  fireEvent.click(await openMenu({ ...WORKFLOW, team_id: "team-finance" }));
+
+  await screen.findByText("We couldn't load your teams.");
+  const duplicate = screen.getByRole("button", { name: "Duplicate" });
+  expect(duplicate).toHaveProperty("disabled", true);
+  fireEvent.click(duplicate);
+  expect(sent).toEqual([]);
 });
 
 it("names no team for a copy in the person's own organization", async () => {
   openOrganization({ isPersonal: true });
-  const sent: (string | null)[] = [];
-  server.use(
-    getPostV2ForkLibraryAgentMockHandler(({ request }) => {
-      sent.push(request.headers.get("X-Team-Id"));
-      return WORKFLOW;
-    }),
-  );
+  const sent = noteCopies();
 
   fireEvent.click(await openMenu({ ...WORKFLOW, team_id: null }));
 

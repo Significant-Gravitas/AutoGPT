@@ -35,7 +35,10 @@ import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { getDoneMessage } from "@/components/contextual/TeamPicker/teamActions";
+import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
 import { getBuilderHref } from "@/services/org-team/builder";
+import { DuplicateWorkflowDialog } from "./DuplicateWorkflowDialog";
 
 interface AgentCardMenuProps {
   agent: LibraryAgent;
@@ -49,6 +52,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const [showMoveDialog, setShowMoveDialog] = useState(false);
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [isDeletingAgent, setIsDeletingAgent] = useState(false);
+  const [showDuplicateDialog, setShowDuplicateDialog] = useState(false);
   const [isDuplicatingAgent, setIsDuplicatingAgent] = useState(false);
   const [isRemovingFromFolder, setIsRemovingFromFolder] = useState(false);
 
@@ -64,12 +68,15 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const { mutateAsync: deleteAgent } = useDeleteV2DeleteLibraryAgent({
     request: tenantRequest,
   });
-  // The copy of a team's workflow stays in the team. That of a company-wide
-  // one is the person's new work.
+  // Where there are teams to pick from, a copy is new work and its dialog asks
+  // where it goes. Elsewhere it stays beside the workflow.
   const newWork = useCreateTeamSelection(agent.organization_id ?? null);
-  const canPlaceCopy = Boolean(agent.team_id) || newWork.isReady;
+  const asksForTeam =
+    newWork.hasTeams || newWork.teamsFailed || newWork.isLoadingTeams;
+  const canPlaceCopy = asksForTeam || Boolean(agent.team_id) || newWork.isReady;
   const { mutateAsync: forkAgent } = usePostV2ForkLibraryAgent({
-    request: agent.team_id ? tenantRequest : newWork.teamRequestInit,
+    request:
+      agent.team_id && !asksForTeam ? tenantRequest : newWork.teamRequestInit,
   });
   const { mutateAsync: bulkMoveAgents } = usePostV2BulkMoveAgents({
     mutation: {
@@ -98,10 +105,15 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
           queryKey: getGetV2ListLibraryAgentsQueryKey(),
         });
 
+        const place = asksForTeam ? getWorkPlace(result.data) : null;
         toast({
-          title: "Workflow duplicated",
+          title: place
+            ? getDoneMessage("Duplicated", place)
+            : "Workflow duplicated",
           description: `${result.data.name} has been created.`,
         });
+        setShowDuplicateDialog(false);
+        newWork.forgetCompanyWide();
       }
     } catch (error: unknown) {
       toast({
@@ -214,7 +226,8 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
           <DropdownMenuItem
             onClick={(e) => {
               e.stopPropagation();
-              handleDuplicateAgent();
+              if (asksForTeam) setShowDuplicateDialog(true);
+              else handleDuplicateAgent();
             }}
             disabled={isDuplicatingAgent || !canPlaceCopy}
           >
@@ -311,6 +324,15 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
           </div>
         </Dialog.Content>
       </Dialog>
+
+      <DuplicateWorkflowDialog
+        workflowName={agent.name}
+        selection={newWork}
+        isOpen={showDuplicateDialog}
+        setIsOpen={setShowDuplicateDialog}
+        isDuplicating={isDuplicatingAgent}
+        onDuplicate={handleDuplicateAgent}
+      />
 
       <MoveToFolderDialog
         agentId={agent.id}
