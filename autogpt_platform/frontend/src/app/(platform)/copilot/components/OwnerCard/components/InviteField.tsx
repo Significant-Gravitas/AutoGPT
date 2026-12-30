@@ -54,7 +54,7 @@ export function InviteField({ field, placeholder }: Props) {
             onBlur={field.handleBlur}
           />
           {answer ? (
-            <span className="absolute inset-y-px right-3 flex items-center bg-surface pl-2 max-md:hidden">
+            <span className="pointer-events-none absolute inset-y-1 right-3 flex items-center bg-surface pl-2 max-md:hidden">
               <Answer answer={answer} />
             </span>
           ) : null}
