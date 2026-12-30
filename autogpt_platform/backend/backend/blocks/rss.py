@@ -1,18 +1,11 @@
 import asyncio
-import io
 import logging
-import re
-from asyncio import sleep as async_sleep
+from asyncio import sleep, to_thread
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 from typing import Any
 
-import feedparser
 import pydantic
-
-# Internal to feedparser, so re-check it on a version bump; the public
-# surface has no equivalent and the raw body is the wrong thing to measure.
-from feedparser.encodings import convert_to_utf8
 
 from backend.blocks._base import (
     DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
@@ -24,15 +17,21 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
-from backend.util.request import Requests
+from backend.util.feed.reader import FeedTooLargeError, read_feed
+from backend.util.request import (
+    HTTPClientError,
+    HTTPServerError,
+    Requests,
+    ResponseTooLargeError,
+)
 
 DEFAULT_CONTINUOUS_RUNTIME_SECONDS = 60 * 60
 MAX_CONTINUOUS_RUNTIME_SECONDS = 4 * 60 * 60
-MAX_FEED_SIZE = 10 * 1024 * 1024
-# feedparser scans the text before the first element with patterns that slow
-# down sharply as it grows; real feeds keep it to a declaration and a doctype.
-MAX_FEED_PREAMBLE_BYTES = 4096
-
+# Room for the largest real feeds seen, around 90 MB: podcasts of 12,000 episodes.
+MAX_FEED_SIZE = 100 * 1024 * 1024
+# A site can be down for a moment, so a continuous read goes on past this many
+# failed polls in a row. The next one ends it.
+MAX_SKIPPED_POLLS = 2
 
 class RSSEntry(pydantic.BaseModel):
     title: str
@@ -136,28 +135,26 @@ class ReadRSSFeedBlock(Block):
         )
 
     @staticmethod
-    async def parse_feed(url: str) -> dict[str, Any]:
+    async def parse_feed(url: str, since: datetime | None = None) -> dict[str, Any]:
+        """The entries of a feed, without the ones dated before *since*. A feed that
+        can't be read raises a ``ValueError`` with the reason: one without entries
+        would mean there is nothing new."""
         try:
             # The client holds the download to the feed limit while it reads,
             # error responses included, so nothing over it is kept or logged.
             response = await Requests(
                 raise_for_status=True, max_response_bytes=MAX_FEED_SIZE
             ).get(url)
-            # Converted up front so the preamble is measured on the text the
-            # parser scans; no headers, as feedparser itself uses for a stream.
-            utf8 = convert_to_utf8({}, response.content, {})
-            if not _preamble_is_short(utf8):
-                raise ValueError(
-                    f"Feed has more than {MAX_FEED_PREAMBLE_BYTES} bytes "
-                    "before its first element"
-                )
-            # A stream, because feedparser opens a bytes or str value as a file
-            return feedparser.parse(io.BytesIO(utf8))
         except Exception as e:
-            # Both are the feed server's to fill, so they go in as reprs:
-            # plain-text logs take a line break in either as a new line.
-            logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
-            return {"entries": []}
+            raise _unreadable(url, e, _why_not_loaded(e)) from e
+
+        try:
+            # In a thread: it can take seconds when every entry is wanted
+            return await to_thread(read_feed, response.content, since)
+        except FeedTooLargeError as e:
+            raise _unreadable(url, e, str(e)) from e
+        except Exception as e:
+            raise _unreadable(url, e, "it is not a valid RSS or Atom feed") from e
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         # The window cutoff is fixed at run start: advancing it to the newest
@@ -171,35 +168,43 @@ class ReadRSSFeedBlock(Block):
         )
         emitted_keys: set[str] = set()
         deadline = monotonic() + input_data.max_duration_seconds
+        # No skips until the feed has been read once: an address that never worked
+        # is wrong, not down.
+        skips_left = 0
 
         while True:
             if input_data.run_continuously:
                 remaining_seconds = deadline - monotonic()
                 if remaining_seconds <= 0:
                     break
-                try:
-                    feed = await asyncio.wait_for(
-                        self.parse_feed(input_data.rss_url),
-                        timeout=remaining_seconds,
-                    )
-                except asyncio.TimeoutError:
-                    # A throttled or stuck feed finishes the run normally at the
-                    # configured duration instead of failing at the executor cap.
-                    break
+                timeout = remaining_seconds
             else:
-                try:
-                    feed = await asyncio.wait_for(
-                        self.parse_feed(input_data.rss_url),
-                        timeout=DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
-                    )
-                except asyncio.TimeoutError:
+                timeout = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
+            try:
+                feed = await asyncio.wait_for(
+                    self.parse_feed(input_data.rss_url, window_start),
+                    timeout=timeout,
+                )
+            except asyncio.TimeoutError:
+                if not input_data.run_continuously:
                     raise TimeoutError(
                         "Fetching the RSS feed timed out after "
                         f"{DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS} seconds"
                     ) from None
+                # A throttled or stuck feed finishes the run normally at the
+                # configured duration instead of failing at the executor cap.
+                break
+            except ValueError:
+                if not skips_left:
+                    raise
+                skips_left -= 1
+                await sleep(input_data.polling_rate)
+                continue
+            skips_left = MAX_SKIPPED_POLLS
 
             all_entries = []
-            undated_count = 0
+            undated_count = feed.get("undated", 0)
 
             for entry in feed["entries"]:
                 parsed_date = entry.get("published_parsed") or entry.get(
@@ -211,6 +216,7 @@ class ReadRSSFeedBlock(Block):
                 pub_date = datetime(*parsed_date[:6], tzinfo=timezone.utc)
                 if pub_date < window_start:
                     continue
+
                 link = entry.get("link", "")
                 entry_key = ""
                 if input_data.run_continuously:
@@ -248,9 +254,26 @@ class ReadRSSFeedBlock(Block):
             remaining_seconds = deadline - monotonic()
             if remaining_seconds <= 0:
                 break
-            await async_sleep(min(max(input_data.polling_rate, 1), remaining_seconds))
+            await sleep(min(max(input_data.polling_rate, 1), remaining_seconds))
+
+def _unreadable(url: str, e: Exception, why: str) -> ValueError:
+    """The error to raise for a feed that can't be read, once *e* is logged."""
+    # Both are the feed server's to fill, so they go in as reprs:
+    # plain-text logs take a line break in either as a new line.
+    logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
+    return ValueError(f"Could not read the feed: {why}")
 
 
-def _preamble_is_short(utf8: bytes) -> bool:
-    # An element starting at MAX_FEED_PREAMBLE_BYTES still fits: "<" and one more
-    return re.search(rb"<\w", utf8[: MAX_FEED_PREAMBLE_BYTES + 2]) is not None
+def _why_not_loaded(e: Exception) -> str:
+    """The reason for the user and for Otto. It leaves out what only the log may
+    say: the response body an HTTP error quotes, which the feed's server wrote,
+    and whether a host was refused or never found, which can be internal."""
+    match e:
+        case ResponseTooLargeError():
+            return f"it is larger than {MAX_FEED_SIZE // 1024**2} MB"
+        case HTTPClientError() | HTTPServerError():
+            return f"its server answered with HTTP {e.status_code}"
+        case ValueError():
+            return "its address could not be found or is not allowed"
+        case _:
+            return "its server could not be reached"
