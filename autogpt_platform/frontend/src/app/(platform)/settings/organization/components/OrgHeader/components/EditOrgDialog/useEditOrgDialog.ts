@@ -30,7 +30,7 @@ interface Args {
 }
 
 export function useEditOrgDialog({ org, onClose, onSaved }: Args) {
-  const showSavedOrg = useShowSavedOrg();
+  const showSavedOrg = useShowSavedOrg(org.id);
   const [isDiscarding, setIsDiscarding] = useState(false);
   // What it opened with: only what was changed since is sent.
   const [before] = useState({ name: org.name, about: org.description ?? "" });
@@ -64,7 +64,8 @@ export function useEditOrgDialog({ org, onClose, onSaved }: Args) {
       },
       {
         onSuccess: (response) => {
-          showSavedOrg(response.data as OrgResponse);
+          const saved = response.data as OrgResponse;
+          showSavedOrg({ name: saved.name, description: saved.description });
           toast({
             title: isAboutChanged ? "Organization updated" : "Name saved",
             variant: "success",
