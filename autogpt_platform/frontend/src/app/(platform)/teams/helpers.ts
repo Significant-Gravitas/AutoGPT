@@ -45,6 +45,10 @@ export function formatDay(value: Date | string, now: number) {
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
   });
+
+/** The same at the start of a sentence. */
+export function teamAtStart(name: string) {
+  return isLongTeamName(name) ? "This team" : name;
 }
 
 /** The same at the start of a sentence. */
