@@ -305,10 +305,10 @@ and converting a personal organization, drop the cached copy at once.
   expired invitation takes a seat again, since expiring gave its seat back.
 - Only the owner makes someone an admin or billing manager, or takes that away,
   on a member or on an invitation. Admins still invite and remove plain members.
-- The owner, admins and billing managers list who is invited, expired
-  invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting, sending an
-  invitation again and taking it back stay with the owner and admins, and the
-  list never carries an invitation's link or token.
+- The owner, admins and billing managers list who is invited, and to which
+  teams, expired invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting,
+  sending an invitation again and taking it back stay with the owner and admins,
+  and the list never carries an invitation's link or token.
 - One invitation to an address is pending at a time; creating another is
   refused. The exception: the owner's invitation of a plain member revokes a
   pending one that makes the same address an admin or billing manager, and takes
@@ -329,11 +329,17 @@ and converting a personal organization, drop the cached copy at once.
   or resending an invitation drops the cached access answers of the accounts
   it reaches, and the join page and Accept ask the database again before a
   cached "no" stands.
+- A refused answer to an invitation carries a `code` beside its sentence
+  (`orgs/invitation_refusal.py`), so a page can say it in words of its own:
+  `no_plan` when the organization's plan has ended or is missing, `no_free_seat`
+  when its seats are taken, and one for each other reason. One that isn't found
+  is a plain 404. Inviting without a free seat is refused with the same two.
 - "My invitations" in organization settings accepts or declines by id
   (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
   end of it. Without the link's token, the account must have proved its email
   address is its own (its sign-in is marked verified, and is for that address);
-  until it has, its list (`GET /api/invitations/pending`) is empty.
+  until it has, its list (`GET /api/invitations/pending`) is empty. The list says
+  who sent each one, as the email and its link do.
 
 ### Turning it off
 
