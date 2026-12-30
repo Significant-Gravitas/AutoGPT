@@ -127,7 +127,7 @@ export function RaiseFlow({ userId }: Props) {
               onClick={goBack}
               disabled={!canGoBack}
             >
-              <Icon icon={ArrowLeft02Icon} size={16} tone="emphasis" />
+              <Icon icon={ArrowLeft02Icon} size={16} />
             </Button>
             <Button
               variant="icon"
