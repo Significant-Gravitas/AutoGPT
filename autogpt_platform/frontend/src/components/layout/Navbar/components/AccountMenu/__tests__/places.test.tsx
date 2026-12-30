@@ -12,6 +12,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
+import { HOME_SCROLLER } from "@/app/(platform)/copilot/helpers/floatingControlsBand";
 import { SidebarUserActions } from "@/components/layout/AppSidebar/components/SidebarUserActions/SidebarUserActions";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -19,6 +20,7 @@ import { server } from "@/mocks/mock-server";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import {
   act,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -27,7 +29,22 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
+
+const page = vi.hoisted(() => ({ pathname: "/library", search: "" }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  usePathname: () => page.pathname,
+  useSearchParams: () => new URLSearchParams(page.search),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+}));
 
 vi.mock("@/components/layout/Navbar/components/Wallet/Wallet", () => ({
   Wallet: () => <div data-testid="wallet" />,
@@ -232,6 +249,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Object.assign(page, { pathname: "/library", search: "" });
   window.innerWidth = DESKTOP_WIDTH;
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -725,6 +743,31 @@ test("on a phone it still switches when no place is open, as there is no chip th
   await userEvent.click(screen.getByRole("button", { name: /Acme/ }));
 
   expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
+});
+
+test("on a phone it switches in an open chat, which has no chip", async () => {
+  Object.assign(page, { pathname: "/home", search: "sessionId=chat-1" });
+  inPlaces(ACME, [OWN, ACME, NORTHWIND]);
+  await openMenu({ isPhone: true });
+
+  await userEvent.click(screen.getByRole("button", { name: /^Northwind/ }));
+
+  expect(useOrgTeamStore.getState().activeOrgID).toBe(NORTHWIND.id);
+});
+
+test("on a phone it switches on a Home scrolled away from the chip, and not at its top", async () => {
+  const scroller = document.createElement("div");
+  scroller.dataset.slot = HOME_SCROLLER;
+  document.body.append(scroller);
+  onTestFinished(() => scroller.remove());
+  page.pathname = "/home";
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu({ isPhone: true });
+  expect(screen.queryByText("Switch to")).toBeNull();
+
+  scroller.scrollTop = 200;
+  fireEvent.scroll(scroller);
+  expect(screen.getByRole("group", { name: "Switch to" })).toBeDefined();
 });
 
 test("on a phone nothing about places shows while they load", async () => {

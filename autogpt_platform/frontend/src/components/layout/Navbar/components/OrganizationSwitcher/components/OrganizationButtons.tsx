@@ -7,18 +7,18 @@ import {
   Settings01Icon,
   UserAdd01Icon,
 } from "@hugeicons/core-free-icons";
-import type { ReactNode } from "react";
+import { fitsOnButton } from "../helpers";
 import type { useOrganizationFacts } from "../useOrganizationFacts";
 
 interface Props {
   facts: ReturnType<typeof useOrganizationFacts>;
-  /** The first button's words. */
-  children: ReactNode;
+  /** The organization's. */
+  name: string;
 }
 
 /** The way into the open organization's settings, and what the person's role
  *  adds: beside it where both fit whole, else under it. */
-export function OrganizationButtons({ facts, children }: Props) {
+export function OrganizationButtons({ facts, name }: Props) {
   const { isRoleLoading, canInvite, isInviteOff, canManageBilling } = facts;
 
   return (
@@ -31,7 +31,14 @@ export function OrganizationButtons({ facts, children }: Props) {
         leadingIcon={Settings01Icon}
         className={cn("min-w-fit flex-1", isInviteOff && "basis-full")}
       >
-        {children}
+        {fitsOnButton(name) ? (
+          // Wide letters can still be too much: then the name is cut.
+          <span className="flex whitespace-pre">
+            <span className="max-w-40 truncate">{name}</span> settings
+          </span>
+        ) : (
+          "Organization settings"
+        )}
       </Button>
       {isRoleLoading ? (
         <Skeleton className="h-9 min-w-[8.25rem] flex-1 rounded-pill" />
