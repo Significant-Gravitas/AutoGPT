@@ -14,6 +14,7 @@ import {
   chargedTo,
   chargeName,
   chargeTime,
+  UNNAMED_WORKFLOW,
 } from "./charge-words";
 
 interface Props {
@@ -39,6 +40,7 @@ export function ChargeRow({
   const receiptID = useId();
   const now = new Date(useNowMinute());
   const time = chargeTime(charge.transaction_time, now);
+  const whose = chargedTo(charge, view, isOneTeam);
   const fullTime = formatActivityDate(charge.transaction_time).full;
 
   return (
@@ -57,9 +59,11 @@ export function ChargeRow({
           </Text>
           <Text variant="small" tone="muted" as="span" className="flex">
             <span data-testid="charged-to" className="truncate">
-              {chargedTo(charge, view, isOneTeam)}
+              {whose}
             </span>
-            <span className="shrink-0 whitespace-pre md:hidden"> · {time}</span>
+            <span className="shrink-0 whitespace-pre md:hidden">
+              {whose ? ` · ${time}` : time}
+            </span>
           </Text>
         </span>
         <Text
@@ -86,6 +90,8 @@ export function ChargeRow({
           receiptID={receiptID}
           loadedTransactions={loadedCharges}
           onSelectRelated={onSelectRelated}
+          name={chargeName(charge)}
+          unnamedWorkflow={UNNAMED_WORKFLOW}
         />
       ) : null}
     </li>

@@ -145,7 +145,7 @@ interface OpenArgs {
   handlers?: RequestHandler[];
 }
 
-const addressChanged = vi.fn<(event: UrlUpdateEvent) => void>();
+export const addressChanged = vi.fn<(event: UrlUpdateEvent) => void>();
 
 const { initialize } = useAuthStore.getState();
 

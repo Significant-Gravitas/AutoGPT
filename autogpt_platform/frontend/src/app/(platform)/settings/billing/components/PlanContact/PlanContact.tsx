@@ -37,7 +37,9 @@ export function PlanContact({ isPlanCardShown }: Props) {
   if (!isEmailReady) return null;
 
   const { label, need: usualNeed } = emailButton(plan);
-  const isOutOfCredits = credits !== null && credits.balanceCents <= 0;
+  // An empty balance decides only for the button that says nothing of its own.
+  const isOutOfCredits =
+    !needsAttention(plan) && credits !== null && credits.balanceCents <= 0;
   return (
     <>
       {needsAttention(plan) && isPlanCardShown ? null : (

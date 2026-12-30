@@ -54,6 +54,7 @@ export function PlanFacts({ plan, orgName }: Props) {
             <Fact label="Credits left" {...credits} />
             <Fact
               label="Used this month"
+              subject="this month's use"
               {...usedThisMonth}
               onOpen={() => showCard(SPEND_CARD_ID)}
             />

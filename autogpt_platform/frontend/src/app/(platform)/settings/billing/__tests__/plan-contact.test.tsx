@@ -10,8 +10,8 @@ import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 
 import {
+  addressChanged,
   closeOrgBilling,
-  expectAddress,
   JONAS,
   LAST_DAY_DEC_20,
   LAST_DAY_DEC_31,
@@ -169,7 +169,11 @@ describe("Emailing AutoGPT about an organization's plan", () => {
       .click(await screen.findByRole("button", { name: "Close" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await expectAddress("?tab=subscription");
+    await waitFor(() =>
+      expect(addressChanged.mock.lastCall?.[0].queryString).toBe(
+        "?tab=subscription",
+      ),
+    );
   });
 
   it.each([
