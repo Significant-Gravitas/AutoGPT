@@ -3,11 +3,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
-import {
-  getGetV2GetOrganizationPlanStatusMockHandler,
-  getGetV2ListWorkspacesMockHandler,
-} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
@@ -22,6 +18,7 @@ import {
   STRIPE,
   connection,
   renderExpertsTab,
+  servePlanStopped,
   serveTeamExperts,
 } from "./experts";
 import {
@@ -269,18 +266,7 @@ describe("Connecting for a team", () => {
 });
 
 async function openTabWithEndedPlan() {
-  server.use(
-    getGetPlatformConfigMockHandler({ payment_enabled: true }),
-    getGetV2GetOrganizationPlanStatusMockHandler({
-      org_id: "org-acme",
-      org_name: "Acme",
-      state: "ended",
-      ends_at: new Date("2026-12-21T00:00:00Z"),
-      full_access_until: null,
-      owner_name: "Nicholas",
-      can_renew: true,
-    }),
-  );
+  servePlanStopped();
   openTab({ connections: [STRIPE] });
 }
 

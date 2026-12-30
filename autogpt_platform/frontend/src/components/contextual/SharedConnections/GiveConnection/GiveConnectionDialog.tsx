@@ -119,7 +119,7 @@ export function GiveConnectionDialog(props: Props) {
 
           {!owner && !dialog.isLoading && dialog.hasNobody ? (
             <Text variant="body" tone="secondary">
-              You aren&apos;t in a team yet, so there is nobody to give it to.
+              You&apos;re only in General, so there is no team to give it to.
             </Text>
           ) : dialog.isAsking || !owner ? (
             <div className="flex flex-col gap-2">

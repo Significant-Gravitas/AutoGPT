@@ -21,10 +21,7 @@ import {
   type OwnConnection,
 } from "@/components/contextual/SharedConnections/GiveConnection/helpers";
 import { useOwnConnections } from "@/components/contextual/SharedConnections/GiveConnection/useOwnConnections";
-import {
-  usePlanEnded,
-  useStoppedConnecting,
-} from "@/components/contextual/SharedConnections/useStoppedConnecting";
+import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -34,12 +31,11 @@ import { neededProviders } from "./helpers";
 
 interface Args {
   orgID: string;
-  orgName: string;
   team: TeamResponse;
   expert: TeamExpert;
 }
 
-export function useExpertConnections({ orgID, orgName, team, expert }: Args) {
+export function useExpertConnections({ orgID, team, expert }: Args) {
   const queryClient = useQueryClient();
   const request = getTenantRequestInit(orgID, null);
   const connections = useTeamConnections({
@@ -58,8 +54,7 @@ export function useExpertConnections({ orgID, orgName, team, expert }: Args) {
   );
   const ofProvider = (provider: string | null) =>
     givable.filter((connection) => connection.provider === provider);
-  const stopped = useStoppedConnecting({ orgID, orgName });
-  const planEnded = usePlanEnded({ orgID, orgName });
+  const { stopped, stoppedSwitching } = useStoppedConnecting(orgID);
   const all = [...connections.ofTeam, ...connections.ofOrg];
 
   async function change(connectionID: string, isOn: boolean) {
@@ -145,7 +140,7 @@ export function useExpertConnections({ orgID, orgName, team, expert }: Args) {
     handleSwitch,
     failure,
     stopped,
-    planEnded,
+    stoppedSwitching,
     step,
     setStep,
     wantedProvider,

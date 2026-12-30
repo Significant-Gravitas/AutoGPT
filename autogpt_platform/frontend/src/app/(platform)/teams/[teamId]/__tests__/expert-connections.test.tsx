@@ -6,11 +6,7 @@ import {
   getGetV1ListCredentialsMockHandler,
   getGetV1ListProvidersMockHandler,
 } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
-import {
-  getGetV2GetOrganizationPlanStatusMockHandler,
-  getGetV2ListWorkspacesMockHandler,
-} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
-import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -25,6 +21,7 @@ import {
   STRIPE,
   connection,
   renderExpertsTab,
+  servePlanStopped,
   serveTeamExperts,
   teamExpert,
 } from "./experts";
@@ -266,18 +263,7 @@ describe("What a team's expert can use", () => {
   });
 
   it("only turns off once the organization's plan has ended", async () => {
-    server.use(
-      getGetPlatformConfigMockHandler({ payment_enabled: true }),
-      getGetV2GetOrganizationPlanStatusMockHandler({
-        org_id: "org-acme",
-        org_name: "Acme",
-        state: "ended",
-        ends_at: new Date("2026-12-21T00:00:00Z"),
-        full_access_until: null,
-        owner_name: "Nicholas",
-        can_renew: true,
-      }),
-    );
+    servePlanStopped();
     openTab();
     const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
     const slack = await sheet.findByRole("switch", { name: /can use Slack/ });
@@ -290,6 +276,18 @@ describe("What a team's expert can use", () => {
         "Acme's plan ended on Dec 20, so nothing new can be turned on until it's renewed. Turning one off still works.",
       ),
     ).toBeDefined();
+  });
+
+  it("only turns off without any plan, too", async () => {
+    servePlanStopped("none");
+    openTab();
+    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    const slack = await sheet.findByRole("switch", { name: /can use Slack/ });
+    await waitFor(() => expect(slack).toHaveProperty("disabled", true));
+    expect(
+      sheet.getByRole("switch", { name: /can use Stripe/ }),
+    ).toHaveProperty("disabled", false);
+    expect(sheet.getAllByText(/^Acme has no plan yet\./).length).toBe(2);
   });
 
   it("offers the person's own first, and gives it to the team for this expert", async () => {

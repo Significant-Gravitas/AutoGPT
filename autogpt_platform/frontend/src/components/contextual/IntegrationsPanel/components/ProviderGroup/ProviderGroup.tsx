@@ -16,6 +16,7 @@ interface GivingChoice {
   give: (id: string) => void;
   whyItStays: (id: string) => string | null;
   lineOf: (id: string) => string | undefined;
+  offReason: string | null;
 }
 
 interface Props {
@@ -71,6 +72,7 @@ export function ProviderGroup({
                 onGive={giving ? () => giving.give(credential.id) : undefined}
                 whyItStays={giving?.whyItStays(credential.id)}
                 line={giving?.lineOf(credential.id)}
+                giveOffReason={giving?.offReason}
               />
             ))}
           </div>

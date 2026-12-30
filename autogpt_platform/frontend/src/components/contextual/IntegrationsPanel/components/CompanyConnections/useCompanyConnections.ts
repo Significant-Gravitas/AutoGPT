@@ -12,13 +12,12 @@ import {
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { okData } from "@/app/api/helpers";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
-import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import type { Org } from "@/services/org-team/store";
 
 /** What the organization has connected, and the person's teams. */
-export function useCompanyConnections({ id: orgID, name: orgName }: Org) {
+export function useCompanyConnections({ id: orgID }: Org) {
   const [isConnecting, setIsConnecting] = useState(false);
   const [removal, setRemoval] = useState<SharedCredentialMeta | null>(null);
   const [isRemovalOpen, setIsRemovalOpen] = useState(false);
@@ -61,7 +60,6 @@ export function useCompanyConnections({ id: orgID, name: orgName }: Org) {
         .map(firstName),
     ),
     teams: isClosed ? [] : teams,
-    stopped: useStoppedConnecting({ orgID, orgName }),
     isConnecting,
     setIsConnecting,
     removal,

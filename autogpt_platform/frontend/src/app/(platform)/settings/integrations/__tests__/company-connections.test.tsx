@@ -13,6 +13,7 @@ import {
   GOOGLE,
   SLACK,
   STRIPE,
+  servePlanStopped,
 } from "@/app/(platform)/teams/[teamId]/__tests__/experts";
 import {
   ELENA,
@@ -186,6 +187,45 @@ describe("Whose each connection is", () => {
         screen.queryByRole("region", { name: "Team connections" }),
       ).toBeNull(),
     );
+  });
+
+  it("says once that nothing can be connected once the plan has ended", async () => {
+    signInAs(NICHOLAS);
+    servePlanStopped();
+    openPage();
+    expect(
+      await screen.findByText(
+        /Acme's plan ended on Dec 20, so nothing new can/,
+      ),
+    ).toBeDefined();
+    expect(screen.getAllByText(/so nothing new can be connected/)).toHaveLength(
+      1,
+    );
+    expect(
+      screen.getByRole("button", { name: "Email AutoGPT to renew" }),
+    ).toBeDefined();
+    for (const button of [
+      ...screen.getAllByRole("button", { name: "Connect Service" }),
+      await screen.findByRole("button", { name: "Connect for Acme" }),
+      await screen.findByRole("button", { name: /^HubSpot/ }),
+    ])
+      expect(button).toHaveProperty("disabled", true);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "More for acme-release-bot" }),
+    );
+    const give = await screen.findByRole("menuitem", {
+      name: "Give to a team…",
+    });
+    expect(give.getAttribute("aria-disabled")).toBe("true");
+    expect(give.parentElement?.title).toBe(
+      "Read-only until Acme's plan is renewed",
+    );
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Remove" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
   });
 
   it("asks whose a new one is, and starts with the person", async () => {

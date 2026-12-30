@@ -47,6 +47,8 @@ interface Props {
   stickyClassName: string;
   /** Where the person's connections can be given to others. */
   company: Org | null;
+  /** Why nothing can be given now; null while it can. */
+  offReason?: string | null;
 }
 
 export function IntegrationsList({
@@ -54,6 +56,7 @@ export function IntegrationsList({
   onQueryChange: setQuery,
   stickyClassName,
   company,
+  offReason = null,
 }: Props) {
   const {
     providers,
@@ -199,7 +202,7 @@ export function IntegrationsList({
                 onToggleSelected={selection.toggle}
                 onDelete={(id) => askDelete([id])}
                 isDeletingId={isDeletingId}
-                giving={company ? giveAway.giving : undefined}
+                giving={company ? { ...giveAway.giving, offReason } : undefined}
               />
             </motion.div>
           ))}

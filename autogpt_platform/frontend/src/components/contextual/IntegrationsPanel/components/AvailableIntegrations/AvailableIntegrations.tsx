@@ -1,5 +1,6 @@
 "use client";
 
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
@@ -10,9 +11,15 @@ import { useAvailableIntegrations } from "./useAvailableIntegrations";
 interface Props {
   query: string;
   onSelect: (providerId: string) => void;
+  /** Why nothing can be connected now; null while it can. */
+  offReason?: string | null;
 }
 
-export function AvailableIntegrations({ query, onSelect }: Props) {
+export function AvailableIntegrations({
+  query,
+  onSelect,
+  offReason = null,
+}: Props) {
   const catalog = useAvailableIntegrations(query);
 
   return (
@@ -58,7 +65,13 @@ export function AvailableIntegrations({ query, onSelect }: Props) {
           <ul className="grid gap-3 sm:grid-cols-2">
             {catalog.providers.map((provider) => (
               <li key={provider.id} className="min-w-0">
-                <ProviderRow provider={provider} onSelect={onSelect} />
+                <ReadOnlyReasonTooltip reason={offReason}>
+                  <ProviderRow
+                    provider={provider}
+                    onSelect={onSelect}
+                    isDisabled={offReason !== null}
+                  />
+                </ReadOnlyReasonTooltip>
               </li>
             ))}
           </ul>

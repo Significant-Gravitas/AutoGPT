@@ -5,7 +5,9 @@ import { useState } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { useCompany } from "@/services/org-team/useCompany";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 
 import { AIConnectionsSection } from "./components/AIConnectionsSection/AIConnectionsSection";
@@ -42,6 +44,8 @@ export function IntegrationsPanel({
   const openedCompany = useCompany();
   // Only the page has room for what others connected.
   const company = surface === "page" ? openedCompany : null;
+  const work = useOrgWork(company?.id ?? null);
+  const offReason = company ? work.offReason : null;
 
   function openConnect(providerId: string | null = null) {
     setSelectedProviderId(providerId);
@@ -53,7 +57,14 @@ export function IntegrationsPanel({
       <IntegrationsHeader
         onConnect={() => openConnect()}
         withTitle={withHeading}
-      />
+        offReason={offReason}
+      >
+        {company ? (
+          <div className="max-w-[600px] pt-3 empty:hidden">
+            <PlanLine organizationID={company.id} place="connect" />
+          </div>
+        ) : null}
+      </IntegrationsHeader>
       <AIConnectionsSection />
       <section aria-labelledby="tool-connections-heading">
         <div className="pb-3 pl-4">
@@ -88,10 +99,17 @@ export function IntegrationsPanel({
           onQueryChange={setQuery}
           stickyClassName={SURFACE_BACKGROUND[surface]}
           company={company}
+          offReason={offReason}
         />
       </section>
-      {company ? <CompanyConnections company={company} /> : null}
-      <AvailableIntegrations query={query} onSelect={openConnect} />
+      {company ? (
+        <CompanyConnections company={company} offReason={offReason} />
+      ) : null}
+      <AvailableIntegrations
+        query={query}
+        onSelect={openConnect}
+        offReason={offReason}
+      />
       <ConnectServiceDialog
         open={isConnectOpen}
         onOpenChange={setIsConnectOpen}

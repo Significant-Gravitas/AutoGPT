@@ -1,25 +1,21 @@
+import { planLineSentence } from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { formatPlanDay } from "@/services/org-team/plan-status";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
-interface Args {
-  orgID: string;
-  orgName: string;
-}
-
-/** "Acme's plan ended on Dec 20", or null while it counts. */
-export function usePlanEnded({ orgID, orgName }: Args) {
-  const { status, isReadOnly } = useOrgPlanStatus(orgID);
-  if (!isReadOnly) return null;
-  const since = status?.ends_at ? ` on ${formatPlanDay(status.ends_at)}` : "";
-  return `${orgName}'s plan ended${since}`;
-}
-
-/** Why nothing new can be connected for the organization or its teams; null
+/** Why nothing new can be connected for the organization or its teams, nor
+ *  turned on for an expert: its plan ended, was canceled or is missing. Null
  *  while it can. */
-export function useStoppedConnecting(args: Args) {
-  const planEnded = usePlanEnded(args);
-  return (
-    planEnded &&
-    `${planEnded}, so nothing new can be connected until it's renewed. Removing still works.`
-  );
+export function useStoppedConnecting(orgID: string) {
+  const { stoppedPlan: plan, orgName } = useOrgWork(orgID);
+  if (!plan) return { stopped: null, stoppedSwitching: null };
+
+  const stopped = planLineSentence(plan, orgName, "connect");
+  const day = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";
+  return {
+    stopped,
+    stoppedSwitching:
+      plan.state === "ended"
+        ? `${orgName}'s plan ended${day}, so nothing new can be turned on until it's renewed. Turning one off still works.`
+        : `${stopped} Turning one off still works.`,
+  };
 }

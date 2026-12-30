@@ -20,11 +20,13 @@ import { useCompanyConnections } from "./useCompanyConnections";
 
 interface Props {
   company: Org;
+  /** Why nothing can be connected now; the page says it once, above. */
+  offReason: string | null;
 }
 
 /** Under the person's own list: what everyone in the organization can use,
  *  and where each of their teams keeps its own. */
-export function CompanyConnections({ company }: Props) {
+export function CompanyConnections({ company, offReason }: Props) {
   const { id: orgID, name } = company;
   const list = useCompanyConnections(company);
   const { connections, canConnect, teams, removal } = list;
@@ -38,13 +40,11 @@ export function CompanyConnections({ company }: Props) {
           sentence={`Everyone at ${name} can use these`}
         >
           {canConnect && connections.length > 0 ? (
-            <div className="flex flex-col gap-1 sm:items-end">
-              <ConnectButton
-                name={name}
-                stopped={list.stopped}
-                onClick={() => list.setIsConnecting(true)}
-              />
-            </div>
+            <ConnectButton
+              name={name}
+              offReason={offReason}
+              onClick={() => list.setIsConnecting(true)}
+            />
           ) : null}
         </SectionHeading>
         {list.isLoading ? (
@@ -69,7 +69,7 @@ export function CompanyConnections({ company }: Props) {
               <ConnectButton
                 name={name}
                 isPrimary
-                stopped={list.stopped}
+                offReason={offReason}
                 onClick={() => list.setIsConnecting(true)}
               />
             ) : null}

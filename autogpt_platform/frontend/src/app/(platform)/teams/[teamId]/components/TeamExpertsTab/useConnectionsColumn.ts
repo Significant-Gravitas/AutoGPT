@@ -41,7 +41,7 @@ export function useConnectionsColumn({
   const connections = useTeamConnections({ orgID, teamID: team.id, experts });
   const { ofTeam, ofOrg } = connections;
   const { canChange, isOrgAdmin } = useTeamRights(orgID);
-  const stopped = useStoppedConnecting({ orgID, orgName });
+  const { stopped } = useStoppedConnecting(orgID);
   const orgSize = useOrgTeamStore(
     (state) => state.orgs.find((org) => org.id === orgID)?.memberCount ?? 0,
   );

@@ -9,14 +9,16 @@ import { ProviderLogo } from "./ProviderLogo";
 interface Props {
   provider: ConnectableProvider;
   onSelect: (id: string) => void;
+  isDisabled?: boolean;
 }
 
-export function ProviderRow({ provider, onSelect }: Props) {
+export function ProviderRow({ provider, onSelect, isDisabled }: Props) {
   return (
     <button
       type="button"
+      disabled={isDisabled}
       onClick={() => onSelect(provider.id)}
-      className="group flex min-h-20 w-full items-center gap-3 rounded-xl border border-border-base bg-surface px-3.5 py-2.5 text-left transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none active:bg-surface-hover"
+      className="group flex min-h-20 w-full items-center gap-3 rounded-xl border border-border-base bg-surface px-3.5 py-2.5 text-left transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none active:bg-surface-hover disabled:pointer-events-none disabled:opacity-50"
     >
       <ProviderLogo provider={provider} size="md" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">

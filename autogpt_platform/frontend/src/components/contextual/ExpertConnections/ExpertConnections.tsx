@@ -158,7 +158,7 @@ export function ExpertConnections(props: Props) {
                         checked={choice.isUsed(connection)}
                         disabled={
                           choice.isSwitching(connection) ||
-                          (choice.planEnded !== null &&
+                          (choice.stoppedSwitching !== null &&
                             !choice.isUsed(connection))
                         }
                         onCheckedChange={(isOn) =>
@@ -189,10 +189,9 @@ export function ExpertConnections(props: Props) {
               connection.
             </Text>
           ) : null}
-          {canChoose && groups.length > 0 && choice.planEnded ? (
+          {canChoose && groups.length > 0 && choice.stoppedSwitching ? (
             <Text variant="small" tone="muted">
-              {choice.planEnded}, so nothing new can be turned on until
-              it&apos;s renewed. Turning one off still works.
+              {choice.stoppedSwitching}
             </Text>
           ) : null}
           {choice.failure ? (

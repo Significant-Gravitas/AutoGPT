@@ -42,6 +42,8 @@ interface Props {
   whyItStays?: string | null;
   /** The grey line, in place of the kind and the masked value. */
   line?: string;
+  /** Why nothing can be given now. */
+  giveOffReason?: string | null;
   isDeleting?: boolean;
 }
 
@@ -53,6 +55,7 @@ export function CredentialRow({
   onGive,
   whyItStays = null,
   line,
+  giveOffReason = null,
   isDeleting = false,
 }: Props) {
   return (
@@ -150,12 +153,17 @@ export function CredentialRow({
             />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={whyItStays !== null} onSelect={onGive}>
-              <span className="flex items-center gap-2">
-                <Icon icon={ArrowRight02Icon} size={14} />
-                Give to a team…
-              </span>
-            </DropdownMenuItem>
+            <span title={giveOffReason ?? undefined}>
+              <DropdownMenuItem
+                disabled={whyItStays !== null || giveOffReason !== null}
+                onSelect={onGive}
+              >
+                <span className="flex items-center gap-2">
+                  <Icon icon={ArrowRight02Icon} size={14} />
+                  Give to a team…
+                </span>
+              </DropdownMenuItem>
+            </span>
             <DropdownMenuSeparator />
             <DropdownMenuItem tone="error-strong" onSelect={onDelete}>
               <span className="flex items-center gap-2">

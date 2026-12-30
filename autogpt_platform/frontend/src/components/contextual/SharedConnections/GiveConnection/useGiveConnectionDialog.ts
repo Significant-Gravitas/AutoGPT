@@ -40,7 +40,7 @@ export function useGiveConnectionDialog({
   const [isGiving, setIsGiving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const give = useGiveConnection();
-  const stopped = useStoppedConnecting({ orgID, orgName: owners.orgName });
+  const { stopped } = useStoppedConnecting(orgID);
   const isTeam = owner?.kind === "team";
   const { data: members } = useGetV2ListWorkspaceMembers(
     orgID,

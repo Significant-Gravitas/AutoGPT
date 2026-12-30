@@ -1,6 +1,11 @@
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
+import {
+  getGetV2GetOrganizationPlanMockHandler,
+  getGetV2GetOrganizationPlanResponseMock,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
@@ -166,5 +171,20 @@ export function renderExpertsTab() {
     <NuqsTestingAdapter searchParams="?tab=experts" hasMemory>
       <TeamPlacePage />
     </NuqsTestingAdapter>,
+  );
+}
+
+/** Acme's plan stopped: nothing new can be connected or turned on. */
+export function servePlanStopped(state: "ended" | "none" = "ended") {
+  server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    getGetV2GetOrganizationPlanMockHandler(
+      getGetV2GetOrganizationPlanResponseMock({
+        state,
+        ends_at: state === "ended" ? new Date("2026-12-21T00:00:00Z") : null,
+        full_access_until: null,
+        can_renew: true,
+      }),
+    ),
   );
 }

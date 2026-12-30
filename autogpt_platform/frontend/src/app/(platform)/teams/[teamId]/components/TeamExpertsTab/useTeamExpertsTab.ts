@@ -12,7 +12,7 @@ import {
 } from "@/components/contextual/ExpertConnections/helpers";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { firstName } from "../../../people";
 import { useTeamRights } from "../../../useTeamRights";
@@ -29,7 +29,7 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
     team.id,
   );
   const canConnect = useTeamRights(orgID).canChange(team);
-  const { isReadOnly } = useOrgPlanStatus(orgID);
+  const { stoppedPlan } = useOrgWork(orgID);
   const connections = useTeamConnections({
     orgID,
     teamID: team.id,
@@ -56,7 +56,7 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
     isError,
     retry,
     managed: isReader ? whoManages(team.name, admins) : null,
-    isReadOnly,
+    isReadOnly: stoppedPlan !== null,
     needsOf: (expert: TeamExpert) =>
       describeNeedsFor({
         needed: neededProviders(expert),
