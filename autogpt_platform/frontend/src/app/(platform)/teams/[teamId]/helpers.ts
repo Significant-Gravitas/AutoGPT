@@ -1,6 +1,8 @@
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
+import { generalPurpose } from "../helpers";
+
 export const TEAM_TABS = ["chats", "experts", "workflows", "members"] as const;
 export type TeamTab = (typeof TEAM_TABS)[number];
 
@@ -19,7 +21,7 @@ export function isTeamUnavailable(error: unknown) {
 export function describeTeamPlace(team: TeamResponse, orgName: string) {
   const purpose = team.description?.trim();
   if (purpose) return purpose;
-  if (team.is_default) return `The team everyone at ${orgName} is in`;
+  if (team.is_default) return generalPurpose(orgName);
   if (team.is_member || team.join_policy === "OPEN") return null;
   return `Private team · ${countMembers(team.member_count)}`;
 }

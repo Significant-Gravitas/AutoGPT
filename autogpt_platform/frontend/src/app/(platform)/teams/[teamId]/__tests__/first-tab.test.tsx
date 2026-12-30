@@ -416,7 +416,7 @@ describe("Everyone in the team", () => {
 
     const box = await openBox("Everyone in Design");
     expect(
-      await screen.findByRole("link", { name: "Team settings" }),
+      await screen.findByRole("button", { name: "Team settings" }),
     ).toBeDefined();
     expect(await box.findByText(admins)).toBeDefined();
     expect(box.queryByText(/to add someone/)).toBeNull();
@@ -434,7 +434,7 @@ describe("Everyone in the team", () => {
     expect(
       await box.findByText("Team admin: Nadia. Ask Nadia to add someone."),
     ).toBeDefined();
-    expect(screen.queryByRole("link", { name: "Team settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Team settings" })).toBeNull();
   });
 
   it("counts the people behind five initials, and opens Members", async () => {
@@ -450,11 +450,9 @@ describe("Everyone in the team", () => {
     render(<TeamPlacePage />);
 
     const box = await openBox("Everyone in Design");
-    const row = await box.findByRole("button", { name: /8 members/ });
-    expect(within(row).getByText("+3")).toBeDefined();
-    expect(
-      within(row).getByText("Team admins: Person and 2 others"),
-    ).toBeDefined();
+    const row = await box.findByRole("button", { name: "8 members" });
+    expect(box.getByText("+3")).toBeDefined();
+    expect(box.getByText("Team admins: Person and 2 others")).toBeDefined();
 
     await userEvent.click(row);
 

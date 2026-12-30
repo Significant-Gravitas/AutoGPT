@@ -1,6 +1,7 @@
 "use client";
 
 import { parseAsStringLiteral, useQueryState } from "nuqs";
+import { useState } from "react";
 
 import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
@@ -31,6 +32,7 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
   const { canChange } = useTeamRights(orgID);
+  const [dialog, setDialog] = useState<"settings" | "add-people" | null>(null);
 
   useRecordTeamUse({ orgID, teamID, isMember });
 
@@ -44,5 +46,7 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     isError: teamQuery.isError && !isUnavailable,
     refetch: teamQuery.refetch,
     canChange: team !== null && canChange(team),
+    dialog,
+    setDialog,
   };
 }

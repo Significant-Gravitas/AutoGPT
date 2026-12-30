@@ -10,7 +10,6 @@ import { useTeamRights } from "../../../../../useTeamRights";
 import { countMembers } from "../../../../helpers";
 import { useTeamWorkflows } from "../../../../useTeamWorkflows";
 import {
-  FACES_SHOWN,
   WORKFLOWS_SHOWN,
   describeTeamAdmins,
   sortForFaces,
@@ -52,14 +51,14 @@ export function useTeamBox({ orgID, orgName, team }: Args) {
 
   return {
     now,
+    mayChange,
     sharing: describeSharing(),
     workflows: workflows.workflows.slice(0, WORKFLOWS_SHOWN),
     workflowCount: workflows.total,
     isWorkflowsLoading: workflows.isLoading,
     isWorkflowsError: workflows.isError,
     refetchWorkflows: workflows.refetch,
-    faces: members.slice(0, FACES_SHOWN),
-    hiddenFaces: Math.max(members.length - FACES_SHOWN, 0),
+    members,
     aboutMembers: describeMembers(),
     isMembersLoading: membersQuery.isLoading,
     isMembersError: membersQuery.isError,
