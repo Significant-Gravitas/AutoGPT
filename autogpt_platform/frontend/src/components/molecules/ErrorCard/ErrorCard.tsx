@@ -19,6 +19,9 @@ export interface ErrorCardProps {
   };
   context?: string;
   hint?: string;
+  /** What Report Error sends in place of the message shown, when that names
+   *  someone or something. */
+  reportMessage?: string;
   onRetry?: () => void;
   className?: string;
   /** `body-md` inside a profile tab, whose copy reads at 15px. */
@@ -32,6 +35,7 @@ export function ErrorCard({
   httpError,
   context = "data",
   hint,
+  reportMessage,
   onRetry,
   className = "",
   textSize = "body",
@@ -66,7 +70,9 @@ export function ErrorCard({
         {isOurProblem && (
           <ActionButtons
             onRetry={onRetry}
-            responseError={responseError}
+            responseError={
+              reportMessage ? { message: reportMessage } : responseError
+            }
             httpError={httpError}
             context={context}
             textSize={textSize}

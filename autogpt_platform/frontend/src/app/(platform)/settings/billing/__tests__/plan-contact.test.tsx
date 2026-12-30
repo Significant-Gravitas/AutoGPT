@@ -10,6 +10,10 @@ import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 
 import {
+  ASK_ABOUT_PLAN_URL,
+  ASK_FOR_SEATS_URL,
+} from "../../organization/components/MembersSection/plan";
+import {
   addressChanged,
   closeOrgBilling,
   JONAS,
@@ -52,9 +56,9 @@ afterEach(() => {
 // The email as "Open in my mail" hands it to the mail program.
 function sentEmail() {
   const link = screen.getByRole("link", { name: "Open in my mail" });
-  const [to, query] = (link.getAttribute("href") ?? "")
-    .replace("mailto:", "")
-    .split("?");
+  const href = link.getAttribute("href") ?? "";
+  expect(href).toMatch(/^mailto:/);
+  const [to, query] = href.replace("mailto:", "").split("?");
   const fields = new URLSearchParams(query);
   return {
     to,
@@ -371,6 +375,18 @@ describe("Emailing AutoGPT about an organization's plan", () => {
       expect(sentEmail().subject).toBe(subject);
     },
   );
+
+  it.each([
+    [ASK_FOR_SEATS_URL, planOf(), "Acme: 5 more seats on our Team plan"],
+    [ASK_ABOUT_PLAN_URL, planOf(ENDED), "Acme: renewing our Team plan"],
+  ])("opens written from the Members page's %s", async (url, plan, subject) => {
+    const [page, search] = url.split("?");
+    expect(page).toBe("/settings/billing");
+    openOrgBilling({ viewer: NICHOLAS, plan, search: `?${search}` });
+
+    await screen.findByRole("dialog");
+    expect(sentEmail()).toMatchObject({ to: "sales@agpt.co", subject });
+  });
 
   it("copies the message, and says so when it can't", async () => {
     openOrgBilling({ viewer: NICHOLAS, plan: planOf(), search: "?email=time" });
