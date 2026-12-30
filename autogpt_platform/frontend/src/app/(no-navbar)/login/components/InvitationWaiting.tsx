@@ -12,7 +12,7 @@ export function InvitationWaiting() {
         <Text as="span" variant="body" weight="medium">
           An invitation is waiting.
         </Text>{" "}
-        Sign in with the address it was sent to and you&apos;ll go straight back
+        Log in with the address it was sent to and you&apos;ll go straight back
         to it.
       </Text>
     </div>

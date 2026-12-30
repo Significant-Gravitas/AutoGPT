@@ -626,11 +626,9 @@ describe("the page when the invitation can't be answered", () => {
     expect(
       await heading("This invitation is for s•••@example.com"),
     ).toBeDefined();
-    expect(
-      screen.getByText(
-        "You're signed in as bob@other.test, so it won't open from here.",
-      ),
-    ).toBeDefined();
+    expect(screen.getByText(/^You're signed in as/).textContent).toBe(
+      "You're signed in as bob@other.test, so it won't open from here.",
+    );
     fireEvent.click(button("Switch to s•••@example.com"));
 
     await waitFor(() =>

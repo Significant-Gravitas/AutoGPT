@@ -112,7 +112,7 @@ def test_the_last_day_is_one_it_is_still_open_on_everywhere(reader):
             "jane@acme.test invited you",
             "jane@acme.test sent",
         ),
-        (None, None, "You're invited", "Someone sent"),
+        (None, None, "You're invited", "Someone at Acme Inc sent"),
     ],
 )
 def test_an_inviter_without_a_name_is_shown_by_their_email(
