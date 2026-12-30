@@ -787,9 +787,12 @@ async def _persist_and_dispatch(
     session_id = session.session_id
     # Persist the user message before enqueueing, mirroring the REST chat
     # endpoint — otherwise the executor runs against empty history.
+    # A DM's sender is the owner; anyone in a linked server can send one.
+    author = owner_user_id if request.platform_server_id is None else None
     is_duplicate = (
         await append_and_save_message(
-            session_id, ChatMessage(role="user", content=request.message)
+            session_id,
+            ChatMessage(role="user", content=request.message, author_user_id=author),
         )
     ) is None
     if is_duplicate:

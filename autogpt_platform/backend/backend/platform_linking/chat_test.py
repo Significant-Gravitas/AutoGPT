@@ -215,10 +215,11 @@ def _bot_message(*texts: str) -> str:
     return format_batch(batch, dm)
 
 
-async def _start_turn_with_writes_mocked(message: str):
+async def _start_turn_with_writes_mocked(message: str, **request):
     """``start_chat_turn`` on ``message``, with every write it could make mocked."""
     db_mock = MagicMock()
     db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
+    db_mock.find_server_link_owner = AsyncMock(return_value="owner-1")
     writes = SimpleNamespace(
         create=AsyncMock(
             return_value=MagicMock(
@@ -243,7 +244,7 @@ async def _start_turn_with_writes_mocked(message: str):
         ),
         patch("backend.platform_linking.chat.dispatch_turn", new=writes.dispatch),
     ):
-        handle = await start_chat_turn(_request(message=message))
+        handle = await start_chat_turn(_request(message=message, **request))
     return handle, writes
 
 
@@ -800,6 +801,21 @@ class TestStartChatTurn:
         stored = writes.append.await_args.args[1].content
         assert stored == message
         assert writes.dispatch.await_args.kwargs["message"] == stored
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "server_id, author",
+        [(None, "owner-1"), ("guild-1", None)],
+        ids=["dm", "server"],
+    )
+    async def test_only_a_dm_message_is_stored_as_the_owners(self, server_id, author):
+        """Who wrote a row is how a chat tells its owner was last in it. A DM's
+        sender is the owner; anyone in a linked server can send one."""
+        handle, writes = await _start_turn_with_writes_mocked(
+            "hello", platform_server_id=server_id
+        )
+        assert handle.denial is None
+        assert writes.append.await_args.args[1].author_user_id == author
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
