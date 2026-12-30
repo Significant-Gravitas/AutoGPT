@@ -389,8 +389,9 @@ describe("Choose your plan, in the personal organization of someone a company's 
       async (path, count) => {
         page.path = path;
         covering(null);
+        const onUrlUpdate = vi.fn();
         render(
-          <NuqsTestingAdapter hasMemory>
+          <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
             <PaywallGate>
               <AddressBar />
             </PaywallGate>
@@ -403,6 +404,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
         await waitFor(() =>
           expect(screen.queryAllByRole("dialog", paywall)).toHaveLength(count),
         );
+        await waitFor(() => expect(onUrlUpdate).toHaveBeenCalled());
         fireEvent.click(screen.getByRole("button", { name: "Close" }));
         expect(await screen.findByRole("dialog", paywall)).toBeDefined();
       },
