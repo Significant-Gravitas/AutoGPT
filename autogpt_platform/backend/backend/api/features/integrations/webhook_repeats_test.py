@@ -1,6 +1,7 @@
 """A provider sends an event again when it doesn't get our answer in time. Through the
 ingress route, each trigger runs once for the event however often it arrives."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -27,11 +28,14 @@ from backend.api.features.integrations.webhook_ingress_test import (
 from backend.executor.run_started import report_started_run
 from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks import dedupe
+from backend.util.testing import cancel_left_running
 
 app = fastapi.FastAPI()
 app.include_router(ingress.router)
 
 SIGNING_SECRET = "whsec_test"  # pragma: allowlist secret
+# Stops a hung test only.
+_HANG_SECONDS = 10
 # What a provider sends for an event, given the event's number and when it's sent.
 Delivery = Callable[[int, int], tuple[bytes, dict[str, str]]]
 
@@ -100,33 +104,17 @@ def started(mocker: MockerFixture, preset_pages: MagicMock) -> list[str]:
     return started
 
 
-@pytest.mark.parametrize(
-    "provider, delivery",
-    [
-        (ProviderName.STRIPE, _stripe_delivery),
-        (ProviderName.TELEGRAM, _telegram_delivery),
-    ],
-)
-async def test_an_event_delivered_twice_runs_its_trigger_once(
+@pytest.fixture(params=["preset-1", "graph-1"], ids=["preset", "node"])
+def trigger(
+    request: pytest.FixtureRequest,
     mocker: MockerFixture,
     started: list[str],
-    provider: ProviderName,
-    delivery: Delivery,
-):
-    now = int(time.time())
-
-    assert await _post(mocker, provider, delivery(1, now - 60)) == 200
-    assert await _post(mocker, provider, delivery(1, now)) == 200
-    assert started == ["preset-1"]
-
-    assert await _post(mocker, provider, delivery(2, now)) == 200
-    assert started == ["preset-1", "preset-1"]
-
-
-async def test_an_event_delivered_twice_runs_a_node_trigger_once(
-    mocker: MockerFixture, started: list[str], preset_pages: MagicMock
-):
-    """Nothing attaches a node to a webhook any more, but some still are."""
+    preset_pages: MagicMock,
+) -> str:
+    """The webhook's one trigger, a preset or a node, by what `started` calls its runs.
+    Nothing attaches a node to a webhook any more, but some still are."""
+    if request.param == "preset-1":
+        return request.param
 
     async def no_presets(_webhook_id: str, _page_size: int):
         return
@@ -147,11 +135,75 @@ async def test_an_event_delivered_twice_runs_a_node_trigger_once(
         get_webhook_triggered_nodes=AsyncMock(return_value=[node]),
         _live_node_webhook_trigger=still_attached,
     )
+    return request.param
+
+
+@pytest.mark.parametrize(
+    "provider, delivery",
+    [
+        (ProviderName.STRIPE, _stripe_delivery),
+        (ProviderName.TELEGRAM, _telegram_delivery),
+    ],
+)
+async def test_an_event_delivered_twice_runs_its_trigger_once(
+    mocker: MockerFixture,
+    started: list[str],
+    trigger: str,
+    provider: ProviderName,
+    delivery: Delivery,
+):
     now = int(time.time())
 
+    assert await _post(mocker, provider, delivery(1, now - 60)) == 200
+    assert await _post(mocker, provider, delivery(1, now)) == 200
+    assert started == [trigger]
+
+    assert await _post(mocker, provider, delivery(2, now)) == 200
+    assert started == [trigger, trigger]
+
+
+@pytest.mark.parametrize("queue_fails", [False, True])
+async def test_an_event_sent_again_while_its_run_is_starting_comes_once_more(
+    mocker: MockerFixture, started: list[str], trigger: str, queue_fails: bool
+):
+    """Stripe didn't wait for our first answer. That run can still fail, and Stripe
+    never sends an event again after a 200."""
+    now = int(time.time())
+
+    async with _slow_to_queue(mocker, _stripe_delivery(1, now)) as (first, queued):
+        assert await _post(mocker, ProviderName.STRIPE, _stripe_delivery(1, now)) == 409
+        assert started == []
+
+        if queue_fails:
+            queued.set_exception(ConnectionError("queue down"))
+        else:
+            queued.set_result(None)
+        await first
+
     assert await _post(mocker, ProviderName.STRIPE, _stripe_delivery(1, now)) == 200
-    assert await _post(mocker, ProviderName.STRIPE, _stripe_delivery(1, now)) == 200
-    assert started == ["graph-1"]
+    assert started == [trigger]
+
+
+async def test_a_trigger_still_starting_holds_back_no_other(
+    mocker: MockerFixture, started: list[str], preset_pages: MagicMock
+):
+    """The first delivery has yet to come to the second page of triggers."""
+
+    async def two_pages(_webhook_id: str, _page_size: int):
+        yield [_preset("preset-1")]
+        yield [_preset("preset-2")]
+
+    preset_pages.side_effect = two_pages
+    now = int(time.time())
+
+    async with _slow_to_queue(mocker, _stripe_delivery(1, now)) as (first, queued):
+        assert await _post(mocker, ProviderName.STRIPE, _stripe_delivery(1, now)) == 409
+        assert started == ["preset-2"]
+
+        queued.set_result(None)
+        assert await first == 200
+
+    assert started == ["preset-2", "preset-1"]
 
 
 async def test_a_retry_starts_only_what_the_failed_delivery_did_not(
@@ -176,6 +228,32 @@ async def test_a_retry_starts_only_what_the_failed_delivery_did_not(
     database_up = True
     assert await _post(mocker, ProviderName.STRIPE, _stripe_delivery(1, now)) == 200
     assert started == ["preset-1", "preset-2"]
+
+
+@asynccontextmanager
+async def _slow_to_queue(
+    mocker: MockerFixture, delivery: tuple[bytes, dict[str, str]]
+) -> AsyncIterator[tuple[asyncio.Task[int], asyncio.Future[None]]]:
+    """Send the delivery to Stripe's webhook, and hold up the first run it starts on its
+    way to the queue. Gives the request, and the future that ends the wait."""
+    queue_run = ingress.add_graph_execution
+    waiting = asyncio.Event()
+    queued: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    async def slow_at_first(**run):
+        if not waiting.is_set():
+            waiting.set()
+            await queued
+        return await queue_run(**run)
+
+    mocker.patch.object(ingress, "add_graph_execution", new=slow_at_first)
+    request = asyncio.create_task(_post(mocker, ProviderName.STRIPE, delivery))
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await waiting.wait()
+        yield request, queued
+    finally:
+        await cancel_left_running(request)
 
 
 def _preset(preset_id: str) -> MagicMock:

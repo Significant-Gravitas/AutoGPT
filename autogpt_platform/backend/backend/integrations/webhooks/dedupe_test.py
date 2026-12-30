@@ -11,14 +11,17 @@ from pytest_mock import MockerFixture
 
 from backend.executor.run_started import report_started_run
 from backend.integrations.webhooks import dedupe
-from backend.integrations.webhooks.dedupe import one_run_per_event
+from backend.integrations.webhooks.dedupe import EventStillStarting, one_run_per_event
 from backend.integrations.webhooks.github import GithubWebhooksManager
 from backend.integrations.webhooks.stripe import StripeWebhooksManager
 from backend.integrations.webhooks.telegram import TelegramWebhooksManager
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 EVENT = ("wh-1", "preset-1", "evt_1")
 MINUTE = 60
 DAY = 24 * 60 * MINUTE
+# Stops a hung test only.
+_HANG_SECONDS = 10
 
 
 @pytest.fixture(autouse=True)
@@ -67,10 +70,93 @@ async def test_events_without_an_id_all_start_a_run(redis: FakeRedis):
     assert await redis.keys() == []
 
 
-async def test_a_repeat_starts_nothing_while_the_first_is_still_starting():
-    async with one_run_per_event(*EVENT) as first:
-        async with one_run_per_event(*EVENT) as repeat:
-            assert (first, repeat) == (True, False)
+async def test_a_repeat_has_to_come_again_while_the_first_is_still_starting():
+    """The first can still fail, and a repeat we acknowledge never comes again."""
+    async with one_run_per_event(*EVENT):
+        for _ in range(2):
+            with pytest.raises(EventStillStarting):
+                await _deliver(*EVENT)
+
+    assert await _deliver(*EVENT)
+
+
+async def test_a_repeat_has_to_come_again_when_redis_cannot_say_if_a_run_started(
+    redis: FakeRedis, mocker: MockerFixture
+):
+    await _deliver(*EVENT)
+    mocker.patch.object(redis, "get", side_effect=ConnectionError("redis down"))
+
+    with pytest.raises(EventStillStarting):
+        await _deliver(*EVENT)
+
+
+@pytest.fixture
+def renew_often(mocker: MockerFixture) -> None:
+    mocker.patch.object(dedupe, "_RENEW_EVERY_SECONDS", 0.01)
+
+
+@pytest.mark.usefixtures("renew_often")
+@pytest.mark.parametrize("failed_renewals", [0, 1])
+async def test_an_event_is_held_for_as_long_as_its_run_takes_to_queue(
+    redis: FakeRedis, mocker: MockerFixture, failed_renewals: int
+):
+    """With the queue down, that can be many times longer than one claim lasts."""
+    run_script = redis.eval
+    errors = [ConnectionError("redis down")] * failed_renewals
+
+    async def failing_at_first(*args):
+        if errors:
+            raise errors.pop()
+        return await run_script(*args)
+
+    async with one_run_per_event(*EVENT):
+        [key] = await redis.keys()
+        await redis.expire(key, 30)
+        mocker.patch.object(redis, "eval", new=failing_at_first)
+        async with asyncio.timeout(_HANG_SECONDS):
+            while await redis.ttl(key) <= 30:
+                await asyncio.sleep(0.01)
+
+
+@pytest.mark.usefixtures("renew_often")
+async def test_a_renewal_does_not_bring_back_a_claim(redis: FakeRedis):
+    """Nothing would let go of it after its delivery has ended."""
+    async with one_run_per_event(*EVENT):
+        await redis.flushall()
+        await asyncio.sleep(0.05)
+        assert await redis.keys() == []
+
+
+@pytest.mark.usefixtures("renew_often")
+async def test_a_renewal_leaves_the_event_of_a_queued_run_alone(redis: FakeRedis):
+    """A request goes on after its run is queued."""
+    async with one_run_per_event(*EVENT):
+        await report_started_run("run-1")
+        await asyncio.sleep(0.05)
+        [key] = await redis.keys()
+        assert await redis.ttl(key) > 3 * DAY
+
+
+@pytest.mark.usefixtures("renew_often")
+async def test_renewing_ends_with_the_delivery(mocker: MockerFixture):
+    """Even when a renewal drops the cancel, as redis-py's can on Python 3.11."""
+    renewal = DroppedCancel()
+    earlier = asyncio.all_tasks()
+    async with one_run_per_event(*EVENT):
+        mocker.patch.object(dedupe, "string_compare_and_set", new=renewal.call)
+        try:
+            async with asyncio.timeout(_HANG_SECONDS):
+                await renewal.in_flight.wait()
+        finally:
+            renewal.armed = False  # Letting go is answered at once.
+        [renewing] = asyncio.all_tasks() - earlier
+    try:
+        done, _ = await asyncio.wait([renewing], timeout=_HANG_SECONDS)
+    finally:
+        await cancel_left_running(renewing)
+
+    assert renewing in done
+    assert renewal.dropped
 
 
 @pytest.mark.parametrize("error", [None, ConnectionError("broker down")])
@@ -94,13 +180,40 @@ async def test_a_delivery_cut_off_after_its_run_is_queued_keeps_the_event():
     assert not await _deliver(*EVENT)
 
 
+async def test_a_request_cancelled_as_it_claims_its_event_lets_go_of_it(
+    redis: FakeRedis, mocker: MockerFixture
+):
+    """Redis may have stored the claim by then."""
+    run_script = redis.eval
+    stored = asyncio.Event()
+
+    async def reply_that_never_comes(*args):
+        await run_script(*args)
+        stored.set()
+        await asyncio.Event().wait()
+
+    mocker.patch.object(redis, "eval", new=reply_that_never_comes)
+    task = asyncio.create_task(_deliver(*EVENT))
+    async with asyncio.timeout(_HANG_SECONDS):
+        await stored.wait()
+    mocker.patch.object(redis, "eval", new=run_script)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert await _deliver(*EVENT)
+
+
 async def test_a_request_cancelled_as_it_keeps_its_event_still_keeps_it(
     redis: FakeRedis, mocker: MockerFixture
 ):
+    """Redis is slow to record that its run is queued. The event is held meanwhile."""
     run_script = redis.eval
     keeping, reply, kept = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    async def slow_script(*args):
+    async def slow_at_first(*args):
+        if keeping.is_set():
+            return await run_script(*args)
         keeping.set()
         await reply.wait()
         result = await run_script(*args)
@@ -109,19 +222,20 @@ async def test_a_request_cancelled_as_it_keeps_its_event_still_keeps_it(
 
     async def request():
         async with one_run_per_event(*EVENT):
-            mocker.patch.object(redis, "eval", new=slow_script)
+            mocker.patch.object(redis, "eval", new=slow_at_first)
             await report_started_run("run-1")
 
     task = asyncio.create_task(request())
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(_HANG_SECONDS):
         await keeping.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        reply.set()
-        await kept.wait()
-
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
     [key] = await redis.keys()
+
+    reply.set()
+    async with asyncio.timeout(_HANG_SECONDS):
+        await kept.wait()
     assert await redis.ttl(key) > 3 * DAY
 
 
@@ -153,6 +267,8 @@ async def test_an_event_is_held_briefly_until_its_run_is_queued(redis: FakeRedis
     async with one_run_per_event(*EVENT):
         [key] = await redis.keys()
         assert 0 < await redis.ttl(key) <= 5 * MINUTE
+        # Renewed often enough for one renewal to fail.
+        assert dedupe._RENEW_EVERY_SECONDS * 2 < await redis.ttl(key)
         await report_started_run("run-1")
 
     assert 3 * DAY < await redis.ttl(key) < 7 * DAY

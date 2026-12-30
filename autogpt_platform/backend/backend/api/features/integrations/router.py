@@ -162,7 +162,7 @@ from backend.integrations.service_identity import (
     service_for_provider,
 )
 from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
-from backend.integrations.webhooks.dedupe import one_run_per_event
+from backend.integrations.webhooks.dedupe import EventStillStarting, one_run_per_event
 from backend.integrations.webhooks.utils import (
     loggable_event_type,
 )
@@ -1881,7 +1881,7 @@ async def webhook_ingress_generic(
     await complete_onboarding_step(user_id, OnboardingStep.TRIGGER_WEBHOOK)
 
     event_id = webhook_manager.event_id(payload)
-    await asyncio.gather(
+    outcomes = await asyncio.gather(
         *(
             _execute_webhook_node_trigger(
                 node, webhook, webhook_id, event_type, payload, event_id=event_id
@@ -1893,7 +1893,7 @@ async def webhook_ingress_generic(
     async for presets in iter_webhook_triggered_presets(
         webhook_id, WEBHOOK_TRIGGER_PAGE_SIZE
     ):
-        await asyncio.gather(
+        outcomes += await asyncio.gather(
             *(
                 _execute_webhook_preset_trigger(
                     preset, webhook, webhook_id, event_type, payload, event_id=event_id
@@ -1901,6 +1901,13 @@ async def webhook_ingress_generic(
                 for preset in presets
             ),
             return_exceptions=True,
+        )
+    if any(isinstance(outcome, EventStillStarting) for outcome in outcomes):
+        # Not acknowledged: the delivery that is starting the run may still fail, and
+        # after a 200 the provider never sends the event again.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another delivery of this event is still being handled",
         )
 
 
@@ -2093,6 +2100,8 @@ async def _execute_webhook_node_trigger(
             graph_id=node.graph_id,
             graph_exec_id=graph_exec.id,
         )
+    except EventStillStarting:
+        raise  # The route answers for it.
     except GraphNotInLibraryError as e:
         logger.warning(
             f"Webhook #{mask_credential(webhook_id)} execution blocked for "
@@ -2274,6 +2283,8 @@ async def _execute_webhook_preset_trigger(
             expert_id=preset.expert_id,
             preset_id=preset.id,
         )
+    except EventStillStarting:
+        raise  # The route answers for it.
     except ExpertRunPausedError as e:
         # Expected steady-state while the expert is paused/over budget —
         # not an error worth a stack trace on every webhook delivery.
