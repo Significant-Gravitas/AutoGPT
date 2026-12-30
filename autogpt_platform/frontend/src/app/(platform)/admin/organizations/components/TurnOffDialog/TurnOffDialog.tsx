@@ -3,6 +3,7 @@
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import { Text } from "@/components/atoms/Text/Text";
 import { nameInTitle } from "../CustomerSetups/names";
+import { OrganizationHead } from "../OrganizationHead";
 import { StaffDialog } from "../StaffDialog";
 import { useOrganizationSwitch } from "./useOrganizationSwitch";
 
@@ -25,6 +26,9 @@ export function TurnOffDialog({ org, onClose }: Props) {
       onAction={() => toggle.turn(false, onClose)}
       onClose={onClose}
     >
+      {nameInTitle(org.name) === org.name ? null : (
+        <OrganizationHead org={org} />
+      )}
       <Text variant="body" tone="secondary">
         Its members and invitees lose organization settings and the switcher
         within a minute, unless they have access of their own. It stays off
