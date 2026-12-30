@@ -1,6 +1,7 @@
 import { useListTeamExpertRoutines } from "@/app/api/__generated__/endpoints/experts/experts";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import { okData } from "@/app/api/helpers";
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
@@ -19,7 +20,12 @@ interface Props {
 }
 
 export function FireTeamExpertDialog({ expert, team, actions }: Props) {
-  const { data: routineCount, isLoading } = useListTeamExpertRoutines(
+  const {
+    data: routineCount,
+    isLoading,
+    isError,
+    refetch,
+  } = useListTeamExpertRoutines(
     expert.organization_id,
     expert.team_id,
     expert.id,
@@ -60,7 +66,19 @@ export function FireTeamExpertDialog({ expert, team, actions }: Props) {
                 : `${name} stops working for everyone in ${teamName}.`}
             </FireLine>
             <FireLine>Installed workflows stay with {teamName}.</FireLine>
-            {routineCount ? (
+            {isError ? (
+              <FireLine>
+                Couldn&apos;t load {name}&apos;s routines. Those that are on
+                stop too.{" "}
+                <Button
+                  variant="link"
+                  size="inline-xs"
+                  onClick={() => void refetch()}
+                >
+                  Try again
+                </Button>
+              </FireLine>
+            ) : routineCount ? (
               <FireLine>
                 {routineCount === 1
                   ? `${name}'s routine stops.`

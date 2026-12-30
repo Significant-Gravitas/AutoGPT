@@ -19,6 +19,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
@@ -109,7 +110,11 @@ export function AddToLibraryButton({
   const isLoaded = useOrgTeamStore((s) => s.isLoaded);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
-  const { teamId: pickedTeamId, setTeamId } = useCreateTeamSelection();
+  const {
+    teamId: pickedTeamId,
+    setTeamId,
+    teamsFailed,
+  } = useCreateTeamSelection();
   // Only a team organization has teams to pick between; a personal workspace
   // offers one Add, like its other create screens.
   const picksTeam = showOrgSettings && isTeamOrg;
@@ -182,7 +187,10 @@ export function AddToLibraryButton({
       ),
   );
 
-  if (!isLibraryLoading && availableTargets.length === 0) return null;
+  // Without the teams, the places that lack the workflow aren't all known.
+  if (!isLibraryLoading && !teamsFailed && availableTargets.length === 0) {
+    return null;
+  }
   const isCheckingLibrary = isLibraryLoading || libraryLookupPending;
 
   async function handleAdd(
@@ -259,12 +267,12 @@ export function AddToLibraryButton({
   // disable it, so a team member can't click the solo button during the async
   // load window and accidentally add to org context instead of a team.
   if (!isLoaded || currentTeams.length === 0) {
-    return (
+    const addButton = (
       <Button
         variant={variant}
         size={size}
         loading={isPending}
-        disabled={!isLoaded || isCheckingLibrary}
+        disabled={!isLoaded || teamsFailed || isCheckingLibrary}
         leftIcon={<Icon icon={PlusSignIcon} size={14} />}
         onClick={(event) => handleAdd(personalTeamId, { event })}
         className={buttonClassName}
@@ -272,6 +280,17 @@ export function AddToLibraryButton({
       >
         {isPending ? "Adding..." : "Add"}
       </Button>
+    );
+    if (!teamsFailed) return addButton;
+    return (
+      <span
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="z-raised inline-flex flex-wrap items-center gap-2"
+      >
+        {addButton}
+        <TeamsNotLoaded isCompact={size === "small"} />
+      </span>
     );
   }
 

@@ -34,6 +34,7 @@ export default function LibraryUploadAgentDialog() {
     teamId,
     setTeamId,
     hasTeams,
+    teamsFailed,
     isReady,
   } = useLibraryUploadAgentDialog();
 
@@ -127,6 +128,7 @@ export default function LibraryUploadAgentDialog() {
 
           <TeamPicker
             hasTeams={hasTeams}
+            teamsFailed={teamsFailed}
             value={teamId}
             onChange={setTeamId}
             wrapperClassName="!mb-4"
