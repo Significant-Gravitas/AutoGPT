@@ -291,6 +291,8 @@ describe("Every customer in the list", () => {
     expect(rowNames()).not.toContain("Saltmarsh");
 
     fireEvent.click(screen.getByRole("button", { name: "Show 25 more" }));
+    // The next customers are still to come.
+    expect(rowNames()).not.toContain("Saltmarsh");
     await waitFor(() => expect(rowNames()).toHaveLength(50));
     expect(rowNames()[40]).toBe("Saltmarsh");
     fireEvent.click(screen.getByRole("button", { name: "Show 11 more" }));
