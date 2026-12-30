@@ -1,7 +1,7 @@
-import { getV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { getQueryClient } from "@/lib/react-query/queryClient";
@@ -24,6 +24,11 @@ import {
   vi,
 } from "vitest";
 import { SwitchToList } from "../components/SwitchToList";
+import { roleOf } from "../helpers";
+
+// The real ones, watched.
+vi.mock("../helpers", { spy: true });
+vi.mock("@/components/molecules/Toast/use-toast", { spy: true });
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -66,22 +71,26 @@ const MARKETING: Team = {
 };
 const ME = "user-sam";
 
+const MEMBER = {
+  id: "m-1",
+  user_id: ME,
+  email: "sam@acme.com",
+  name: "Sam Okafor",
+  is_owner: false,
+  is_admin: false,
+  is_billing_manager: false,
+  joined_at: new Date("2026-03-03T10:00:00Z"),
+};
+
 function iAm(role: Partial<OrgMemberResponse>) {
   server.use(
-    getGetV2ListOrganizationMembersMockHandler([
-      {
-        id: "m-1",
-        user_id: ME,
-        email: "sam@acme.com",
-        name: "Sam Okafor",
-        is_owner: false,
-        is_admin: false,
-        is_billing_manager: false,
-        joined_at: new Date("2026-03-03T10:00:00Z"),
-        ...role,
-      },
-    ]),
+    getGetV2ListOrganizationMembersMockHandler([{ ...MEMBER, ...role }]),
   );
+}
+
+// Every message so far, shown or replaced since.
+function titlesSaid() {
+  return vi.mocked(toast).mock.calls.map(([{ title }]) => title);
 }
 
 async function switchFrom(path: string, name: RegExp) {
@@ -278,7 +287,7 @@ function holdMembersOf(orgID: string) {
     http.get(`*/api/orgs/${orgID}/members`, async () => {
       asked += 1;
       await released;
-      return HttpResponse.json([]);
+      return HttpResponse.json([MEMBER]);
     }),
   );
   return { asked: () => asked, release: () => release() };
@@ -317,13 +326,13 @@ test.each([
       arrive();
     }
 
+    vi.mocked(roleOf).mockClear();
     members.release();
-    // A read sent after the held one was answered comes back after it.
-    await act(async () => {
-      await getV2ListOrganizationMembers(NORTHWIND.id);
-      await new Promise((resolve) => setTimeout(resolve));
-    });
+    // The late answer has been read; the message would come right after.
+    await waitFor(() => expect(roleOf).toHaveBeenCalled());
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
 
+    expect(titlesSaid()).toEqual(["You're in your personal account now"]);
     expect(newer.isConnected).toBe(true);
     expect(screen.queryByText("You're in Northwind now")).toBeNull();
   },

@@ -39,6 +39,8 @@ export function useSwitchPlace() {
       title,
       description,
       replaceKey: "place",
+      // Time to reach the button, by keyboard too.
+      duration: page ? 10_000 : undefined,
       action: page ? (
         <Button
           variant="secondary"
