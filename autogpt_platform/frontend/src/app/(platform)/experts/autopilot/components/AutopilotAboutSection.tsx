@@ -1,8 +1,7 @@
+import { useExpertWords } from "@/services/experts/experts-label";
 import { ProfileEntry } from "../../[expertId]/components/ProfileEntry";
-import { AUTOPILOT_BLURB } from "../../helpers";
 
 const ENTRIES = [
-  { label: "Bio", value: AUTOPILOT_BLURB },
   {
     label: "Identity",
     value:
@@ -21,9 +20,12 @@ const ENTRIES = [
 ] as const;
 
 export function AutopilotAboutSection() {
+  const words = useExpertWords();
+
   return (
     <section className="space-y-5">
       <dl className="space-y-4">
+        <ProfileEntry label="Bio" value={words.ottoBlurb} />
         {ENTRIES.map((entry) => (
           <ProfileEntry
             key={entry.label}

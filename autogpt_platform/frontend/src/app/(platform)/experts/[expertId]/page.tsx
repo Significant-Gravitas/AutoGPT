@@ -276,7 +276,7 @@ export default function ExpertDetailPage() {
           expertName={expert.name}
           open={isFireOpen}
           onClose={closeFire}
-          onFired={() => router.push("/team")}
+          onFired={() => router.push("/experts")}
         />
       </main>
 
