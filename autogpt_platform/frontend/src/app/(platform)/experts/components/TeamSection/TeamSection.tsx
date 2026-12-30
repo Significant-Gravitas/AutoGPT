@@ -7,11 +7,13 @@ import {
   nameInSentence,
   startSentence,
 } from "@/components/molecules/TeamRow/helpers";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import type { Org, Team } from "@/services/org-team/store";
 import { SECTION_INSET_CLASS } from "../../helpers";
 import { ExpertRowSkeleton } from "../ExpertRow/ExpertRowSkeleton";
 import { ExpertList, SectionHeading } from "../ExpertsSection";
 import { ExpertTeamCardSkeleton } from "../ExpertTeamCardSkeleton";
+import { PlanLinkButton } from "../PlanLinkButton";
 import { whoManages } from "@/services/experts/team-managers";
 import { TeamExpertItem } from "./TeamExpertItem";
 import { TeamSwitch } from "./TeamSwitch";
@@ -75,10 +77,12 @@ export function TeamSection({
   const isNothingHere =
     team.isDefault && permissions !== null && section.experts.length === 0;
 
-  // Whoever manages them can't hire for a team here yet.
+  const canHire = permissions?.can_manage && !team.isDefault;
   const emptyLine = team.isDefault
     ? `An expert for everyone at ${company.name} is not possible yet.`
-    : managers;
+    : canHire
+      ? `Hire one and everyone in ${teamName} ${permissions.can_chat ? "can use" : "will see"} it.`
+      : managers;
 
   return (
     <section
@@ -137,6 +141,16 @@ export function TeamSection({
             <Text variant="body" tone="secondary" className="max-w-prose">
               {emptyLine}
             </Text>
+          ) : null}
+          {canHire ? (
+            <PlanLinkButton
+              href={MARKETPLACE_EXPERTS_HREF}
+              variant="secondary"
+              isReadOnly={isReadOnly}
+              onClick={section.chooseHire}
+            >
+              Hire expert
+            </PlanLinkButton>
           ) : null}
         </div>
       ) : managers ? (

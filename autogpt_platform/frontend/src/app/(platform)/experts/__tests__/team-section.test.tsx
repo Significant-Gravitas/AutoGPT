@@ -14,6 +14,7 @@ import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemb
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useHireTargetStore } from "@/services/experts/hire-target";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
@@ -156,6 +157,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useHireTargetStore.getState().forget();
   leaveCompany();
   setScreenWidth(COMPUTER);
 });
@@ -267,7 +269,7 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
   });
 
-  it("says that a team has none, without sending anybody to hire for it", async () => {
+  it("invites whoever may to hire the first one, for that team", async () => {
     experts = {};
     renderPage();
 
@@ -275,7 +277,16 @@ describe("One team's experts on the Experts page", () => {
     expect(
       await within(section).findByText("Design has no experts yet"),
     ).toBeDefined();
-    expect(within(section).queryByText(/hire|create/i)).toBeNull();
+    expect(
+      within(section).getByText("Hire one and everyone in Design will see it."),
+    ).toBeDefined();
+    const hire = within(section).getByRole("link", { name: "Hire expert" });
+    hire.addEventListener("click", (event) => event.preventDefault());
+    await userEvent.click(hire);
+    expect(useHireTargetStore.getState().chosen).toEqual({
+      orgID: "org-acme",
+      ids: ["design"],
+    });
   });
 
   it("pauses, then offers to resume", async () => {
