@@ -1,3 +1,7 @@
+import {
+  formatTeamSize,
+  isPrivateTeam,
+} from "@/components/molecules/TeamRow/helpers";
 import type { Org, Team } from "@/services/org-team/store";
 import type { ChatPlace, ChatPlaces } from "../../chatPlace";
 
@@ -14,6 +18,7 @@ export function getChatPlaces(
     teamID: null,
     name: organization.name,
     kind: "organization",
+    team: null,
   };
   const places = sortTeams(
     teams.filter((team) => team.orgId === organization.id),
@@ -38,11 +43,8 @@ function toPlace(team: Team): ChatPlace {
   return {
     teamID: team.id,
     name: team.name,
-    kind: team.isDefault
-      ? "general"
-      : team.joinPolicy === "PRIVATE"
-        ? "private"
-        : "open",
+    kind: team.isDefault ? "general" : isPrivateTeam(team) ? "private" : "open",
+    team,
   };
 }
 
@@ -72,14 +74,7 @@ function toSearchText(text: string) {
 }
 
 export function getPlaceDetail(place: ChatPlace, organizationName: string) {
-  switch (place.kind) {
-    case "organization":
-      return `No team. For all of ${organizationName}.`;
-    case "general":
-      return `The team everyone at ${organizationName} is in`;
-    case "private":
-      return "Private team. Owners and admins can look.";
-    case "open":
-      return null;
-  }
+  return place.team
+    ? formatTeamSize(place.team, organizationName)
+    : `No team. For all of ${organizationName}.`;
 }

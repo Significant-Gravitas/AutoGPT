@@ -12,39 +12,45 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-describe("TeamPicker last-used storage", () => {
-  it("returns null for a surface that was never used", () => {
-    expect(getLastUsedTeam("org-1", "builder-save")).toBeNull();
+describe("the remembered team", () => {
+  it("is none until one is picked", () => {
+    expect(getLastUsedTeam("org-1")).toBeNull();
   });
 
-  it("remembers the last team picked on a surface", () => {
-    setLastUsedTeam("org-1", "builder-save", "team-1");
-    expect(getLastUsedTeam("org-1", "builder-save")).toBe("team-1");
+  it("is kept apart for API keys", () => {
+    setLastUsedTeam("org-1", "team-1");
+    setLastUsedTeam("org-1", "team-2", "api-key");
+    expect(getLastUsedTeam("org-1")).toBe("team-1");
+    expect(getLastUsedTeam("org-1", "api-key")).toBe("team-2");
   });
 
-  it("keeps last-used separate per surface", () => {
-    setLastUsedTeam("org-1", "builder-save", "team-1");
-    setLastUsedTeam("org-1", "library-folder", "team-2");
-    expect(getLastUsedTeam("org-1", "builder-save")).toBe("team-1");
-    expect(getLastUsedTeam("org-1", "library-folder")).toBe("team-2");
+  it("is none again once the organization is picked", () => {
+    setLastUsedTeam("org-1", "team-1");
+    setLastUsedTeam("org-1", null);
+    expect(getLastUsedTeam("org-1")).toBeNull();
   });
 
-  it("treats an org-home selection as null (no team)", () => {
-    setLastUsedTeam("org-1", "builder-save", "team-1");
-    setLastUsedTeam("org-1", "builder-save", null);
-    expect(getLastUsedTeam("org-1", "builder-save")).toBeNull();
+  it("is kept apart for each organization", () => {
+    setLastUsedTeam("org-1", "team-1");
+    setLastUsedTeam("org-2", "team-2");
+    expect(getLastUsedTeam("org-1")).toBe("team-1");
+    expect(getLastUsedTeam("org-2")).toBe("team-2");
   });
 
-  it("keeps last-used targets separate per organization", () => {
-    setLastUsedTeam("org-1", "builder-save", "team-1");
-    setLastUsedTeam("org-2", "builder-save", "team-2");
-    expect(getLastUsedTeam("org-1", "builder-save")).toBe("team-1");
-    expect(getLastUsedTeam("org-2", "builder-save")).toBe("team-2");
+  it("starts from what Home's picker had when each screen kept its own", () => {
+    window.localStorage.setItem(
+      "create-surface-teams",
+      JSON.stringify({
+        "org-1:copilot": "team-1",
+        "org-1:builder-save": "team-2",
+      }),
+    );
+    expect(getLastUsedTeam("org-1")).toBe("team-1");
   });
 
   it("survives a corrupt storage value", () => {
     window.localStorage.setItem("create-surface-teams", "not-json");
-    expect(getLastUsedTeam("org-1", "builder-save")).toBeNull();
+    expect(getLastUsedTeam("org-1")).toBeNull();
   });
 });
 
