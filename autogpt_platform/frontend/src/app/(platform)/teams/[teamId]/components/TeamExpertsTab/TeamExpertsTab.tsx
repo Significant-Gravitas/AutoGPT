@@ -58,7 +58,7 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
             <RowsSkeleton label="Loading experts" rows={1} />
           ) : isError && !permissions ? (
             <LoadFailed
-              message={`We couldn't load ${team.name}'s experts.`}
+              message={`Couldn't load ${team.name}'s experts.`}
               onRetry={() => refetch()}
             />
           ) : experts.length > 0 ? (

@@ -6,12 +6,18 @@ import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamE
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
-import TeamPlacePage from "../page";
-import { MANAGES, MARIA, QUINN, READS, serveTeamExperts } from "./experts";
+import {
+  MANAGES,
+  MARIA,
+  QUINN,
+  READS,
+  renderExpertsTab,
+  serveTeamExperts,
+} from "./experts";
 import {
   GRACE,
   LEE,
@@ -37,7 +43,7 @@ interface Served {
   members?: TeamMemberResponse[];
 }
 
-async function openTab({
+function openTab({
   experts = [MARIA, QUINN],
   permissions = MANAGES,
   team,
@@ -45,8 +51,7 @@ async function openTab({
 }: Served = {}) {
   serveTeam({ team, members });
   serveTeamExperts({ experts, permissions });
-  render(<TeamPlacePage />);
-  await userEvent.click(await screen.findByRole("tab", { name: "Experts" }));
+  renderExpertsTab();
 }
 
 const rows = async () =>
@@ -57,7 +62,7 @@ describe("A team's Experts tab", () => {
   afterEach(signOut);
 
   it("lists the team's experts, with what each does and whether it is paused", async () => {
-    await openTab();
+    openTab();
     const section = within(
       await screen.findByRole("region", { name: "Design's experts" }),
     );
@@ -84,7 +89,7 @@ describe("A team's Experts tab", () => {
 
   it("tells a member who manages them", async () => {
     signInAs(GRACE);
-    await openTab({ permissions: READS });
+    openTab({ permissions: READS });
     expect(
       await screen.findByText("Nadia Rahman manages Design's experts."),
     ).toBeDefined();
@@ -92,7 +97,7 @@ describe("A team's Experts tab", () => {
 
   it("names several who do by their first names", async () => {
     signInAs(GRACE);
-    await openTab({
+    openTab({
       permissions: READS,
       members: [
         teamMember(NADIA, { is_admin: true }),
@@ -107,7 +112,7 @@ describe("A team's Experts tab", () => {
 
   it("says when a team has none, and to a member who could change that", async () => {
     signInAs(GRACE);
-    await openTab({ experts: [], permissions: READS });
+    openTab({ experts: [], permissions: READS });
     expect(
       await screen.findByRole("heading", { name: "Design has no experts yet" }),
     ).toBeDefined();
@@ -120,7 +125,7 @@ describe("A team's Experts tab", () => {
   });
 
   it("says that General can't have one", async () => {
-    await openTab({
+    openTab({
       experts: [],
       team: { ...GENERAL, id: DESIGN.id },
     });
@@ -134,7 +139,7 @@ describe("A team's Experts tab", () => {
   it("leaves a long name out of its sentences", async () => {
     const name = "International Partnerships and Alliances";
     signInAs(GRACE);
-    await openTab({ team: { ...DESIGN, name }, permissions: READS });
+    openTab({ team: { ...DESIGN, name }, permissions: READS });
     expect(
       await screen.findByRole("region", { name: "The team's experts" }),
     ).toBeDefined();
@@ -159,10 +164,9 @@ describe("A team's Experts tab", () => {
           : HttpResponse.json({ experts: [MARIA], permissions: MANAGES }),
       ),
     );
-    render(<TeamPlacePage />);
-    await userEvent.click(await screen.findByRole("tab", { name: "Experts" }));
+    renderExpertsTab();
     const alert = within(await screen.findByRole("alert"));
-    expect(alert.getByText("We couldn't load Design's experts.")).toBeDefined();
+    expect(alert.getByText("Couldn't load Design's experts.")).toBeDefined();
     isDown = false;
     await userEvent.click(alert.getByRole("button", { name: "Try again" }));
     expect(

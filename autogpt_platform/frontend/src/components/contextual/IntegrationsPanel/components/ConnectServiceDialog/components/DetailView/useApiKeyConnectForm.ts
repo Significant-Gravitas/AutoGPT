@@ -17,6 +17,7 @@ import {
   dateInputToEndOfLocalDayUnix,
   type ApiKeyConnectFormValues,
 } from "./schema";
+import { useIsForOthers } from "../../owner/ConnectOwner";
 
 interface Args {
   provider: string;
@@ -25,6 +26,8 @@ interface Args {
 
 export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
   const queryClient = useQueryClient();
+  // Whoever gives it on says what became of it.
+  const isForOthers = useIsForOthers();
   const credentialsActions = useContext(CredentialsActionsContext);
   const [isPending, setIsPending] = useState(false);
 
@@ -49,7 +52,7 @@ export function useApiKeyConnectForm({ provider, onSuccess }: Args) {
         expires_at: dateInputToEndOfLocalDayUnix(values.expiresAt),
       });
 
-      toast({ title: "API key saved", variant: "success" });
+      if (!isForOthers) toast({ title: "API key saved", variant: "success" });
       await invalidateConnectionQueries(queryClient);
       // Invalidation emits no cache event unless something already
       // subscribed to the credentials query.

@@ -1,11 +1,14 @@
 import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { server } from "@/mocks/mock-server";
+import { render } from "@/tests/integrations/test-utils";
 
 import { DESIGN, ORG_ID } from "../../__tests__/fixtures";
+import TeamPlacePage from "../page";
 
 export const MANAGES: TeamExpertPermissions = {
   access: "team_admin",
@@ -127,5 +130,14 @@ export function serveTeamExperts({
             })),
         }),
     ),
+  );
+}
+
+/** The team's page, open on its experts. */
+export function renderExpertsTab() {
+  render(
+    <NuqsTestingAdapter searchParams="?tab=experts" hasMemory>
+      <TeamPlacePage />
+    </NuqsTestingAdapter>,
   );
 }

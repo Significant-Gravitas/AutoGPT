@@ -6,6 +6,11 @@ import { useGetV1ListProviders } from "@/app/api/__generated__/endpoints/integra
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { JUST_YOU, type ConnectOwner } from "./owner/ConnectOwner";
+import {
+  sayStillYours,
+  useGiveNewConnection,
+} from "./owner/useGiveNewConnection";
 import {
   filterConnectableProviders,
   popularProviders,
@@ -22,6 +27,8 @@ interface Args {
   initialProviderId?: string | null;
   /** Opens with the service search already filled in. */
   initialQuery?: string;
+  askWhose?: { orgID: string; preset: ConnectOwner | null };
+  onGiven?: (credential: CredentialsMetaResponse, owner: ConnectOwner) => void;
 }
 
 export function useConnectServiceDialog({
@@ -30,11 +37,17 @@ export function useConnectServiceDialog({
   onConnected,
   initialProviderId,
   initialQuery,
+  askWhose,
+  onGiven,
 }: Args) {
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebouncedValue(query, 250);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [direction, setDirection] = useState<1 | -1>(1);
+  // Until somebody else is chosen, whoever the page it opens from is about.
+  const [chosenOwner, setOwner] = useState<ConnectOwner | null>(null);
+  const owner = chosenOwner ?? askWhose?.preset ?? JUST_YOU;
+  const giveNewConnection = useGiveNewConnection();
 
   const providersQuery = useGetV1ListProviders({
     query: {
@@ -47,6 +60,7 @@ export function useConnectServiceDialog({
     if (open) {
       setSelectedId(initialProviderId ?? null);
       setQuery(initialQuery ?? "");
+      setOwner(null);
     } else {
       setQuery("");
       setSelectedId(null);
@@ -73,6 +87,7 @@ export function useConnectServiceDialog({
 
   function handleSelect(providerId: string) {
     setDirection(1);
+    setOwner(null);
     setSelectedId(providerId);
   }
 
@@ -84,7 +99,18 @@ export function useConnectServiceDialog({
   // Report the credential this dialog created before closing, so callers act
   // on the one they asked for rather than on whatever else appeared meanwhile.
   function handleSuccess(credential?: CredentialsMetaResponse) {
-    if (credential) onConnected?.(credential);
+    if (!askWhose || owner.kind === "you") {
+      if (credential) onConnected?.(credential);
+    } else if (credential) {
+      void giveNewConnection({
+        credential,
+        orgID: askWhose.orgID,
+        owner,
+        onGiven,
+      });
+    } else {
+      sayStillYours();
+    }
     onOpenChange(false);
   }
 
@@ -103,5 +129,6 @@ export function useConnectServiceDialog({
     handleSelect,
     handleBack,
     handleSuccess,
+    setOwner,
   };
 }

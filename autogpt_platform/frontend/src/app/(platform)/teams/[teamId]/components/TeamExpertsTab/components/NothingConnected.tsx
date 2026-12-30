@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { Text } from "@/components/atoms/Text/Text";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 
@@ -5,9 +7,10 @@ interface Props {
   // Whose connections are missing.
   name: string;
   sentence: string;
+  children?: ReactNode;
 }
 
-export function NothingConnected({ name, sentence }: Props) {
+export function NothingConnected({ name, sentence, children }: Props) {
   return (
     <div className="flex flex-col items-center gap-4 rounded-2xl border border-border-base bg-surface px-6 py-8 text-center">
       <div aria-hidden className="flex items-end">
@@ -29,6 +32,7 @@ export function NothingConnected({ name, sentence }: Props) {
           {sentence}
         </Text>
       </div>
+      {children}
     </div>
   );
 }

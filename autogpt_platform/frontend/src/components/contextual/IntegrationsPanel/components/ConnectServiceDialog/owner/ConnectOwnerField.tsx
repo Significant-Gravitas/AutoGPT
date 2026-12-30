@@ -1,0 +1,143 @@
+"use client";
+
+import { Avatar, AvatarFallback } from "@/components/atoms/Avatar/Avatar";
+import { Button } from "@/components/atoms/Button/Button";
+import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
+import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
+import { Text } from "@/components/atoms/Text/Text";
+import { formatTeamSize } from "@/components/molecules/TeamRow/helpers";
+import { TeamChoice } from "@/components/molecules/TeamRow/TeamChoice";
+import { NamedRow, TeamRow } from "@/components/molecules/TeamRow/TeamRow";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
+
+import { JUST_YOU, useConnectOwner } from "./ConnectOwner";
+import { whatItMeans } from "./helpers";
+
+interface Props {
+  isSignIn: boolean;
+}
+
+/** "Which team?", above the button of a form that connects a service. Nothing
+ *  where it isn't asked. */
+export function ConnectOwnerField({ isSignIn }: Props) {
+  const choice = useConnectOwner();
+  const { user } = useAuth();
+  if (!choice) return null;
+  const { owner, setOwner, isAsking, setIsAsking, teams, org, orgName } =
+    choice;
+  const meaning = whatItMeans(owner, isSignIn, user?.email);
+
+  return (
+    <div className="flex flex-col gap-3">
+      {isAsking ? (
+        <div className="flex flex-col gap-2">
+          <Text id="connect-owner" variant="body" weight="medium">
+            Which team?
+          </Text>
+          <div
+            role="radiogroup"
+            aria-labelledby="connect-owner"
+            className="flex flex-col gap-1 rounded-xl border border-border-base p-1"
+          >
+            <TeamChoice
+              isDrawer
+              isSelected={owner.kind === "you"}
+              onSelect={() => setOwner(JUST_YOU)}
+            >
+              <NamedRow
+                mark={
+                  <Avatar className="size-6">
+                    <AvatarFallback size={24}>
+                      {user?.email ?? "You"}
+                    </AvatarFallback>
+                  </Avatar>
+                }
+                name="Just you"
+                detail="Only you, your own experts and your own runs."
+              />
+            </TeamChoice>
+            {teams.map((team) => {
+              const row = {
+                id: team.id,
+                name: team.name,
+                isDefault: team.is_default,
+                joinPolicy: team.join_policy,
+                memberCount: team.member_count,
+              };
+              return (
+                <TeamChoice
+                  key={team.id}
+                  isDrawer
+                  isSelected={owner.id === team.id}
+                  onSelect={() =>
+                    setOwner({
+                      kind: "team",
+                      id: team.id,
+                      name: team.name,
+                      memberCount: team.member_count,
+                    })
+                  }
+                >
+                  <TeamRow
+                    team={row}
+                    detail={`${formatTeamSize(row, orgName)}. Everyone in it can use it, and the experts you choose.`}
+                  />
+                </TeamChoice>
+              );
+            })}
+            {org ? (
+              <TeamChoice
+                isDrawer
+                isSelected={owner.kind === "organization"}
+                onSelect={() =>
+                  setOwner({
+                    kind: "organization",
+                    id: org.id,
+                    name: org.name,
+                    memberCount: org.memberCount,
+                  })
+                }
+              >
+                <NamedRow
+                  mark={<OrgTile name={org.name} avatarUrl={org.avatarUrl} />}
+                  name={org.name}
+                  detail={`All ${org.memberCount} members of ${org.name}, and any team's expert that is given it.`}
+                />
+              </TeamChoice>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center gap-3 rounded-xl border border-border-base px-3 py-2">
+          {owner.kind === "organization" ? (
+            <OrgTile name={owner.name} avatarUrl={org?.avatarUrl} />
+          ) : (
+            <TeamTile teamId={owner.id} name={owner.name} isDefault={false} />
+          )}
+          <Text variant="body" weight="medium" className="min-w-0 flex-1">
+            For {owner.name}
+          </Text>
+          <Button
+            type="button"
+            variant="link"
+            size="inline"
+            onClick={() => setIsAsking(true)}
+          >
+            Change
+          </Button>
+        </div>
+      )}
+      {meaning && isSignIn ? (
+        <div className="rounded-xl bg-surface-muted p-3">
+          <Text variant="small" tone="secondary">
+            {meaning}
+          </Text>
+        </div>
+      ) : meaning ? (
+        <Text variant="small" tone="muted">
+          {meaning}
+        </Text>
+      ) : null}
+    </div>
+  );
+}

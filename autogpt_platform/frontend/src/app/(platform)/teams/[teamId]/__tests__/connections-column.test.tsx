@@ -4,11 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
-import TeamPlacePage from "../page";
 import {
   GOOGLE,
   MARIA,
@@ -17,6 +16,7 @@ import {
   SLACK,
   STRIPE,
   connection,
+  renderExpertsTab,
   serveTeamExperts,
   teamExpert,
 } from "./experts";
@@ -32,18 +32,24 @@ vi.mock("next/navigation", async (importOriginal) => ({
 
 const RUN_BY_ME: TeamResponse = { ...DESIGN, is_team_admin: true };
 
-async function openTab(
+function openTab(
   served: Parameters<typeof serveTeamExperts>[0],
   team = RUN_BY_ME,
 ) {
   serveTeam({ team });
   serveTeamExperts(served);
-  render(<TeamPlacePage />);
-  await userEvent.click(await screen.findByRole("tab", { name: "Experts" }));
+  renderExpertsTab();
 }
 
-const list = async (name: string) =>
-  within(await screen.findByRole("region", { name }));
+async function list(name: string) {
+  await screen.findByRole("region", { name });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("status", { name: "Loading connections" }),
+    ).toBeNull(),
+  );
+  return within(screen.getByRole("region", { name }));
+}
 
 type List = Awaited<ReturnType<typeof list>>;
 
@@ -55,7 +61,7 @@ describe("What a team has connected", () => {
   afterEach(signOut);
 
   it("says which account each is, and which experts use it", async () => {
-    await openTab({
+    openTab({
       connections: [
         STRIPE,
         SLACK,
@@ -94,7 +100,7 @@ describe("What a team has connected", () => {
 
   it("counts the experts once there are more than two", async () => {
     const experts = [MARIA, QUINN, teamExpert("Vera")];
-    await openTab({
+    openTab({
       experts,
       connections: [GOOGLE],
       uses: Object.fromEntries(experts.map(({ id }) => [id, [GOOGLE.id]])),
@@ -108,13 +114,15 @@ describe("What a team has connected", () => {
 
   it("tells a member who connects, and that they may use them", async () => {
     signInAs(GRACE);
-    await openTab({ permissions: READS, connections: [GOOGLE] }, DESIGN);
+    openTab({ permissions: READS, connections: [GOOGLE] }, DESIGN);
     const design = await list("Design's connections");
     expect(
       design.getByText("You can use these in your own runs"),
     ).toBeDefined();
     expect(
-      screen.getByText("Design's team admins connect and remove these."),
+      screen.getByText(
+        "Design's team admins, and Acme's owner and admins in this team, connect and remove these.",
+      ),
     ).toBeDefined();
   });
 
@@ -123,9 +131,12 @@ describe("What a team has connected", () => {
       RUN_BY_ME,
       "A connection made for Design can be used by everyone in it, and by the experts you choose.",
     ],
-    [DESIGN, "Design's team admins can connect one."],
+    [
+      DESIGN,
+      "Design's team admins, and Acme's owner and admins in this team, can connect one.",
+    ],
   ])("says when there is none", async (team, sentence) => {
-    await openTab({}, team);
+    openTab({}, team);
     expect(
       await screen.findByRole("heading", {
         name: "Design has nothing connected yet",
@@ -135,7 +146,7 @@ describe("What a team has connected", () => {
   });
 
   it("holds back all but eight, and finds one among them", async () => {
-    await openTab({
+    openTab({
       connections: Array.from({ length: 20 }, (_, index) =>
         connection(`c-${index}`, `service_${String(index).padStart(2, "0")}`),
       ),
@@ -158,7 +169,7 @@ describe("What a team has connected", () => {
   });
 
   it("shows General the organization's alone", async () => {
-    await openTab(
+    openTab(
       { experts: [], connections: [SLACK] },
       { ...GENERAL, id: DESIGN.id },
     );
@@ -180,11 +191,10 @@ describe("What a team has connected", () => {
           : HttpResponse.json([GOOGLE]),
       ),
     );
-    render(<TeamPlacePage />);
-    await userEvent.click(await screen.findByRole("tab", { name: "Experts" }));
+    renderExpertsTab();
     const alert = within(await screen.findByRole("alert"));
     expect(
-      alert.getByText("We couldn't load Design's connections."),
+      alert.getByText("Couldn't load Design's connections."),
     ).toBeDefined();
     expect(screen.getByRole("listitem", { name: "Maria" })).toBeDefined();
     isDown = false;

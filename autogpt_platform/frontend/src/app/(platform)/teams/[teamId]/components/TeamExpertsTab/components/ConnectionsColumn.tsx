@@ -1,28 +1,20 @@
 "use client";
 
-import { useState } from "react";
-
-import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
-import { ConnectionRow } from "@/components/contextual/SharedConnections/ConnectionRow";
-import {
-  accountLine,
-  whoUsesIt,
-} from "@/components/contextual/SharedConnections/helpers";
-import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
-import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
+import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
+import { RemoveConnectionDialog } from "@/components/contextual/SharedConnections/RemoveConnectionDialog";
 
 import { teamInSentence } from "../../../../helpers";
-import { CONNECTIONS_ID, connectionsHeading } from "../helpers";
+import { CONNECTIONS_ID, connectionsHeading, whoConnects } from "../helpers";
+import { useConnectionsColumn } from "../useConnectionsColumn";
 import { ColumnHeading } from "./ColumnHeading";
+import { ConnectButton } from "./ConnectButton";
+import { ConnectionList } from "./ConnectionList";
 import { NothingConnected } from "./NothingConnected";
 import { RowsSkeleton } from "./RowsSkeleton";
-
-const FIRST_SHOWN = 8;
 
 interface Props {
   orgID: string;
@@ -32,29 +24,14 @@ interface Props {
   areExpertsKnown: boolean;
 }
 
-export function ConnectionsColumn({
-  orgID,
-  orgName,
-  team,
-  experts,
-  areExpertsKnown,
-}: Props) {
-  const [search, setSearch] = useState("");
-  const [isExpanded, setIsExpanded] = useState(false);
-  const { ofTeam, ofOrg, usersOf, isLoading, isError, refetch } =
-    useTeamConnections({ orgID, teamID: team.id, experts });
-  const canConnect = Boolean(team.is_team_admin);
+export function ConnectionsColumn(props: Props) {
+  const { orgID, orgName, team } = props;
+  const column = useConnectionsColumn(props);
+  const { ofTeam, ofOrg, canConnect, canConnectOrg, removal } = column;
   const heading = connectionsHeading(team.name);
-  const hasTeamList = !team.is_default || ofTeam.length > 0;
+  const inSentence = teamInSentence(team.name, "the team");
 
-  function detailOf(connection: SharedCredentialMeta, nobody: string) {
-    const users = areExpertsKnown ? usersOf(connection) : null;
-    return users
-      ? `${accountLine(connection)} · ${whoUsesIt(users, nobody)}`
-      : accountLine(connection);
-  }
-
-  if (isLoading || isError)
+  if (column.isLoading || column.isError)
     return (
       <section
         id={CONNECTIONS_ID}
@@ -62,14 +39,18 @@ export function ConnectionsColumn({
         className="flex flex-col gap-3"
       >
         <ColumnHeading title={heading} />
-        {isLoading ? (
+        {column.isLoading ? (
           <RowsSkeleton label="Loading connections" rows={3} />
         ) : (
           <div role="alert" className="flex flex-wrap items-center gap-2">
             <Text variant="body" tone="secondary">
-              We couldn&apos;t load {team.name}&apos;s connections.
+              Couldn&apos;t load {team.name}&apos;s connections.
             </Text>
-            <Button variant="link" size="inline" onClick={() => refetch()}>
+            <Button
+              variant="link"
+              size="inline"
+              onClick={() => column.refetch()}
+            >
               Try again
             </Button>
           </div>
@@ -77,18 +58,9 @@ export function ConnectionsColumn({
       </section>
     );
 
-  const wanted = search.trim().toLowerCase();
-  const found = ofTeam.filter((connection) =>
-    `${serviceName(connection)} ${accountLine(connection)}`
-      .toLowerCase()
-      .includes(wanted),
-  );
-  const shown =
-    isExpanded || wanted !== "" ? found : found.slice(0, FIRST_SHOWN);
-
   return (
     <div id={CONNECTIONS_ID} className="flex scroll-mt-4 flex-col gap-5">
-      {hasTeamList ? (
+      {column.hasTeamList ? (
         <section aria-label={heading} className="flex flex-col gap-3">
           <ColumnHeading
             title={heading}
@@ -97,91 +69,130 @@ export function ConnectionsColumn({
               ofTeam.length === 0
                 ? undefined
                 : canConnect
-                  ? `Everyone in ${teamInSentence(team.name, "the team")} can use these in their own runs`
+                  ? `Everyone in ${inSentence} can use these in their own runs`
                   : "You can use these in your own runs"
             }
           />
-          {ofTeam.length > FIRST_SHOWN ? (
-            <SearchInput
-              size="small"
-              value={search}
-              onChange={setSearch}
-              placeholder={`Search ${ofTeam.length} connections`}
-            />
-          ) : null}
           {ofTeam.length === 0 ? (
             <NothingConnected
               name={team.name}
               sentence={
                 canConnect
-                  ? `A connection made for ${teamInSentence(team.name, "the team")} can be used by everyone in it, and by the experts you choose.`
-                  : `${teamInSentence(team.name, "The team")}'s team admins can connect one.`
+                  ? `A connection made for ${inSentence} can be used by everyone in it, and by the experts you choose.`
+                  : `${whoConnects(team.name, orgName)}, can connect one.`
               }
-            />
-          ) : shown.length === 0 ? (
-            <Text variant="body" tone="secondary">
-              Nothing in {teamInSentence(team.name, "the team")} matches “
-              {search.trim()}”.
-            </Text>
-          ) : (
-            <div className="rounded-2xl bg-surface smooth-shadow-ring-sm">
-              <ul className="divide-y divide-separator">
-                {shown.map((connection) => (
-                  <ConnectionRow
-                    key={connection.id}
-                    connection={connection}
-                    detail={detailOf(connection, "no expert uses it")}
-                  />
-                ))}
-              </ul>
-              {shown.length < found.length ? (
-                <div className="border-t border-separator px-4 py-3">
-                  <Button
-                    variant="link-quiet"
-                    size="inline"
-                    tone="secondary"
-                    onClick={() => setIsExpanded(true)}
-                  >
-                    Show all {found.length}
-                  </Button>
-                </div>
+            >
+              {canConnect ? (
+                <ConnectButton
+                  name={teamInSentence(team.name)}
+                  isPrimary
+                  stopped={column.stopped}
+                  onClick={() => column.setIsConnecting(true)}
+                />
               ) : null}
-            </div>
+            </NothingConnected>
+          ) : (
+            <>
+              {canConnect ? (
+                <ConnectButton
+                  name={teamInSentence(team.name)}
+                  stopped={column.stopped}
+                  onClick={() => column.setIsConnecting(true)}
+                />
+              ) : null}
+              <ConnectionList
+                connections={ofTeam}
+                teamName={inSentence}
+                detailOf={(connection) =>
+                  column.detailOf(connection, "no expert uses it")
+                }
+                removeLabel={
+                  canConnect
+                    ? `Remove for everyone in ${teamInSentence(team.name)}…`
+                    : null
+                }
+                onRemove={column.setRemoval}
+              />
+            </>
           )}
         </section>
       ) : null}
-      {ofOrg.length > 0 ? (
+      {ofOrg.length > 0 || !column.hasTeamList ? (
         <section aria-label={`From ${orgName}`} className="flex flex-col gap-3">
           <ColumnHeading
             title={`From ${orgName}`}
-            count={hasTeamList ? undefined : ofOrg.length}
-            sentence={`Everyone at ${orgName} can use these`}
+            count={column.hasTeamList ? undefined : ofOrg.length || undefined}
+            sentence={
+              ofOrg.length > 0
+                ? `Everyone at ${orgName} can use these`
+                : undefined
+            }
           />
-          <ul className="divide-y divide-separator rounded-2xl bg-surface smooth-shadow-ring-sm">
-            {ofOrg.map((connection) => (
-              <ConnectionRow
-                key={connection.id}
-                connection={connection}
-                detail={
-                  hasTeamList
-                    ? detailOf(connection, "no expert here uses it")
-                    : accountLine(connection)
+          {ofOrg.length === 0 ? (
+            <NothingConnected
+              name={orgName}
+              sentence={`A connection made for ${orgName} can be used by everyone in it.`}
+            >
+              {canConnectOrg ? (
+                <ConnectButton
+                  name={orgName}
+                  isPrimary
+                  stopped={column.stopped}
+                  onClick={() => column.setIsConnecting(true)}
+                />
+              ) : null}
+            </NothingConnected>
+          ) : (
+            <>
+              {canConnectOrg && !column.hasTeamList ? (
+                <ConnectButton
+                  name={orgName}
+                  stopped={column.stopped}
+                  onClick={() => column.setIsConnecting(true)}
+                />
+              ) : null}
+              <ConnectionList
+                connections={ofOrg}
+                teamName={orgName}
+                detailOf={(connection) =>
+                  column.detailOf(
+                    connection,
+                    column.hasTeamList ? "no expert here uses it" : null,
+                  )
                 }
+                removeLabel={
+                  canConnectOrg && !column.hasTeamList
+                    ? `Remove for everyone at ${orgName}…`
+                    : null
+                }
+                onRemove={column.setRemoval}
               />
-            ))}
-          </ul>
+            </>
+          )}
         </section>
-      ) : hasTeamList ? null : (
-        <NothingConnected
-          name={orgName}
-          sentence={`A connection made for ${orgName} can be used by everyone in it.`}
-        />
-      )}
+      ) : null}
       {ofTeam.length > 0 && !canConnect ? (
         <Text variant="small" tone="muted">
-          {teamInSentence(team.name, "The team")}&apos;s team admins connect and
-          remove these.
+          {whoConnects(team.name, orgName)}, connect and remove these.
         </Text>
+      ) : null}
+
+      <ConnectServiceDialog
+        open={column.isConnecting}
+        onOpenChange={column.setIsConnecting}
+        askWhose={{ orgID, preset: column.preset }}
+      />
+      {removal ? (
+        <RemoveConnectionDialog
+          key={column.removalKey}
+          orgID={orgID}
+          connection={removal}
+          owner={column.ownerOf(removal)}
+          users={column.usersOf(removal)}
+          kept={column.keptWithout(removal)}
+          isOpen={column.isRemovalOpen}
+          onClose={column.closeRemoval}
+        />
       ) : null}
     </div>
   );
