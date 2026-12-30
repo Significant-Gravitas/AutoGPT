@@ -1,0 +1,48 @@
+name: Community - Invite PR authors to Discord
+
+# Runs on a timer, not on a pull request event: nothing a PR author does starts
+# a run, and the code that runs is always the default branch's.
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log who would be invited, without labelling or commenting
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: community-discord-invite
+  cancel-in-progress: false
+
+jobs:
+  invite:
+    # A fork's timer does nothing.
+    if: github.repository == 'Significant-Gravitas/AutoGPT'
+    runs-on: ubuntu-latest
+    # Runs share one queue, so a hung call must not hold it for long.
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out this workflow's script
+      issues: read # find earlier invites by their label
+      pull-requests: write # create the label, then label and comment on the PR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts/community_pr_discord_invite.cjs
+          sparse-checkout-cone-mode: false
+      - name: Invite new outside PR authors to Discord once
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          DISCORD_INVITE: https://discord.gg/MmjQvMTKDK
+          INVITED_LABEL: discord-invited
+          LOOKBACK_HOURS: '24'
+          MAX_INVITES_PER_RUN: '10'
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        with:
+          script: |
+            await require('./.github/workflows/scripts/community_pr_discord_invite.cjs')({ github, context, core });

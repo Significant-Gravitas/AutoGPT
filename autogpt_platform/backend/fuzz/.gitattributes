@@ -1,0 +1,2 @@
+# Fuzz inputs are bytes: keep text=auto from normalizing their line endings.
+*.bin binary

@@ -7,16 +7,9 @@ decision here must hold even if it always answered "allow".
 from enum import Enum
 from typing import Any
 
+from backend.copilot.autopilot_mode import DEFAULT_MODE as DEFAULT_MODE
 from backend.copilot.autopilot_mode import AutopilotMode
-
-DEFAULT_MODE: AutopilotMode = "auto"
-
-# Strictest first: a chat in ``ask_first`` asks the most.
-_MODES_BY_STRICTNESS: tuple[AutopilotMode, ...] = ("ask_first", "auto", "unsupervised")
-
-
-def strictest_mode(*modes: AutopilotMode) -> AutopilotMode:
-    return min(modes, key=_MODES_BY_STRICTNESS.index)
+from backend.copilot.autopilot_mode import strictest_mode as strictest_mode
 
 
 class Effect(str, Enum):
@@ -52,6 +45,14 @@ class Verdict(str, Enum):
     ASK = "ask"
 
 
+_VERDICTS_BY_STRICTNESS = (Verdict.ASK, Verdict.JUDGE, Verdict.RUN)
+
+
+def is_stricter(verdict: Verdict, than: Verdict) -> bool:
+    order = _VERDICTS_BY_STRICTNESS.index
+    return order(verdict) < order(than)
+
+
 _READ = frozenset(
     {
         "ask_question",
@@ -84,6 +85,7 @@ _READ = frozenset(
         "memory_forget_search",
         "memory_search",
         "read_expert_chat",
+        "read_last_result",
         "request_work_check",
         "read_skill",
         "read_workspace_file",
@@ -131,6 +133,12 @@ _PLATFORM = frozenset(
         "schedule_followup",
         "schedule_routine",
         "setup_agent_webhook_trigger",
+        # Turn a run's public link on or off. Judged, not asked, in Auto: the
+        # supervisor holds a share the person didn't ask for. The link comes
+        # back to the chat, which can hand it on with any tool it has,
+        # web_fetch and browser_navigate included.
+        "share_run",
+        "unshare_run",
         "create_feature_request",
         "confirm_expert_change",
         "confirm_expert_soul_update",
@@ -151,7 +159,7 @@ _PLATFORM = frozenset(
 # there; Ask First still asks, as that chat runs in Auto.
 _TEAM = frozenset({"delegate_to_expert", "handoff_to_expert"})
 
-_EXTERNAL = frozenset({"browser_act"})
+_EXTERNAL = frozenset({"browser_act", "desktop_browser"})
 
 # A bot post in a chat platform the user linked: the supervisor judges it.
 _EXTERNAL_JUDGED = frozenset({"edit_chat_platform_message", "post_to_chat_platform"})
@@ -161,6 +169,9 @@ _UNGATED = frozenset(
         "connect_integration",
         "request_credential_grant",
         "resume_capability",
+        # Closes the onboarding interview it is called in, and reaches nothing
+        # outside that chat.
+        "end_interview",
         # Previews: they only park a proposal and put it to the user on its own
         # card. The confirm that applies it is what the gate holds.
         "hire_expert",
@@ -181,8 +192,8 @@ MCP_FILE_READ_TOOLS = frozenset(
     {"Read", "glob", "grep", "read_file", "read_tool_result"}
 )
 # Registered the same way when a Local PC executor offers computer use: the
-# tool list it reads is a read. ``local_pc_computer`` stays unclassified, so it
-# is a platform edit unless its subject says a call reaches the disk.
+# tool list it reads is a read. ``local_pc_computer`` stays unclassified: its
+# subject says what a call acts on (``sdk/computer_use_approval.py``).
 MCP_COMPUTER_READ_TOOLS = frozenset({"local_pc_computer_tools"})
 
 _EFFECTS: dict[str, Effect] = {
@@ -198,6 +209,14 @@ _EFFECTS: dict[str, Effect] = {
     **{name: Effect.EXTERNAL for name in _EXTERNAL | _BY_SUBJECT},
     **{name: Effect.UNGATED for name in _UNGATED},
 }
+
+# The policy a recorded verdict was reached under: ``chat_gate_shadow_decision``
+# carries it beside the supervisor's ``rubric_version``, so verdicts from two
+# policies are never counted as one. Raise it with any change to what the gate
+# decides for some call: this table, an effect, what can be parked, or a step
+# of ``check_action``. ``policy_test.py`` fails a change to this table until
+# the version moves with it.
+POLICY_VERSION = 5
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a
@@ -251,6 +270,12 @@ def is_irreversible(tool_name: str, args: dict[str, Any]) -> bool:
 def effect_for(tool_name: str) -> Effect:
     # A tool nobody classified is a platform edit: judged in Auto, asked in Ask First.
     return _EFFECTS.get(tool_name, Effect.PLATFORM)
+
+
+def is_shell(rule_key: str) -> bool:
+    """Whether a rule on this subject would be one on the shell: on every command there
+    is, as the shell has no subject but the tool."""
+    return effect_for(rule_key) is Effect.SHELL
 
 
 def verdict_for(mode: AutopilotMode, tool_name: str) -> Verdict:

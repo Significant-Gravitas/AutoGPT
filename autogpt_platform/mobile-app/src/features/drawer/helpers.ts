@@ -1,5 +1,8 @@
 import type { SessionSummary } from "@/lib/api/chat";
 import type { Expert } from "@/lib/api/experts";
+import type { Routine } from "@/lib/api/routines";
+import type { SearchResultItem } from "@/lib/api/search";
+import type { WorkspaceFile } from "@/lib/api/workspace";
 import { palette } from "@/lib/expertPalette";
 import { OTTO_AVATAR_URL, OTTO_NAME, OTTO_ROLE, OTTO_TINT } from "@/lib/otto";
 import { avatarSource, avatarTint, roleLine } from "@/features/team/helpers";
@@ -114,4 +117,126 @@ function toGroup(
     isOtto: false,
     ...shared,
   };
+}
+
+export type SearchScope = "all" | "chats" | "experts" | "files" | "routines";
+export type SearchSectionKey = Exclude<SearchScope, "all">;
+
+export const SEARCH_SCOPES: { key: SearchScope; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "chats", label: "Chats" },
+  { key: "experts", label: "Experts" },
+  { key: "files", label: "Files" },
+  { key: "routines", label: "Routines" },
+];
+
+const SECTION_TITLES: Record<SearchSectionKey, string> = {
+  chats: "Chats",
+  experts: "Experts",
+  files: "Files",
+  routines: "Routines",
+};
+
+export interface RoutineMatch {
+  routine: Routine;
+  expert: Expert;
+}
+
+export type SearchRow =
+  | { kind: "chat"; key: string; match: ChatMatch }
+  | { kind: "expert"; key: string; expert: Expert }
+  | { kind: "file"; key: string; file: WorkspaceFile }
+  | { kind: "routine"; key: string; match: RoutineMatch };
+
+export interface SearchSection {
+  key: SearchSectionKey;
+  title: string;
+  data: SearchRow[];
+}
+
+export interface SearchResults {
+  chats: ChatMatch[];
+  experts: Expert[];
+  files: WorkspaceFile[];
+  routines: RoutineMatch[];
+}
+
+export function includesScope(scope: SearchScope, section: SearchSectionKey) {
+  return scope === "all" || scope === section;
+}
+
+/** Experts whose name, job title or area holds the query, in team order. */
+export function searchExperts(experts: Expert[], query: string) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  return experts.filter((expert) =>
+    [expert.name, expert.job_title, expert.role].some((field) =>
+      (field ?? "").toLowerCase().includes(needle),
+    ),
+  );
+}
+
+/** Routines whose title holds the query, grouped by expert in team order. */
+export function searchRoutines(
+  routinesByExpert: { expert: Expert; routines: Routine[] }[],
+  query: string,
+): RoutineMatch[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  return routinesByExpert.flatMap(({ expert, routines }) =>
+    routines
+      .filter((routine) => routine.title.toLowerCase().includes(needle))
+      .map((routine) => ({ routine, expert })),
+  );
+}
+
+/** A file search hit in the shape the file viewer opens. */
+export function toWorkspaceFile(item: SearchResultItem): WorkspaceFile {
+  const { metadata } = item;
+  return {
+    id: item.id,
+    name: item.title,
+    path: typeof metadata.path === "string" ? metadata.path : "",
+    mime_type: typeof metadata.mime_type === "string" ? metadata.mime_type : "",
+    size_bytes: typeof metadata.size_bytes === "number" ? metadata.size_bytes : 0,
+    folder_id: null,
+    metadata: null,
+    origin: null,
+    created_at: item.updated_at ?? "",
+    expert_id: null,
+    is_internal: false,
+  };
+}
+
+/** The scope's sections that found something, chats first. */
+export function searchSections(
+  scope: SearchScope,
+  results: SearchResults,
+): SearchSection[] {
+  const rows: Record<SearchSectionKey, SearchRow[]> = {
+    chats: results.chats.map((match) => ({
+      kind: "chat",
+      key: `chat:${match.session.id}`,
+      match,
+    })),
+    experts: results.experts.map((expert) => ({
+      kind: "expert",
+      key: `expert:${expert.id}`,
+      expert,
+    })),
+    files: results.files.map((file) => ({ kind: "file", key: `file:${file.id}`, file })),
+    routines: results.routines.map((match) => ({
+      kind: "routine",
+      key: `routine:${match.expert.id}:${match.routine.id}`,
+      match,
+    })),
+  };
+  return (Object.keys(SECTION_TITLES) as SearchSectionKey[])
+    .filter((key) => includesScope(scope, key) && rows[key].length > 0)
+    .map((key) => ({ key, title: SECTION_TITLES[key], data: rows[key] }));
+}
+
+export function noMatchText(scope: SearchScope) {
+  if (scope === "all") return "Nothing matches.";
+  return `No ${SECTION_TITLES[scope].toLowerCase()} match.`;
 }

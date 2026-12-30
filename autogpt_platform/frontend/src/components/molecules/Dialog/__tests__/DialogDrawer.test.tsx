@@ -64,25 +64,15 @@ describe("Dialog as Drawer (small screen)", () => {
     expect(closeButton).toBeDefined();
   });
 
-  test("leaves focus where it was on open by default", async () => {
+  // As the modal above lg does, or focus stays on the page behind it (#17607)
+  test("moves focus to its close button as it opens", async () => {
     const opener = focusOpener();
 
-    renderOpenDrawer({ autoFocus: false });
-
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(document.activeElement).toBe(opener);
-    opener.remove();
-  });
-
-  test("moves focus into the drawer on open with autoFocus", async () => {
-    const opener = focusOpener();
-
-    renderOpenDrawer({ autoFocus: true });
+    renderOpenDrawer();
 
     const dialog = screen.getByRole("dialog");
-    await waitFor(() =>
-      expect(dialog.contains(document.activeElement)).toBe(true),
-    );
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    await waitFor(() => expect(document.activeElement).toBe(close));
     opener.remove();
   });
 });
@@ -94,13 +84,9 @@ function focusOpener() {
   return opener;
 }
 
-function renderOpenDrawer({ autoFocus }: { autoFocus: boolean }) {
+function renderOpenDrawer() {
   return render(
-    <Dialog
-      title="Drawer"
-      autoFocus={autoFocus}
-      controlled={{ isOpen: true, set: vi.fn() }}
-    >
+    <Dialog title="Drawer" controlled={{ isOpen: true, set: vi.fn() }}>
       <Dialog.Content>
         <p>Drawer body</p>
       </Dialog.Content>

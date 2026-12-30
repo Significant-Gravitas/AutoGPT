@@ -1,6 +1,7 @@
 """Tests for credential hooks and provider-runtime credential leases."""
 
 import time
+from contextlib import asynccontextmanager
 from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,6 +19,7 @@ from backend.integrations.creds_manager import (
     register_creds_changed_hook,
     unregister_creds_changed_hook,
 )
+from backend.integrations.oauth.codex import CodexDeviceAuthHandler
 from backend.integrations.oauth.github import GitHubOAuthHandler
 from backend.integrations.oauth.google import GoogleOAuthHandler
 from backend.integrations.oauth.notion import NotionOAuthHandler
@@ -108,11 +110,13 @@ async def test_refresh_idle_credentials_refreshes_each_candidate(mocker):
     get_candidates = mocker.patch.object(
         manager.store.db_manager,
         "get_near_expiry_oauth_credentials",
-        AsyncMock(return_value=[("user-1", first), ("user-2", second)]),
+        AsyncMock(
+            return_value=[("user-1", "org-1", first), ("user-2", "org-2", second)]
+        ),
     )
     refresh = mocker.patch.object(manager, "refresh_if_needed", AsyncMock())
 
-    with patch("backend.integrations.creds_manager.time.time", return_value=1_000):
+    with patch("backend.integrations.creds_manager.time", return_value=1_000):
         await manager.refresh_idle_credentials()
 
     get_candidates.assert_awaited_once_with(1_000 - 14 * 86_400)
@@ -132,7 +136,9 @@ async def test_refresh_idle_credentials_continues_after_a_failure(mocker, caplog
     mocker.patch.object(
         manager.store.db_manager,
         "get_near_expiry_oauth_credentials",
-        AsyncMock(return_value=[("user-1", first), ("user-2", second)]),
+        AsyncMock(
+            return_value=[("user-1", "org-1", first), ("user-2", "org-2", second)]
+        ),
     )
     refresh = mocker.patch.object(
         manager,
@@ -167,13 +173,20 @@ async def test_idle_sweep_maintains_unused_credentials_and_recovers_after_failur
     )
     stored = {original.id: original}
     handler = GitHubOAuthHandler("client", "secret", "https://example.com/callback")
-    clock = mocker.patch("time.time", return_value=now)
+    clock = mocker.patch("backend.integrations.creds_manager.time", return_value=now)
+    mocker.patch("backend.data.user.time", new=clock)
+    mocker.patch("backend.integrations.oauth.base.time", new=clock)
+    mocker.patch("backend.integrations.oauth.github.time", new=clock)
+    mocker.patch(
+        "backend.data.user.has_live_resource_access", AsyncMock(return_value=True)
+    )
     database = mocker.patch("backend.data.user.prisma")
     database.integrationcredential.find_many = AsyncMock(
         side_effect=lambda **_: [
             MagicMock(
                 id=c.id,
                 ownerId="user-a",
+                organizationId="org-a",
                 encryptedPayload=JSONCryptor().encrypt(c.model_dump()),
             )
             for c in stored.values()
@@ -248,6 +261,9 @@ async def test_provider_runtime_refresh_never_resolves_generic_handler(mocker):
     )
     credentials = _provider_runtime_credentials()
 
+    mocker.patch.object(
+        manager.store, "get_creds_by_id", AsyncMock(return_value=credentials)
+    )
     locked = await manager.refresh_if_needed("user-a", credentials, lock=True)
     unlocked = await manager.refresh_if_needed("user-a", credentials, lock=False)
 
@@ -277,7 +293,7 @@ async def test_acquire_refreshes_before_taking_the_long_lived_lock(mocker):
 
     assert acquired is credentials
     assert acquired_lock is lock
-    get.assert_awaited_once_with("user-a", "cred-id")
+    get.assert_awaited_once_with("user-a", "cred-id", allow_sdk_default=False)
     stored.assert_awaited_once_with("user-a", "cred-id")
     acquire_lock.assert_awaited_once()
 
@@ -301,6 +317,54 @@ async def test_acquire_releases_lock_if_credential_disappears_after_refresh(mock
         await manager.acquire("user-a", "cred-id")
 
     lock.release.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_acquire_without_refresh_only_checks_existence(mocker):
+    manager = IntegrationCredentialsManager()
+    credentials = _provider_runtime_credentials().model_copy(
+        update={"refresh_strategy": "oauth_handler"}
+    )
+    lock = _owned_lock()
+    locked = mocker.patch.object(manager, "_locked", return_value=_noop_lock_context())
+    acquire_lock = mocker.patch.object(
+        manager, "_acquire_lock", AsyncMock(return_value=lock)
+    )
+    get = mocker.patch.object(manager, "get", AsyncMock())
+    refresh = mocker.patch.object(manager, "refresh_if_needed", AsyncMock())
+    stored = mocker.patch.object(
+        manager.store,
+        "get_creds_by_id",
+        AsyncMock(return_value=credentials),
+    )
+
+    lease = await manager.acquire_lease("user-a", "cred-id", refresh=False)
+    try:
+        assert lease.credentials is credentials
+    finally:
+        await lease.release()
+
+    get.assert_not_awaited()
+    refresh.assert_not_awaited()
+    # Existence check, then the reload under the lease lock.
+    assert stored.await_count == 2
+    locked.assert_called_once_with("user-a", "cred-id", "!time_sensitive")
+    acquire_lock.assert_awaited_once()
+    lock.release.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_acquire_without_refresh_raises_for_missing_row_before_locking(mocker):
+    manager = IntegrationCredentialsManager()
+    acquire_lock = mocker.patch.object(manager, "_acquire_lock", AsyncMock())
+    get = mocker.patch.object(manager, "get", AsyncMock())
+    mocker.patch.object(manager.store, "get_creds_by_id", AsyncMock(return_value=None))
+
+    with pytest.raises(ValueError):
+        await manager.acquire("user-a", "cred-id", refresh=False)
+
+    get.assert_not_awaited()
+    acquire_lock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -407,6 +471,9 @@ async def test_copilot_refresh_takes_the_lock_only_for_rotating_providers(
         manager, "_refresh_unlocked", AsyncMock(return_value=credentials)
     )
 
+    mocker.patch.object(
+        manager.store, "get_creds_by_id", AsyncMock(return_value=credentials)
+    )
     result = await manager.refresh_if_needed("user-a", credentials, lock=False)
 
     assert result is credentials
@@ -432,6 +499,9 @@ async def test_copilot_read_of_an_unexpired_rotating_credential_takes_no_lock(
         }
     )
     handler = GitHubOAuthHandler(*_HANDLER_ARGS)
+    mocker.patch.object(
+        manager.store, "get_creds_by_id", AsyncMock(return_value=credentials)
+    )
     mocker.patch.object(manager, "_get_oauth_handler", AsyncMock(return_value=handler))
     locked = mocker.patch.object(manager, "_refresh_locked", AsyncMock())
 
@@ -439,6 +509,42 @@ async def test_copilot_read_of_an_unexpired_rotating_credential_takes_no_lock(
 
     assert result is credentials
     locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["codex", "ProviderName.CODEX"])
+@pytest.mark.parametrize("expires_in", [3600, -60], ids=["unexpired", "expired"])
+async def test_a_credential_refreshes_through_its_handler_in_either_provider_form(
+    mocker, provider, expires_in
+):
+    manager = IntegrationCredentialsManager()
+    # Validated as a row read from the store would be; model_copy would skip that.
+    credentials = OAuth2Credentials.model_validate(
+        _provider_runtime_credentials().model_dump()
+        | {
+            "provider": provider,
+            "refresh_strategy": "oauth_handler",
+            "access_token_expires_at": int(time.time()) + expires_in,
+        }
+    )
+    refreshed = credentials.model_copy(
+        update={"access_token_expires_at": int(time.time()) + 3600}
+    )
+    mocker.patch.object(manager, "_locked", return_value=_noop_lock_context())
+    mocker.patch.object(manager, "_acquire_lock", AsyncMock(return_value=_owned_lock()))
+    # The row as a concurrent refresh rewrote it, in the canonical form.
+    stored = credentials.model_copy(update={"provider": "codex"})
+    mocker.patch.object(
+        manager.store, "get_creds_by_id", AsyncMock(return_value=stored)
+    )
+    mocker.patch.object(manager.store, "update_creds", AsyncMock())
+    mocker.patch.object(
+        CodexDeviceAuthHandler, "_refresh_tokens", AsyncMock(return_value=refreshed)
+    )
+
+    result = await manager.refresh_if_needed("user-a", credentials, lock=False)
+
+    assert result == (refreshed if expires_in < 0 else credentials)
 
 
 @pytest.mark.asyncio
@@ -526,6 +632,52 @@ async def test_update_acquired_allows_codex_to_move_refresh_to_http_handler(mock
     await manager.update_acquired("user-a", migrated, _owned_lock())
 
     update.assert_awaited_once_with("user-a", migrated)
+
+
+@pytest.mark.asyncio
+async def test_get_and_delete_keep_expired_api_keys(mocker):
+    """#16234: expiry is enforced at use, not on metadata reads or deletes
+    (the #15735 failure class)."""
+    manager = IntegrationCredentialsManager()
+    expired = APIKeyCredentials(
+        id="cred-id",
+        provider="openai",
+        api_key=SecretStr("sk-expired"),
+        title="Old key",
+        expires_at=int(time.time()) - 60,
+    )
+    mocker.patch.object(
+        manager.store,
+        "get_creds_by_id",
+        AsyncMock(return_value=expired),
+    )
+    delete = mocker.patch.object(
+        manager.store,
+        "delete_creds_by_id",
+        new_callable=AsyncMock,
+    )
+
+    loaded = await manager.get("user-a", expired.id)
+    assert loaded is expired
+    assert loaded.is_expired()
+
+    # Before the getter: it reads through a copy of the store scoped to its org.
+    mocker.patch.object(
+        manager.store,
+        "get_all_creds",
+        AsyncMock(return_value=[expired]),
+    )
+    getter = manager.cached_getter("user-a")
+    cached = await getter(expired.id)
+    assert cached is expired
+
+    @asynccontextmanager
+    async def unlocked(*_args, **_kwargs):
+        yield
+
+    mocker.patch.object(manager, "_locked", unlocked)
+    await manager.delete("user-a", expired.id)
+    delete.assert_awaited_once_with("user-a", expired.id)
 
 
 @pytest.mark.asyncio

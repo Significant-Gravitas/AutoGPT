@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
+import { getExpertWords } from "@/services/experts/experts-label";
 import type { ChatRule, RuleScope } from "../../helpers";
 import { Text } from "@/components/atoms/Text/Text";
 
@@ -80,10 +81,10 @@ export function ApproveSplitButton({
                 onSelect={() => onApprove(rule, scope)}
                 className="flex flex-col items-start gap-0.5 py-2"
               >
-                <Text variant="body-tight" as="span" tone="primary">
+                <Text variant="body" leading="5" as="span" tone="primary">
                   {title}
                 </Text>
-                <Text variant="small-tight" as="span" tone="muted">
+                <Text variant="small" leading="4" as="span" tone="muted">
                   {detail}
                 </Text>
               </DropdownMenuItem>
@@ -120,7 +121,7 @@ const SCOPES: RuleScope[] = ["chat", "expert", "team"];
 function scopeLabel(scope: RuleScope, who: string) {
   if (scope === "chat") return "This chat";
   if (scope === "expert") return `${who}, every chat`;
-  return "Every Expert on my team";
+  return getExpertWords().everyExpert;
 }
 
 // The supervisor is always Otto, whichever Expert's chat the card is in.
@@ -134,14 +135,14 @@ function ruleCopy(
     const detail = {
       chat: `${who} won't ask again for this in this chat`,
       expert: `${who} won't ask again for this in any chat`,
-      team: "No Expert on your team will ask again for this",
+      team: getExpertWords().noneAsks,
     }[scope];
     return [`Approve ${subject} from now on`, detail];
   }
   const runs = {
     chat: "each time it runs in this chat",
     expert: `each time ${who} runs it, in any chat`,
-    team: "each time any Expert on your team runs it",
+    team: getExpertWords().eachRun,
   }[scope];
   return [
     `Let ${AUTOPILOT_NAME} judge ${subject} from now on`,

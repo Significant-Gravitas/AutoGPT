@@ -214,6 +214,9 @@ class MessageContext:
     # Expert / model tier for this turn, from a slash command's fields or the
     # message's leading ``expert=`` / ``mode=`` tokens.
     options: TurnOptions = field(default_factory=TurnOptions)
+    # The server a DM came from, where the platform says (Slack does). Only for
+    # usage analytics: `server_id` stays None in a DM, which bills to the user.
+    dm_server_id: Optional[str] = None
 
     def with_changes(self, **changes) -> "MessageContext":
         return replace(self, **changes)
@@ -564,6 +567,12 @@ class WebhookAdapter(PlatformAdapter):
         within the platform's timeout, scheduling the real work off-request.
         """
         ...
+
+    async def on_startup(self) -> None:
+        """One-off work once the main backend API has started, such as
+        publishing a command menu. Runs off the boot path and best-effort: a
+        raise is logged, never fatal. Default: nothing.
+        """
 
 
 async def read_verified_webhook_body(

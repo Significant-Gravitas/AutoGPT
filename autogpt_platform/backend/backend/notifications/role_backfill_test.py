@@ -155,7 +155,7 @@ def _response(status: int, body: dict | None = None) -> MagicMock:
 
 @pytest.fixture
 def mailerlite(monkeypatch):
-    monkeypatch.setattr(role_backfill.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(role_backfill, "sleep", AsyncMock())
     client = MagicMock(put=AsyncMock(return_value=_response(200)))
     monkeypatch.setattr(role_backfill, "_client", lambda: client)
     monkeypatch.setattr(role_backfill, "_headers", lambda: {})

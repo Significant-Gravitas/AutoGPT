@@ -12,6 +12,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { WorkflowTile } from "./components/WorkflowTile";
 import { INSTALL_WORKFLOW_SOURCES, workflowSubtitle } from "./helpers";
 import { useInstallWorkflowPicker } from "./useInstallWorkflowPicker";
+import { resolveExpertAvatarUrl } from "@/components/molecules/ExpertAvatar/helpers";
 
 interface Props {
   mode: "pick-expert" | "pick-workflow";
@@ -98,7 +99,7 @@ export function InstallWorkflowPicker({
                     {expert.avatar_url ? (
                       <AvatarImage
                         data-slot="install-workflow-picker-option-avatar-image"
-                        src={expert.avatar_url}
+                        src={resolveExpertAvatarUrl(expert.avatar_url)}
                         alt={expert.name}
                       />
                     ) : null}
@@ -111,7 +112,8 @@ export function InstallWorkflowPicker({
                     className="min-w-0 flex-1"
                   >
                     <Text
-                      variant="body-medium"
+                      variant="body"
+                      weight="medium"
                       data-slot="install-workflow-picker-option-title"
                       className="truncate"
                     >
@@ -155,6 +157,7 @@ export function InstallWorkflowPicker({
                   type="button"
                   variant="toggle"
                   size="xs"
+                  shape="sharp"
                   data-slot="install-workflow-picker-source"
                   aria-pressed={source === option.id}
                   onClick={() => setSource(option.id)}
@@ -221,7 +224,8 @@ export function InstallWorkflowPicker({
                           className="min-w-0 flex-1"
                         >
                           <Text
-                            variant="body-medium"
+                            variant="body"
+                            weight="medium"
                             data-slot="install-workflow-picker-option-title"
                             className="truncate"
                           >
@@ -260,7 +264,8 @@ export function InstallWorkflowPicker({
                           className="min-w-0 flex-1"
                         >
                           <Text
-                            variant="body-medium"
+                            variant="body"
+                            weight="medium"
                             data-slot="install-workflow-picker-option-title"
                             className="truncate"
                           >

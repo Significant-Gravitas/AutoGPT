@@ -1,7 +1,9 @@
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { RunStatusBadge } from "@/components/molecules/RunStatusBadge/RunStatusBadge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { beautifyString } from "@/lib/utils";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
+import { beautifyString, cn } from "@/lib/utils";
 import { ContentRenderer } from "./ContentRenderer";
 import { ScrollArea } from "@/components/molecules/ScrollArea/ScrollArea";
 import { useState } from "react";
@@ -12,6 +14,7 @@ import { useShallow } from "zustand/react/shallow";
 import {
   NodeDataType,
   getExecutionEntries,
+  getExecutionSummary,
   normalizeToArray,
 } from "../helpers";
 import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
@@ -31,6 +34,7 @@ export const ViewMoreData = ({
   );
 
   const reversedExecutionResults = [...executionResults].reverse();
+  const summary = getExecutionSummary(executionResults);
 
   const handleCopy = (key: string, value: any) => {
     const textToCopy =
@@ -56,21 +60,33 @@ export const ViewMoreData = ({
       title="View Data"
       styling={{ width: "600px", paddingRight: "16px" }}
     >
+      <Text variant="small" tone="secondary" className="my-2">
+        {summary}
+      </Text>
       <Dialog.Trigger>
         <Button
           variant="secondary"
           size="small"
           className="h-fit w-fit min-w-0"
         >
-          <Text variant="small-medium-tight" as="span" tone="inherit">
+          <Text
+            variant="small"
+            weight="medium"
+            leading="4"
+            as="span"
+            tone="inherit"
+          >
             View More
           </Text>
         </Button>
       </Dialog.Trigger>
       <Dialog.Content>
-        <div className="flex flex-col gap-4">
+        <div className={cn("flex flex-col gap-4", HIDDEN_FROM_REPLAY)}>
           <Text variant="h4" tone="primary">
             Complete {dataType === "input" ? "Input" : "Output"} Data
+          </Text>
+          <Text variant="small" tone="secondary">
+            {summary}
           </Text>
 
           <ScrollArea className="h-full">
@@ -78,14 +94,24 @@ export const ViewMoreData = ({
               {reversedExecutionResults.map((result) => (
                 <div
                   key={result.node_exec_id}
+                  role="group"
+                  aria-label={`Execution ${result.node_exec_id}`}
                   className="rounded-3xl border border-node-border bg-surface p-4 shadow-sm"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <RunStatusBadge status={result.status} />
                     <Text variant="body" tone="secondary">
                       Execution ID:
                     </Text>
-                    <div className="rounded-full border border-border-strong bg-surface-muted px-2 py-1">
-                      <Text variant="small-medium-mono-tight" as="p">
+                    <div className="min-w-0 rounded-pill border border-border-strong bg-surface-muted px-2 py-1">
+                      <Text
+                        variant="small"
+                        weight="medium"
+                        mono
+                        className="break-all"
+                        leading="4"
+                        as="p"
+                      >
                         {result.node_exec_id}
                       </Text>
                     </div>
@@ -106,15 +132,23 @@ export const ViewMoreData = ({
                         return (
                           <div key={key} className="flex flex-col gap-2">
                             <div className="flex items-center gap-2">
-                              <Text variant="body-semibold" tone="secondary">
+                              <Text
+                                variant="body"
+                                weight="semibold"
+                                tone="secondary"
+                              >
                                 Pin:
                               </Text>
-                              <Text variant="body-medium" tone="body">
+                              <Text variant="body" weight="medium" tone="body">
                                 {beautifyString(key)}
                               </Text>
                             </div>
                             <div className="w-full space-y-2">
-                              <Text variant="body-semibold" tone="secondary">
+                              <Text
+                                variant="body"
+                                weight="semibold"
+                                tone="secondary"
+                              >
                                 Data:
                               </Text>
                               <div className="relative space-y-2">

@@ -1,6 +1,7 @@
 """The v2 marketplace routes: searches, library adds and media uploads."""
 
 import io
+from contextlib import asynccontextmanager
 from typing import Optional
 from unittest.mock import AsyncMock, Mock
 
@@ -14,6 +15,10 @@ from prisma.enums import APIKeyPermission, SubmissionStatus
 
 from backend.api.features.library.exceptions import (
     LibraryAgentInAnotherOrganizationError,
+)
+from backend.api.features.store import db as store_db
+from backend.api.features.store.submission_deletion_test_helpers import (
+    mock_submission_deletion,
 )
 
 from .errors import add_v2_exception_handlers
@@ -185,6 +190,23 @@ async def test_oversized_media_is_refused_without_being_read_whole(
     store.assert_not_awaited()
 
 
+def _grant_live_graph_writes(mocker: pytest_mock.MockFixture) -> None:
+    """The deletion runs under the graph's live access barrier and a row lock,
+    in a transaction; grant all three."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    @asynccontextmanager
+    async def transaction():
+        yield Mock()
+
+    mocker.patch.object(store_db, "live_agent_graph_access_barrier", allowed)
+    mocker.patch.object(store_db, "transaction", transaction)
+    mocker.patch.object(store_db, "_lock_store_row", AsyncMock(return_value=True))
+
+
 class _CountingBody(io.BytesIO):
     bytes_read = 0
 
@@ -209,17 +231,8 @@ def test_a_submission_that_cannot_be_deleted_says_why(
     status: SubmissionStatus,
     expected: int,
 ):
-    version = Mock(
-        id="slv-1",
-        storeListingId="sl-1",
-        submissionStatus=status,
-        StoreListing=Mock(owningOrgId=owning_org_id, owningUserId="user-1"),
-    )
-    client = AsyncMock()
-    client.find_unique.return_value = version
-    client.count.return_value = 1
-    mocker.patch.object(
-        prisma.models.StoreListingVersion, "prisma", return_value=client
+    mock_submission_deletion(
+        mocker, owning_user_id="user-1", owning_org_id=owning_org_id, status=status
     )
     app = fastapi.FastAPI()
     app.include_router(v2_router)

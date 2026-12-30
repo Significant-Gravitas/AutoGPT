@@ -19,7 +19,17 @@ interface Props {
   trailing?: ReactNode;
   /** Stands in for the send button, e.g. dictation while the field is empty. */
   action?: ReactNode;
+  autoFocus?: boolean;
 }
+
+// One line tall, growing to about six. DictationField stands in at this size.
+export const inputBox = {
+  minHeight: 52,
+  maxHeight: 156,
+  paddingTop: 16,
+  paddingBottom: spacing.xs,
+  paddingHorizontal: spacing.lg,
+} as const;
 
 /** The text above a row of buttons; the card around it is the composer's. */
 export function ComposerField({
@@ -34,6 +44,7 @@ export function ComposerField({
   isDisabled,
   trailing,
   action,
+  autoFocus,
 }: Props) {
   const styles = useStyles();
   const colors = useColors();
@@ -53,6 +64,7 @@ export function ComposerField({
       multiline
       value={text}
       onChangeText={onChangeText}
+      autoFocus={autoFocus}
       editable={!isDisabled}
       placeholder={placeholder}
       placeholderTextColor={colors.textTertiary}
@@ -88,15 +100,10 @@ export function ComposerField({
 }
 
 const useStyles = createStyles((colors) => ({
-  // One line tall, growing to about six.
   input: {
     ...type.body,
+    ...inputBox,
     color: colors.text,
-    minHeight: 52,
-    maxHeight: 156,
-    paddingTop: 16,
-    paddingBottom: spacing.xs,
-    paddingHorizontal: spacing.lg,
     textAlignVertical: "top",
   },
   row: {

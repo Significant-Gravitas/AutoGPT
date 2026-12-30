@@ -4,10 +4,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import orjson
 import pytest
+from prisma.models import AgentPreset
 from pydantic import SecretStr
 
 from backend.api.features.library import db as library_db_module
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot.context import set_turn_unattended
+from backend.copilot.model import ChatSession
 from backend.data.execution import (
     ExecutionStatus,
     GraphExecutionMeta,
@@ -24,6 +27,9 @@ from backend.executor.utils import is_credential_validation_error_message
 from backend.util.exceptions import (
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
+    NotAuthorizedError,
+    NotFoundError,
+    ScheduleCreatorAccessRevoked,
 )
 
 from ._test_data import (
@@ -44,6 +50,19 @@ setup_firecrawl_test_data = setup_firecrawl_test_data
 setup_subagent_test_data = setup_subagent_test_data
 
 
+@pytest.fixture(autouse=True)
+def mock_personal_scope_for_unit_tests(request, monkeypatch):
+    if "server" not in request.fixturenames:
+        monkeypatch.setattr(
+            "backend.copilot.tools.utils.orgs_db",
+            lambda: MagicMock(
+                get_user_default_team=AsyncMock(
+                    return_value=("personal-org", "personal-team")
+                )
+            ),
+        )
+
+
 @pytest.fixture(scope="session", autouse=True)
 def mock_embedding_functions():
     """Mock embedding functions for all tests to avoid database/API dependencies."""
@@ -53,6 +72,15 @@ def mock_embedding_functions():
         return_value=True,
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def mock_chat_share_link():
+    with patch(
+        "backend.copilot.tools.run_agent._safe_link_to_chat_share",
+        new_callable=AsyncMock,
+    ) as link:
+        yield link
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -191,10 +219,60 @@ async def test_run_agent_invalid_agent_id(setup_test_data):
     assert isinstance(response.output, str)
     result_data = orjson.loads(response.output)
     assert "message" in result_data
-    # Should get an error about failed setup or not found
-    assert any(
-        phrase in result_data["message"].lower() for phrase in ["not found", "failed"]
+    assert "not found" in result_data["message"].lower()
+    # A slug naming no workflow is an error with the code every tool uses.
+    assert result_data.get("error") == "agent_not_found"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_run_agent_unavailable_store_version_is_agent_not_found(setup_test_data):
+    """A listing whose version is no longer available names no workflow: the
+    same agent_not_found as an unknown slug, not a failure."""
+    user = setup_test_data["user"]
+
+    with patch(
+        "backend.copilot.tools.run_agent.fetch_graph_from_store_slug",
+        AsyncMock(side_effect=NotFoundError("version unavailable")),
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug="alice/digest",
+            inputs={},
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    assert result_data.get("type") == "error"
+    assert result_data.get("error") == "agent_not_found"
+    assert "alice/digest" in result_data["message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_run_agent_unknown_library_agent_id(setup_test_data):
+    """A library_agent_id naming nothing is agent_not_found, as in
+    view_agent_output."""
+    user = setup_test_data["user"]
+    unknown = str(uuid.uuid4())
+
+    response = await RunAgentTool().execute(
+        user_id=user.id,
+        session_id=str(uuid.uuid4()),
+        tool_call_id=str(uuid.uuid4()),
+        library_agent_id=unknown,
+        inputs={},
+        dry_run=False,
+        session=make_session(user_id=user.id),
     )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    assert result_data.get("type") == "error"
+    assert result_data.get("error") == "agent_not_found"
+    assert unknown in result_data["message"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -353,7 +431,11 @@ async def test_run_agent_missing_sub_agent_credentials(setup_subagent_test_data)
     library_agent = setup_subagent_test_data["library_agent"]
 
     tool = RunAgentTool()
-    session = make_session(user_id=user.id)
+    session = make_session(
+        user_id=user.id,
+        organization_id=library_agent.organization_id,
+        team_id=library_agent.team_id,
+    )
 
     response = await tool.execute(
         user_id=user.id,
@@ -371,7 +453,7 @@ async def test_run_agent_missing_sub_agent_credentials(setup_subagent_test_data)
 
     assert result_data.get("type") == "setup_requirements", (
         "Expected the inline setup card for the sub-agent's Firecrawl "
-        f"credentials, got: {result_data.get('type')}"
+        f"credentials, got: {result_data}"
     )
     missing = result_data["setup_info"]["user_readiness"]["missing_credentials"]
     assert [c["provider"] for c in missing.values()] == ["firecrawl"]
@@ -438,6 +520,7 @@ async def test_run_agent_invalid_slug_format(setup_test_data):
     # Should return error
     assert result_data.get("type") == "error"
     assert "username/agent-name" in result_data["message"]
+    assert result_data.get("error") == "missing_identifier"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -611,6 +694,7 @@ async def test_missing_credentials_reuses_one_credential_scope_snapshot(
         "github_api_key": (field, {("node-1", "credentials")}, True)
     }
     store = MagicMock()
+    store.scoped.return_value = store
     store.get_all_creds = AsyncMock(
         return_value=[
             APIKeyCredentials(
@@ -629,16 +713,17 @@ async def test_missing_credentials_reuses_one_credential_scope_snapshot(
     )
     store.get_all_creds.side_effect = [store.get_all_creds.return_value, []]
     credentials_manager = MagicMock(store=store)
+    credentials_manager.scoped.return_value = credentials_manager
     experts = MagicMock()
+    experts.resolve_private_expert_tenancy = AsyncMock(
+        return_value=("expert-org", "expert-team")
+    )
     experts.expert_allowed_credential_ids = AsyncMock(return_value=[])
+    experts.seeded_expert_credential_ids = AsyncMock(return_value=[])
 
     with (
         patch(
             "backend.copilot.tools.utils.IntegrationCredentialsManager",
-            return_value=credentials_manager,
-        ),
-        patch(
-            "backend.copilot.tools.expert_scope.IntegrationCredentialsManager",
             return_value=credentials_manager,
         ),
         patch(
@@ -674,10 +759,12 @@ async def test_missing_credentials_reuses_one_credential_scope_snapshot(
     assert "spare-credential" in response.message
     assert "wrong-type" not in response.message
     selections.assert_awaited_once_with("test-session")
+    store.scoped.assert_called_once_with("expert-org")
     store.get_all_creds.assert_awaited_once_with("test-user")
-    experts.expert_allowed_credential_ids.assert_awaited_once_with(
+    experts.seeded_expert_credential_ids.assert_awaited_once_with(
         "test-user", "expert-a"
     )
+    experts.expert_allowed_credential_ids.assert_not_awaited()
 
 
 def test_is_credential_validation_error_message_recognises_credential_strings():
@@ -904,6 +991,114 @@ async def test_run_agent_schedule_credential_race_returns_setup_card(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_the_scheduler_refuses_its_creator_says_why(
+    setup_test_data, caplog
+):
+    """The scheduler's own check of the creator's access refuses the
+    schedule: Otto hears the scheduler's message as it is, not a failure to
+    process the request, and nothing is logged as an error."""
+    user = setup_test_data["user"]
+    store_submission = setup_test_data["store_submission"]
+    refusal = (
+        "You can no longer run workflows in this workspace, so the "
+        "schedule wasn't created."
+    )
+    fake_scheduler = AsyncMock()
+    fake_scheduler.add_execution_schedule.side_effect = ScheduleCreatorAccessRevoked(
+        refusal
+    )
+
+    with (
+        patch(
+            "backend.copilot.tools.run_agent.get_scheduler_client",
+            return_value=fake_scheduler,
+        ),
+        caplog.at_level("ERROR", logger="backend.copilot.tools.run_agent"),
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug=f"{user.email.split('@')[0]}/{store_submission.slug}",
+            inputs={"test_input": "value"},
+            schedule_name="My Schedule",
+            cron="0 9 * * *",
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    result = orjson.loads(response.output)
+    assert (result["message"], result.get("error")) == (refusal, "not_authorized")
+    assert [r for r in caplog.records if r.levelname == "ERROR"] == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_another_refusal_from_the_scheduler_is_answered_as_a_failure(
+    setup_test_data,
+):
+    """A refusal from the scheduler other than its check of the creator's
+    access, such as a job made out for another user, is answered as any
+    other failure is, not passed on word for word as that check's is."""
+    user = setup_test_data["user"]
+    store_submission = setup_test_data["store_submission"]
+    other = "User ID does not match the job's user ID"
+    fake_scheduler = AsyncMock()
+    fake_scheduler.add_execution_schedule.side_effect = NotAuthorizedError(other)
+
+    with patch(
+        "backend.copilot.tools.run_agent.get_scheduler_client",
+        return_value=fake_scheduler,
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug=f"{user.email.split('@')[0]}/{store_submission.slug}",
+            inputs={"test_input": "value"},
+            schedule_name="My Schedule",
+            cron="0 9 * * *",
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    result = orjson.loads(response.output)
+    assert result["message"].startswith("Failed to process request")
+    assert (result["message"], result.get("error")) != (other, "not_authorized")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_whose_attach_is_refused_is_answered_as_before(
+    setup_test_data,
+):
+    """An attach the database manager refuses in its own call is a
+    NotAuthorizedError too, but its message names only why it was refused:
+    answered as any other failure, not passed on as the scheduler's message
+    is."""
+    from backend.data.scoped_writes import ScopedWriteRefused
+
+    user = setup_test_data["user"]
+    store_submission = setup_test_data["store_submission"]
+    with patch(
+        "backend.copilot.tools.run_agent.get_or_create_library_agent",
+        new=AsyncMock(side_effect=ScopedWriteRefused("workspace_access_revoked")),
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug=f"{user.email.split('@')[0]}/{store_submission.slug}",
+            inputs={"test_input": "value"},
+            schedule_name="My Schedule",
+            cron="0 9 * * *",
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    result = orjson.loads(response.output)
+    assert result["message"].startswith("Failed to process request")
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_run_agent_schedule_in_expert_session_stamps_expert_id(
     setup_test_data,
     request,
@@ -1117,7 +1312,11 @@ async def test_schedule_rejects_invalid_explicit_timezone(setup_test_data):
 
 
 async def _schedule_with_timezone(
-    setup_test_data, *, stored_timezone: str, **run_agent_kwargs
+    setup_test_data,
+    *,
+    stored_timezone: str,
+    session: ChatSession | None = None,
+    **run_agent_kwargs,
 ):
     """Schedule an agent and hand back (response, scheduler mock, library-agent spy)."""
     user = setup_test_data["user"]
@@ -1162,7 +1361,7 @@ async def _schedule_with_timezone(
             schedule_name="My Schedule",
             cron="0 10 * * *",
             dry_run=False,
-            session=make_session(user_id=user.id),
+            session=session or make_session(user_id=user.id),
             **run_agent_kwargs,
         )
     return response, fake_scheduler, library_agent_spy
@@ -1174,6 +1373,45 @@ def _fake_user_db(stored_timezone: str):
     fake = MagicMock()
     fake.get_user_by_id = AsyncMock(return_value=MagicMock(timezone=stored_timezone))
     return MagicMock(return_value=fake)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_answers_with_its_schedule_and_still_saves_a_preset(
+    setup_test_data,
+):
+    """A scheduling call answered as a run, so a client polled the schedule's
+    id as one; it now answers with the schedule. Saving a preset, which only
+    a started run or schedule does, still happens."""
+    # In the user's personal team, where the workflow and its library entry
+    # are: a preset is saved only for a workflow reached in the chat's scope.
+    user = setup_test_data["user"]
+    organization_id, team_id = await get_user_default_team(user.id)
+    response, fake_scheduler, _ = await _schedule_with_timezone(
+        setup_test_data,
+        stored_timezone="UTC",
+        session=make_session(
+            user_id=user.id, organization_id=organization_id, team_id=team_id
+        ),
+        save_as_preset=True,
+    )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    try:
+        assert result_data["type"] == "schedule_created"
+        assert (
+            result_data["schedule_id"]
+            == fake_scheduler.add_execution_schedule.return_value.id
+        )
+        assert "execution_id" not in result_data
+        assert result_data["name"] == "My Schedule"
+        assert result_data["cron"] == "0 10 * * *"
+        assert result_data["timezone"] == "UTC"
+        assert result_data["saved_preset_id"]
+    finally:
+        # The preset is real: leave nothing for the session's later tests.
+        if preset_id := result_data.get("saved_preset_id"):
+            await AgentPreset.prisma().delete_many(where={"id": preset_id})
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1324,6 +1562,14 @@ async def test_run_agent_attributes_execution_to_session_org(mocker, expert_id):
     lib.graph_version = 1
     lib.name = "Test Agent"
     lib.id = "lib-1"
+    lib.organization_id = session.organization_id
+    lib.team_id = session.team_id
+    library_client = MagicMock()
+    library_client.get_library_agent_by_graph_id = AsyncMock(return_value=lib)
+    mocker.patch(
+        "backend.copilot.tools.run_agent.library_db",
+        MagicMock(return_value=library_client),
+    )
     mocker.patch(
         "backend.copilot.tools.run_agent.get_or_create_library_agent",
         AsyncMock(return_value=lib),
@@ -1333,7 +1579,7 @@ async def test_run_agent_attributes_execution_to_session_org(mocker, expert_id):
     )
     default_team = AsyncMock(return_value=("personal-org", "personal-team"))
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(get_user_default_team=default_team),
     )
 
@@ -1373,19 +1619,17 @@ async def test_run_agent_attributes_execution_to_session_org(mocker, expert_id):
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
-    "origin, dry_run, gate_approved, expected",
+    "origin, dry_run",
     [
-        ("interactive", False, False, True),
-        (None, False, False, True),
-        ("automation", False, False, False),
-        ("interactive", True, False, False),
-        # The card was the question; the run keeps the graph's own setting.
-        ("interactive", False, True, False),
+        ("interactive", False),
+        (None, False),
+        ("automation", False),
+        ("interactive", True),
     ],
 )
-async def test_run_agent_pauses_irreversible_actions_for_attended_chats(
-    mocker, origin, dry_run, gate_approved, expected
-):
+async def test_a_workflow_otto_starts_gets_no_forced_pause(mocker, origin, dry_run):
+    """No step of a run pauses for a review of its own any more, whoever is
+    watching the chat that started it: the run takes no pause setting."""
     from backend.copilot.model import ChatSessionMetadata
 
     tool = RunAgentTool()
@@ -1417,92 +1661,19 @@ async def test_run_agent_pauses_irreversible_actions_for_attended_chats(
         graph_credentials={},
         inputs={},
         dry_run=dry_run,
-        gate_approved=gate_approved,
     )
 
-    assert add.await_args.kwargs["pause_irreversible_actions"] is expected
-
-
-@pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize(
-    "chain, expected",
-    [
-        # A sub-session of a person's chat pauses as that chat would.
-        (["interactive"], True),
-        # So does a sub of a sub of one.
-        (["automation-sub", "interactive"], True),
-        # A sub of a schedule or an AutoPilot block run does not: unchanged.
-        (["automation"], False),
-        # One whose chat is gone cannot prove nobody is watching.
-        ([], True),
-    ],
-)
-async def test_run_agent_in_a_sub_session_pauses_as_the_chat_it_came_from(
-    mocker, chain, expected
-):
-    from backend.copilot.model import ChatSessionMetadata
-
-    sessions = {}
-    for index, origin in enumerate(chain):
-        if origin == "automation-sub":
-            sessions[f"chat-{index}"] = ChatSessionMetadata(
-                origin="automation", delegated_by_session_id=f"chat-{index + 1}"
-            )
-        else:
-            sessions[f"chat-{index}"] = ChatSessionMetadata(origin=origin)
-
-    async def metadata(session_id):
-        found = sessions.get(session_id)
-        return None if found is None else MagicMock(metadata=found)
-
-    mocker.patch(
-        "backend.copilot.model.chat_db",
-        return_value=MagicMock(
-            get_chat_session_metadata=AsyncMock(side_effect=metadata)
-        ),
-    )
-
-    tool = RunAgentTool()
-    session = make_session(user_id="user-1")
-    session.metadata = ChatSessionMetadata(
-        origin="automation", delegated_by_session_id="chat-0"
-    )
-    session.organization_id = "org-1"
-
-    lib = MagicMock(graph_id="graph-1", graph_version=1, id="lib-1")
-    lib.name = "Test Agent"
-    mocker.patch(
-        "backend.copilot.tools.run_agent.get_or_create_library_agent",
-        AsyncMock(return_value=lib),
-    )
-    mocker.patch("backend.copilot.tools.run_agent.track_chat_outcome")
-    mocker.patch(
-        "backend.copilot.tools.run_agent._safe_link_to_chat_share", AsyncMock()
-    )
-    add = mocker.patch(
-        "backend.copilot.tools.run_agent.execution_utils.add_graph_execution",
-        AsyncMock(return_value=MagicMock(id="exec-1")),
-    )
-    graph = MagicMock(id="graph-1", version=1)
-    graph.name = "Test Agent"
-
-    await tool._run_agent(
-        user_id="user-1",
-        session=session,
-        graph=graph,
-        graph_credentials={},
-        inputs={},
-        dry_run=False,
-    )
-
-    assert add.await_args.kwargs["pause_irreversible_actions"] is expected
+    add.assert_awaited_once()
+    kwargs = add.await_args.kwargs
+    assert "pause_irreversible_actions" not in kwargs
+    assert not any("pause" in name for name in kwargs)
 
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("external_caller", [False, True])
 async def test_a_run_an_api_caller_starts_names_no_chat(mocker, external_caller):
     """An MCP call's session is never saved: a run pointing at it would ask its
-    approvals there, and pause irreversible blocks on resume for want of it."""
+    approvals there."""
     from backend.data.execution import ExecutionTrigger
 
     tool = RunAgentTool()
@@ -1534,7 +1705,6 @@ async def test_a_run_an_api_caller_starts_names_no_chat(mocker, external_caller)
         graph_credentials={},
         inputs={},
         dry_run=False,
-        gate_approved=False,
     )
 
     kwargs = add.await_args.kwargs
@@ -1547,9 +1717,7 @@ async def test_a_run_an_api_caller_starts_names_no_chat(mocker, external_caller)
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_run_agent_falls_back_to_default_team_for_tenantless_session(mocker):
-    """Sessions created before org tagging carry no org — the run must fall
-    back to the user's default team instead of executing tenant-blind."""
+async def test_run_agent_personal_session_stays_personal(mocker):
     from unittest.mock import MagicMock
 
     tool = RunAgentTool()
@@ -1561,6 +1729,14 @@ async def test_run_agent_falls_back_to_default_team_for_tenantless_session(mocke
     lib.graph_version = 1
     lib.name = "Test Agent"
     lib.id = "lib-1"
+    lib.organization_id = None
+    lib.team_id = None
+    library_client = MagicMock()
+    library_client.get_library_agent_by_graph_id = AsyncMock(return_value=lib)
+    mocker.patch(
+        "backend.copilot.tools.run_agent.library_db",
+        MagicMock(return_value=library_client),
+    )
     mocker.patch(
         "backend.copilot.tools.run_agent.get_or_create_library_agent",
         AsyncMock(return_value=lib),
@@ -1570,7 +1746,7 @@ async def test_run_agent_falls_back_to_default_team_for_tenantless_session(mocke
     )
     default_team = AsyncMock(return_value=("personal-org", "personal-team"))
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(get_user_default_team=default_team),
     )
 
@@ -1602,9 +1778,10 @@ async def test_run_agent_falls_back_to_default_team_for_tenantless_session(mocke
     )
 
     assert response is not None
-    assert captured["organization_id"] == "personal-org"
-    assert captured["team_id"] == "personal-team"
-    default_team.assert_awaited_once()
+    assert isinstance(response, ExecutionStartedResponse)
+    assert captured["organization_id"] is None
+    assert captured["team_id"] is None
+    default_team.assert_not_called()
 
 
 async def test_run_agent_redirects_webhook_trigger_agent():
@@ -1622,6 +1799,8 @@ async def test_run_agent_redirects_webhook_trigger_agent():
     lib_agent.id = "lib-wh"
     lib_agent.graph_id = "graph-wh"
     lib_agent.graph_version = 1
+    lib_agent.organization_id = None
+    lib_agent.team_id = None
 
     graph = MagicMock()
     graph.id = "graph-wh"
@@ -1728,6 +1907,8 @@ async def test_run_preset_executes_with_merged_inputs():
     preset.inputs = {"a": 1, "b": 2}
     preset.credentials = {}
     preset.expert_id = None
+    preset.organization_id = session.organization_id
+    preset.team_id = session.team_id
 
     graph = MagicMock()
     graph.id = "g1"
@@ -1740,12 +1921,15 @@ async def test_run_preset_executes_with_merged_inputs():
     library_agent.graph_id = "g1"
     library_agent.graph_version = 2
     library_agent.name = "My Agent"
+    library_agent.organization_id = session.organization_id
+    library_agent.team_id = session.team_id
 
     execution = MagicMock()
     execution.id = "exec1"
 
     mock_lib_db = MagicMock()
     mock_lib_db.get_preset = AsyncMock(return_value=preset)
+    mock_lib_db.get_library_agent_by_graph_id = AsyncMock(return_value=library_agent)
     mock_graph_db = MagicMock()
     mock_graph_db.get_graph = AsyncMock(return_value=graph)
     add_exec = AsyncMock(return_value=execution)
@@ -1774,6 +1958,64 @@ async def test_run_preset_executes_with_merged_inputs():
     kwargs = add_exec.await_args.kwargs
     assert kwargs["preset_id"] == "p1"
     assert kwargs["inputs"] == {"a": 1, "b": 99}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_public_marketplace_graph_installs_into_destination_scope():
+    tool = RunAgentTool()
+    session = make_session(user_id="consumer-1")
+    session.organization_id = "destination-org"
+    session.team_id = "destination-team"
+    graph = MagicMock()
+    graph.id = "publisher-graph"
+    graph.version = 4
+    graph.name = "Public Agent"
+    graph.organization_id = "publisher-org"
+    graph.team_id = None
+    library_agent = MagicMock()
+    library_agent.id = "lib-1"
+    library_agent.graph_id = graph.id
+    library_agent.graph_version = graph.version
+    library_agent.name = graph.name
+    library_agent.organization_id = session.organization_id
+    library_agent.team_id = session.team_id
+    library_client = MagicMock()
+    library_client.get_library_agent_by_graph_id = AsyncMock(return_value=None)
+    install = AsyncMock(return_value=library_agent)
+    add_exec = AsyncMock(return_value=MagicMock(id="exec-1"))
+
+    with (
+        patch(
+            "backend.copilot.tools.run_agent.library_db", return_value=library_client
+        ),
+        patch(
+            "backend.copilot.tools.run_agent.get_or_create_library_agent",
+            new=install,
+        ),
+        patch(
+            "backend.copilot.tools.run_agent.execution_utils.add_graph_execution",
+            new=add_exec,
+        ),
+        patch(
+            "backend.copilot.tools.run_agent._safe_link_to_chat_share",
+            new=AsyncMock(),
+        ),
+    ):
+        result = await tool._run_agent(
+            user_id="consumer-1",
+            session=session,
+            graph=graph,
+            graph_credentials={},
+            inputs={},
+            dry_run=False,
+        )
+
+    assert isinstance(result, ExecutionStartedResponse)
+    install.assert_awaited_once_with(
+        graph, "consumer-1", "destination-org", "destination-team"
+    )
+    assert add_exec.await_args.kwargs["organization_id"] == "destination-org"
+    assert add_exec.await_args.kwargs["team_id"] == "destination-team"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1835,6 +2077,8 @@ async def test_run_preset_rejects_webhook_trigger():
     preset.graph_id = "g-wh"
     preset.graph_version = 1
     preset.expert_id = None
+    preset.organization_id = None
+    preset.team_id = None
     preset.inputs = {"repo": "owner/repo"}
     preset.credentials = {}
 
@@ -1877,7 +2121,7 @@ async def test_maybe_save_preset_returns_none_when_flag_off():
         graph=graph,
         graph_credentials={},
         params=RunAgentInput(),
-        expert_id=None,
+        session=make_session(user_id="u1"),
     )
     assert result is None
 
@@ -1894,14 +2138,22 @@ async def test_maybe_save_preset_creates_with_default_name():
     created.id = "preset-new"
     mock_lib_db = MagicMock()
     mock_lib_db.create_preset = AsyncMock(return_value=created)
+    session = make_session(
+        user_id="u1",
+        expert_id="expert-1",
+        organization_id="org-1",
+        team_id="team-1",
+    )
 
-    with patch("backend.copilot.tools.run_agent.library_db", return_value=mock_lib_db):
+    with (
+        patch("backend.copilot.tools.run_agent.library_db", return_value=mock_lib_db),
+    ):
         result = await tool._maybe_save_preset(
             user_id="u1",
             graph=graph,
             graph_credentials={},
             params=RunAgentInput(save_as_preset=True, inputs={"x": 1}),
-            expert_id="expert-1",
+            session=session,
         )
 
     assert result == "preset-new"
@@ -1910,6 +2162,12 @@ async def test_maybe_save_preset_creates_with_default_name():
     assert preset_arg.inputs == {"x": 1}
     assert preset_arg.graph_id == "g1"
     assert mock_lib_db.create_preset.await_args.kwargs["expert_id"] == "expert-1"
+    assert mock_lib_db.create_preset.await_args.kwargs["organization_id"] == "org-1"
+    assert mock_lib_db.create_preset.await_args.kwargs["team_id"] == "team-1"
+    # Keyed by an id minted for it: a resend after a lost answer finds the
+    # preset this save made.
+    preset_id = mock_lib_db.create_preset.await_args.kwargs["preset_id"]
+    assert uuid.UUID(preset_id).version == 4
 
 
 def _completed_run_mocks(
@@ -1927,6 +2185,14 @@ def _completed_run_mocks(
     lib.graph_version = 1
     lib.name = "Test Agent"
     lib.id = "lib-1"
+    lib.organization_id = "org-1"
+    lib.team_id = "team-1"
+    library_client = MagicMock()
+    library_client.get_library_agent_by_graph_id = AsyncMock(return_value=lib)
+    mocker.patch(
+        "backend.copilot.tools.run_agent.library_db",
+        MagicMock(return_value=library_client),
+    )
     mocker.patch(
         "backend.copilot.tools.run_agent.get_or_create_library_agent",
         AsyncMock(return_value=lib),
@@ -1935,7 +2201,7 @@ def _completed_run_mocks(
         "backend.copilot.tools.run_agent._safe_link_to_chat_share", AsyncMock()
     )
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(
             get_user_default_team=AsyncMock(return_value=("org-1", "team-1"))
         ),
@@ -2120,8 +2386,14 @@ async def test_run_preset_refuses_uninstalled_workflow_for_expert():
 
     tool = RunAgentTool()
     session = make_session(user_id="preset-user", expert_id="expert-a")
+    # Saved in the chat's workspace, so only the installed gate can refuse it.
     preset = MagicMock(
-        expert_id="expert-a", graph_id="graph-out", graph_version=1, inputs={}
+        expert_id="expert-a",
+        graph_id="graph-out",
+        graph_version=1,
+        inputs={},
+        organization_id=session.organization_id,
+        team_id=session.team_id,
     )
     lib_db = MagicMock()
     lib_db.get_preset = AsyncMock(return_value=preset)

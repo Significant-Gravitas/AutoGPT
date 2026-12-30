@@ -1,5 +1,6 @@
 import base64
 from enum import Enum
+from json import JSONDecodeError
 from logging import getLogger
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -25,6 +26,19 @@ def _convert_bools(
     if isinstance(obj, dict):
         return {k: _convert_bools(v) for k, v in obj.items()}
     return obj
+
+
+def _record_url(
+    base_id: str,
+    table_id_or_name: str,
+    record_id: str | None = None,
+) -> str:
+    """Build an Airtable Records API URL with a percent-encoded table segment."""
+    encoded_table = quote(table_id_or_name, safe="")
+    url = f"https://api.airtable.com/v0/{base_id}/{encoded_table}"
+    if record_id is not None:
+        url = f"{url}/{quote(record_id, safe='')}"
+    return url
 
 
 class AirtableWebhookEvent(str, Enum):
@@ -883,7 +897,7 @@ async def list_records(
         params["recordMetadata"] = record_metadata
 
     response = await Requests().get(
-        f"https://api.airtable.com/v0/{base_id}/{table_id_or_name}",
+        _record_url(base_id, table_id_or_name),
         headers={"Authorization": credentials.auth_header()},
         json=_convert_bools(params),
     )
@@ -898,7 +912,7 @@ async def get_record(
 ) -> dict[str, dict[str, dict[str, str]]]:
 
     response = await Requests().get(
-        f"https://api.airtable.com/v0/{base_id}/{table_id_or_name}/{record_id}",
+        _record_url(base_id, table_id_or_name, record_id),
         headers={"Authorization": credentials.auth_header()},
     )
     return response.json()
@@ -927,7 +941,7 @@ async def update_multiple_records(
     params["records"] = [_convert_bools(record) for record in records]
 
     response = await Requests().patch(
-        f"https://api.airtable.com/v0/{base_id}/{table_id_or_name}",
+        _record_url(base_id, table_id_or_name),
         headers={"Authorization": credentials.auth_header()},
         json=_convert_bools(params),
     )
@@ -954,7 +968,7 @@ async def update_record(
         params["fields"] = fields
 
     response = await Requests().patch(
-        f"https://api.airtable.com/v0/{base_id}/{table_id_or_name}/{record_id}",
+        _record_url(base_id, table_id_or_name, record_id),
         headers={"Authorization": credentials.auth_header()},
         json=_convert_bools(params),
     )
@@ -988,7 +1002,7 @@ async def create_record(
         params["typecast"] = typecast
 
     response = await Requests().post(
-        f"https://api.airtable.com/v0/{base_id}/{table_id_or_name}",
+        _record_url(base_id, table_id_or_name),
         headers={"Authorization": credentials.auth_header()},
         json=_convert_bools(params),
     )
@@ -1005,7 +1019,7 @@ async def delete_multiple_records(
 
     query_string = "&".join([f"records[]={quote(record)}" for record in records])
     response = await Requests().delete(
-        f"https://api.airtable.com/v0/{base_id}/{table_id_or_name}?{query_string}",
+        f"{_record_url(base_id, table_id_or_name)}?{query_string}",
         headers={"Authorization": credentials.auth_header()},
     )
     return response.json()
@@ -1019,7 +1033,7 @@ async def delete_record(
 ) -> dict[str, dict[str, dict[str, str]]]:
 
     response = await Requests().delete(
-        f"https://api.airtable.com/v0/{base_id}/{table_id_or_name}/{record_id}",
+        _record_url(base_id, table_id_or_name, record_id),
         headers={"Authorization": credentials.auth_header()},
     )
     return response.json()
@@ -1089,17 +1103,22 @@ async def list_webhook_payloads(
         headers={"Authorization": credentials.auth_header()},
     )
     try:
-        logger.info(f"Response: {response.json()}")
-        return ListWebhookPayloadsResponse(
-            payloads=response.json().get("payloads", []),
-            cursor=response.json().get("cursor"),
-            might_have_more=response.json().get("might_have_more") == "True",
-            payloadFormat=response.json().get("payloadFormat", "v0"),
+        data = response.json()
+        result = ListWebhookPayloadsResponse(
+            payloads=data.get("payloads", []),
+            cursor=data.get("cursor"),
+            might_have_more=data.get("might_have_more") == "True",
+            payloadFormat=data.get("payloadFormat", "v0"),
         )
-    except Exception as e:
-        raise ValueError(
-            f"Failed to validate webhook payloads response: {e}\nResponse: {response.json()}"
-        )
+    except JSONDecodeError:
+        raise ValueError("Airtable webhook response is not valid JSON") from None
+    except Exception:
+        raise ValueError("Invalid Airtable webhook payload format") from None
+
+    logger.debug(
+        "Retrieved Airtable webhook payloads (payload_count=%d)", len(result.payloads)
+    )
+    return result
 
 
 class OAuthAuthorizeRequest(BaseModel):

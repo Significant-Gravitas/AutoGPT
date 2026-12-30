@@ -1,5 +1,6 @@
-import { formatDistanceToNow } from "date-fns";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
+import { looksLikeMarkdown } from "@/lib/markdown-detection";
+import { hidesTextWhenRendered } from "@/lib/markdown-hidden-text";
 
 export const REDACTED = "[redacted]";
 export const MAX_FIELDS = 6;
@@ -7,6 +8,11 @@ export const CLAMP_LINES = 3;
 export const CLAMP_CHARS = 280;
 export const ARRAY_SHOWN = 3;
 export const ARRAY_MAX = 5;
+// The hidden-text check and the renderer each parse the text, and a table's
+// parse grows with the square of its rows, so text with more lines keeps its
+// whitespace as written instead of costing the card seconds to draw. Real
+// long bodies (a 469-line newsletter) stay well under it.
+export const FORMATTED_MAX_LINES = 600;
 
 // Arguments whose value is the content, shown as code rather than prose.
 const CODE_KEYS = new Set(["command", "code", "script", "source", "sql"]);
@@ -54,12 +60,19 @@ export interface Fact {
 
 export function factText(fact: Fact) {
   if (fact.cron) return cronText(fact.cron) ?? fact.text;
-  if (fact.label && fact.at) {
-    const at = new Date(fact.at);
-    if (!Number.isNaN(at.getTime()))
-      return `${fact.label} ${formatDistanceToNow(at, { addSuffix: true })}`;
-  }
   return fact.text;
+}
+
+// The time a labelled fact names, which the card words relative to now.
+export function factTime(fact: Fact) {
+  if (fact.cron || !fact.label || !fact.at) return null;
+  const at = new Date(fact.at);
+  return Number.isNaN(at.getTime()) ? null : at;
+}
+
+// The facts a card shows: those with a time or some text to read.
+export function shownFacts(facts: Fact[]) {
+  return facts.filter((fact) => Boolean(factTime(fact) || factText(fact)));
 }
 
 function cronText(cron: string) {
@@ -177,6 +190,15 @@ export function scalarText(value: unknown) {
 
 export function lineCount(text: string) {
   return text.split("\n").length;
+}
+
+// Markdown-looking text renders formatted, unless formatting would hide part
+// of it (what is approved must all be on screen) or it has too many lines to
+// parse quickly.
+export function formatsAsMarkdown(text: string) {
+  // Lines as the parser counts them: a carriage return alone ends one too.
+  if (text.split(/\r\n|\r|\n/).length > FORMATTED_MAX_LINES) return false;
+  return looksLikeMarkdown(text) && !hidesTextWhenRendered(text);
 }
 
 export function humanize(key: string) {

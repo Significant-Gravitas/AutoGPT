@@ -1,7 +1,7 @@
 """What the v2 preset routes do beyond the tenant check: webhook upkeep, the
 expert a preset runs for, and what a response leaves out."""
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -100,22 +100,67 @@ async def test_a_new_trigger_config_re_registers_the_webhook_with_saved_credenti
     assert update.await_args.kwargs["credentials"] == current.credentials
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["deleted", "delete fails"])
 async def test_deleting_a_trigger_cleans_up_its_webhook(
-    mocker: pytest_mock.MockFixture,
+    mocker: pytest_mock.MockFixture, fails: bool
 ):
+    preset = _preset(webhook=True)
     mocker.patch(
         "backend.api.features.library.db.get_preset",
         new_callable=AsyncMock,
-        return_value=_preset(webhook=True),
+        return_value=preset,
     )
-    cleanup = mocker.patch(
-        "backend.api.features.library.triggers.delete_preset_with_webhook_cleanup",
+    steps: list[str] = []
+
+    async def detach(*, detached: list[str], **_kwargs) -> None:
+        detached.append("hook-1")
+        steps.append("detached")
+        if fails:
+            raise RuntimeError("delete failed")
+
+    async def pruned(*_args) -> None:
+        steps.append("pruned")
+
+    delete = mocker.patch(
+        "backend.api.features.library.triggers.delete_preset_detaching_webhook",
         new_callable=AsyncMock,
+        side_effect=detach,
+    )
+    prune = mocker.patch(
+        "backend.api.features.library.triggers._prune_dangling_webhook",
+        new_callable=AsyncMock,
+        side_effect=pruned,
     )
 
-    await presets.delete_preset(preset_id="p-1", auth=_key())
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        steps.append("checked")
+        try:
+            yield
+        finally:
+            steps.append("let go")
 
-    cleanup.assert_awaited_once_with(user_id=USER_ID, preset_id="p-1")
+    mocker.patch(
+        "backend.api.external.v2.library.presets.live_resource_delete_barrier",
+        allowed,
+    )
+
+    with pytest.raises(RuntimeError, match="delete failed") if fails else nullcontext():
+        await presets.delete_preset(preset_id="p-1", auth=_key())
+
+    # Deleted where the preset lives, checked there as the web app checks it;
+    # its webhook pruned once the check has let go of the scope's locks, also
+    # when the delete failed, whose error is then raised.
+    delete.assert_awaited_once_with(
+        user_id=USER_ID,
+        preset_id="p-1",
+        detached=["hook-1"],
+        organization_id=preset.organization_id,
+        team_id=preset.team_id,
+        enforce_team_scope=True,
+    )
+    prune.assert_awaited_once_with(USER_ID, "hook-1")
+    assert steps == ["checked", "detached", "let go", "pruned"]
 
 
 async def test_a_run_from_an_expert_preset_counts_against_that_expert(
@@ -225,6 +270,82 @@ async def test_a_preset_for_a_graph_a_hired_expert_installed_is_that_expert_s(
     assert save.await_args.kwargs["expert_id"] == "expert-1"
 
 
+async def test_an_expert_s_preset_with_a_key_it_was_never_granted_is_refused(
+    mocker: pytest_mock.MockFixture,
+):
+    """As on the internal route: its every run would be refused for that key."""
+    mocker.patch(
+        "backend.api.features.experts.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value="expert-1",
+    )
+    mocker.patch(
+        "backend.data.graph.get_graph",
+        new_callable=AsyncMock,
+        return_value=Mock(input_schema={"properties": {}}, webhook_input_node=None),
+    )
+    mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=Mock(expert_allowed_credential_ids=AsyncMock(return_value=[])),
+    )
+    save = mocker.patch(
+        "backend.api.features.library.db.create_preset",
+        new_callable=AsyncMock,
+        return_value=_preset(expert_id="expert-1"),
+    )
+
+    with pytest.raises(ValueError, match="Grant them on the expert's page"):
+        await presets.create_preset(
+            request=AgentPresetCreateRequest(
+                name="Preset",
+                graph_id="graph-1",
+                graph_version=1,
+                credentials_inputs=NEW_CREDENTIALS,
+            ),
+            auth=_key(),
+        )
+    save.assert_not_awaited()
+
+
+async def test_a_preset_for_a_workflow_of_no_expert_reads_no_grants(
+    mocker: pytest_mock.MockFixture,
+):
+    """Grants bind an expert's workflows only: any other preset is saved on
+    the caller's key as before."""
+    mocker.patch(
+        "backend.api.features.experts.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    mocker.patch(
+        "backend.data.graph.get_graph",
+        new_callable=AsyncMock,
+        return_value=Mock(input_schema={"properties": {}}, webhook_input_node=None),
+    )
+    grants = mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=Mock(expert_allowed_credential_ids=AsyncMock(return_value=[])),
+    )
+    save = mocker.patch(
+        "backend.api.features.library.db.create_preset",
+        new_callable=AsyncMock,
+        return_value=_preset(),
+    )
+
+    await presets.create_preset(
+        request=AgentPresetCreateRequest(
+            name="Preset",
+            graph_id="graph-1",
+            graph_version=1,
+            credentials_inputs=NEW_CREDENTIALS,
+        ),
+        auth=_key(),
+    )
+
+    grants.assert_not_called()
+    assert save.await_args.kwargs["expert_id"] is None
+
+
 def test_the_hidden_settings_are_every_trigger_block_s_secret_inputs():
     """Read from the blocks, so a new trigger's secret is hidden without a list."""
     assert {"secret_token", "signing_secret"} <= presets.secret_trigger_inputs()
@@ -302,6 +423,8 @@ async def test_setting_up_a_trigger_stores_its_config_beside_the_agent_s_inputs(
         id="graph-1",
         version=1,
         webhook_input_node=Mock(id=TRIGGER_NODE),
+        # The key's owner owns the workflow in the scope the trigger lands in.
+        user_id=USER_ID,
         organization_id=ORG,
         team_id=None,
     )
@@ -346,6 +469,17 @@ async def test_setting_up_a_trigger_stores_its_config_beside_the_agent_s_inputs(
             webhook=True, inputs=kwargs["preset"].inputs
         ),
     )
+
+    # The key may still create in its scope, and nothing else is attaching
+    # to the workflow: the barriers' own tests cover their database side.
+    @asynccontextmanager
+    async def unlocked(*_args, **_kwargs):
+        yield
+
+    triggers_module = "backend.api.features.library.triggers"
+    mocker.patch(f"{triggers_module}.refuse_without_access", AsyncMock())
+    mocker.patch(f"{triggers_module}.checked_writes", unlocked)
+    mocker.patch(f"{triggers_module}.agent_graph_attachment_barrier", unlocked)
 
     created = await presets.setup_trigger(
         request=AgentTriggerSetupRequest(
@@ -728,9 +862,9 @@ async def test_new_inputs_on_a_trigger_without_credentials_move_it_to_its_new_we
         return_value=(Mock(id="hook-2"), None),
     )
     attach = mocker.patch(
-        "backend.api.features.library.db.set_preset_webhook",
+        "backend.api.features.library.db.replace_preset_webhook",
         new_callable=AsyncMock,
-        return_value=_trigger(),
+        return_value=(_trigger(), "hook-1"),
     )
     prune = mocker.patch(
         "backend.api.features.library.triggers._prune_dangling_webhook",
@@ -743,7 +877,7 @@ async def test_new_inputs_on_a_trigger_without_credentials_move_it_to_its_new_we
         auth=_key(RUNNER),
     )
 
-    attach.assert_awaited_once_with(USER_ID, "p-1", "hook-2")
+    attach.assert_awaited_once_with(USER_ID, "p-1", "hook-2", ORG, None, False)
     prune.assert_awaited_once_with(USER_ID, "hook-1")
 
 
@@ -806,9 +940,9 @@ async def test_new_credentials_alone_move_a_trigger_keeping_its_secret_settings(
         return_value=(Mock(id="hook-2"), None),
     )
     mocker.patch(
-        "backend.api.features.library.db.set_preset_webhook",
+        "backend.api.features.library.db.replace_preset_webhook",
         new_callable=AsyncMock,
-        return_value=_trigger(),
+        return_value=(_trigger(), "hook-1"),
     )
     mocker.patch(
         "backend.api.features.library.triggers._prune_dangling_webhook",

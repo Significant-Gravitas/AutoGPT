@@ -43,8 +43,8 @@ export function IntroStep({ slide }: Props) {
           )}
         >
           {eyebrow && (
-            <span className="mb-3 rounded-full bg-accent-surface px-3 py-1 ring-1 ring-accent-strong/15 md:mb-4">
-              <Text as="span" variant="body-medium" tone="accent">
+            <span className="mb-3 rounded-pill bg-accent-surface px-3 py-1 ring-1 ring-accent-strong/15 md:mb-4">
+              <Text as="span" variant="body" weight="medium" tone="accent">
                 {eyebrow}
               </Text>
             </span>
@@ -71,7 +71,7 @@ export function IntroStep({ slide }: Props) {
             className={cn(
               "relative w-full",
               isWelcome
-                ? "mt-6 mb-6 md:mt-10 md:mb-8"
+                ? "mt-4 mb-4 md:mt-10 md:mb-8"
                 : "h-[340px] overflow-hidden",
             )}
           >
@@ -89,19 +89,29 @@ export function IntroStep({ slide }: Props) {
             </Text>
           )}
 
-          <Button
-            type="button"
-            size={isWelcome ? "large" : "small"}
-            onClick={nextStep}
-            rightIcon={
-              isWelcome ? (
-                <Icon icon={ArrowRight02Icon} size={18} aria-hidden />
-              ) : undefined
-            }
-            className={isWelcome ? "mt-6 w-60 md:mt-8" : "h-10 w-56"}
+          {/* The team is taller than a phone's screen: the way on stays at
+              the bottom of it, and the team fades out behind. */}
+          <div
+            className={cn(
+              "flex w-full justify-center",
+              isWelcome &&
+                "pt-4 max-md:sticky max-md:bottom-0 max-md:bg-gradient-to-t max-md:from-surface-hover max-md:from-70% max-md:to-transparent max-md:pb-4 md:pt-8",
+            )}
           >
-            {cta}
-          </Button>
+            <Button
+              type="button"
+              size={isWelcome ? "large" : "small"}
+              onClick={nextStep}
+              rightIcon={
+                isWelcome ? (
+                  <Icon icon={ArrowRight02Icon} size={18} aria-hidden />
+                ) : undefined
+              }
+              className={isWelcome ? "w-60" : "h-10 w-56"}
+            >
+              {cta}
+            </Button>
+          </div>
         </div>
       </FadeIn>
     </MotionConfig>

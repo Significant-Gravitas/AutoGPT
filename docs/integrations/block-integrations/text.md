@@ -1,3 +1,10 @@
+---
+description: AutoGPT blocks for text processing, including formatting, extraction, transformation, splitting, combining and template rendering.
+layout:
+  description:
+    visible: false
+---
+
 # Text
 <!-- MANUAL: file_description -->
 Blocks for text processing including formatting, extraction, transformation, splitting, combining, and template rendering.
@@ -200,7 +207,7 @@ Generating personalized email messages by filling a template with customer-speci
 ## Get Current Date
 
 ### What it is
-This block outputs the current date with an optional offset.
+This block outputs the current date, as it is now, with an optional offset.
 
 ### How it works
 <!-- MANUAL: how_it_works -->

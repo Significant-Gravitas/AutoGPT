@@ -1,4 +1,5 @@
 import {
+  canWatchComputer,
   computerState,
   expertSchedules,
   nextRunText,
@@ -6,6 +7,18 @@ import {
 } from "../helpers";
 
 const BOX = { sandbox_id: "box", started_at: "2026-11-01T09:00:00Z" };
+
+describe("canWatchComputer", () => {
+  it("offers the screen only while it is on in an awake box", () => {
+    const running = { ...BOX, state: "running" as const };
+    expect(canWatchComputer({ e2b_active: true, box: running, screen_on: true })).toBe(true);
+    expect(canWatchComputer({ e2b_active: true, box: running, screen_on: false })).toBe(false);
+    expect(
+      canWatchComputer({ e2b_active: true, box: { ...BOX, state: "paused" }, screen_on: true }),
+    ).toBe(false);
+    expect(canWatchComputer({ e2b_active: true, box: null, screen_on: false })).toBe(false);
+  });
+});
 
 describe("computerState", () => {
   it("leaves the section out when computers are off on this deployment", () => {

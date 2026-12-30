@@ -1,4 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { cn } from "@/lib/utils";
 import { Logout03Icon } from "@hugeicons/core-free-icons";
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import type { ReactNode } from "react";
@@ -24,9 +25,14 @@ function OnboardingFrame({
   return (
     <div className="fixed inset-0 overflow-auto">
       <OnboardingLayout>
-        <div className="flex min-h-screen w-full flex-col items-center">
+        <div className="flex min-h-svh w-full flex-col items-center">
           <ProgressBar currentStep={step} totalSteps={TOTAL_STEPS} />
-          <div className="flex w-full min-w-0 flex-1 items-center justify-center pt-16 pb-8">
+          <div
+            className={cn(
+              "flex w-full min-w-0 flex-1 items-center justify-center pt-16 pb-8",
+              step === 1 && "max-md:pt-8",
+            )}
+          >
             {children}
           </div>
           <div className="pb-8">
@@ -37,6 +43,7 @@ function OnboardingFrame({
             href="/logout"
             variant="toggle"
             size="xs"
+            shape="sharp"
             leadingIcon={Logout03Icon}
             className="absolute bottom-6 left-6"
           >

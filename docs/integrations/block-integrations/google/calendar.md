@@ -1,7 +1,16 @@
+---
+description: Create events in Google Calendar and read upcoming events, with filtering options.
+layout:
+  description:
+    visible: false
+---
+
 # Google Calendar
 <!-- MANUAL: file_description -->
 Blocks for creating and reading events from Google Calendar.
 <!-- END MANUAL -->
+
+[Google Calendar on AutoGPT](https://agpt.co/integrations/google-calendar/)
 
 ## Google Calendar Create Event
 

@@ -43,6 +43,14 @@ def stub_user_lookup_in_helpers(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def stub_live_resource_access(monkeypatch):
+    """A tool checks its user's live access to the session's workspace, a read
+    of the membership tables; here every call may act."""
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+
+
+@pytest.fixture(autouse=True)
 def stub_expert_chat_lookup(monkeypatch):
     """``has_chat_with`` lists the user's chats with an expert to tell a first
     turn from a later one. Without a connected Prisma client that read is the
@@ -94,12 +102,16 @@ def stub_learning_registry(monkeypatch):
         "backend.copilot.tools.skills.mark_index_revision_seen", mark_seen
     )
     for target in (
+        "backend.copilot.learning.content_approvals.skill_versions_db",
         "backend.copilot.learning.retrieval.skill_versions_db",
         "backend.copilot.learning.retrieval.skill_use_db",
         "backend.copilot.learning.history.skill_versions_db",
         "backend.copilot.learning.history.skill_publication_db",
         "backend.copilot.tools.skills.skill_versions_db",
         "backend.copilot.tools.skills.skill_deletion_db",
+        # Resolves the organization a user's or expert's skills live in.
+        "backend.copilot.tools.skills.skill_learning_db",
+        "backend.copilot.learning.retrieval.skill_learning_db",
     ):
         monkeypatch.setattr(target, lambda: store)
     return store
@@ -123,3 +135,12 @@ def login_chain_unchanged(request):
         patch("backend.copilot.tools.e2b_sandbox.take_baseline", AsyncMock()),
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def memory_storage_boundary(monkeypatch):
+    store = MagicMock()
+    store.get_personal_memory_organization = AsyncMock(return_value="org-1")
+    monkeypatch.setattr(
+        "backend.copilot.graphiti.scope_resolution.memory_db", lambda: store
+    )

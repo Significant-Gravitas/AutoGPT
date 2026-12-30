@@ -2,13 +2,28 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Link } from "@/components/atoms/Link/Link";
+import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import {
-  RefreshIcon,
-  CheckmarkCircle02Icon,
-  ComputerIcon,
-} from "@hugeicons/core-free-icons";
+  TabsLine,
+  TabsLineContent,
+  TabsLineList,
+  TabsLineTrigger,
+} from "@/components/molecules/TabsLine/TabsLine";
+import { ComputerIcon, RefreshIcon } from "@hugeicons/core-free-icons";
+import { ComputerSetup } from "./components/ComputerSetup/ComputerSetup";
+import { COMPUTER_SYSTEMS, type ComputerSystem } from "./helpers";
 import { useLocalExecutorSetup } from "./useLocalExecutorSetup";
+
+const OTHER_WAYS_URL =
+  "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha";
+
+const SYSTEM_NAMES: Record<ComputerSystem, string> = {
+  windows: "Windows",
+  macos: "macOS",
+  linux: "Linux",
+};
 
 interface Props {
   isRefreshing: boolean;
@@ -16,19 +31,9 @@ interface Props {
 }
 
 export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
-  const { deployment } = useLocalExecutorSetup();
-  const setupSteps = [
-    {
-      title:
-        "Install the Local PC executor (Python 3.11+, pipx, and Git required)",
-      command:
-        "pipx install git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@f90e20e22a1348f3d31fc7000540520b0a365e89",
-    },
-    {
-      title: "Sign in to this AutoGPT deployment",
-      command: deployment?.authCommand,
-    },
-  ];
+  const { deployment, system, chooseSystem, windowsAppOffer } =
+    useLocalExecutorSetup();
+
   return (
     <section
       aria-labelledby="local-executor-setup-title"
@@ -41,108 +46,66 @@ export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
         <div className="min-w-0 flex-1">
           <Text
             id="local-executor-setup-title"
-            variant="body-medium"
+            variant="body"
+            weight="medium"
             as="h3"
             tone="primary"
           >
             Connect a Computer
           </Text>
           <Text variant="small" tone="secondary" className="mt-1">
-            Run these commands on the Mac, Windows PC, or Linux computer you
-            want AutoGPT to use. It connects securely to AutoGPT, so you can
-            choose its folders here even when this chat is open on another
-            device.
+            Install AutoGPT on the Mac, Windows PC, or Linux computer you want
+            it to use. It connects securely to AutoGPT, so you can choose its
+            folders here even when this chat is open on another device.
           </Text>
         </div>
       </div>
 
-      <ol className="mt-4 flex flex-col gap-3">
-        {setupSteps.map((step, index) => (
-          <li key={step.title} className="flex items-start gap-3">
-            <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-surface text-caption font-semibold text-foreground-body ring-1 ring-border-base">
-              {index + 1}
-            </span>
-            <div className="min-w-0 flex-1">
-              <Text variant="small-medium" tone="emphasis">
-                {step.title}
-              </Text>
-              <pre className="mt-1 max-w-full overflow-x-auto rounded-lg bg-action-hover px-3 py-2 text-left font-mono text-caption text-action-foreground">
-                <code translate="no">
-                  {step.command ?? "Loading deployment settings…"}
-                </code>
-              </pre>
-            </div>
-          </li>
-        ))}
-      </ol>
-
-      <a
-        href="https://pipx.pypa.io/latest/how-to/install-pipx.html"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="mt-3 inline-block text-body text-accent-strong underline underline-offset-2"
+      <TabsLine
+        variant="pill"
+        value={system}
+        onValueChange={chooseSystem}
+        className="mt-4"
       >
-        Install pipx for your operating system
-      </a>
+        <TabsLineList aria-label="Kind of computer" className="w-full max-w-80">
+          {COMPUTER_SYSTEMS.map((tab) => (
+            <TabsLineTrigger key={tab} value={tab}>
+              {SYSTEM_NAMES[tab]}
+            </TabsLineTrigger>
+          ))}
+        </TabsLineList>
+        {COMPUTER_SYSTEMS.map((tab) => (
+          <TabsLineContent key={tab} value={tab} className="mt-4">
+            <ComputerSetup
+              system={tab}
+              deployment={deployment}
+              windowsAppOffer={windowsAppOffer}
+            />
+          </TabsLineContent>
+        ))}
+      </TabsLine>
 
-      <div className="mt-4 border-t border-border-base pt-4">
-        <Text variant="small-medium" tone="emphasis">
-          Keep the computer connected
-        </Text>
-        <Text variant="small" tone="secondary" className="mt-1">
-          Run this in your terminal (PowerShell on Windows):
-        </Text>
-        <pre className="mt-2 max-w-full overflow-x-auto rounded-lg bg-action-hover px-3 py-2 text-left font-mono text-caption text-action-foreground">
-          <code translate="no">
-            {deployment?.startCommand ?? "Loading deployment settings…"}
-          </code>
-        </pre>
-        <Text variant="small" tone="secondary" className="mt-2">
-          Leave it running while you use Local PC. Shell commands and computer
-          control remain off unless you explicitly enable them on that computer.
-          Both addresses must be reachable from the computer you connect;
-          localhost works only when AutoGPT runs on that same computer. Use
-          HTTPS for a deployment on another computer.
-        </Text>
-        <details className="mt-3 text-body text-foreground-body">
-          <summary className="cursor-pointer font-medium">
-            Start automatically at sign-in
-          </summary>
-          <Text variant="small" tone="secondary" className="mt-2">
-            Save the settings below in your executor&apos;s config.toml, then
-            install the per-user service. Keep the file at this location:
-          </Text>
-          <ul className="my-2 list-inside list-disc text-caption break-all">
-            <li>
-              macOS: ~/Library/Application
-              Support/autogpt-local-executor/config.toml
-            </li>
-            <li>
-              Linux: ~/.config/autogpt-local-executor/config.toml (replace
-              ~/.config with $XDG_CONFIG_HOME if set)
-            </li>
-            <li>Windows: %APPDATA%\autogpt-local-executor\config.toml</li>
-          </ul>
-          <pre className="max-w-full overflow-x-auto rounded-lg bg-action-hover px-3 py-2 text-caption text-action-foreground">
-            <code translate="no">
-              {deployment?.config ?? "Loading deployment settings…"}
-            </code>
-          </pre>
-          <pre className="mt-2 max-w-full overflow-x-auto rounded-lg bg-action-hover px-3 py-2 text-caption text-action-foreground">
-            <code translate="no">autogpt-shim install</code>
-          </pre>
-          <Text variant="small" tone="secondary" className="mt-2">
-            Run the OS-specific enable command it prints.
-          </Text>
-        </details>
-      </div>
+      {/* The other ways refuse plain HTTP to another computer too. */}
+      {deployment?.installCommands && (
+        <Link
+          href={OTHER_WAYS_URL}
+          isExternal
+          variant="secondary"
+          tone="accent"
+          className="mt-4 inline-block"
+        >
+          Other ways to install
+        </Link>
+      )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border-base pt-4">
         <div className="flex items-center gap-2 text-caption text-foreground-secondary">
-          <span className="flex text-success">
-            <Icon icon={CheckmarkCircle02Icon} size={16} aria-hidden="true" />
-          </span>
-          Waiting for a signed-in executor…
+          <LoadingSpinner
+            size="small"
+            className="shrink-0"
+            aria-hidden="true"
+          />
+          Waiting for a signed-in computer…
         </div>
         <Button
           type="button"

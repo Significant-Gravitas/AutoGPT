@@ -9,33 +9,58 @@ import {
   usePostV2ExecuteAPreset,
 } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
+import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
+import {
+  getTenantRequestInit,
+  getTeamScopedQueryKey,
+} from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import {
+  emptyRequiredDates,
+  emptyRequiredNumbers,
+  missingInputsToast,
+  readFormValues,
+  withCalendarDates,
+} from "../../modals/RunAgentInputs/helpers";
 import {
   mergePresetInputs,
   splitPresetInputs,
 } from "../SelectedTriggerView/helpers";
+import { useSeedPresetForm } from "../shared/useSeedPresetForm";
 
 type Args = {
   templateId: string;
-  graphId: string;
+  agent: LibraryAgent;
   onRunCreated?: (execution: GraphExecutionMeta) => void;
 };
 
 export function useSelectedTemplateView({
   templateId,
-  graphId,
+  agent,
   onRunCreated,
 }: Args) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const organizationId = agent.organization_id ?? null;
+  const teamId = agent.team_id ?? null;
+  const graphId = agent.graph_id;
+  const inputSchema = agent.input_schema;
+  const triggerConfigSchema = agent.trigger_setup_info?.config_schema;
 
   const query = useGetV2GetASpecificPreset(templateId, {
+    request: getTenantRequestInit(organizationId, teamId),
     query: {
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetASpecificPresetQueryKey(templateId),
+        organizationId,
+        teamId,
+      ),
       enabled: !!templateId,
       select: okData,
     },
@@ -43,36 +68,61 @@ export function useSelectedTemplateView({
 
   const [name, setName] = useState<string>("");
   const [description, setDescription] = useState<string>("");
-  const [inputs, setInputs] = useState<Record<string, any>>({});
+  const [inputs, setInputs] = useState<Record<string, unknown>>({});
   // A detached triggered preset is filed here, so its inputs can carry the
   // trigger node's mask; keep the key so saving re-nests under the same one.
-  const [triggerConfig, setTriggerConfig] = useState<Record<string, any>>({});
+  const [triggerConfig, setTriggerConfig] = useState<Record<string, unknown>>(
+    {},
+  );
   const [maskKey, setMaskKey] = useState<string | null>(null);
   const [credentials, setCredentials] = useState<
     Record<string, CredentialsMetaInput>
   >({});
 
-  useEffect(() => {
-    if (query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      applyPresetInputs(query.data.inputs);
-      setCredentials(query.data.credentials || {});
-    }
-  }, [query.data]);
+  function seedForm(preset: LibraryAgentPreset) {
+    setName(preset.name || "");
+    setDescription(preset.description || "");
+    applyPresetInputs({
+      presetInputs: preset.inputs,
+      inputSchema,
+      triggerConfigSchema,
+    });
+    setCredentials(preset.credentials || {});
+  }
+
+  const applySaved = useSeedPresetForm({
+    presetID: templateId,
+    preset: query.data,
+    seed: seedForm,
+    organizationId,
+    teamId,
+  });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
+    request: getTenantRequestInit(organizationId, teamId),
     mutation: {
       onSuccess: (response) => {
         if (response.status === 200) {
           toast({
             title: "Template updated",
           });
+          // The form takes what was stored, once; the refetch below is a
+          // re-read of the same preset, so it leaves the form alone.
+          const saved = okData(response);
+          if (saved) applySaved(saved);
           queryClient.invalidateQueries({
-            queryKey: getGetV2GetASpecificPresetQueryKey(templateId),
+            queryKey: getTeamScopedQueryKey(
+              getGetV2GetASpecificPresetQueryKey(templateId),
+              organizationId,
+              teamId,
+            ),
           });
           queryClient.invalidateQueries({
-            queryKey: getGetV2ListPresetsQueryKey({ graph_id: graphId }),
+            queryKey: getTeamScopedQueryKey(
+              getGetV2ListPresetsQueryKey({ graph_id: graphId }),
+              organizationId,
+              teamId,
+            ),
           });
         }
       },
@@ -87,6 +137,7 @@ export function useSelectedTemplateView({
   });
 
   const executeMutation = usePostV2ExecuteAPreset({
+    request: getTenantRequestInit(organizationId, teamId),
     mutation: {
       onSuccess: (response) => {
         if (response.status === 200) {
@@ -96,7 +147,11 @@ export function useSelectedTemplateView({
               title: "Task started",
             });
             queryClient.invalidateQueries({
-              queryKey: getGetV1ListGraphExecutionsQueryKey(graphId),
+              queryKey: getTeamScopedQueryKey(
+                getGetV1ListGraphExecutionsQueryKey(graphId),
+                organizationId,
+                teamId,
+              ),
             });
             onRunCreated?.(execution);
           }
@@ -112,10 +167,34 @@ export function useSelectedTemplateView({
     },
   });
 
+  // The inputs to store or send, read as `readFormValues` reads a form's;
+  // null, once the user is asked for it, if a required number was left
+  // empty. `mergedOver` is what they are merged over, if anything.
+  function readInputs(mergedOver?: Record<string, unknown>) {
+    const missing = [
+      ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredDates(inputSchema, inputs),
+      ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+      ...emptyRequiredDates(triggerConfigSchema, triggerConfig),
+    ];
+    if (missing.length > 0) {
+      toast(missingInputsToast(missing));
+      return null;
+    }
+    return mergePresetInputs({
+      inputs: readFormValues(inputSchema, inputs, mergedOver),
+      // A trigger's config is sent whole, under its mask key, so nothing of
+      // the stored config is merged back into it.
+      triggerConfig: readFormValues(triggerConfigSchema, triggerConfig),
+      maskKey,
+    });
+  }
+
   function handleSaveChanges() {
     if (!query.data) return;
 
-    const storedInputs = mergePresetInputs({ inputs, triggerConfig, maskKey });
+    const storedInputs = readInputs();
+    if (!storedInputs) return;
 
     const updateData: LibraryAgentPresetUpdatable = {};
     if (name !== (query.data.name || "")) {
@@ -147,7 +226,12 @@ export function useSelectedTemplateView({
   function handleStartTask() {
     if (!query.data) return;
 
-    const storedInputs = mergePresetInputs({ inputs, triggerConfig, maskKey });
+    // The backend merges what a task is started with over what the template
+    // stores, so an emptied input it stores must be sent to clear it.
+    const storedInputs = readInputs(
+      splitPresetInputs(query.data.inputs).inputs,
+    );
+    if (!storedInputs) return;
 
     const inputsChanged =
       JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});
@@ -174,10 +258,18 @@ export function useSelectedTemplateView({
     setTriggerConfig((prev) => ({ ...prev, [key]: value }));
   }
 
-  function applyPresetInputs(presetInputs: Record<string, any> | undefined) {
-    const split = splitPresetInputs(presetInputs);
-    setInputs(split.inputs);
-    setTriggerConfig(split.triggerConfig);
+  function applyPresetInputs(args: {
+    presetInputs: Record<string, unknown> | undefined;
+    inputSchema: LibraryAgent["input_schema"];
+    triggerConfigSchema:
+      | NonNullable<LibraryAgent["trigger_setup_info"]>["config_schema"]
+      | undefined;
+  }) {
+    const split = splitPresetInputs(args.presetInputs);
+    setInputs(withCalendarDates(args.inputSchema, split.inputs));
+    setTriggerConfig(
+      withCalendarDates(args.triggerConfigSchema, split.triggerConfig),
+    );
     setMaskKey(split.maskKey);
   }
 
@@ -189,15 +281,6 @@ export function useSelectedTemplateView({
     query.isSuccess && !query.data
       ? { status: 404, statusText: "Not found" }
       : undefined;
-
-  useEffect(() => {
-    if (updateMutation.isSuccess && query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      applyPresetInputs(query.data.inputs);
-      setCredentials(query.data.credentials || {});
-    }
-  }, [updateMutation.isSuccess, query.data]);
 
   return {
     template: query.data,

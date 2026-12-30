@@ -17,6 +17,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface Props {
   schedule: GraphExecutionJobInfo;
+  canDelete?: boolean;
   /** Extra action rendered before View/Delete — lets callers that know the
    *  schedule's graph plug in an edit affordance without coupling this
    *  shared row to a feature-specific modal. */
@@ -34,6 +35,7 @@ interface Props {
 
 export function GraphScheduleListItem({
   schedule,
+  canDelete = true,
   editAction,
   className,
   iconClassName,
@@ -86,7 +88,8 @@ export function GraphScheduleListItem({
         </div>
         <div className="flex min-w-0 flex-col gap-1">
           <Text
-            variant={textSize === "body-md" ? "body-md-medium" : "body-medium"}
+            variant={textSize === "body-md" ? "body-md" : "body"}
+            weight="medium"
             className="block w-full truncate text-ellipsis"
           >
             {agentLabel}
@@ -104,7 +107,7 @@ export function GraphScheduleListItem({
               className="flex rounded-md bg-success-surface px-2 py-0.5"
               data-testid="schedule-kind-badge"
             >
-              <Text variant="small-tight" as="span" tone="success-strong">
+              <Text variant="small" leading="4" as="span" tone="success-strong">
                 Workflow run
               </Text>
             </span>
@@ -125,17 +128,19 @@ export function GraphScheduleListItem({
           <Icon icon={EyeIcon} className="mr-1 h-4 w-4" />
           View
         </Button>
-        <Button
-          variant="secondary"
-          size="small"
-          onClick={openDelete}
-          className={actionClassName}
-          data-testid="schedule-delete-button"
-          aria-label="Delete schedule"
-        >
-          <Icon icon={Delete02Icon} className="mr-1 h-4 w-4" />
-          Delete
-        </Button>
+        {canDelete && (
+          <Button
+            variant="secondary"
+            size="small"
+            onClick={openDelete}
+            className={actionClassName}
+            data-testid="schedule-delete-button"
+            aria-label="Delete schedule"
+          >
+            <Icon icon={Delete02Icon} className="mr-1 h-4 w-4" />
+            Delete
+          </Button>
+        )}
       </div>
 
       <Dialog
@@ -150,7 +155,7 @@ export function GraphScheduleListItem({
                 <Icon icon={Calendar03Icon} size={20} tone="success-strong" />
               </div>
               <div className="min-w-0">
-                <Text variant="body-medium" className="truncate">
+                <Text variant="body" weight="medium" className="truncate">
                   {agentLabel}
                 </Text>
                 <Text variant="small" tone="muted">
@@ -230,7 +235,11 @@ function ScheduleMetaRow({
       </dt>
       <Text
         as="dd"
-        variant={mono ? "small-mono-tight-tracking" : "body-sm-medium-inherit"}
+        variant={mono ? "small" : "body-sm"}
+        mono={mono}
+        weight={mono ? undefined : "medium"}
+        leading={mono ? "4" : "inherit"}
+        tracking={mono ? "tight" : undefined}
         tone={mono ? "secondary" : "emphasis"}
         className="min-w-0 truncate text-right"
         title={title ?? value}

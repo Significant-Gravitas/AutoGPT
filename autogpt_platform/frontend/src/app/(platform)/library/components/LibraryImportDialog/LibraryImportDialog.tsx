@@ -10,6 +10,7 @@ import { useLibraryUploadAgentDialog } from "../LibraryUploadAgentDialog/useLibr
 import AgentUploadTab from "./components/AgentUploadTab/AgentUploadTab";
 import ExternalWorkflowTab from "./components/ExternalWorkflowTab/ExternalWorkflowTab";
 import { useExternalWorkflowTab } from "./components/ExternalWorkflowTab/useExternalWorkflowTab";
+import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { Upload03Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -20,6 +21,8 @@ interface Props {
 
 export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
   const importWorkflow = useExternalWorkflowTab();
+  const breakpoint = useBreakpoint();
+  const isPhone = breakpoint === "base" || breakpoint === "sm";
 
   function handleClose() {
     onOpenChange(false);
@@ -42,7 +45,7 @@ export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
       <Dialog.Trigger>
         <Button
           data-testid="import-button"
-          variant="primary"
+          variant={isPhone ? "secondary" : "primary"}
           className="h-[2.78rem] w-full md:w-[10rem]"
           size="small"
         >

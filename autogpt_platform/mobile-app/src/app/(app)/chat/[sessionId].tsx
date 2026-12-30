@@ -1,21 +1,27 @@
-import {
-  Folder01Icon,
-  PencilEdit02Icon,
-  SidebarRight01Icon,
-} from "@hugeicons/core-free-icons";
-import { useLocalSearchParams } from "expo-router";
-import { ActivityIndicator, Text, View } from "react-native";
+import { InformationCircleIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { useFocusEffect, useLocalSearchParams } from "expo-router";
+import { ActivityIndicator, BackHandler, Text, View } from "react-native";
 import { Drawer } from "react-native-drawer-layout";
+import type { LegacyPanGesture } from "react-native-gesture-handler";
 
 import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
-import { ScreenHeader } from "@/components/ScreenHeader";
+import { PageFrame } from "@/components/PageFrame";
+import { FloatingHeader } from "@/components/FloatingHeader";
 import { ChatIdentity } from "@/features/chat/components/ChatIdentity";
 import { ChatThread } from "@/features/chat/components/ChatThread";
 import { useChatScreen } from "@/features/chat/useChatScreen";
 import { ExpertPanel } from "@/features/expertPanel/components/ExpertPanel";
-import { FilesPanel } from "@/features/files/components/FilesPanel";
+import { OttoPanel } from "@/features/expertPanel/components/OttoPanel";
+import { setForegroundPathname } from "@/features/push/pushSetup";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
+
+// A drag left in the open panel belongs to its rows, where it reveals Delete.
+// The drawer builds its pan with the older API, which its types don't say.
+function onlyDragRight<T>(pan: T) {
+  (pan as LegacyPanGesture).activeOffsetX([-Number.MAX_SAFE_INTEGER, 5]);
+  return pan;
+}
 
 export default function ChatScreen() {
   const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
@@ -27,14 +33,33 @@ export default function ChatScreen() {
     refetch,
     expertID,
     identity,
+    recipientName,
     newChat,
     isFilesOpen,
     openFiles,
     closeFiles,
+    draft,
+    compose,
+    clearDraft,
   } = useChatScreen(sessionId);
   const styles = useStyles();
   const colors = useColors();
   const hasFiles = sessionID !== null && detail !== undefined;
+
+  useFocusEffect(() => {
+    setForegroundPathname(`/chat/${sessionId}`);
+    return () => setForegroundPathname(null);
+  });
+
+  // The open panel covers the chat, so Android's back button closes it first.
+  useFocusEffect(() => {
+    if (!isFilesOpen) return;
+    const backPress = BackHandler.addEventListener("hardwareBackPress", () => {
+      closeFiles();
+      return true;
+    });
+    return () => backPress.remove();
+  });
 
   function handleRetry() {
     void refetch();
@@ -49,6 +74,9 @@ export default function ChatScreen() {
           sessionID={sessionID}
           detail={detail}
           isCached={isCached}
+          recipientName={recipientName}
+          draft={draft}
+          onDraftSent={clearDraft}
         />
       );
     }
@@ -74,11 +102,37 @@ export default function ChatScreen() {
     );
   }
 
+  function renderIdentity() {
+    if (identity) {
+      return (
+        <ChatIdentity
+          name={identity.name}
+          avatar={identity.avatar}
+          tint={identity.tint}
+          onPress={hasFiles ? openFiles : undefined}
+          actionLabel="open details"
+        />
+      );
+    }
+    // The expert's name is still loading; the panel opens anyway.
+    if (!hasFiles) return null;
+    return (
+      <IconButton
+        icon={InformationCircleIcon}
+        label={expertID ? "Open details" : "Open files"}
+        onPress={openFiles}
+        variant="floating"
+      />
+    );
+  }
+
   function renderPanel() {
     if (!sessionID) return null;
     if (expertID) {
       return (
         <ExpertPanel
+          // A fresh panel per expert, so a late reply for one never lands on another.
+          key={expertID}
           sessionID={sessionID}
           expertID={expertID}
           name={identity?.name ?? "Expert"}
@@ -87,11 +141,17 @@ export default function ChatScreen() {
           tint={identity?.tint ?? null}
           isOpen={isFilesOpen}
           onClose={closeFiles}
+          onCompose={compose}
         />
       );
     }
     return (
-      <FilesPanel sessionID={sessionID} isOpen={isFilesOpen} onClose={closeFiles} />
+      <OttoPanel
+        sessionID={sessionID}
+        isOpen={isFilesOpen}
+        onClose={closeFiles}
+        onCompose={compose}
+      />
     );
   }
 
@@ -101,38 +161,46 @@ export default function ChatScreen() {
       onOpen={openFiles}
       onClose={closeFiles}
       drawerPosition="right"
-      drawerType="front"
-      // The app's menu drawer owns the swipe; this panel opens from its button.
-      swipeEnabled={false}
-      overlayAccessibilityLabel={expertID ? "Close details" : "Close files"}
+      // Pushes the chat off screen, as the menu pushes it aside.
+      drawerType="slide"
+      // Closed, the app's menu owns the swipe and the name pill opens this panel;
+      // open, it covers the chat, and a swipe right closes it.
+      swipeEnabled={isFilesOpen}
+      configureGestureHandler={onlyDragRight}
+      overlayAccessibilityLabel="Close details"
+      // PageFrame draws the wash; this overlay only takes the closing tap.
+      overlayStyle={styles.overlay}
       drawerStyle={styles.panel}
+      style={styles.backdrop}
       renderDrawerContent={renderPanel}
     >
-      <View style={styles.screen}>
-        <ScreenHeader
-          center={identity ? <ChatIdentity {...identity} /> : null}
-          right={
-            <>
-              {hasFiles ? (
-                <IconButton
-                  icon={expertID ? SidebarRight01Icon : Folder01Icon}
-                  label={expertID ? "Details" : "Files"}
-                  onPress={openFiles}
-                />
-              ) : null}
-              <IconButton icon={PencilEdit02Icon} label="New chat" onPress={newChat} />
-            </>
-          }
-        />
-        {renderBody()}
-      </View>
+      <PageFrame>
+        <View style={styles.screen}>
+          {renderBody()}
+          {/* After the body, so it floats over the thread. */}
+          <FloatingHeader
+            center={renderIdentity()}
+            right={
+              <IconButton
+                icon={PencilEdit02Icon}
+                label="New chat"
+                onPress={newChat}
+                variant="floating"
+              />
+            }
+          />
+        </View>
+      </PageFrame>
     </Drawer>
   );
 }
 
 const useStyles = createStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
-  panel: { width: "100%", backgroundColor: colors.background },
+  // Opaque: the chat rests just off its edge, and its shadow would show here.
+  panel: { width: "100%", backgroundColor: colors.panelBackground },
+  overlay: { backgroundColor: "transparent" },
+  backdrop: { backgroundColor: colors.panelBackground },
   center: {
     flex: 1,
     alignItems: "center",

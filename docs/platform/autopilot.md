@@ -1,3 +1,10 @@
+---
+description: AutoPilot, the AI assistant built into the AutoGPT Platform, runs and builds agents, searches the Marketplace and runs blocks for you from a chat.
+layout:
+  description:
+    visible: false
+---
+
 # AutoPilot
 
 ## Overview

@@ -15,6 +15,30 @@ T = TypeVar("T")
 
 @cached(ttl_seconds=3600)
 def load_all_blocks() -> dict[str, type["AnyBlockSchema"]]:
+    """The blocks this deployment can run: every block, less those whose
+    provider has no authentication configured here, such as an OAuth-only
+    provider without its client id and secret."""
+    from ._utils import is_block_auth_configured
+
+    filtered_blocks = {
+        block_id: block_cls
+        for block_id, block_cls in load_every_block().items()
+        if is_block_auth_configured(block_cls)
+    }
+
+    # Price SDK blocks from their provider's `with_base_cost` here, so every
+    # process that loads blocks bills them, not only the REST API process.
+    from backend.sdk.cost_integration import sync_all_provider_costs
+
+    sync_all_provider_costs(filtered_blocks.values())
+
+    return filtered_blocks
+
+
+@cached(ttl_seconds=3600)
+def load_every_block() -> dict[str, type["AnyBlockSchema"]]:
+    """Every block in the codebase, checked, whatever this deployment has
+    configured: what the block docs describe."""
     from backend.blocks._base import Block
     from backend.util.settings import Config
 
@@ -108,21 +132,7 @@ def load_all_blocks() -> dict[str, type["AnyBlockSchema"]]:
 
         available_blocks[block.id] = block_cls
 
-    # Filter out blocks with incomplete auth configs, e.g. missing OAuth server secrets
-    from ._utils import is_block_auth_configured
-
-    filtered_blocks = {}
-    for block_id, block_cls in available_blocks.items():
-        if is_block_auth_configured(block_cls):
-            filtered_blocks[block_id] = block_cls
-
-    # Price SDK blocks from their provider's `with_base_cost` here, so every
-    # process that loads blocks bills them, not only the REST API process.
-    from backend.sdk.cost_integration import sync_all_provider_costs
-
-    sync_all_provider_costs(filtered_blocks.values())
-
-    return filtered_blocks
+    return available_blocks
 
 
 def _all_subclasses(cls: type[T]) -> list[type[T]]:
@@ -143,6 +153,23 @@ def get_blocks() -> dict[str, Type["AnyBlockSchema"]]:
 def get_block(block_id: str) -> "AnyBlockSchema | None":
     cls = get_blocks().get(block_id)
     return cls() if cls else None
+
+
+def get_block_definition(block_id: str) -> "AnyBlockSchema | None":
+    """One shared instance per block, for reading what the block declares.
+
+    Never run it: a run keeps state on its instance, so use `get_block()`.
+    """
+    cls = get_blocks().get(block_id)
+    if cls is None:
+        return None
+    block = _block_definitions.get(block_id)
+    if type(block) is not cls:
+        block = _block_definitions[block_id] = cls()
+    return block
+
+
+_block_definitions: dict[str, "AnyBlockSchema"] = {}
 
 
 @cached(ttl_seconds=3600)

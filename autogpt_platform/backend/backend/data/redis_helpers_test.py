@@ -8,6 +8,7 @@ incr/expire/rpush/ltrim/llen, and eval() for the CAS helper.
 from typing import Any
 
 import pytest
+from fakeredis.aioredis import FakeRedis
 
 from backend.data.redis_helpers import (
     as_str,
@@ -35,8 +36,8 @@ class _Fake:
         self.expire_calls: list[tuple[str, int, bool]] = []
 
     # --- primitives ---
-    async def incr(self, key: str) -> int:
-        self.counters[key] = self.counters.get(key, 0) + 1
+    async def incr(self, key: str, amount: int = 1) -> int:
+        self.counters[key] = self.counters.get(key, 0) + amount
         return self.counters[key]
 
     async def expire(self, key: str, seconds: int, nx: bool = False) -> int:
@@ -119,8 +120,8 @@ class _FakePipe:
         self._parent = parent
         self._ops: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
 
-    def incr(self, key: str) -> "_FakePipe":
-        self._ops.append(("incr", (key,), {}))
+    def incr(self, key: str, amount: int = 1) -> "_FakePipe":
+        self._ops.append(("incr", (key, amount), {}))
         return self
 
     def expire(self, key: str, seconds: int, **kw: Any) -> "_FakePipe":
@@ -213,6 +214,14 @@ async def test_incr_with_ttl_sliding_window_refreshes_every_bump() -> None:
     assert r.ttls["k"] == 20
 
 
+@pytest.mark.asyncio
+async def test_incr_with_ttl_adds_the_amount() -> None:
+    async with FakeRedis(decode_responses=True) as r:
+        assert await incr_with_ttl(r, "k", 60, amount=500) == 500
+        assert await incr_with_ttl(r, "k", 60, amount=24) == 524
+        assert 0 < await r.ttl("k") <= 60
+
+
 def test_incr_with_ttl_sync_behaves_the_same() -> None:
     r = _SyncFake()
     assert incr_with_ttl_sync(r, "k", 5) == 1  # type: ignore[arg-type]
@@ -265,6 +274,28 @@ async def test_capped_rpush_if_hash_field_pushes_when_expected_matches() -> None
     assert length == 1
     assert r.lists["buf"] == ["only"]
     assert r.ttls["buf"] == 60
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "half", [{"closed_by_field": "closed_by"}, {"owner_field": "turn"}]
+)
+async def test_capped_rpush_if_hash_field_refuses_half_a_closed_by_check(
+    half: dict[str, str],
+) -> None:
+    # One without the other would skip the closed-by check without a word.
+    with pytest.raises(ValueError):
+        await capped_rpush_if_hash_field(
+            _Fake(),  # type: ignore[arg-type]
+            hash_key="meta",
+            hash_field="status",
+            expected="running",
+            list_key="buf",
+            value="only",
+            max_len=10,
+            ttl_seconds=60,
+            **half,
+        )
 
 
 @pytest.mark.asyncio

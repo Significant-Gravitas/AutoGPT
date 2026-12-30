@@ -5,8 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { motion, useReducedMotion } from "framer-motion";
 import { PlusSignIcon, Store01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-
-const EASE_OUT_QUINT = [0.22, 1, 0.36, 1] as const;
+import { duration, ease } from "@/components/styles/motion";
 
 export function LibraryEmptyState() {
   const shouldReduceMotion = useReducedMotion();
@@ -16,18 +15,21 @@ export function LibraryEmptyState() {
       return {
         initial: { opacity: 0 },
         animate: { opacity: 1 },
-        transition: { duration: 0.2, delay: 0 },
+        transition: { duration: duration.base, delay: 0 },
       };
     }
     return {
       initial: { opacity: 0, y: 8 },
       animate: { opacity: 1, y: 0 },
-      transition: { duration: 0.35, ease: EASE_OUT_QUINT, delay },
+      transition: { duration: duration.slow, ease: ease.glide, delay },
     };
   }
 
   return (
-    <div className="flex flex-col items-center justify-center gap-8 px-6 py-16 text-center">
+    <div
+      data-slot="library-empty-state"
+      className="flex flex-col items-center justify-center gap-5 py-4 text-center md:gap-8 md:px-6 md:py-16"
+    >
       <motion.div {...fadeUp(0)}>
         <StackedCardsIllustration />
       </motion.div>
@@ -91,7 +93,7 @@ function StackedCardsIllustration() {
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
-      className="select-none"
+      className="h-auto max-w-full select-none max-md:w-60"
     >
       {CARDS.map((card, i) => (
         <motion.g
@@ -107,8 +109,8 @@ function StackedCardsIllustration() {
               : { opacity: card.opacity, y: 0, scale: 1 }
           }
           transition={{
-            duration: shouldReduceMotion ? 0.2 : 0.45,
-            ease: EASE_OUT_QUINT,
+            duration: shouldReduceMotion ? duration.base : duration.slower,
+            ease: ease.glide,
             delay: shouldReduceMotion ? 0 : i * 0.08,
           }}
           // oxlint-disable-next-line design-system/no-inline-styles -- framer-motion reads an SVG transform origin from style

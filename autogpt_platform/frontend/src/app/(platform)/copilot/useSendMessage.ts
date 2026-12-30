@@ -1,5 +1,6 @@
 import { useEffect, useInsertionEffect, useRef } from "react";
 import { pendingUploadKey, useCopilotStreamStore } from "./copilotStreamStore";
+import type { ReplyTimingStart } from "./helpers/replyTiming";
 import { toastSendFailure } from "./helpers/sendFailureToast";
 import type { ExpertKickoffMetadata } from "./expertKickoff";
 import {
@@ -15,17 +16,31 @@ import {
   type WorkspaceAttachment,
 } from "./helpers/workspaceAttachments";
 import { useCopilotUIStore } from "./store";
+import { useSettleGate } from "./useSettleGate";
 import type { SendInput } from "./stream/turnRuntime";
 
-type SendMessageFn = (message: SendInput) => Promise<void>;
+type SendMessageFn = (
+  message: SendInput,
+  timing?: ReplyTimingStart,
+) => Promise<void>;
 
 interface Args {
   sessionId: string | null;
+  isSessionScopeReady: boolean;
+  /** Whether the tier a send carries is settled: a send waits until it is. */
+  isTierKnown: boolean;
+  sessionOrganizationId?: string | null;
+  sessionTeamId?: string | null;
+  /** Whose plan a refused send is about, known before the chat loads. */
+  chatOrganizationId?: string | null;
   sendMessage: SendMessageFn;
   createSession: (options?: {
     expertKickoff?: boolean;
   }) => Promise<string | undefined>;
   isUserStoppingRef: React.MutableRefObject<boolean>;
+  /** Runs a message's upload and send, marked so the next one queues
+   *  behind it. */
+  trackDispatch: (send: () => Promise<void>) => Promise<void>;
 }
 
 /**
@@ -41,9 +56,15 @@ interface Args {
  */
 export function useSendMessage({
   sessionId,
+  isSessionScopeReady,
+  isTierKnown,
+  sessionOrganizationId,
+  sessionTeamId,
+  chatOrganizationId,
   sendMessage,
   createSession,
   isUserStoppingRef,
+  trackDispatch,
 }: Args) {
   // Synchronous concurrency guard for the "no session yet" path: rapid
   // double-press / double-Enter would otherwise overwrite `pendingFirstSend`
@@ -54,20 +75,32 @@ export function useSendMessage({
   const isCreatingSessionRef = useRef(false);
 
   function dispatchToSession(sid: string, message: OutgoingMessage) {
-    return sendWithAttachments({ sessionId: sid, message, sendMessage });
+    return trackDispatch(() =>
+      sendWithAttachments({
+        sessionId: sid,
+        message,
+        sendMessage,
+        scope: {
+          organizationId: sessionOrganizationId ?? null,
+          teamId: sessionTeamId ?? null,
+        },
+      }),
+    );
   }
 
-  // Hold dispatchToSession in a ref so the queued-send effect can fire
-  // exclusively on sessionId change (the real trigger) while still calling
-  // the latest closure — which captures the refreshed `sendMessage` after
-  // the session has updated.
+  // Hold dispatchToSession in a ref so the queued-send effect, whose real
+  // trigger is a new sessionId, calls the latest closure — which captures the
+  // refreshed `sendMessage` after the session has updated. Running it again
+  // for another dependency is harmless: it takes the queued send only once.
   const dispatchRef = useRef(dispatchToSession);
   useInsertionEffect(() => {
     dispatchRef.current = dispatchToSession;
   });
 
+  const { waitUntilSettled: waitUntilTierKnown } = useSettleGate(isTierKnown);
+
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !isSessionScopeReady || !isTierKnown) return;
     const { send, parts } = useCopilotStreamStore
       .getState()
       .takePendingFirstSend(sessionId);
@@ -82,17 +115,19 @@ export function useSendMessage({
         files: send.files,
         parts,
         metadata: send.metadata,
+        timing: send.timing,
       })
       .catch((error: unknown) => {
-        recoverFailedDeferredSend(send.text, parts, error);
+        recoverFailedDeferredSend(send.text, parts, error, chatOrganizationId);
       });
-  }, [sessionId]);
+  }, [isSessionScopeReady, isTierKnown, sessionId, chatOrganizationId]);
 
   async function onSend(
     message: string,
     files?: File[],
     workspaceFiles?: WorkspaceAttachment[],
     metadata?: ExpertKickoffMetadata,
+    timing?: ReplyTimingStart,
   ) {
     const trimmed = message.trim();
     const workspaceParts = buildStoredAttachmentParts(workspaceFiles ?? []);
@@ -101,6 +136,7 @@ export function useSendMessage({
       files: files ?? [],
       parts: workspaceParts,
       metadata,
+      timing,
     };
     if (!trimmed && !hasAttachments(outgoing)) return;
     // Backstop: the composer caps each attach, so the UI cannot reach this.
@@ -109,10 +145,13 @@ export function useSendMessage({
     isUserStoppingRef.current = false;
 
     if (sessionId) {
+      if (!isTierKnown && !(await waitUntilTierKnown()))
+        throw new Error("The chat was closed before the message was sent");
       const { pendingFileParts, setPendingFileParts } =
         useCopilotStreamStore.getState();
       setPendingFileParts([]);
-      await dispatchToSession(sessionId, {
+      // The latest one, whose tier a wait above may have settled.
+      await dispatchRef.current(sessionId, {
         ...outgoing,
         parts: [...pendingFileParts, ...workspaceParts],
       });
@@ -133,9 +172,12 @@ export function useSendMessage({
       const store = useCopilotStreamStore.getState();
       store.setPendingFileParts([...store.pendingFileParts, ...workspaceParts]);
     }
-    useCopilotStreamStore
-      .getState()
-      .setPendingFirstSend({ text: trimmed, files: files ?? [], metadata });
+    useCopilotStreamStore.getState().setPendingFirstSend({
+      text: trimmed,
+      files: files ?? [],
+      metadata,
+      timing,
+    });
     return await createFirstSendSession(
       metadata?.kind === "expert_kickoff",
     ).finally(() => {
@@ -179,7 +221,13 @@ export function useSendMessage({
   // locked when the host remounts while this chat's upload is in flight.
   const isUploadingFiles = pendingSend !== null;
 
-  return { onSend, isUploadingFiles, pendingSend, setPendingFileParts };
+  return {
+    onSend,
+    waitUntilTierKnown,
+    isUploadingFiles,
+    pendingSend,
+    setPendingFileParts,
+  };
 }
 
 /**
@@ -198,6 +246,7 @@ export function recoverFailedDeferredSend(
   text: string,
   parts: StoredAttachmentPart[],
   error: unknown,
+  organizationId?: string | null,
 ) {
   if (text) useCopilotUIStore.getState().setInitialPrompt(text);
   if (parts.length > 0)
@@ -208,5 +257,6 @@ export function recoverFailedDeferredSend(
     recovery: text
       ? "your message is back in the composer"
       : "your files were not sent",
+    organizationId,
   });
 }

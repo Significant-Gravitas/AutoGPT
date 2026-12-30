@@ -9,20 +9,28 @@ resolution) stays in ``handler``.
 
 import asyncio
 import logging
-import time
+from asyncio import sleep
+from time import monotonic
 from typing import Any
-from urllib.parse import quote
 from uuid import uuid4
 
+from backend.copilot.model import get_chat_session
 from backend.copilot.prompting import NO_REPLY
+from backend.data.db_accessors import PlatformLinkLost, credit_db
 from backend.data.redis_client import get_redis_async
 from backend.data.sharing.workspace_refs import (
     WorkspaceArtifactLink,
     extract_artifact_links,
 )
 from backend.platform_linking.models import ChatTurnHandle, TurnDenial
-from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
+from backend.util.dropped_cancel import raise_a_dropped_cancel
+from backend.util.exceptions import (
+    DuplicateChatMessageError,
+    NotFoundError,
+    PlatformLinkUnconfirmedError,
+)
 from backend.util.settings import Settings
+from backend.util.tenancy_urls import copilot_path
 
 from . import choices, failures, sessions
 from .adapters.base import (
@@ -31,7 +39,14 @@ from .adapters.base import (
     PlatformAdapter,
     StreamDraftOutcome,
 )
-from .bot_backend import BotBackend, BotStreamError, ChatTurnDeniedError
+from .bot_backend import (
+    PLATFORM_LINK_REVOKED_CANCEL_MESSAGE,
+    BotBackend,
+    BotStreamError,
+    ChatTurnDeniedError,
+    PlatformLinkRevokedError,
+    platform_link_guard,
+)
 from .config import SESSION_TTL
 from .options import TurnOptions
 from .prompt import PendingMessage, clamp_thread_name, format_batch
@@ -74,7 +89,7 @@ class DraftStreamer:
     async def update(self, text: str) -> None:
         if not self._enabled:
             return
-        now = time.monotonic()
+        now = monotonic()
         if now - self._last_sent_at < DRAFT_UPDATE_INTERVAL_SECONDS:
             return
         preview = text.strip()
@@ -167,6 +182,7 @@ class TurnStreamer:
                 if isinstance(cached_session_id, bytes)
                 else cached_session_id
             )
+        active_owner_user_id: str | None = None
 
         async def _on_session_id(sid: str) -> None:
             nonlocal active_session_id
@@ -176,6 +192,10 @@ class TurnStreamer:
             except Exception:
                 logger.warning("Failed to cache session id for target %s", target_id)
 
+        async def _on_owner_user_id(user_id: str) -> None:
+            nonlocal active_owner_user_id
+            active_owner_user_id = user_id
+
         async def _on_notice(notice: str) -> None:
             await adapter.send_message(target_id, notice)
 
@@ -183,6 +203,9 @@ class TurnStreamer:
         buffer = ""
         sent_any_content = False
         setup_prompt_sent = False
+        finish_flushed = False
+        empty_reply_sent = False
+        reply_suppressed = False
         clarification_prompt_sent = False
 
         async def _on_setup_required(
@@ -217,7 +240,12 @@ class TurnStreamer:
                     buffer = ""
                 sent_any_content = True
                 await _send_setup_card(
-                    adapter, target_id, ctx, session_id, setup_output
+                    adapter,
+                    target_id,
+                    ctx,
+                    session_id,
+                    setup_output,
+                    active_owner_user_id,
                 )
             except BaseException:
                 # The card never reached the channel, so the claim must not
@@ -245,6 +273,47 @@ class TurnStreamer:
                 _setup_dropped_message(),
                 mentionable_users=ctx.mentionable_users,
             )
+
+        async def _on_finish() -> None:
+            nonlocal buffer, sent_any_content, finish_flushed, empty_reply_sent
+            nonlocal reply_suppressed
+            if not sent_any_content and buffer.strip() == NO_REPLY:
+                # The model chose silence, as its system prompt allows. This
+                # is not the "didn't produce a response" case below: that is
+                # for a model that emitted nothing, and this one said so.
+                # Whole message only, and only when nothing was already
+                # flushed mid-stream, so a long reply that happens to contain
+                # the word is still delivered.
+                logger.info("Reply suppressed by NO_REPLY for target %s", target_id)
+                buffer = ""
+                finish_flushed = True
+                reply_suppressed = True
+                self._api.track_event(
+                    platform=ctx.platform,
+                    event_type="reply_suppressed",
+                    server_id=ctx.server_id,
+                    channel_type=ctx.channel_type,
+                    duration_ms=int((monotonic() - started_at) * 1000),
+                )
+                return
+            if buffer.strip():
+                if await self._send_text_and_artifacts(
+                    adapter,
+                    target_id,
+                    buffer,
+                    ctx,
+                    active_session_id,
+                ):
+                    sent_any_content = True
+                buffer = ""
+            if not sent_any_content:
+                await adapter.send_message(
+                    target_id,
+                    "AutoGPT didn't produce a response. Try rephrasing your question.",
+                )
+                self._track_stream_error(ctx, "empty_reply")
+                empty_reply_sent = True
+            finish_flushed = True
 
         async def _on_clarification_needed(
             session_id: str,
@@ -282,19 +351,25 @@ class TurnStreamer:
             ):
                 sent_any_content = True
 
-        started_at = time.monotonic()
+        started_at = monotonic()
         reply_chars = 0
         draft = DraftStreamer(adapter, target_id)
         typing_task = asyncio.create_task(_keep_typing(adapter, target_id))
+        link_revoked = False
         try:
             if turn is not None:
                 await _on_session_id(turn.session_id)
+                await _on_owner_user_id(turn.user_id)
                 chunks = self._api.stream_turn(
                     turn,
+                    platform=ctx.platform,
+                    platform_user_id=ctx.user_id,
+                    platform_server_id=ctx.server_id,
                     on_setup_required=_on_setup_required,
                     on_setup_dropped=_on_setup_dropped,
                     on_clarification_needed=_on_clarification_needed,
                     on_approval_needed=_on_approval_needed,
+                    on_finish=_on_finish,
                 )
             else:
                 chunks = self._api.stream_chat(
@@ -307,11 +382,13 @@ class TurnStreamer:
                     expert_id=options.expert_id,
                     model=options.model,
                     on_session_id=_on_session_id,
+                    on_owner_user_id=_on_owner_user_id,
                     on_notice=_on_notice,
                     on_setup_required=_on_setup_required,
                     on_setup_dropped=_on_setup_dropped,
                     on_clarification_needed=_on_clarification_needed,
                     on_approval_needed=_on_approval_needed,
+                    on_finish=_on_finish,
                 )
             async for chunk in chunks:
                 buffer += chunk
@@ -334,11 +411,26 @@ class TurnStreamer:
             # stay quiet so the user doesn't get a double response.
             logger.info("Duplicate message dropped for target %s", target_id)
             return
+        except PlatformLinkRevokedError:
+            logger.info("Platform link revoked while streaming to %s", target_id)
+            return
+        except asyncio.CancelledError as error:
+            if error.args != (PLATFORM_LINK_REVOKED_CANCEL_MESSAGE,):
+                raise
+            link_revoked = True
+            logger.info("Platform link lost while delivering to %s", target_id)
+            return
         except BotStreamError as exc:
             # Stream couldn't complete (timeout, subscribe fail, backend stream
             # error). Track the specific kind, tell the user what kind of
             # failure it was, and do NOT fire reply_sent below.
             self._track_stream_error(ctx, exc.error_kind)
+            await _send_failure(adapter, target_id, ctx, exc)
+            return
+        except PlatformLinkUnconfirmedError as exc:
+            # A NotFoundError too, but the service's link check got no answer:
+            # tracked as the bot's own unanswered check is.
+            self._track_stream_error(ctx, "link_check_unanswered")
             await _send_failure(adapter, target_id, ctx, exc)
             return
         except NotFoundError as exc:
@@ -355,36 +447,15 @@ class TurnStreamer:
                 await typing_task
             except asyncio.CancelledError:
                 pass
-            await adapter.stop_typing(target_id)
+            if not link_revoked:
+                await adapter.stop_typing(target_id)
 
-        if not sent_any_content and buffer.strip() == NO_REPLY:
-            # The model chose silence, as its system prompt allows. This is
-            # not the "didn't produce a response" case below: that exists for
-            # a model that emitted nothing, and this one said so. Whole message
-            # only, and only when nothing was already flushed mid-stream, so a
-            # long reply that happens to contain the word is still delivered.
-            logger.info("Reply suppressed by NO_REPLY for target %s", target_id)
-            self._api.track_event(
-                platform=ctx.platform,
-                event_type="reply_suppressed",
-                server_id=ctx.server_id,
-                channel_type=ctx.channel_type,
-                duration_ms=int((time.monotonic() - started_at) * 1000),
+        if not finish_flushed:
+            logger.warning(
+                "Stream ended without an authorized finish for %s", target_id
             )
             return
-
-        if buffer.strip():
-            if await self._send_text_and_artifacts(
-                adapter, target_id, buffer, ctx, active_session_id
-            ):
-                sent_any_content = True
-
-        if not sent_any_content:
-            await adapter.send_message(
-                target_id,
-                "AutoGPT didn't produce a response. Try rephrasing your question.",
-            )
-            self._track_stream_error(ctx, "empty_reply")
+        if empty_reply_sent or reply_suppressed:
             return
 
         self._api.track_event(
@@ -393,18 +464,25 @@ class TurnStreamer:
             server_id=ctx.server_id,
             channel_type=ctx.channel_type,
             char_count=reply_chars,
-            duration_ms=int((time.monotonic() - started_at) * 1000),
+            duration_ms=int((monotonic() - started_at) * 1000),
         )
 
         if (
             ctx.channel_type == "channel"
             and target_id != ctx.channel_id
             and active_session_id
+            and active_owner_user_id
         ):
             # Fire-and-forget so the rename poll doesn't stall follow-up turns.
             task = asyncio.create_task(
                 self._rename_thread_from_session_title(
-                    adapter, target_id, active_session_id
+                    adapter,
+                    target_id,
+                    active_session_id,
+                    ctx.platform,
+                    ctx.server_id,
+                    ctx.user_id,
+                    active_owner_user_id,
                 )
             )
             self._rename_tasks.add(task)
@@ -505,7 +583,12 @@ class TurnStreamer:
     ) -> None:
         """Link the user to the chat when the file can't be attached here —
         covers missing, unavailable, errored and too-large cases alike."""
-        session_url = copilot_session_url(session_id)
+        linked_session = await get_chat_session(session_id)
+        session_url = copilot_session_url(
+            session_id,
+            linked_session.organization_id if linked_session else None,
+            linked_session.team_id if linked_session else None,
+        )
         if session_url is None:
             logger.warning(
                 "No base URL configured; can't render fallback link for %s",
@@ -538,26 +621,62 @@ class TurnStreamer:
         adapter: PlatformAdapter,
         thread_id: str,
         session_id: str,
+        platform: str,
+        platform_server_id: str | None,
+        platform_user_id: str,
+        expected_owner_user_id: str,
     ) -> None:
+        link = platform_link_guard(
+            self._api,
+            platform,
+            platform_server_id,
+            platform_user_id,
+            expected_owner_user_id,
+        )
+
+        async def rename() -> bool:
+            """Whether nothing is left to try: renamed, or never to be."""
+            session = await get_chat_session(session_id, expected_owner_user_id)
+            if session is None:
+                return True
+            scope = (session.organization_id, session.team_id)
+            # Asked of the database manager: the bot process has no
+            # database of its own, so a check from `backend.data.tenancy`
+            # would reach a client that isn't connected.
+            if not await credit_db().has_live_resource_access(
+                expected_owner_user_id, scope[0], scope[1], "view"
+            ):
+                return True
+            session = await get_chat_session(session_id, expected_owner_user_id)
+            if session is None or (session.organization_id, session.team_id) != scope:
+                return True
+            if not session.title:
+                return False
+            await adapter.rename_thread(
+                thread_id,
+                clamp_thread_name(session.title, adapter.max_thread_name_length),
+            )
+            return True
+
         for attempt in range(TITLE_RENAME_ATTEMPTS):
             try:
-                title = await self._api.get_session_title(session_id)
+                # Only while the link is still the owner's: checked before,
+                # during and after (`PlatformLinkOwnerGuard`). A check that
+                # gets no answer is tried again on the next attempt.
+                if await link.run(rename()):
+                    return
+            except (PlatformLinkLost, ValueError):
+                return
             except Exception:
                 logger.warning(
-                    "Failed to fetch generated title for %s (attempt %d/%d)",
+                    "Failed to fetch or apply generated title for %s (attempt %d/%d)",
                     session_id,
                     attempt + 1,
                     TITLE_RENAME_ATTEMPTS,
                     exc_info=True,
                 )
-                title = None
-            if title:
-                await adapter.rename_thread(
-                    thread_id, clamp_thread_name(title, adapter.max_thread_name_length)
-                )
-                return
             if attempt < TITLE_RENAME_ATTEMPTS - 1:
-                await asyncio.sleep(TITLE_RENAME_INTERVAL_SECONDS)
+                await sleep(TITLE_RENAME_INTERVAL_SECONDS)
 
     def _track_stream_error(self, ctx: MessageContext, error_kind: str) -> None:
         self._api.track_event(
@@ -575,8 +694,15 @@ async def _send_setup_card(
     ctx: MessageContext,
     session_id: str,
     setup_output: dict[str, Any],
+    owner_user_id: str | None,
 ) -> None:
-    session_url = copilot_session_url(session_id)
+    # The button opens the session in its own organization and team.
+    linked_session = await get_chat_session(session_id, owner_user_id)
+    session_url = copilot_session_url(
+        session_id,
+        linked_session.organization_id if linked_session else None,
+        linked_session.team_id if linked_session else None,
+    )
     message = _setup_required_message(setup_output)
     if session_url is None:
         # No base URL configured — fall back to plain text since
@@ -613,25 +739,34 @@ async def _keep_typing(adapter: PlatformAdapter, target_id: str) -> None:
     """Re-fire the typing indicator so it doesn't expire mid-stream.
 
     Cadence is the adapter's ``typing_refresh_interval`` — platform indicators
-    auto-expire at different rates.
+    auto-expire at different rates. Ends when it is cancelled, even by a
+    cancel a call dropped: the turn waits for it to end. A cancel the typing
+    call dropped ends it as that call returns, not one interval (up to 8 s)
+    later.
     """
     try:
         while True:
+            raise_a_dropped_cancel()
             await adapter.start_typing(target_id)
-            await asyncio.sleep(adapter.typing_refresh_interval)
+            raise_a_dropped_cancel()
+            await sleep(adapter.typing_refresh_interval)
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.debug("Typing loop error", exc_info=True)
 
 
-def copilot_session_url(session_id: str) -> str | None:
+def copilot_session_url(
+    session_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> str | None:
     """Absolute URL to the live copilot session, or None if no base URL set."""
     config = Settings().config
     base_url = (config.frontend_base_url or config.platform_base_url).rstrip("/")
     if not base_url:
         return None
-    return f"{base_url}/copilot?sessionId={quote(session_id, safe='')}"
+    return f"{base_url}{copilot_path(session_id, organization_id, team_id)}"
 
 
 def _setup_dropped_message() -> str:

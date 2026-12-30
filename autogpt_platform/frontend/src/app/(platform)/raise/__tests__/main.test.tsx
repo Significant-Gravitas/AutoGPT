@@ -1,3 +1,4 @@
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { getCreateRaisedExpertMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getListCopilotSkillsMockHandler } from "@/app/api/__generated__/endpoints/skills/skills.msw";
 import { getGetV2ListMarketplaceSkillsMockHandler200 } from "@/app/api/__generated__/endpoints/store/store.msw";
@@ -9,7 +10,14 @@ import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import RaisePage from "../page";
 import {
   EMPTY_DRAFT,
@@ -108,7 +116,7 @@ function mockReducedMotion() {
 }
 
 function seedAtBudget(name = "Otto") {
-  saveDraft({
+  saveDraft("user-1", {
     step: "budget",
     hasStarted: true,
     category: "marketing",
@@ -129,7 +137,7 @@ function seedAtSkills(
   name = "Otto",
   budget: { credits: number | null } = { credits: null },
 ) {
-  saveDraft({
+  saveDraft("user-1", {
     step: "skills",
     hasStarted: true,
     category: "marketing",
@@ -175,13 +183,14 @@ test.each([null, "finance"])(
     window.sessionStorage.setItem(
       "raise-expert-draft",
       JSON.stringify({
-        ...loadDraft(),
+        ...loadDraft("user-1"),
+        ownerId: "user-1",
         category,
         role: "Invoice chaser",
         jobTitle: "Accounts Receivable Specialist",
       }),
     );
-    saveDraft(loadDraft());
+    saveDraft("user-1", loadDraft("user-1"));
     renderRaise();
 
     await userEvent.click(
@@ -231,7 +240,7 @@ test("skips remaining kit steps, posts null budget and empty attachments, and op
   });
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
 });
@@ -247,7 +256,7 @@ test("refreshes the expert roster before opening the kickoff thread", async () =
 
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
   expect(invalidateRosterMock).toHaveBeenCalledTimes(1);
@@ -266,7 +275,7 @@ test("posts null when the job title was skipped", async () => {
   );
 
   seedAtSkills();
-  saveDraft({ ...loadDraft(), jobTitle: "" });
+  saveDraft("user-1", { ...loadDraft("user-1"), jobTitle: "" });
   renderRaise();
   await userEvent.click(
     await screen.findByRole("button", { name: /Bring Otto to life/ }),
@@ -298,7 +307,7 @@ test("posts a chosen weekly budget", async () => {
   });
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
 });
@@ -345,23 +354,42 @@ test("unlocks finish after a raise POST fails so the user can retry", async () =
   await waitFor(() => expect(postCount).toBe(2));
 });
 
-test("shows a friendly limit message on 409", async () => {
-  server.use(
-    http.post("/api/proxy/api/experts/raise", () =>
-      HttpResponse.json(
-        { detail: { code: "active_expert_limit", limit: 20 } },
-        { status: 409 },
+test.each([
+  [
+    "on your own",
+    () => {},
+    "Your team is full",
+    "You've reached the limit of active experts. Archive one from your team page to create another.",
+  ],
+  [
+    "in a company",
+    openCompany,
+    "You can't add another expert yet",
+    "Fire one on the Experts page to create another.",
+  ],
+])(
+  "shows a friendly limit message on 409, %s",
+  async (_, open, title, detail) => {
+    open();
+    onTestFinished(leaveCompany);
+    server.use(
+      http.post("/api/proxy/api/experts/raise", () =>
+        HttpResponse.json(
+          { detail: { code: "active_expert_limit", limit: 20 } },
+          { status: 409 },
+        ),
       ),
-    ),
-  );
+    );
 
-  seedAtSkills();
-  renderRaise();
-  await userEvent.click(await screen.findByRole("button", { name: /life/ }));
+    seedAtSkills();
+    renderRaise();
+    await userEvent.click(await screen.findByRole("button", { name: /life/ }));
 
-  expect(await screen.findByText("Your team is full")).toBeDefined();
-  expect(pushMock).not.toHaveBeenCalled();
-});
+    expect(await screen.findByText(title)).toBeDefined();
+    expect(screen.getByText(detail)).toBeDefined();
+    expect(pushMock).not.toHaveBeenCalled();
+  },
+);
 
 test("distinguishes the lifetime limit for created Experts", async () => {
   server.use(
@@ -409,13 +437,13 @@ test("toasts failed attachments and still opens copilot", async () => {
   expect(await screen.findByText(/some tools didn't attach/)).toBeDefined();
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
 });
 
 test("picking a job title records it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "marketing",
@@ -438,14 +466,14 @@ test("picking a job title records it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({
+  expect(loadDraft("user-1")).toMatchObject({
     jobTitle: "Marketing Manager",
     step: "name",
   });
 });
 
 test("typing a job title trims it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "research",
@@ -466,14 +494,14 @@ test("typing a job title trims it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({
+  expect(loadDraft("user-1")).toMatchObject({
     jobTitle: "Chief of Staff",
     step: "name",
   });
 });
 
 test("skipping a job title records it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "marketing",
@@ -493,7 +521,7 @@ test("skipping a job title records it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({ jobTitle: "", step: "name" });
+  expect(loadDraft("user-1")).toMatchObject({ jobTitle: "", step: "name" });
 });
 
 test("picking a weekly budget advances to marketplace workflows", async () => {
@@ -541,7 +569,7 @@ test("drops the skills beat and raises from the marketplace step when there is n
   expect(captured).toMatchObject({ weekly_budget: 500, attachments: [] });
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
 });
@@ -622,7 +650,7 @@ test("back returns to the previous step and the draft survives", async () => {
     await screen.findByRole("button", { name: "Skip for now" }),
   ).toBeDefined();
 
-  const draft = loadDraft();
+  const draft = loadDraft("user-1");
   expect(draft.step).toBe("voice");
   expect(draft.voiceLabel).toBeNull();
   expect(draft).toMatchObject({
@@ -664,7 +692,7 @@ test.each([400, 422, 503])(
       ),
     );
     seedAtSkills();
-    const draft = loadDraft();
+    const draft = loadDraft("user-1");
     renderRaise();
     const finish = await screen.findByRole("button", {
       name: /Bring Otto to life/,
@@ -675,7 +703,7 @@ test.each([400, 422, 503])(
         "Upload this image again through the appearance picker so it can be reviewed.",
       ),
     ).toBeDefined();
-    expect(loadDraft()).toEqual(draft);
+    expect(loadDraft("user-1")).toEqual(draft);
     expect(pushMock).not.toHaveBeenCalled();
     expect(finish.hasAttribute("disabled")).toBe(false);
   },

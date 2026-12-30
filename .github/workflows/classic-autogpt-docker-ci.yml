@@ -8,6 +8,11 @@ on:
       - '.github/actions/start-minio/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
+      - 'classic/direct_benchmark/**'
+      - 'classic/.dockerignore'
+      - 'classic/Dockerfile.autogpt'
+      - 'classic/pyproject.toml'
+      - 'classic/uv.lock'
   pull_request:
     branches: [ master, dev, release-* ]
     paths:
@@ -15,6 +20,14 @@ on:
       - '.github/actions/start-minio/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
+      - 'classic/direct_benchmark/**'
+      - 'classic/.dockerignore'
+      - 'classic/Dockerfile.autogpt'
+      - 'classic/pyproject.toml'
+      - 'classic/uv.lock'
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ format('classic-autogpt-docker-ci-{0}', github.head_ref && format('pr-{0}', github.event.pull_request.number) || github.sha) }}
@@ -38,9 +51,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - if: runner.debug
         run: |
@@ -92,12 +107,17 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # On pushes to master this job publishes the latest-dev image to Docker Hub,
+    # so it builds without the Actions cache: a poisoned entry saved by another
+    # workflow must not reach a published image.
+    cache-mode: none
 
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Start MinIO service
         uses: ./.github/actions/start-minio
@@ -110,7 +130,7 @@ jobs:
           password: ${{ secrets.DOCKER_PASSWORD }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - id: build
         name: Build image
@@ -124,9 +144,6 @@ jobs:
             ${{ env.DEPLOY_IMAGE_NAME }}:${{ env.DEV_IMAGE_TAG }}
           labels: GIT_REVISION=${{ github.sha }}
           load: true # save to docker images
-          # cache layers in GitHub Actions cache to speed up builds
-          cache-from: type=gha,scope=autogpt-docker-dev
-          cache-to: type=gha,scope=autogpt-docker-dev,mode=max
 
       - id: test
         name: Run tests
@@ -142,8 +159,8 @@ jobs:
           docker run --env CI --env OPENAI_API_KEY \
             --network container:minio \
             --env S3_ENDPOINT_URL --env AWS_ACCESS_KEY_ID --env AWS_SECRET_ACCESS_KEY \
-            --entrypoint poetry ${{ env.IMAGE_NAME }} run \
-            pytest -v --cov=autogpt --cov-branch --cov-report term-missing \
+            --entrypoint pytest ${{ env.IMAGE_NAME }} \
+            -v --cov=autogpt --cov-branch --cov-report term-missing \
             --numprocesses=4 --durations=10 \
             original_autogpt/tests/unit original_autogpt/tests/integration 2>&1 | tee test_output.txt
 

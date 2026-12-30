@@ -24,6 +24,7 @@ def _entry(
     expert_id: str | None = None,
     dry_run: bool = False,
     parent_execution_id: str | None = None,
+    files_session_id: str | None = None,
 ) -> GraphExecutionEntry:
     return GraphExecutionEntry(
         user_id="user-1",
@@ -34,6 +35,9 @@ def _entry(
             expert_id=expert_id,
             dry_run=dry_run,
             parent_execution_id=parent_execution_id,
+            organization_id="org-1",
+            team_id="team-1",
+            files_session_id=files_session_id,
         ),
     )
 
@@ -44,11 +48,14 @@ def _redis_allowing_posts() -> MagicMock:
     return redis
 
 
-def _output_node(name: str, value: object) -> SimpleNamespace:
+def _output_node(
+    name: str, value: object, output: list | None = None
+) -> SimpleNamespace:
     return SimpleNamespace(
         queue_time=None,
         add_time=datetime(2026, 8, 14, tzinfo=timezone.utc),
         input_data={"name": name, "value": value},
+        output_data={"output": output} if output is not None else {},
         status=ExecutionStatus.COMPLETED,
     )
 
@@ -171,6 +178,9 @@ def test_post_uses_deterministic_message_id_for_retries():
             GraphExecutionStats(),
         )
         first_call = db_client.append_expert_run_message.call_args.kwargs
+        db_client.get_library_agent_id_by_graph_id.assert_called_with(
+            "user-1", "graph-1", "org-1", "team-1"
+        )
         assert "Morning Brief" in first_call["content"]
         first_id = first_call["message_id"]
         handle_expert_run_post(
@@ -181,6 +191,29 @@ def test_post_uses_deterministic_message_id_for_retries():
         )
         second_id = db_client.append_expert_run_message.call_args.kwargs["message_id"]
     assert first_id == second_id
+
+
+def test_a_team_experts_run_is_posted_into_the_chat_it_was_started_from():
+    db_client = MagicMock()
+    db_client.get_graph_metadata.return_value = SimpleNamespace(name="Morning Brief")
+    db_client.get_library_agent_id_by_graph_id.return_value = "lib-1"
+    with patch(f"{_MODULE}.get_redis", return_value=_redis_allowing_posts()):
+        for chat in ("chat-1", None):
+            handle_expert_run_post(
+                db_client,
+                _entry(expert_id="expert-1", files_session_id=chat),
+                ExecutionStatus.FAILED,
+                GraphExecutionStats(),
+            )
+    teams, own = [
+        call.kwargs for call in db_client.append_expert_run_message.call_args_list
+    ]
+    assert teams["session_id"] == "chat-1"
+    assert "schedule" not in teams["content"]
+    assert "manages your team's experts" in teams["content"]
+    # A database manager from before this takes a person's own post as ever.
+    assert "session_id" not in own
+    assert "next schedule" in own["content"]
 
 
 def test_post_respects_daily_cap():
@@ -291,6 +324,25 @@ def test_post_attaches_run_metadata_with_output_type():
     output_query = db_client.get_node_executions.call_args.kwargs
     assert output_query["graph_exec_id"] == "exec-1"
     assert output_query["block_ids"]
+
+
+def test_post_classifies_the_formatted_output_not_the_raw_value():
+    db_client = MagicMock()
+    db_client.get_graph_metadata.return_value = SimpleNamespace(name="Weekly Report")
+    db_client.get_library_agent_id_by_graph_id.return_value = "lib-1"
+    db_client.get_node_executions.return_value = [
+        _output_node("result", {"metric": "signups"}, output=["word " * 100])
+    ]
+    with patch(f"{_MODULE}.get_redis", return_value=_redis_allowing_posts()):
+        handle_expert_run_post(
+            db_client,
+            _entry(expert_id="expert-1"),
+            ExecutionStatus.COMPLETED,
+            GraphExecutionStats(),
+        )
+    metadata = db_client.append_expert_run_message.call_args.kwargs["metadata"]
+    assert metadata["output_type"] == "doc"
+    assert metadata["output_key"] == "result"
 
 
 def test_failed_post_skips_output_fetch():

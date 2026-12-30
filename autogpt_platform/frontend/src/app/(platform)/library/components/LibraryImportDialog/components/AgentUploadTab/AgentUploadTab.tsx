@@ -13,6 +13,7 @@ import {
 } from "@/components/molecules/Form/Form";
 import { TabsLineContent } from "@/components/molecules/TabsLine/TabsLine";
 import { useLibraryUploadAgentDialog } from "../../../LibraryUploadAgentDialog/useLibraryUploadAgentDialog";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
 
 type AgentUploadTabProps = {
   upload: ReturnType<typeof useLibraryUploadAgentDialog>;
@@ -21,7 +22,7 @@ type AgentUploadTabProps = {
 export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
   return (
     <TabsLineContent value="agent">
-      <Text variant="body-tight" tone="muted" className="mb-4">
+      <Text variant="body" leading="5" tone="muted" className="mb-4">
         Upload a previously exported AutoGPT workflow file (.json).
       </Text>
       <Form
@@ -85,11 +86,19 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
             </FormItem>
           )}
         />
+        <TeamPicker
+          hasTeams={upload.hasTeams}
+          value={upload.teamId}
+          onChange={upload.setTeamId}
+          wrapperClassName="!mb-4"
+        />
         <Button
           type="submit"
           variant="primary"
           className="w-full"
-          disabled={!upload.agentObject || upload.isUploading}
+          disabled={
+            !upload.agentObject || upload.isUploading || !upload.isReady
+          }
         >
           {upload.isUploading ? (
             <div className="flex items-center gap-2">

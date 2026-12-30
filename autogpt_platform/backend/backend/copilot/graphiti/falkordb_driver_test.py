@@ -237,7 +237,7 @@ async def test_execute_query_retries_pending_queue_overflow_then_succeeds(
     # max_attempts=5 (non-default) so the third attempt succeeds well within
     # budget — proves retries continue past the first failure.
     with (
-        patch.object(fdb.asyncio, "sleep", new=AsyncMock()) as sleep,
+        patch.object(fdb, "sleep", new=AsyncMock()) as sleep,
         patch(
             "backend.copilot.graphiti.config.graphiti_config.falkordb_query_max_attempts",
             5,
@@ -260,7 +260,7 @@ async def test_execute_query_raises_after_exhausting_retries(
 
     # max_attempts=4 (non-default) proves the knob controls the attempt count.
     with (
-        patch.object(fdb.asyncio, "sleep", new=AsyncMock()) as sleep,
+        patch.object(fdb, "sleep", new=AsyncMock()) as sleep,
         patch.object(fdb, "_UPSTREAM_QUERY_LOGGER") as upstream_logger,
         patch(
             "backend.copilot.graphiti.config.graphiti_config.falkordb_query_max_attempts",
@@ -301,7 +301,7 @@ async def test_execute_query_non_overflow_error_fails_fast(
     query = _set_ro_query(driver, ValueError("syntax error near RETRN"))
 
     with (
-        patch.object(fdb.asyncio, "sleep", new=AsyncMock()) as sleep,
+        patch.object(fdb, "sleep", new=AsyncMock()) as sleep,
         patch.object(fdb, "_UPSTREAM_QUERY_LOGGER") as upstream_logger,
     ):
         with pytest.raises(ValueError):
@@ -321,7 +321,7 @@ async def test_execute_query_already_indexed_returns_none_without_retry(
     query = _set_query(driver, Exception("Index already indexed"))
 
     with (
-        patch.object(fdb.asyncio, "sleep", new=AsyncMock()) as sleep,
+        patch.object(fdb, "sleep", new=AsyncMock()) as sleep,
         patch.object(fdb, "_UPSTREAM_QUERY_LOGGER") as upstream_logger,
     ):
         result = await driver.execute_query("CREATE INDEX ...")

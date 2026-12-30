@@ -1,7 +1,16 @@
+---
+description: Automate a browser with Stagehand and Browserbase to act on web pages, extract structured data and find suggested actions.
+layout:
+  description:
+    visible: false
+---
+
 # Stagehand Blocks
 <!-- MANUAL: file_description -->
 Blocks for AI-powered browser automation using Stagehand and Browserbase.
 <!-- END MANUAL -->
+
+[Stagehand on AutoGPT](https://agpt.co/integrations/stagehand/)
 
 ## Stagehand Act
 
@@ -20,7 +29,7 @@ Configure timeouts for DOM settlement and page loading. Variables can be passed 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | browserbase_project_id | Browserbase project ID (required if using Browserbase) | str | Yes |
-| model | LLM to use for Stagehand (provider is inferred) | "gpt-4.1-2025-04-14" \| "gpt-4.1-mini-2025-04-14" \| "claude-sonnet-4-5-20250929" \| "claude-sonnet-4-6" | No |
+| model | LLM to use for Stagehand (provider is inferred) | "gpt-6.1-terra" \| "gpt-6-luna" \| "claude-sonnet-4-6" | No |
 | url | URL to navigate to. | str | Yes |
 | action | Action to perform. Suggested actions are: click, fill, type, press, scroll, select from dropdown. For multi-step actions, add an entry for each step. | List[str] | Yes |
 | variables | Variables to use in the action. Variables contains data you want the action to use. | Dict[str, str] | No |
@@ -64,7 +73,7 @@ Supports searching within iframes and configurable timeouts for dynamic content 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | browserbase_project_id | Browserbase project ID (required if using Browserbase) | str | Yes |
-| model | LLM to use for Stagehand (provider is inferred) | "gpt-4.1-2025-04-14" \| "gpt-4.1-mini-2025-04-14" \| "claude-sonnet-4-5-20250929" \| "claude-sonnet-4-6" | No |
+| model | LLM to use for Stagehand (provider is inferred) | "gpt-6.1-terra" \| "gpt-6-luna" \| "claude-sonnet-4-6" | No |
 | url | URL to navigate to. | str | Yes |
 | instruction | Natural language description of elements or actions to discover. | str | Yes |
 | dom_settle_timeout_ms | Timeout in ms to wait for the DOM to settle after navigation. | int | No |
@@ -104,7 +113,7 @@ Use this to explore a page's interactive elements before building automated work
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | browserbase_project_id | Browserbase project ID (required if using Browserbase) | str | Yes |
-| model | LLM to use for Stagehand (provider is inferred) | "gpt-4.1-2025-04-14" \| "gpt-4.1-mini-2025-04-14" \| "claude-sonnet-4-5-20250929" \| "claude-sonnet-4-6" | No |
+| model | LLM to use for Stagehand (provider is inferred) | "gpt-6.1-terra" \| "gpt-6-luna" \| "claude-sonnet-4-6" | No |
 | url | URL to navigate to. | str | Yes |
 | instruction | Natural language description of elements or actions to discover. | str | Yes |
 | dom_settle_timeout_ms | Timeout in ms to wait for the DOM to settle after navigation. | int | No |

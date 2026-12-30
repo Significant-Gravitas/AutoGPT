@@ -1,0 +1,16 @@
+# vpk, Velopack's packer (https://velopack.io, MIT): the .NET tool that
+# makes the Windows Setup and the package an installed app updates from
+# (scripts/pack_windows_setup.py). It runs on the build machine and nothing
+# of it is the app's code, but Setup, the updater it puts beside the app
+# (Update.exe) and the small starter in the install's folder come out of
+# it, so it is pinned as what goes into the build is: by version, and by
+# the SHA-256 of the file nuget.org serves for that version,
+#
+#     https://api.nuget.org/v3-flatcontainer/vpk/<version>/vpk.<version>.nupkg
+#
+# which the build checks before dotnet is given the file. The version is
+# the one requirements.in pins of Velopack's Python package, which the app
+# calls: the two are released together, and tests/test_windows_setup.py
+# holds them to each other. Velopack's licence text is in
+# notices/velopack-<version>/.
+vpk==1.2.161 --hash=sha256:ac9be73846d9a7a76483f8684abd1503cd50703b992727429dcdc045589c5e08

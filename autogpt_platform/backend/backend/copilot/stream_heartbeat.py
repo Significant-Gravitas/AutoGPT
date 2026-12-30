@@ -39,6 +39,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
 
+from backend.copilot import deferred_cancel
 from backend.copilot.response_model import StreamBaseResponse, StreamStatus
 
 logger = logging.getLogger(__name__)
@@ -219,5 +220,53 @@ async def wrap_stream_with_heartbeat(
                 yield event
     finally:
         drain_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await drain_task
+        await _wait_out(drain_task)
+
+
+async def _wait_out(drain_task: asyncio.Task[None]) -> None:
+    """Wait for the cancelled driver's cleanup to finish, holding a cancel of
+    this task back until then: passed on, it cuts that cleanup short, and an
+    SDK turn's CLI then outlives the turn. Once a cancel is held, the cleanup
+    gets ``HELD_CANCEL_LIMIT_SECONDS`` before it is given up."""
+    loop = asyncio.get_running_loop()
+    held: asyncio.CancelledError | None = None
+    give_up_at: float | None = None
+    while not drain_task.done():
+        time_left = None if give_up_at is None else max(0.0, give_up_at - loop.time())
+        try:
+            done, _ = await asyncio.wait({drain_task}, timeout=time_left)
+        except asyncio.CancelledError as cancel:
+            if held is None:
+                held = cancel
+                give_up_at = loop.time() + deferred_cancel.HELD_CANCEL_LIMIT_SECONDS
+            continue
+        if not done and held is not None:
+            _give_up(drain_task)
+            raise held
+    if held is not None:
+        if not drain_task.cancelled() and drain_task.exception() is not None:
+            logger.warning(
+                "[stream-heartbeat] The driver's cleanup failed after a cancel "
+                "was held",
+                exc_info=drain_task.exception(),
+            )
+        raise held
+    if not drain_task.cancelled():
+        drain_task.result()
+
+
+def _give_up(drain_task: asyncio.Task[None]) -> None:
+    logger.warning(
+        f"[stream-heartbeat] The driver's cleanup is still running "
+        f"{deferred_cancel.HELD_CANCEL_LIMIT_SECONDS:g}s after a cancel was "
+        "held, cancelling it"
+    )
+    drain_task.cancel()
+    # Nothing awaits it now: its outcome, when it comes, isn't an error left
+    # unretrieved.
+    drain_task.add_done_callback(_retrieve_outcome)
+
+
+def _retrieve_outcome(drain_task: asyncio.Task[None]) -> None:
+    if not drain_task.cancelled():
+        drain_task.exception()

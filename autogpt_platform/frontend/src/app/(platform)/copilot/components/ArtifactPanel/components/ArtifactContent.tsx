@@ -3,11 +3,14 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
-import { Suspense, useState } from "react";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
+import { LiveContentContext } from "@/providers/known-pictures/known-pictures";
+import { Suspense, useContext, useState } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { ArtifactRef } from "../../../store";
 import type { ArtifactClassification } from "../helpers";
 import { ArtifactErrorBoundary } from "./ArtifactErrorBoundary";
+import { ArtifactNoPreview } from "./ArtifactNoPreview";
 import { ArtifactReactPreview } from "./ArtifactReactPreview";
 import { ArtifactSkeleton } from "./ArtifactSkeleton";
 import { ExpertArtifactContent } from "./ExpertArtifactContent";
@@ -16,7 +19,11 @@ import {
   TAILWIND_CDN_URL,
   wrapWithHeadInjection,
 } from "@/lib/iframe-sandbox-csp";
-import { useArtifactContent } from "./useArtifactContent";
+import {
+  artifactContentCacheKey,
+  useArtifactContent,
+} from "./useArtifactContent";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 
 interface Props {
   artifact: ArtifactRef;
@@ -29,7 +36,7 @@ function ArtifactContentLoader({
   isSourceView,
   classification,
 }: Props) {
-  const { content, pdfUrl, isLoading, error, scrollRef, retry } =
+  const { content, pdfUrl, mediaUrl, isLoading, error, scrollRef, retry } =
     useArtifactContent(artifact, classification);
 
   if (isLoading) {
@@ -42,10 +49,10 @@ function ArtifactContentLoader({
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load content
         </Text>
-        <Text variant="small-tight" as="p" tone="subtle">
+        <Text variant="small" leading="4" as="p" tone="subtle">
           {error}
         </Text>
         <button
@@ -55,7 +62,9 @@ function ArtifactContentLoader({
         >
           <Text
             as="span"
-            variant="small-medium-tight"
+            variant="small"
+            weight="medium"
+            leading="4"
             tone="body"
             className="block"
           >
@@ -78,6 +87,7 @@ function ArtifactContentLoader({
           artifact={artifact}
           content={content}
           pdfUrl={pdfUrl}
+          mediaUrl={mediaUrl}
           isSourceView={isSourceView}
           classification={classification}
         />
@@ -105,7 +115,7 @@ function ArtifactImage({ src, alt }: { src: string; alt: string }) {
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load image
         </Text>
         <button
@@ -119,7 +129,9 @@ function ArtifactImage({ src, alt }: { src: string; alt: string }) {
         >
           <Text
             as="span"
-            variant="small-medium-tight"
+            variant="small"
+            weight="medium"
+            leading="4"
             tone="body"
             className="block"
           >
@@ -161,7 +173,7 @@ function ArtifactVideo({ src }: { src: string }) {
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load video
         </Text>
         <button
@@ -175,7 +187,9 @@ function ArtifactVideo({ src }: { src: string }) {
         >
           <Text
             as="span"
-            variant="small-medium-tight"
+            variant="small"
+            weight="medium"
+            leading="4"
             tone="body"
             className="block"
           >
@@ -210,21 +224,25 @@ function ArtifactRenderer({
   artifact,
   content,
   pdfUrl,
+  mediaUrl,
   isSourceView,
   classification,
 }: {
   artifact: ArtifactRef;
   content: string | null;
   pdfUrl: string | null;
+  mediaUrl: string | null;
   isSourceView: boolean;
   classification: ArtifactClassification;
 }) {
+  const isLive = useContext(LiveContentContext);
+
   // Image: render directly from URL (no content fetch)
   if (classification.type === "image") {
     return (
       <ArtifactImage
         key={artifact.sourceUrl}
-        src={artifact.sourceUrl}
+        src={mediaUrl ?? artifact.sourceUrl}
         alt={artifact.title}
       />
     );
@@ -232,7 +250,12 @@ function ArtifactRenderer({
 
   // Video: render with <video> controls (no content fetch)
   if (classification.type === "video") {
-    return <ArtifactVideo key={artifact.sourceUrl} src={artifact.sourceUrl} />;
+    return (
+      <ArtifactVideo
+        key={artifact.sourceUrl}
+        src={mediaUrl ?? artifact.sourceUrl}
+      />
+    );
   }
 
   if (classification.type === "pdf" && pdfUrl) {
@@ -245,12 +268,16 @@ function ArtifactRenderer({
 
   if (content === null) return null;
 
+  const isPage = ["html", "react"].includes(classification.type);
+
   // Source view: always show raw text
-  if (isSourceView) {
+  if (isSourceView || (isPage && !isLive)) {
     return (
       <div className="p-4">
         <Text
-          variant="body-mono-tight"
+          variant="body"
+          mono
+          leading="5"
           as="pre"
           tone="emphasis"
           className="break-words whitespace-pre-wrap"
@@ -269,9 +296,8 @@ function ArtifactRenderer({
       tailwindScript + FRAGMENT_LINK_INTERCEPTOR_SCRIPT,
     );
     return (
-      <iframe
-        sandbox="allow-scripts"
-        srcDoc={wrapped}
+      <SandboxedHtmlFrame
+        html={wrapped}
         className="h-full w-full border-0"
         title={artifact.title}
       />
@@ -348,7 +374,9 @@ function ArtifactRenderer({
   return (
     <div className="p-4">
       <Text
-        variant="body-mono-tight"
+        variant="body"
+        mono
+        leading="5"
         as="pre"
         tone="emphasis"
         className="break-words whitespace-pre-wrap"
@@ -360,12 +388,26 @@ function ArtifactRenderer({
 }
 
 export function ArtifactContent(props: Props) {
+  const ownerId = useAuthStore((state) => state.user?.id);
   if (props.artifact.expert) {
     return <ExpertArtifactContent expert={props.artifact.expert} />;
   }
+  // Whatever opened it, a file with no preview never has its bytes shown as text.
+  if (!props.classification.openable) {
+    return <ArtifactNoPreview artifact={props.artifact} />;
+  }
   return (
     <Suspense fallback={<ArtifactSkeleton />}>
-      <ArtifactContentLoader {...props} />
+      <ArtifactContentLoader
+        key={artifactContentCacheKey(
+          {
+            ...props.artifact,
+            id: props.artifact.documentId ?? props.artifact.id,
+          },
+          ownerId,
+        )}
+        {...props}
+      />
     </Suspense>
   );
 }

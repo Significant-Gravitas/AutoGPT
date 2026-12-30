@@ -5,7 +5,7 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import { getTimezoneDisplayName } from "@/lib/timezone-utils";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
-import { scheduleCreateErrorToast } from "@/services/schedules/schedule-create-error";
+import { describeScheduleCreateError } from "@/services/schedules/schedule-create-error";
 import {
   forgetScheduleCreateKey,
   withScheduleCreateKey,
@@ -13,6 +13,9 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useEffect, useState } from "react";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
 export function useCronSchedulerDialog({
   open,
@@ -32,6 +35,7 @@ export function useCronSchedulerDialog({
   const userId = useAuthStore((state) => state.user?.id);
   const [cronExpression, setCronExpression] = useState<string>("");
   const [scheduleName, setScheduleName] = useState<string>("");
+  const tenantScope = useBuilderTenantScope();
   const [scheduleNameError, setScheduleNameError] = useState<string>("");
 
   const [{ flowID, flowVersion }] = useQueryStates({
@@ -42,9 +46,18 @@ export function useCronSchedulerDialog({
 
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
+  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
+    useCreateTeamSelection(tenantScope.organizationId);
 
   const { mutateAsync: createSchedule, isPending: isCreatingSchedule } =
     usePostV1CreateExecutionSchedule({
+      request: flowID
+        ? getTenantRequestInit(
+            tenantScope.organizationId,
+            tenantScope.teamId,
+            tenantScope.isReady,
+          )
+        : teamRequestInit,
       mutation: {
         onSuccess: (response, create) => {
           forgetScheduleCreateKey({ userId, create });
@@ -59,10 +72,15 @@ export function useCronSchedulerDialog({
         },
         onError: (error, create) => {
           forgetScheduleCreateKey({ userId, create, error });
+          const { shouldRefresh, toast: errorToast } =
+            describeScheduleCreateError(error);
+          if (shouldRefresh) {
+            invalidateAllScheduleQueries(queryClient, create.graphId);
+          }
           toast({
             variant: "destructive",
             title: "Failed to create schedule",
-            ...scheduleCreateErrorToast(error),
+            ...errorToast,
           });
         },
       },
@@ -89,6 +107,7 @@ export function useCronSchedulerDialog({
   }
 
   async function handleCreateSchedule() {
+    if (!(flowID ? tenantScope.isReady : isReady)) return;
     if (!scheduleName || scheduleName.trim() === "") {
       setScheduleNameError("Schedule name is required");
       toast({
@@ -135,5 +154,9 @@ export function useCronSchedulerDialog({
     scheduleName,
     scheduleNameError,
     isCreatingSchedule,
+    teamId,
+    setTeamId,
+    hasTeams: !flowID && hasTeams,
+    isReady: flowID ? tenantScope.isReady : isReady,
   };
 }

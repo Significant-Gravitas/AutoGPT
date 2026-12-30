@@ -41,7 +41,6 @@ import {
   usePostV2CleanupAllOrphanedExecutions,
   usePostV2CleanupAllStuckQueuedExecutions,
   usePostV2RequeueStuckExecution,
-  usePostV2RequeueMultipleStuckExecutions,
   usePostV2RequeueAllStuckQueuedExecutions,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import {
@@ -250,11 +249,6 @@ export function ExecutionsTable({
   const { mutateAsync: requeueSingleExecution, isPending: isRequeuingSingle } =
     usePostV2RequeueStuckExecution();
 
-  const {
-    mutateAsync: requeueMultipleExecutions,
-    isPending: isRequeueingMultiple,
-  } = usePostV2RequeueMultipleStuckExecutions();
-
   const { mutateAsync: requeueAllStuck, isPending: isRequeueingAll } =
     usePostV2RequeueAllStuckQueuedExecutions();
 
@@ -276,7 +270,6 @@ export function ExecutionsTable({
     isStoppingMultiple ||
     isCleaningUp ||
     isRequeuingSingle ||
-    isRequeueingMultiple ||
     isRequeueingAll ||
     isCleaningUpAll ||
     isCleaningUpAllStuckQueued ||
@@ -379,31 +372,15 @@ export function ExecutionsTable({
       } else {
         // Multiple executions
         if (stopMode === "requeue") {
-          // Requeue stuck queued executions
-          if (stopTarget === "all") {
-            // Use ALL endpoint for entire dataset
-            const result = await requeueAllStuck();
+          // Requeue All is the only multi-execution requeue the page offers
+          const result = await requeueAllStuck();
 
-            toast({
-              title: "Success",
-              description:
-                (result.data as MutationResponseData)?.message ||
-                `Requeued ${(result.data as MutationResponseData)?.requeued_count || 0} stuck executions`,
-            });
-          } else {
-            // Selected only
-            const allIds = Array.from(selectedIds);
-            const result = await requeueMultipleExecutions({
-              data: { execution_ids: allIds },
-            });
-
-            toast({
-              title: "Success",
-              description:
-                (result.data as MutationResponseData)?.message ||
-                `Requeued ${(result.data as MutationResponseData)?.requeued_count || 0} execution(s)`,
-            });
-          }
+          toast({
+            title: "Success",
+            description:
+              (result.data as MutationResponseData)?.message ||
+              `Requeued ${(result.data as MutationResponseData)?.requeued_count || 0} stuck executions`,
+          });
         } else if (stopMode === "cleanup") {
           // Cleanup executions
           if (stopTarget === "all" && activeTab === "orphaned") {
@@ -575,7 +552,7 @@ export function ExecutionsTable({
                       <Icon icon={StopCircleIcon} className="mr-2 h-4 w-4" />
                       Stop Selected ({selectedIds.size})
                       {hasOrphanedSelected && (
-                        <span className="ml-1 text-caption leading-4 font-medium text-action-foreground/80">
+                        <span className="ml-1 text-caption leading-4 font-medium text-foreground-on-color/80">
                           ({selectedOrphanedIds.length} orphaned)
                         </span>
                       )}
@@ -595,7 +572,8 @@ export function ExecutionsTable({
                 )}
                 {activeTab === "failed" && selectedIds.size === 0 && (
                   <Text
-                    variant="body-tight"
+                    variant="body"
+                    leading="5"
                     as="div"
                     tone="muted"
                     className="mx-3"
@@ -751,7 +729,9 @@ export function ExecutionsTable({
                                 title="Click to copy full execution ID"
                               >
                                 <Text
-                                  variant="small-mono-tight"
+                                  variant="small"
+                                  mono
+                                  leading="4"
                                   as="span"
                                   tone="inherit"
                                 >
@@ -786,7 +766,9 @@ export function ExecutionsTable({
                                 title="Click to copy full user ID"
                               >
                                 <Text
-                                  variant="small-mono-tight"
+                                  variant="small"
+                                  mono
+                                  leading="4"
                                   as="span"
                                   tone="inherit"
                                 >
@@ -800,7 +782,7 @@ export function ExecutionsTable({
                             <TableCell>
                               <span
                                 className={cn(
-                                  "inline-flex rounded-full px-2 py-1 text-caption leading-4 font-semibold",
+                                  "inline-flex rounded-pill px-2 py-1 text-caption leading-4 font-semibold",
                                   execution.status === "RUNNING"
                                     ? "bg-success/30 text-success-foreground"
                                     : "bg-yellow/30 text-yellow-foreground",
@@ -856,7 +838,8 @@ export function ExecutionsTable({
                               // oxlint-disable-next-line design-system/no-restyle -- the cell itself must truncate; TableCell has no truncate variant (src/components is P9's)
                               <TableCell className="max-w-xs truncate">
                                 <Text
-                                  variant="small-tight"
+                                  variant="small"
+                                  leading="4"
                                   as="span"
                                   tone="danger"
                                   title={execution.error_message || ""}
@@ -947,7 +930,12 @@ export function ExecutionsTable({
 
                   {totalPages > 1 && (
                     <div className="mt-4 flex items-center justify-between">
-                      <Text variant="body-tight" as="div" tone="secondary">
+                      <Text
+                        variant="body"
+                        leading="5"
+                        as="div"
+                        tone="secondary"
+                      >
                         Showing {(currentPage - 1) * pageSize + 1} to{" "}
                         {Math.min(currentPage * pageSize, total)} of {total}{" "}
                         executions
@@ -999,12 +987,6 @@ export function ExecutionsTable({
                 <>
                   {stopTarget === "single" && (
                     <>Are you sure you want to requeue this stuck execution?</>
-                  )}
-                  {stopTarget === "selected" && (
-                    <>
-                      Are you sure you want to requeue {selectedIds.size}{" "}
-                      selected execution(s)?
-                    </>
                   )}
                   {stopTarget === "all" && (
                     <>

@@ -18,6 +18,7 @@ interface Props {
 export function ConnectToolsDialog({ isOpen, onClose }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const pressStartedOnBackdrop = useRef(false);
+  const onDismissRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -63,7 +64,7 @@ export function ConnectToolsDialog({ isOpen, onClose }: Props) {
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-foreground-base/30 px-4"
+      className="fixed inset-0 z-blocking flex items-center justify-center bg-scrim/30 px-4"
       // Only a press that starts on the backdrop closes it: a text selection
       // dragged out of the dialog ends with a click here too.
       onPointerDown={(event) => {
@@ -73,8 +74,10 @@ export function ConnectToolsDialog({ isOpen, onClose }: Props) {
         if (
           event.target === event.currentTarget &&
           pressStartedOnBackdrop.current
-        )
+        ) {
+          onDismissRef.current?.();
           onClose();
+        }
         pressStartedOnBackdrop.current = false;
       }}
     >
@@ -91,6 +94,8 @@ export function ConnectToolsDialog({ isOpen, onClose }: Props) {
           onNext={onClose}
           backLabel="Not now"
           nextLabel="Done"
+          surface="tour_dialog"
+          onDismissRef={onDismissRef}
         />
       </div>
     </div>,

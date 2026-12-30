@@ -1,5 +1,6 @@
 import {
   BrainIcon,
+  Building03Icon,
   Calculator01Icon,
   Database01Icon,
   DollarSignIcon,
@@ -7,7 +8,7 @@ import {
   Pulse01Icon,
   ReceiptTextIcon,
   Robot01Icon,
-  SlidersHorizontalIcon,
+  ShieldKeyIcon,
   UserIcon,
   UserMultipleIcon,
 } from "@hugeicons/core-free-icons";
@@ -21,11 +22,19 @@ export interface AdminNavItem {
   Icon: IconSvgElement;
 }
 
+// Where an admin lands: the menu entry and the bare /admin route both go here.
+export const ADMIN_HOME_HREF = "/admin/users";
+
 // Built per call so the local-only Test Data link follows the live
 // environment check instead of the value at module load.
 export function getAdminNavItems(): AdminNavItem[] {
   return [
-    { label: "Users", href: "/admin/users", Icon: UserIcon },
+    { label: "Users", href: ADMIN_HOME_HREF, Icon: UserIcon },
+    {
+      label: "Organization Access",
+      href: "/admin/organizations",
+      Icon: Building03Icon,
+    },
     {
       label: "Marketplace Management",
       href: "/admin/marketplace",
@@ -54,11 +63,7 @@ export function getAdminNavItems(): AdminNavItem[] {
       Icon: Calculator01Icon,
     },
     { label: "Memory Inspector", href: "/admin/memory", Icon: BrainIcon },
-    {
-      label: "Admin settings",
-      href: "/admin/settings",
-      Icon: SlidersHorizontalIcon,
-    },
+    { label: "OAuth Apps", href: "/admin/oauth-apps", Icon: ShieldKeyIcon },
     // Test data seeding only exists on local stacks; hide the entry point
     // everywhere else so cloud admins don't hit a guaranteed 403/404.
     ...(isTestDataSurfaceEnabled()

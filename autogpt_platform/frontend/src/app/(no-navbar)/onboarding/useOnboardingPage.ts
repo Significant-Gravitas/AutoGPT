@@ -1,11 +1,14 @@
 import { postV1CompleteOnboardingStep } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
+import { useWaitingTeamPlan } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import * as Sentry from "@sentry/nextjs";
 import { trackAdsConversion } from "@/services/analytics/google-ads";
 import { trackTrialCheckoutAbandoned } from "@/services/analytics/monetization-analytics";
 import { environment } from "@/services/environment";
 import { useTrialCheckoutReturn } from "@/services/trials/useTrialCheckoutReturn";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { pendingSetupInputs } from "./helpers";
 import { stepKey } from "./progress";
 import { Step, useOnboardingWizardStore } from "./store";
 import { onboardingStepKey, trackOnboardingStep } from "./tracking";
@@ -22,6 +25,9 @@ export function useOnboardingPage() {
   const goToStep = useOnboardingWizardStore((s) => s.goToStep);
 
   const {
+    teamPlanWaiting,
+    teamPlanOrganizationName,
+    teamPlanAbout,
     steps,
     preparingStep,
     totalSteps,
@@ -47,6 +53,11 @@ export function useOnboardingPage() {
     isPaymentEnabled && !environment.isLocal()
       ? (Math.min(storedStep, steps.subscription!) as Step)
       : storedStep;
+  // One set up since the wizard was laid out. It takes the place of the
+  // personal checkout alone, so no step before that is cut short.
+  const laterTeamPlan = useWaitingTeamPlan({
+    enabled: isReady && isPaymentEnabled && currentStep === steps.subscription,
+  });
   const profile = useOnboardingProfile({
     user,
     enabled: progress.isReady && currentStep === preparingStep,
@@ -58,6 +69,26 @@ export function useOnboardingPage() {
     userID: string | undefined;
     message: string;
   } | null>(null);
+  const setupWaitingFor = pendingSetupInputs({
+    hasAccount: !!user,
+    isLayoutReady: isReady,
+    isProgressReady: progress.isReady,
+  });
+  // Once per page: the placeholder remounts as the page moves between its
+  // loading states, and one slow setup is one report.
+  const reportedSlowSetup = useRef(false);
+
+  function reportSlowSetup() {
+    if (reportedSlowSetup.current) return;
+    reportedSlowSetup.current = true;
+    Sentry.captureMessage("Onboarding setup did not load in time", {
+      level: "warning",
+      tags: {
+        context: "onboarding-setup",
+        waiting_for: setupWaitingFor.join(","),
+      },
+    });
+  }
 
   useEffect(() => {
     return () => {
@@ -84,6 +115,12 @@ export function useOnboardingPage() {
     searchParams,
     router,
   ]);
+
+  // Every step opens at its top, where Back and Skip are, however far down
+  // the one before it was left.
+  useEffect(() => {
+    if (window.scrollY > 0) window.scrollTo(0, 0);
+  }, [currentStep]);
 
   const trackingKey = onboardingStepKey(steps, currentStep);
   useEffect(() => {
@@ -139,6 +176,13 @@ export function useOnboardingPage() {
     progressError: progress.error,
     progressConflict: progress.conflict,
     retryProgress: progress.retry,
+    teamPlanWaiting: teamPlanWaiting || laterTeamPlan !== null,
+    teamPlanOrganizationName: teamPlanWaiting
+      ? teamPlanOrganizationName
+      : (laterTeamPlan?.organizationName ?? null),
+    teamPlanAbout: teamPlanWaiting
+      ? teamPlanAbout
+      : (laterTeamPlan?.about ?? null),
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),
@@ -154,5 +198,7 @@ export function useOnboardingPage() {
     totalSteps,
     trialConfirmation,
     paidConfirmation,
+    setupWaitingFor,
+    reportSlowSetup,
   };
 }

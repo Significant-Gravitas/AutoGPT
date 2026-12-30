@@ -1,3 +1,4 @@
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   getHireExpertMockHandler,
   getListExpertsMockHandler,
@@ -9,7 +10,9 @@ import { ExpertDayOneItem } from "@/app/api/__generated__/models/expertDayOneIte
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { getGetV1ListSystemProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -17,7 +20,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { ExpertPage as MarketplaceExpertPage } from "../[expertId]/components/ExpertPage";
 
 const { capture } = vi.hoisted(() => ({ capture: vi.fn() }));
@@ -106,6 +109,9 @@ const hiredMaria: Expert = {
   id: "expert-maria",
   is_template: false,
   source_template_id: "template-maria",
+  // Hired into the person's organization, at its home, not a team.
+  organization_id: "org-1",
+  team_id: null,
 };
 
 const mariaWithSamples: Expert = {
@@ -194,8 +200,29 @@ describe("Marketplace expert page", () => {
 
     expect(await screen.findByText("Maria joined your team")).toBeDefined();
     expect(mockRouterPush).toHaveBeenCalledWith(
-      `/copilot?expertId=${hiredMaria.id}&kickoff=1`,
+      // The first chat opens in the organization the expert was hired into.
+      `/copilot?expertId=${hiredMaria.id}&organizationId=org-1&teamId=__org_home__&kickoff=1`,
     );
+  });
+
+  test("says what hiring means without calling experts a team, inside a company", async () => {
+    server.use(
+      getListExpertTemplatesMockHandler([mariaTemplate]),
+      getListExpertsMockHandler([]),
+    );
+    openCompany();
+    onTestFinished(leaveCompany);
+
+    renderPage();
+
+    expect(await screen.findByText("Starts right away")).toBeDefined();
+    expect(
+      screen.getByText(/a week, a limit you can change after hiring\.$/),
+    ).toBeDefined();
+    expect(
+      screen.getByText("Installed and ready to run the moment you hire Maria."),
+    ).toBeDefined();
+    expect(screen.queryByText(/joins your team/i)).toBeNull();
   });
 
   test("emits the profile-opened and hire-started funnel events", async () => {
@@ -461,6 +488,28 @@ describe("Marketplace expert page", () => {
     expect(screen.queryByText("On your team")).toBeNull();
 
     releaseRoster();
+
+    expect(await screen.findByText("On your team")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
+  });
+
+  // The page renders before the workspace has loaded, and the roster waits
+  // for it: until it answers, a hire could make a second Maria.
+  test("waits for the workspace before offering to hire an expert already hired", async () => {
+    server.use(
+      getListExpertTemplatesMockHandler([mariaTemplate]),
+      getListExpertsMockHandler([hiredMaria]),
+    );
+    useOrgTeamStore.setState({ isLoaded: false });
+
+    renderPage();
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Maria" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
 
     expect(await screen.findByText("On your team")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();

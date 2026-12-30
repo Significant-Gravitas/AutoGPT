@@ -1,5 +1,6 @@
 "use client";
 
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Download04Icon } from "@hugeicons/core-free-icons";
 import { classifyArtifact } from "../../../../ArtifactPanel/helpers";
@@ -27,16 +28,18 @@ export function ArtifactMiniCard({ file, onOpen, onDownload }: Props) {
       >
         <Icon icon={fileIcon} size={18} tone="muted" className="shrink-0" />
         <span className="flex min-w-0 flex-col">
-          <Text
-            variant="body-medium-tight"
-            as="span"
+          <OverflowText
+            value={item.name}
+            variant="body"
+            weight="medium"
+            leading="5"
             tone="emphasis"
-            className="truncate"
-          >
-            {item.name}
-          </Text>
+            overflow="middle"
+            tooltip={false}
+          />
           <Text
-            variant="small-tight"
+            variant="small"
+            leading="4"
             as="span"
             tone="subtle"
             className="truncate"
@@ -50,7 +53,7 @@ export function ArtifactMiniCard({ file, onOpen, onDownload }: Props) {
         type="button"
         onClick={() => onDownload(file)}
         aria-label={`Download ${item.name}`}
-        className="shrink-0 rounded-full p-1 text-foreground-disabled opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-100 hover:text-foreground-secondary focus-visible:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-100"
+        className="shrink-0 rounded-pill p-1 text-foreground-disabled opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-100 hover:text-foreground-secondary focus-visible:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-100"
       >
         <Icon icon={Download04Icon} size={16} />
       </button>

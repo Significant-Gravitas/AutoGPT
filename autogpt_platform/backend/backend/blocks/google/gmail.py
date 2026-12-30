@@ -2,17 +2,20 @@ import asyncio
 import base64
 import re
 from abc import ABC
+from collections.abc import Callable
 from email import encoders
+from email.message import Message
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.policy import SMTP
 from email.utils import getaddresses, parseaddr
+from encodings import normalize_encoding
+from encodings.aliases import aliases
 from pathlib import Path
 from typing import List, Literal, Optional, Protocol, runtime_checkable
 
 from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 from pydantic import BaseModel, Field
 
 from backend.blocks._base import (
@@ -23,6 +26,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
 from backend.util.file import (
@@ -50,6 +54,30 @@ NO_WRAP_POLICY = SMTP.clone(max_line_length=0)
 
 # An HTML body converts to at most this many times its own length of text.
 _MAX_BODY_EXPANSION = 10
+# A part's Content-Type header is short; skip charset parsing on anything longer
+_MAX_CONTENT_TYPE_LENGTH = 1000
+
+# The charsets email text is written in, by Python's name for each. A sender
+# chooses the label, so only these are decoded with; any other counts as none.
+_EMAIL_CODECS = frozenset(
+    """
+    ascii utf_8 utf_16 utf_16_be utf_16_le utf_32 utf_32_be utf_32_le
+    latin_1 iso8859_2 iso8859_3 iso8859_4 iso8859_5 iso8859_6 iso8859_7
+    iso8859_8 iso8859_9 iso8859_10 iso8859_11 iso8859_13 iso8859_14 iso8859_15
+    iso8859_16
+    cp1250 cp1251 cp1252 cp1253 cp1254 cp1255 cp1256 cp1257 cp1258
+    cp437 cp850 cp852 cp866 cp874 mac_roman mac_cyrillic
+    koi8_r koi8_u tis_620
+    gb2312 gbk gb18030 hz big5 big5hkscs cp950
+    shift_jis shift_jis_2004 shift_jisx0213 cp932
+    euc_jp euc_jis_2004 euc_jisx0213 euc_kr cp949 johab
+    iso2022_jp iso2022_jp_1 iso2022_jp_2 iso2022_jp_2004 iso2022_jp_3
+    iso2022_jp_ext iso2022_kr
+    """.split()
+)
+_CODEC_BY_LABEL = {codec: codec for codec in _EMAIL_CODECS} | {
+    alias: codec for alias, codec in aliases.items() if codec in _EMAIL_CODECS
+}
 
 
 def serialize_email_recipients(recipients: list[str]) -> str:
@@ -61,10 +89,22 @@ def serialize_email_recipients(recipients: list[str]) -> str:
     return ", ".join(addr.strip() for addr in recipients)
 
 
+def parse_email_recipients(header_value: str) -> list[str]:
+    """Parse a To/Cc/Bcc header into addresses, skipping blank entries.
+
+    ``getaddresses`` yields a blank address for a missing header on Pythons
+    with the strict parser (3.13, 3.12.6+, 3.11.10+), and on every version
+    for group syntax such as ``undisclosed-recipients:;``.
+    """
+    return [addr.strip() for _, addr in getaddresses([header_value]) if addr.strip()]
+
+
 # RFC 5322 simplified pattern: local@domain where domain has at least one dot
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # RFC 5321's limit on an address; checked before the pattern runs.
 _MAX_EMAIL_LENGTH = 254
+# RFC 5322's limit on a line, for a subject before it is folded.
+_MAX_SUBJECT_LENGTH = 998
 
 
 def validate_email_recipients(recipients: list[str], field_name: str = "to") -> None:
@@ -260,6 +300,8 @@ class GmailBase(Block, ABC):
     """Base class for Gmail blocks with common functionality."""
 
     def _build_service(self, credentials: GoogleCredentials, **kwargs):
+        from googleapiclient.discovery import build
+
         creds = Credentials(
             token=(
                 credentials.access_token.get_secret_value()
@@ -280,11 +322,25 @@ class GmailBase(Block, ABC):
 
     async def _get_email_body(self, msg, service):
         """Extract email body content with support for multipart messages and HTML conversion."""
-        text = await self._walk_for_body(msg["payload"], msg["id"], service)
-        return text or "This email does not contain a readable body."
+        damaged: list[str] = []
+        text = await self._walk_for_body(
+            msg["payload"], msg["id"], service, damaged=damaged
+        )
+        return (
+            text
+            or next(iter(damaged), None)
+            or "This email does not contain a readable body."
+        )
 
-    async def _walk_for_body(self, part, msg_id, service, depth=0):
-        """Recursively walk through email parts to find readable body content."""
+    async def _walk_for_body(
+        self, part, msg_id, service, depth=0, damaged: list[str] | None = None
+    ):
+        """
+        Recursively walk through email parts to find readable body content.
+
+        Text that can only be read with replacement characters goes to `damaged`,
+        when given, so that another part that reads cleanly comes first.
+        """
         # Prevent infinite recursion by limiting depth
         if depth > 10:
             return None
@@ -292,51 +348,141 @@ class GmailBase(Block, ABC):
         mime_type = part.get("mimeType", "")
         body = part.get("body", {})
 
+        # An attached file or message doesn't stand in for a body that reads badly
+        if damaged and (part.get("filename") or mime_type == "message/rfc822"):
+            return None
+
+        codec = self._part_codec(part)
+
         # Handle text/plain content
         if mime_type == "text/plain" and body.get("data"):
-            return self._decode_base64(body["data"])
+            return self._read_text(body["data"], codec, damaged)
 
         # Handle text/html content (convert to plain text)
         if mime_type == "text/html" and body.get("data"):
-            html_content = self._decode_base64(body["data"])
-            if html_content:
-                try:
-                    h = BoundedHTML2Text(_MAX_BODY_EXPANSION * len(html_content))
-                    h.ignore_links = False
-                    h.ignore_images = True
-                    return h.handle(html_content)
-                except Exception:
-                    # Keep extraction resilient if html2text is unavailable or fails.
-                    return html_content
+            text = self._read_text(
+                body["data"], codec, damaged, convert=self._html_to_text
+            )
+            if text:
+                return text
 
-        # Handle content stored as attachment
-        if body.get("attachmentId"):
+        # Handle a text body stored as attachment; other attachments are not the body
+        if mime_type.startswith("text/") and body.get("attachmentId"):
             attachment_data = await self._download_attachment_body(
                 body["attachmentId"], msg_id, service
             )
             if attachment_data:
-                return self._decode_base64(attachment_data)
+                return self._read_text(attachment_data, codec, damaged, original=True)
 
         # Recursively search in parts
         for sub_part in part.get("parts", []):
-            text = await self._walk_for_body(sub_part, msg_id, service, depth + 1)
+            text = await self._walk_for_body(
+                sub_part, msg_id, service, depth + 1, damaged
+            )
             if text:
                 return text
 
         return None
 
-    def _decode_base64(self, data):
-        """Safely decode base64 URL-safe data with proper padding."""
+    def _html_to_text(self, html_content: str) -> str:
+        try:
+            h = BoundedHTML2Text(_MAX_BODY_EXPANSION * len(html_content))
+            h.ignore_links = False
+            h.ignore_images = True
+            return h.handle(html_content)
+        except Exception:
+            # Keep extraction resilient if html2text is unavailable or fails.
+            return html_content
+
+    def _read_text(
+        self,
+        data: str,
+        codec: str | None,
+        damaged: list[str] | None,
+        *,
+        original: bool = False,
+        convert: Callable[[str], str] = str,
+    ) -> str | None:
+        """A part's text, or None with the text set aside in `damaged` when it
+        doesn't read cleanly."""
+        text = self._decode_base64(data, codec, original=original, strict=True)
+        if text:
+            return convert(text)
+        text = self._decode_base64(data, codec, original=original)
+        if not text:
+            return None
+        if damaged is None:
+            return convert(text)
+        if not damaged and (converted := convert(text)):
+            damaged.append(converted)
+        return None
+
+    def _part_codec(self, part) -> str | None:
+        """The codec for the charset a part's Content-Type header names, if it is
+        one email text is written in."""
+        for header in part.get("headers", []):
+            if header.get("name", "").lower() == "content-type":
+                value = header.get("value", "")
+                if len(value) > _MAX_CONTENT_TYPE_LENGTH:
+                    return None  # Too long to be real; the stdlib parser is slow on it
+                message = Message()
+                message["Content-Type"] = value
+                try:
+                    # Not get_content_charset(): it decodes an RFC 2231 charset*
+                    # with the charset that names.
+                    label = message.get_param("charset")
+                except (TypeError, ValueError):
+                    # e.g. one mixing charset* and charset*0* (TypeError on Python 3.11)
+                    return None
+                if isinstance(label, tuple):
+                    label = label[2]
+                # Looked up here, not with codecs.lookup(), which would search for
+                # any name a sender writes.
+                return _CODEC_BY_LABEL.get(normalize_encoding((label or "").lower()))
+        return None
+
+    def _decode_base64(
+        self,
+        data,
+        codec: str | None = None,
+        *,
+        original: bool = False,
+        strict: bool = False,
+    ) -> str | None:
+        """
+        Safely decode base64 URL-safe data with proper padding.
+
+        `original` means the bytes are as the sender wrote them, so `codec` is
+        right. Inline bodies may instead be converted to UTF-8 already, with the
+        old label left on. Text in a legacy charset is rarely valid UTF-8, so
+        there UTF-8 goes first and the label is for what it can't read.
+
+        `strict` returns None for text that needs replacement characters.
+        """
         if not data:
             return None
         try:
+            data = "".join(data.split())  # Lines may be wrapped
             # Add padding if necessary
             missing_padding = len(data) % 4
             if missing_padding:
                 data += "=" * (4 - missing_padding)
-            return base64.urlsafe_b64decode(data).decode("utf-8")
+            # validate=True, so malformed data is rejected instead of decoded to noise
+            raw = base64.b64decode(data, altchars=b"-_", validate=True)
         except Exception:
             return None
+        candidates = ["utf_8", codec] if codec else ["utf_8"]
+        # ISO-2022 bytes are plain ASCII, so they always pass as UTF-8. Text already
+        # converted to UTF-8 fails that codec or reads the same in it.
+        if original or (codec or "").startswith("iso2022"):
+            candidates.reverse()
+        for candidate in dict.fromkeys(candidates):
+            try:
+                return raw.decode(candidate)
+            except ValueError:
+                pass  # The wrong charset; try the next
+        # Keep the body readable even when its charset label is missing or wrong
+        return None if strict else raw.decode("utf_8", errors="replace")
 
     async def _download_attachment_body(self, attachment_id, msg_id, service):
         """Download attachment content when email body is stored as attachment."""
@@ -386,10 +532,37 @@ class GmailBase(Block, ABC):
         for label in labels:
             if label["name"] == label_name:
                 return label["id"]
+        # Gmail treats user label names as case-insensitive: "work" and
+        # "Work" are the same label, and creating one beside the other
+        # conflicts. System labels (INBOX, TRASH, UNREAD...) still need their
+        # exact name, so "trash" doesn't quietly move a message to the bin.
+        wanted = label_name.lower()
+        for label in labels:
+            if label.get("type") == "user" and label["name"].lower() == wanted:
+                return label["id"]
         return None
 
 
+# The system labels Gmail's labels guide marks "can't be manually applied":
+# only Gmail puts them on or takes them off, and a modify call naming one
+# fails with "Invalid label".
+_LABELS_GMAIL_MANAGES = {
+    "DRAFT": "A draft keeps it until it is sent or deleted.",
+    "SENT": "Gmail puts it on every message you send.",
+}
+
+
+def _ensure_label_can_change(label_id: str) -> None:
+    reason = _LABELS_GMAIL_MANAGES.get(label_id)
+    if reason:
+        raise ValueError(
+            f'Gmail doesn\'t let you add or remove the "{label_id}" label. {reason}'
+        )
+
+
 class GmailReadBlock(GmailBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/gmail.readonly"]
@@ -544,16 +717,9 @@ class GmailReadBlock(GmailBase):
 
             attachments = await self._get_attachments(service, msg)
 
-            # Parse all recipients
-            to_recipients = [
-                addr.strip() for _, addr in getaddresses([headers.get("to", "")])
-            ]
-            cc_recipients = [
-                addr.strip() for _, addr in getaddresses([headers.get("cc", "")])
-            ]
-            bcc_recipients = [
-                addr.strip() for _, addr in getaddresses([headers.get("bcc", "")])
-            ]
+            to_recipients = parse_email_recipients(headers.get("to", ""))
+            cc_recipients = parse_email_recipients(headers.get("cc", ""))
+            bcc_recipients = parse_email_recipients(headers.get("bcc", ""))
 
             email = Email(
                 threadId=msg.get("threadId", None),
@@ -587,6 +753,8 @@ class GmailSendBlock(GmailBase):
     - Attachment support for multiple files
     """
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/gmail.send"]
@@ -595,7 +763,7 @@ class GmailSendBlock(GmailBase):
             description="Recipient email addresses",
         )
         subject: str = SchemaField(
-            description="Email subject",
+            description="Email subject", max_length=_MAX_SUBJECT_LENGTH
         )
         body: str = SchemaField(
             description="Email body (plain text or HTML)",
@@ -640,7 +808,6 @@ class GmailSendBlock(GmailBase):
             test_mock={
                 "_send_email": lambda *args, **kwargs: {"id": "1", "status": "sent"},
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -689,6 +856,8 @@ class GmailCreateDraftBlock(GmailBase):
     - Attachment support for multiple files
     """
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/gmail.modify"]
@@ -697,7 +866,7 @@ class GmailCreateDraftBlock(GmailBase):
             description="Recipient email addresses",
         )
         subject: str = SchemaField(
-            description="Email subject",
+            description="Email subject", max_length=_MAX_SUBJECT_LENGTH
         )
         body: str = SchemaField(
             description="Email body (plain text or HTML)",
@@ -791,6 +960,8 @@ class GmailCreateDraftBlock(GmailBase):
 
 
 class GmailListLabelsBlock(GmailBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/gmail.labels"]
@@ -850,6 +1021,8 @@ class GmailListLabelsBlock(GmailBase):
 
 
 class GmailAddLabelBlock(GmailBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/gmail.modify"]
@@ -909,6 +1082,7 @@ class GmailAddLabelBlock(GmailBase):
 
     async def _add_label(self, service, message_id: str, label_name: str) -> dict:
         label_id = await self._get_or_create_label(service, label_name)
+        _ensure_label_can_change(label_id)
         result = await asyncio.to_thread(
             lambda: service.users()
             .messages()
@@ -924,19 +1098,37 @@ class GmailAddLabelBlock(GmailBase):
         return {"status": "Label added successfully", "label_id": label_id}
 
     async def _get_or_create_label(self, service, label_name: str) -> str:
+        from googleapiclient.errors import HttpError
+
         label_id = await self._get_label_id(service, label_name)
-        if not label_id:
+        if label_id:
+            return label_id
+        try:
             label = await asyncio.to_thread(
                 lambda: service.users()
                 .labels()
                 .create(userId="me", body={"name": label_name})
                 .execute()
             )
-            label_id = label["id"]
-        return label_id
+        except HttpError as e:
+            if e.resp.status != 409:
+                raise
+            # The label appeared since the lookup, or the name clashes
+            # with one Gmail reserves.
+            label_id = await self._get_label_id(service, label_name)
+            if label_id:
+                return label_id
+            raise ValueError(
+                f'Gmail can\'t create the label "{label_name}" because it '
+                "clashes with an existing or reserved label name. "
+                "Try a different name."
+            ) from e
+        return label["id"]
 
 
 class GmailRemoveLabelBlock(GmailBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/gmail.modify"]
@@ -996,24 +1188,34 @@ class GmailRemoveLabelBlock(GmailBase):
 
     async def _remove_label(self, service, message_id: str, label_name: str) -> dict:
         label_id = await self._get_label_id(service, label_name)
-        if label_id:
-            result = await asyncio.to_thread(
-                lambda: service.users()
-                .messages()
-                .modify(userId="me", id=message_id, body={"removeLabelIds": [label_id]})
-                .execute()
-            )
-            if not result.get("labelIds"):
-                return {
-                    "status": "Label already removed or not applied",
-                    "label_id": label_id,
-                }
-            return {"status": "Label removed successfully", "label_id": label_id}
-        else:
-            return {"status": "Label not found", "label_name": label_name}
+        if not label_id:
+            return {"status": "Label not found", "label_id": ""}
+        # The modify response can't say whether the label was there before
+        # (Gmail omits labelIds once none are left), so check first.
+        message = await asyncio.to_thread(
+            lambda: service.users()
+            .messages()
+            .get(userId="me", id=message_id, format="minimal")
+            .execute()
+        )
+        if label_id not in message.get("labelIds", []):
+            return {
+                "status": "Label already removed or not applied",
+                "label_id": label_id,
+            }
+        _ensure_label_can_change(label_id)
+        await asyncio.to_thread(
+            lambda: service.users()
+            .messages()
+            .modify(userId="me", id=message_id, body={"removeLabelIds": [label_id]})
+            .execute()
+        )
+        return {"status": "Label removed successfully", "label_id": label_id}
 
 
 class GmailGetThreadBlock(GmailBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/gmail.readonly"]
@@ -1135,16 +1337,9 @@ class GmailGetThreadBlock(GmailBase):
             body = await self._get_email_body(msg, service)
             attachments = await self._get_attachments(service, msg)
 
-            # Parse all recipients
-            to_recipients = [
-                addr.strip() for _, addr in getaddresses([headers.get("to", "")])
-            ]
-            cc_recipients = [
-                addr.strip() for _, addr in getaddresses([headers.get("cc", "")])
-            ]
-            bcc_recipients = [
-                addr.strip() for _, addr in getaddresses([headers.get("bcc", "")])
-            ]
+            to_recipients = parse_email_recipients(headers.get("to", ""))
+            cc_recipients = parse_email_recipients(headers.get("cc", ""))
+            bcc_recipients = parse_email_recipients(headers.get("bcc", ""))
 
             email = Email(
                 threadId=msg.get("threadId", thread_id),
@@ -1248,7 +1443,8 @@ async def _build_reply_message(
         msg["Cc"] = serialize_email_recipients(input_data.cc)
     if input_data.bcc:
         msg["Bcc"] = serialize_email_recipients(input_data.bcc)
-    msg["Subject"] = subject
+    # The default comes from the original message, which the workflow did not write.
+    msg["Subject"] = subject[:_MAX_SUBJECT_LENGTH]
     if headers.get("message-id"):
         msg["In-Reply-To"] = headers["message-id"]
     if references:
@@ -1296,6 +1492,8 @@ class GmailReplyBlock(GmailBase):
     - Full Unicode/emoji support with UTF-8 encoding
     """
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             [
@@ -1313,7 +1511,9 @@ class GmailReplyBlock(GmailBase):
         replyAll: bool = SchemaField(
             description="Reply to all original recipients", default=False
         )
-        subject: str = SchemaField(description="Email subject", default="")
+        subject: str = SchemaField(
+            description="Email subject", default="", max_length=_MAX_SUBJECT_LENGTH
+        )
         body: str = SchemaField(description="Email body (plain text or HTML)")
         content_type: Optional[Literal["auto", "plain", "html"]] = SchemaField(
             description="Content type: 'auto' (default - detects HTML), 'plain', or 'html'",
@@ -1377,7 +1577,6 @@ class GmailReplyBlock(GmailBase):
                     "threadId": "t1",
                 }
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -1445,6 +1644,8 @@ class GmailDraftReplyBlock(GmailBase):
     - Full Unicode/emoji support with UTF-8 encoding
     """
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             [
@@ -1462,7 +1663,9 @@ class GmailDraftReplyBlock(GmailBase):
         replyAll: bool = SchemaField(
             description="Reply to all original recipients", default=False
         )
-        subject: str = SchemaField(description="Email subject", default="")
+        subject: str = SchemaField(
+            description="Email subject", default="", max_length=_MAX_SUBJECT_LENGTH
+        )
         body: str = SchemaField(description="Email body (plain text or HTML)")
         content_type: Optional[Literal["auto", "plain", "html"]] = SchemaField(
             description="Content type: 'auto' (default - detects HTML), 'plain', or 'html'",
@@ -1557,6 +1760,8 @@ class GmailDraftReplyBlock(GmailBase):
 
 
 class GmailGetProfileBlock(GmailBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/gmail.readonly"]
@@ -1630,6 +1835,8 @@ class GmailForwardBlock(GmailBase):
     - Manual content type override option
     """
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             [
@@ -1644,6 +1851,7 @@ class GmailForwardBlock(GmailBase):
         subject: str = SchemaField(
             description="Optional custom subject (defaults to 'Fwd: [original subject]')",
             default="",
+            max_length=_MAX_SUBJECT_LENGTH,
         )
         forwardMessage: str = SchemaField(
             description="Optional message to include before the forwarded content",
@@ -1695,7 +1903,6 @@ class GmailForwardBlock(GmailBase):
                     "threadId": "t1",
                 },
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -1778,7 +1985,7 @@ To: {original_to}
             msg["Cc"] = serialize_email_recipients(input_data.cc)
         if input_data.bcc:
             msg["Bcc"] = serialize_email_recipients(input_data.bcc)
-        msg["Subject"] = subject
+        msg["Subject"] = subject[:_MAX_SUBJECT_LENGTH]
 
         # Add body with proper content type
         msg.attach(_make_mime_text(body, input_data.content_type))

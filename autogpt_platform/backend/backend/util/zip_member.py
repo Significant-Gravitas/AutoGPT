@@ -2,12 +2,22 @@
 
 import os
 import zipfile
+import zlib
 from collections.abc import Iterator
 from typing import IO, Literal
 
 READ_CHUNK_BYTES = 64 * 1024
 _BOUNDED_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _ENCRYPTED_FLAG = 0x1
+# ValueError includes UnicodeDecodeError for a member name and invalid seeks.
+_ZIP_READ_ERRORS = (
+    zipfile.BadZipFile,
+    OSError,
+    EOFError,
+    NotImplementedError,
+    ValueError,
+    zlib.error,
+)
 
 
 class ZipMemberError(ValueError):
@@ -35,6 +45,14 @@ class ZipMemberTooLarge(ZipMemberError):
         self.limit = limit
 
 
+def open_zip(file: str | os.PathLike[str] | IO[bytes]) -> zipfile.ZipFile:
+    """Open an archive for reading, translating header errors before member access."""
+    try:
+        return zipfile.ZipFile(file)
+    except _ZIP_READ_ERRORS as exc:
+        raise ZipMemberError(f"not a readable zip archive: {exc}") from exc
+
+
 def iter_member(
     archive: zipfile.ZipFile, info: zipfile.ZipInfo, *, max_bytes: int
 ) -> Iterator[bytes]:
@@ -44,20 +62,27 @@ def iter_member(
         raise ZipMemberError(f"'{info.filename[:120]}' is encrypted")
     if info.compress_type not in _BOUNDED_METHODS:
         raise ZipMemberError(
-            f"'{info.filename[:120]}' uses an unsupported compression method"
+            f"'{info.filename[:120]}' uses an unsupported compression method; zip it again with deflate"
         )
     produced = 0
-    with archive.open(info) as member:
-        while chunk := member.read(READ_CHUNK_BYTES):
-            produced += len(chunk)
-            if produced > max_bytes:
-                raise ZipMemberTooLarge(
-                    f"'{info.filename[:120]}' unpacks to more than {max_bytes} bytes",
-                    cap="member",
-                    counted=produced,
-                    limit=max_bytes,
-                )
-            yield chunk
+    try:
+        with archive.open(info) as member:
+            while chunk := member.read(READ_CHUNK_BYTES):
+                produced += len(chunk)
+                if produced > max_bytes:
+                    raise ZipMemberTooLarge(
+                        f"'{info.filename[:120]}' unpacks to more than {max_bytes} bytes",
+                        cap="member",
+                        counted=produced,
+                        limit=max_bytes,
+                    )
+                yield chunk
+    except ZipMemberError:
+        raise
+    except _ZIP_READ_ERRORS as exc:
+        raise ZipMemberError(
+            f"member '{info.filename[:120]}' could not be read: {exc}"
+        ) from exc
 
 
 def read_member(
@@ -75,9 +100,10 @@ def check_unpacked_size(
 ) -> None:
     """Read every member of an archive and discard the bytes, raising
     :class:`ZipMemberTooLarge` once one member or all of them together unpack
-    past their cap."""
+    past their cap. An archive whose entries overlap is refused unread."""
     total = 0
-    with zipfile.ZipFile(file) as archive:
+    with open_zip(file) as archive:
+        check_members_disjoint(archive)
         for info in archive.infolist():
             for chunk in iter_member(archive, info, max_bytes=max_member_bytes):
                 total += len(chunk)
@@ -88,3 +114,13 @@ def check_unpacked_size(
                         counted=total,
                         limit=max_total_bytes,
                     )
+
+
+def check_members_disjoint(archive: zipfile.ZipFile) -> None:
+    """Refuse an archive whose central directory points two entries at one
+    member, or lists more compressed bytes than the archive holds before it."""
+    infos = archive.infolist()
+    if len({info.header_offset for info in infos}) != len(infos):
+        raise ZipMemberError("archive entries overlap: two share one member")
+    if sum(info.compress_size for info in infos) > archive.start_dir:
+        raise ZipMemberError("archive entries overlap: members exceed the archive")

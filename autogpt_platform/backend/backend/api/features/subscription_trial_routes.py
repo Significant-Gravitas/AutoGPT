@@ -6,11 +6,7 @@ from autogpt_libs.auth import get_user_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Security
 from prisma.enums import SubscriptionTier
 
-from backend.api.features.billing.client_country import (  # noqa: F401 -- re-exported
-    CLIENT_COUNTRY_SCOPE,
-    ClientCountry,
-    attested_country,
-)
+from backend.api.features.billing.client_country import ClientCountry
 from backend.api.features.billing.credits_rate_limit import (
     enforce_subscription_status_rate_limit,
 )
@@ -64,8 +60,7 @@ async def get_trial_status(
     if trial:
         return TrialStatusResponse(
             eligible=(
-                trial.status == "checkout_pending"
-                and trial.consumed_at is None
+                trial.can_start
                 and (offer := await get_trial_offer(user_id, country=country))
                 is not None
                 and await trial_seat_available(offer, trial_id=trial.id)

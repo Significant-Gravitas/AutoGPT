@@ -72,6 +72,7 @@ class TestComputerNote:
         result = prompting.get_sdk_supplement(use_e2b=True)
         assert result.count("### Your computer") == 1
         assert "`start_desktop`" in result
+        assert "`desktop_browser`" in result
         assert "lost when the sandbox is replaced" in result
         assert "sign into personal accounts" in result
 
@@ -222,13 +223,16 @@ class TestGraphitiMemoryScope:
         assert "Never save guesses." in prompting.get_graphiti_supplement()
 
     def test_supplement_describes_assistant_scoped_memory(self):
-        result = prompting.get_graphiti_supplement()
+        result = prompting.get_graphiti_supplement(shared_memory=True)
 
         assert "scoped to the assistant running this session" in result
         assert "Otto uses the user's personal memory" in result
         assert "each hired expert uses its own separate memory" in result
-        assert "Memory is private and isolated to the current assistant" in result
-        assert "cannot read each other's memories" in result
+        assert (
+            "Personal memory is private and isolated to the current assistant" in result
+        )
+        assert "cannot read each other's personal memory" in result
+        assert "Team/org memory is visible only to active members" in result
         assert "Memory is private to this user — no other user can see it" not in result
 
 
@@ -432,7 +436,7 @@ class TestSchedulingGuidance:
 
 
 class TestReplyStyle:
-    # The base prompt comes from Langfuse in production, so the style rules
+    # The base prompt comes from PostHog in production, so the style rules
     # ride SHARED_TOOL_NOTES, which both engines append for Otto and experts.
     @pytest.mark.parametrize("use_e2b", [False, True])
     def test_sdk_supplement_carries_the_reply_style_rules(self, use_e2b):
@@ -691,7 +695,7 @@ class TestBuilderBlockRoles:
 
 
 class TestGuardrailsReachEveryBasePrompt:
-    """The deployed base prompt comes from Langfuse, not CACHEABLE_SYSTEM_PROMPT,
+    """The deployed base prompt comes from PostHog, not CACHEABLE_SYSTEM_PROMPT,
     so rules every turn needs live in the supplements appended to it."""
 
     @pytest.mark.parametrize(
@@ -718,7 +722,7 @@ class TestCostSourceRule:
     # SECRT-3133: Otto said a step "costs a few cents in image credits" and a
     # trial user could not tell whether that came off the trial, a balance or
     # the card they had just entered. The rule rides SHARED_TOOL_NOTES so Otto
-    # and every expert get it on both engines, whatever the Langfuse prompt.
+    # and every expert get it on both engines, whatever the PostHog prompt.
     @pytest.mark.parametrize("use_e2b", [False, True])
     def test_sdk_supplement_carries_the_rule(self, use_e2b):
         assert "### What things cost" in prompting.get_sdk_supplement(use_e2b=use_e2b)

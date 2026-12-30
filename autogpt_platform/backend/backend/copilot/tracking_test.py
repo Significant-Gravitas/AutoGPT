@@ -5,6 +5,8 @@ from unittest.mock import Mock
 import pytest
 
 from backend.copilot import tracking
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSession
+from backend.copilot.onboarding_interview import analytics_surface
 from backend.util import posthog_client
 
 
@@ -31,6 +33,36 @@ def test_an_expert_chat_turn_is_the_same_event_with_the_expert(capture: Mock) ->
     capture.assert_called_once()
     assert capture.call_args.kwargs["event"] == "chat_message_sent"
     assert capture.call_args.kwargs["properties"]["expert_id"] == "expert-1"
+
+
+def _chat(kind: str | None) -> ChatSession:
+    session = ChatSession.new("user-1", dry_run=False)
+    session.metadata.kind = kind
+    return session
+
+
+def test_an_interview_turn_says_it_came_from_the_onboarding_interview(
+    capture: Mock,
+) -> None:
+    session = _chat(ONBOARDING_INTERVIEW_KIND)
+
+    tracking.track_user_message(
+        "user-1", session.session_id, 12, surface=analytics_surface(session)
+    )
+
+    properties = capture.call_args.kwargs["properties"]
+    assert properties["surface"] == "onboarding_interview"
+    assert properties["kind"] == "chat_turn"
+
+
+def test_an_ordinary_chat_turn_carries_no_surface(capture: Mock) -> None:
+    session = _chat(None)
+
+    tracking.track_user_message(
+        "user-1", session.session_id, 12, surface=analytics_surface(session)
+    )
+
+    assert "surface" not in capture.call_args.kwargs["properties"]
 
 
 def test_a_turn_without_a_user_sends_nothing(capture: Mock) -> None:

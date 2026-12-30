@@ -34,7 +34,7 @@ import { render as renderWithoutProviders } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AccountMenuActivityRow } from "../AccountMenuActivityRow";
 
 vi.mock("@/lib/auth/actions", async (importOriginal) => ({
@@ -73,6 +73,11 @@ vi.mock("next/link", () => ({
 
 let releaseHeldList: (() => void) | undefined;
 
+beforeEach(() => {
+  // latestReadTaken() must only ever see this test's reads.
+  vi.mocked(getV1GetExecutionDetails).mockClear();
+});
+
 afterEach(() => {
   // Settle a held response even when the test failed before releasing it.
   releaseHeldList?.();
@@ -81,6 +86,9 @@ afterEach(() => {
 });
 
 const GRAPH_ID = "graph-1";
+// Activity names a run, and takes a live update for it, by its workflow's
+// graph, organization and team, so every run and workflow here share one.
+const SCOPE = { organization_id: "org-1", team_id: null };
 
 function run(
   id: string,
@@ -93,6 +101,7 @@ function run(
   ].includes(status as "RUNNING" | "QUEUED");
   return {
     ...getGetV1ListAllExecutionsResponseMock()[0],
+    ...SCOPE,
     id,
     graph_id: graphID,
     status,
@@ -109,6 +118,7 @@ function serveActivity(
 ) {
   const agents = Object.entries(workflows).map(([graphID, name]) => ({
     ...getGetV2ListLibraryAgentsResponseMock().agents[0],
+    ...SCOPE,
     id: `agent-${graphID}`,
     graph_id: graphID,
     name,
@@ -163,9 +173,10 @@ async function findRunLine(
   return within(list).findByText(line, undefined, wait);
 }
 
-/** Waits until Activity has taken the answer to its latest read by ID. */
+/** Waits until Activity has taken the answer to this test's latest read by ID. */
 async function latestReadTaken() {
   const read = vi.mocked(getV1GetExecutionDetails).mock.results.at(-1);
+  // Cleared before each test, so a test whose read never happened fails here.
   expect(read).toBeDefined();
   // Activity awaited this promise first, so its handling has run by now.
   await Promise.resolve(read?.value).catch(() => undefined);
@@ -551,10 +562,13 @@ test("a left-out run's read by ID doesn't take an answer that was already on its
       },
     },
   );
+  // Activity reads the run with a request of its own while the poll waits.
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await latestReadTaken();
   releasePoll();
   // Whatever took the poll's answer has handled it once the poll settles.
   await poll;
-  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  await act(async () => {});
 
   const oldRun = await findRunOf(list, "Old workflow");
   expect(oldRun.getByText(/^Awaiting approval /)).toBeDefined();

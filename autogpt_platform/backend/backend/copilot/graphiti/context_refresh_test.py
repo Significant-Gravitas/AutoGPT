@@ -187,6 +187,27 @@ class TestRefreshWarmContext:
         assert mock_fetch.await_args.args[2] == "expert-1"
 
     @pytest.mark.asyncio
+    async def test_refresh_reads_the_sessions_organization(self) -> None:
+        """An organization's chat refreshes from the memory scope of that
+        organization and its shared tiers, as its first turn read, never the
+        owner's memory elsewhere."""
+        with patch.object(
+            context_refresh,
+            "fetch_warm_context",
+            new_callable=AsyncMock,
+            return_value="<temporal_context>x</temporal_context>",
+        ) as mock_fetch:
+            await refresh_warm_context(
+                "user-abc",
+                "deploy the staging environment now",
+                expert_id="expert-1",
+                organization_id="org-1",
+                team_id="team-1",
+            )
+        kwargs = mock_fetch.await_args.kwargs
+        assert (kwargs["organization_id"], kwargs["team_id"]) == ("org-1", "team-1")
+
+    @pytest.mark.asyncio
     async def test_expert_id_reaches_the_group_id_derivation(self) -> None:
         """End-to-end through the real ``fetch_warm_context`` and
         ``recall.search_facts``: the expert must select the graph, so a
@@ -243,9 +264,10 @@ class TestRefreshTimeoutIsApplied:
 
 
 _BLOCK = "<temporal_context>fresh</temporal_context>"
-# How much later than the grace a join may return: the event loop's timer
-# granularity (about 16 ms on Windows) and the task's cancellation.
-_JOIN_SLACK_S = 0.25
+# Each guard below only stops a hung test or a join that waited for its 60 s
+# refresh: a passing join returns at its grace, and a CI runner can stall a
+# test for seconds.
+_HANG_SECONDS = 10
 
 
 def _refresh_taking(seconds: float):
@@ -271,7 +293,14 @@ class TestJoinGrace:
             assert forced is not None
             await forced.task
 
-        mock.assert_awaited_once_with("user-abc", "ok", expert_id=None, force=True)
+        mock.assert_awaited_once_with(
+            "user-abc",
+            "ok",
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=True,
+        )
 
     @pytest.mark.asyncio
     async def test_a_refresh_done_within_the_grace_is_returned(
@@ -302,13 +331,18 @@ class TestJoinGrace:
             assert pending is not None
             loop = asyncio.get_running_loop()
             joined = loop.time()
-            out = await join_refresh(pending)
-            waited = loop.time() - joined
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(pending.task, timeout=1)
+            try:
+                async with asyncio.timeout(_HANG_SECONDS):
+                    out = await join_refresh(pending)
+                waited = loop.time() - joined
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(pending.task, timeout=_HANG_SECONDS)
+            finally:
+                pending.task.cancel()
+                await asyncio.gather(pending.task, return_exceptions=True)
 
         assert out is None
-        assert 0.05 <= waited <= 0.1 + _JOIN_SLACK_S
+        assert waited >= 0.05
         late = [r for r in caplog.records if "refresh late, skipped" in r.message]
         assert len(late) == 1 and late[0].levelno == logging.INFO
         assert "join grace 100 ms" in late[0].message

@@ -36,12 +36,17 @@ import shutil
 import tempfile
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from backend.copilot.context import get_workspace_manager
 from backend.copilot.model import ChatSession
+from backend.data.db_accessors import workspace_db
 from backend.data.workspace_internal import WORKING_FILE_METADATA
+from backend.data.workspace_scope import WorkspaceScope
+from backend.util.background import spawn_background_task
 from backend.util.egress_proxy import egress_proxy_url
-from backend.util.request import validate_url_host
+from backend.util.request import parse_url, validate_url_host
+from backend.util.workspace import WorkspaceManager
 
 from .base import BaseTool
 from .models import (
@@ -253,12 +258,13 @@ _pending_saves: dict[str, set[asyncio.Task[None]]] = {}
 # start a new one that nothing will ever stop.
 _closing_sessions: set[str] = set()
 
-# Turn-end teardown budget. Drain plus close must stay under the executor's
-# _CANCEL_GRACE_SECONDS (5s), with room for the rest of the turn's cleanup:
-# past the grace the worker re-cancels the turn task, the teardown never
-# reaps, and the cluster lock is released while it is still running. A save
-# slower than the drain is dropped; the next turn restores from the last one
-# that landed.
+# Turn-end teardown budget. Drain plus close should fit in the executor's
+# _CANCEL_GRACE_SECONDS (5s) with the rest of the turn's cleanup. Past the
+# grace the worker releases the chat while the teardown still runs: its
+# second cancel no longer cuts the teardown short (DeferredCancel), but the
+# chat's next turn can start meanwhile, and a teardown that finds a newer turn
+# of the chat on this pod leaves its browser alone. A save slower than the
+# drain is dropped; the next turn restores from the last one that landed.
 _SAVE_DRAIN_TIMEOUT = 2
 _TURN_END_CLOSE_TIMEOUT = 2
 
@@ -276,7 +282,10 @@ def _fire_and_forget_save(
             "[browser] Skipping state save for session %s: closing", session_name
         )
         return
-    task = asyncio.create_task(_save_browser_state(session_name, user_id, session))
+    task = spawn_background_task(
+        _save_browser_state(session_name, user_id, session),
+        name=f"agent-browser-save:{session_name}",
+    )
     saves = _pending_saves.setdefault(session_name, set())
     saves.add(task)
     task.add_done_callback(saves.discard)
@@ -375,7 +384,7 @@ async def _restore_browser_state(
         if url:
             # Validate the saved URL to prevent SSRF via stored redirect targets.
             try:
-                await validate_url_host(url)
+                url = await _checked_url(url)
             except ValueError:
                 logger.warning(
                     "[browser] State restore: blocked SSRF URL %s", url[:200]
@@ -485,6 +494,12 @@ async def _ensure_session(
             _alive_sessions.add(session_name)
 
 
+def browser_daemon_may_run(session_name: str) -> bool:
+    """Whether this pod may run an agent-browser daemon for *session_name*:
+    a browser command reached it since its last close."""
+    return session_name in _touched_sessions
+
+
 async def close_browser_daemon(session_name: str) -> bool:
     """Stop this pod's agent-browser daemon for *session_name* at turn end.
 
@@ -538,12 +553,21 @@ async def close_browser_daemon(session_name: str) -> bool:
     return True
 
 
-async def close_browser_session(session_name: str, user_id: str | None = None) -> None:
+async def close_browser_session(
+    session_name: str,
+    user_id: str | None = None,
+    *,
+    deleted_session_scope: tuple[str | None, str | None] | None = None,
+) -> None:
     """Clean up a deleted session's stored browser state, and close its
     browser if this process runs one.
 
     Deletes ``._browser_state.json`` from workspace storage so cookies and
     other credentials do not linger after the session is deleted.
+
+    ``deleted_session_scope`` is trusted attribution from a successful session
+    deletion. Its file grant survives that row disappearing, without granting
+    access outside the deleted session folder or its original organization.
 
     The daemon is closed only for a session in ``_touched_sessions``. For any
     other session, ``close`` would start a daemon and launch Chromium just to
@@ -558,8 +582,21 @@ async def close_browser_session(session_name: str, user_id: str | None = None) -
     # Delete persisted browser state (cookies, localStorage) from workspace.
     if user_id:
         try:
-            manager = await get_workspace_manager(user_id, session_name)
-            file_info = await manager.get_file_info_by_path(_STATE_FILENAME)
+            if deleted_session_scope is None:
+                manager = await get_workspace_manager(user_id, session_name)
+                state_path = _STATE_FILENAME
+            else:
+                workspace = await workspace_db().get_or_create_workspace(user_id)
+                organization_id, team_id = deleted_session_scope
+                manager = WorkspaceManager(
+                    user_id,
+                    workspace.id,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    scope=WorkspaceScope(session_ids=[session_name]),
+                )
+                state_path = f"/sessions/{session_name}/{_STATE_FILENAME}"
+            file_info = await manager.get_file_info_by_path(state_path)
             if file_info is not None:
                 await manager.delete_file(file_info.id)
         except Exception:
@@ -672,7 +709,7 @@ class BrowserNavigateTool(BaseTool):
             ).from_outside()
 
         try:
-            await validate_url_host(url)
+            url = await _checked_url(url)
         except ValueError as e:
             return ErrorResponse(
                 message=str(e),
@@ -738,6 +775,25 @@ class BrowserNavigateTool(BaseTool):
 
         return result
 
+
+async def _checked_url(url: str) -> str:
+    """The URL the browser may open: the one ``validate_url_host`` checked,
+    rebuilt from its scheme and host, never the caller's own string. A URL
+    without a scheme (protocol-relative or not) is checked as ``https://``."""
+    url = url.strip().replace("\\", "/").lstrip("/")
+    if "://" not in url:
+        url = f"https://{url}"
+    # Trusting no host, as the egress proxy that carries Chromium's traffic
+    # does: one TRUST_ENDPOINTS_FOR_REQUESTS lists would pass here, then fail
+    # to load.
+    checked, _, _ = await validate_url_host(url, trusted_hostnames=[])
+    # The check quotes the path's sub-delimiters too, which changes what a
+    # signed URL signs; keep RFC 3986's path characters as they were.
+    return checked._replace(path=quote(parse_url(url).path, safe=_PATH_CHARS)).geturl()
+
+
+# RFC 3986 pchar beyond unreserved, plus the separator and existing escapes.
+_PATH_CHARS = "/%:@!$&'()*+,;="
 
 # ---------------------------------------------------------------------------
 # Tool: browser_act

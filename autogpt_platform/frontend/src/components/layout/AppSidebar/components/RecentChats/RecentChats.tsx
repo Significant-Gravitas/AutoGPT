@@ -43,8 +43,8 @@ export function RecentChats() {
     cancelRename,
     exportingIds,
     exportChat,
-    sharingSessionId,
-    setSharingSessionId,
+    sharingSession,
+    setSharingSession,
     excludeFromLearning,
     sessionToDelete,
     isDeleting,
@@ -56,7 +56,7 @@ export function RecentChats() {
   if (isLoading) {
     return (
       <div className="flex justify-center py-4">
-        <LoadingSpinner size="small" className="text-foreground-tertiary" />
+        <LoadingSpinner size="small" tone="muted" />
       </div>
     );
   }
@@ -88,7 +88,7 @@ export function RecentChats() {
   if (!groups.length && !pinnedSessions.length && !newExperts.length) {
     return (
       <div className="px-2 py-2">
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           No conversations yet
         </Text>
       </div>
@@ -113,7 +113,7 @@ export function RecentChats() {
         onPin={togglePin}
         onRename={startRename}
         onExport={exportChat}
-        onShare={setSharingSessionId}
+        onShare={setSharingSession}
         isLearningEnabled={isLearningEnabled}
         onExcludeFromLearning={excludeFromLearning}
         onDelete={requestDelete}
@@ -158,7 +158,9 @@ export function RecentChats() {
             <div className="flex items-center gap-1.5 px-2 pb-1.5 text-foreground-tertiary">
               <Icon icon={PinIcon} className="size-3.5" />
               <Text
-                variant="small-medium-tight"
+                variant="small"
+                weight="medium"
+                leading="4"
                 as="span"
                 tone="muted"
                 className="truncate"
@@ -183,12 +185,14 @@ export function RecentChats() {
         onCancel={cancelDelete}
       />
 
-      {sharingSessionId && (
+      {sharingSession && (
         <ShareChatDialog
-          sessionId={sharingSessionId}
+          sessionId={sharingSession.id}
+          organizationId={sharingSession.organization_id ?? null}
+          teamId={sharingSession.team_id ?? null}
           open={true}
           onOpenChange={(next) => {
-            if (!next) setSharingSessionId(null);
+            if (!next) setSharingSession(null);
           }}
         />
       )}

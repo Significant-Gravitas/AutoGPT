@@ -57,9 +57,15 @@ first, for any body not known to fit:
 The audit records a swap only for bytes that have not left yet.
 
 What is scrubbed is the owner's current values for the host plus those
-swapped into the flow itself.  When the backend cannot say what the owner's
-values are, a text response is refused and a server websocket message is
-dropped, for an owner who gets swaps: an empty answer is not an empty set.
+swapped into the flow itself, and the last saved value of every other connection
+the box was given, which goes into no request any more.  When the backend cannot
+say what the owner's values are, or knows only some of them, a text response is
+refused and a server websocket message is dropped, for an owner who gets swaps:
+an empty answer is not an empty set.  By then the request has been sent, so the
+box reads that in place of an answer held whole (``withheld``), rather than
+losing the connection and sending it again.  An answer of unknown length ends
+the exchange: mitmproxy cannot stop reading it once the box has been answered,
+and it may never end.
 
 A value is swapped only into a request that is provably going to the bound
 host: the scheme is https, mitmproxy has verified the upstream certificate
@@ -201,9 +207,15 @@ class _Lookup:
 
     @property
     def unavailable(self) -> bool:
-        """The backend could not say, for some name or all of them: what the
-        owner has for this host is unknown, which is not the same as nothing."""
-        return self.blanket == _UNAVAILABLE or _UNAVAILABLE in self.refused.values()
+        """The backend could not say, for some name or all of them, or not for
+        every connection of one: what the owner has for this host is unknown,
+        which is not the same as nothing.  What it did say can still be swapped
+        in."""
+        return (
+            self.blanket == _UNAVAILABLE
+            or _UNAVAILABLE in self.refused.values()
+            or any(c.incomplete for c in self.credentials.values())
+        )
 
     def refusals(self, names: set[str]) -> list[SwapEvent]:
         return [
@@ -263,6 +275,21 @@ def put_back(message: http.Message, plain: http.Message) -> None:
     """Re-encode what was changed in a ``plain_copy`` into the message."""
     if plain is not message:
         message.content = plain.raw_content
+
+
+def withheld(response: http.Response) -> http.Response:
+    """What the box gets for an answer it may not see.
+
+    The request was sent, so it may have changed something at the provider: said
+    here with the provider's status, or the box would do it twice.  424, because
+    clients that retry by themselves do so on 429 and most 5xx."""
+    return http.Response.make(
+        424,
+        "swap-proxy: the answer is withheld, because it can't be checked for the "
+        "user's keys. The request was sent and may have gone through (the service "
+        f"answered {response.status_code}): check before you repeat it.\n",
+        {"content-type": "text/plain; charset=utf-8"},
+    )
 
 
 def is_address(host: str) -> bool:
@@ -664,7 +691,7 @@ class SwapProxyAddon:
             return
         credentials = await self._scrub_credentials(flow, owner)
         if credentials is None:
-            self._refuse_response(flow, owner, _UNAVAILABLE)
+            self._withhold_response(flow, owner, _UNAVAILABLE)
             return
         try:
             if self._scrub(response, credentials, flow.metadata.get(_ENCODED, ())):
@@ -672,7 +699,7 @@ class SwapProxyAddon:
         except (DecodedTooLarge, Undecodable) as e:
             # A body that cannot be read cannot be vouched for: the box could
             # decode what the proxy would not.  Not passed on.
-            self._refuse_response(flow, owner, _NOT_READABLE[type(e)])
+            self._withhold_response(flow, owner, _NOT_READABLE[type(e)])
 
     # ------------------------------------------------------------ helpers
 
@@ -778,7 +805,19 @@ class SwapProxyAddon:
         flow.response = http.Response.make(status, verdict.message(), headers)
         flow.metadata[_OWN_ANSWER] = True
 
+    def _withhold_response(
+        self, flow: http.HTTPFlow, owner: Owner, reason: str
+    ) -> None:
+        """Refuse a response held whole, none of it passed on: the box is told so
+        in its place."""
+        assert flow.response is not None
+        self._audit(owner, flow.request.pretty_host, "refused-response", reason=reason)
+        flow.metadata[_OWN_ANSWER] = True
+        flow.response = withheld(flow.response)
+
     def _refuse_response(self, flow: http.HTTPFlow, owner: Owner, reason: str) -> None:
+        """Refuse a response by ending the exchange: part of it may be out already,
+        or it is no longer HTTP, or its end is too far off, or may never come."""
         self._audit(owner, flow.request.pretty_host, "refused-response", reason=reason)
         if flow.killable:
             flow.kill()

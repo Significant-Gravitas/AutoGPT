@@ -33,7 +33,6 @@ export function DeleteAccountFlow({ source, open, onOpenChange }: Props) {
       // under the sticky footer on short screens; below 300px tall the footer
       // is static, so the padding goes too.
       className="ph-no-capture [&_.overflow-y-auto]:scroll-pb-24 [@media(max-height:300px)]:[&_.overflow-y-auto]:scroll-pb-0"
-      autoFocus
       forceOpen={isDeleting}
       controlled={{ isOpen: open, set: handleOpenChange }}
     >

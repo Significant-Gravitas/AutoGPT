@@ -1,15 +1,22 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from autogpt_libs import auth
+from autogpt_libs.auth.models import RequestContext
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from backend.api.features.local_executor.gating import (
+    is_local_executor_enabled,
+    local_executor_turned_off,
+)
 from backend.api.features.local_executor.routes import _require_owned_shim, router
 from backend.api.features.local_executor.state import RecordingState
 from backend.copilot.model import (
     CHAT_STATUS_RUNNING,
+    ChatSessionInfo,
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
 )
@@ -41,9 +48,15 @@ def _enabled_local_executor_features():
                 side_effect=MachineNotConnectedError("MACHINE_NOT_CONNECTED", "offline")
             ),
         ),
+        # Approvals are off, so these chats ask in the consent dialog.
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=False)),
         patch(
             "backend.api.features.local_executor.routes.is_local_executor_enabled",
             AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.api.features.local_executor.routes.local_executor_turned_off",
+            AsyncMock(return_value=False),
         ),
         patch(
             "backend.api.features.local_executor.routes.is_workflow_recording_enabled",
@@ -57,28 +70,58 @@ def _enabled_local_executor_features():
         yield
 
 
+def _personal_context(user_id: str) -> RequestContext:
+    """The caller naming no organization: their personal scope, where the
+    paywall and private connections read no membership row."""
+    return RequestContext(
+        user_id=user_id,
+        org_id=None,
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
 def _make_client(user_id: str = "owner-1") -> TestClient:
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[auth.get_user_id] = lambda: user_id
+    # The paywall reads the request context.
+    app.dependency_overrides[auth.get_request_context] = lambda: _personal_context(
+        user_id
+    )
     return TestClient(app)
 
 
-def _owned_session() -> SimpleNamespace:
+def _owned_session() -> ChatSessionInfo:
     return _local_owned_session()
 
 
-def _cloud_owned_session() -> SimpleNamespace:
-    return SimpleNamespace(
+def _cloud_owned_session() -> ChatSessionInfo:
+    return _session(ChatSessionMetadata(origin="interactive"))
+
+
+def _session(metadata: ChatSessionMetadata) -> ChatSessionInfo:
+    # The caller's own chat in their personal scope, whose plan a paid route
+    # (recording start) checks once it has found the chat.
+    return ChatSessionInfo(
         session_id="session-1",
-        metadata=ChatSessionMetadata(),
+        user_id="owner-1",
+        usage=[],
+        started_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+        metadata=metadata,
     )
 
 
-def _local_owned_session() -> SimpleNamespace:
-    return SimpleNamespace(
-        session_id="session-1",
-        metadata=ChatSessionMetadata(
+def _local_owned_session() -> ChatSessionInfo:
+    return _session(
+        ChatSessionMetadata(
+            origin="interactive",
             execution_target=LocalExecutionTargetMetadata(
                 machine_id="machine-1",
                 directory_ref="directory-ref",
@@ -86,7 +129,7 @@ def _local_owned_session() -> SimpleNamespace:
                 root_fingerprint="a" * 64,
                 root_grant="root-grant",
                 revision=1,
-            )
+            ),
         ),
     )
 
@@ -106,7 +149,7 @@ def test_cloud_session_ignores_stale_local_executor_presence():
             return_value=manager,
         ),
         patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
+            "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
             AsyncMock(return_value="pending"),
         ),
     ):
@@ -173,7 +216,8 @@ def test_list_executors_is_strictly_owner_scoped() -> None:
                 "shim_version": "0.2.0",
                 "capabilities": ["files", "shell"],
             }
-        ]
+        ],
+        "organization_refusal": None,
     }
     assert list_presences.await_args.args[0] == "owner-1"
 
@@ -306,34 +350,86 @@ def test_executor_status_rejects_unbounded_session_id() -> None:
     assert response.status_code == 422
 
 
-def test_executor_status_remains_readable_after_feature_is_disabled() -> None:
-    client = _make_client()
+# What reading the rollout flag gives: (enabled, the flag service answered).
+_FLAG_ON = (True, True)
+_FLAG_OFF = (False, True)
+_FLAG_UNREADABLE = (False, False)
+
+
+@pytest.mark.parametrize(
+    ("session", "flag", "answered"),
+    [
+        (_local_owned_session, _FLAG_ON, True),
+        (_local_owned_session, _FLAG_OFF, False),
+        # A flag outage reads as the default, off, and says nothing: the badge
+        # of a chat that runs on the person's computer must not go dark on it.
+        (_local_owned_session, _FLAG_UNREADABLE, True),
+        (_cloud_owned_session, _FLAG_ON, True),
+        (_cloud_owned_session, _FLAG_OFF, False),
+        # A cloud chat has no badge to keep: it is refused as every other
+        # route refuses it.
+        (_cloud_owned_session, _FLAG_UNREADABLE, False),
+    ],
+    ids=[
+        "local-chat-flag-on",
+        "local-chat-flag-off",
+        "local-chat-flag-unreadable",
+        "cloud-chat-flag-on",
+        "cloud-chat-flag-off",
+        "cloud-chat-flag-unreadable",
+    ],
+)
+def test_executor_status_is_behind_the_rollout_flag(
+    session, flag: tuple[bool, bool], answered: bool
+) -> None:
+    """The status route answered every session owner, in or out of the
+    rollout, while every other route here refused a user outside it."""
     manager = MagicMock()
     manager.get_hello_async = AsyncMock(return_value=None)
+    read_consent = AsyncMock(return_value="pending")
 
     with (
         patch(
             "backend.api.features.local_executor.routes.get_chat_session_metadata",
-            AsyncMock(return_value=_owned_session()),
+            AsyncMock(return_value=session()),
         ),
         patch(
             "backend.api.features.local_executor.routes.is_local_executor_enabled",
-            AsyncMock(return_value=False),
+            is_local_executor_enabled,
         ),
         patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
-            AsyncMock(return_value="pending"),
+            "backend.api.features.local_executor.routes.local_executor_turned_off",
+            local_executor_turned_off,
+        ),
+        patch(
+            "backend.api.features.local_executor.gating.evaluate_feature_flag",
+            AsyncMock(return_value=flag),
+        ),
+        patch(
+            "backend.api.features.local_executor.gating.is_feature_enabled",
+            AsyncMock(return_value=flag[0]),
+        ),
+        patch(
+            "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
+            read_consent,
         ),
         patch(
             "backend.api.features.local_executor.routes.get_shim_manager",
             return_value=manager,
         ),
     ):
-        response = client.get("/api/copilot/sessions/session-1/executor")
+        response = _make_client().get("/api/copilot/sessions/session-1/executor")
 
-    assert response.status_code == 200
-    assert response.json()["kind"] == "none"
-    manager.get_hello_async.assert_awaited_once_with("session-1")
+    if answered:
+        assert response.status_code == 200
+        assert response.json()["kind"] == "none"
+        return
+    # What every other Local PC route gives a user outside the rollout, and
+    # nothing about the session's computer or consent is read on the way.
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Local PC executor is not enabled"}
+    manager.get_hello_async.assert_not_awaited()
+    read_consent.assert_not_awaited()
 
 
 def test_executor_status_lists_exactly_the_tools_consent_would_grant() -> None:
@@ -360,7 +456,7 @@ def test_executor_status_lists_exactly_the_tools_consent_would_grant() -> None:
             return_value=manager,
         ),
         patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
+            "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
             AsyncMock(return_value="pending"),
         ),
     ):
@@ -400,7 +496,7 @@ def test_executor_status_shows_no_computer_use_outside_its_rollout() -> None:
             return_value=manager,
         ),
         patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
+            "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
             consent,
         ),
         patch(
@@ -415,8 +511,8 @@ def test_executor_status_shows_no_computer_use_outside_its_rollout() -> None:
     assert body["kind"] == "shim"
     assert body["computer_use_driver"] is None
     assert body["computer_use_tools"] is None
-    assert consent.await_args.kwargs["driver"] is None
-    assert consent.await_args.kwargs["tools"] is None
+    # The stored answer is read for no computer use at all.
+    assert consent.await_args.kwargs == {}
 
 
 @pytest.mark.parametrize("in_rollout", [False, True])
@@ -467,6 +563,50 @@ def test_computer_use_approval_refused_outside_its_rollout(in_rollout: bool) -> 
         stored.assert_not_awaited()
 
 
+@pytest.mark.parametrize("stored", ["pending", "approved", "denied"])
+@pytest.mark.parametrize(
+    "served, on_a_card",
+    [(True, True), ("enforce", True), ("shadow", False), (False, False)],
+)
+def test_the_consent_dialog_stays_shut_where_a_card_asks(
+    served: bool | str, on_a_card: bool, stored: str
+) -> None:
+    """The dialog opens on any answer but "approved" and "denied", in a page
+    from before cards asked as well. Where approvals are enforced it has no
+    answer to wait for; elsewhere the stored one stands."""
+    manager = MagicMock()
+    manager.get_hello_async = AsyncMock(
+        return_value=ShimHello(
+            machine_id="machine-1",
+            allowed_root="C:\\Users\\Ada\\Projects",
+            capabilities=["computer_use"],
+            computer_use_driver=_DRIVER,
+            computer_use_tools=["click"],
+        )
+    )
+    with (
+        patch(
+            "backend.api.features.local_executor.routes.get_chat_session_metadata",
+            AsyncMock(return_value=_owned_session()),
+        ),
+        patch(
+            "backend.api.features.local_executor.routes.get_shim_manager",
+            return_value=manager,
+        ),
+        patch(
+            "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
+            AsyncMock(return_value=stored),
+        ),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=served)),
+    ):
+        response = _make_client().get("/api/copilot/sessions/session-1/executor")
+
+    body = response.json()
+    assert body["computer_use_asks_on_a_card"] is on_a_card
+    assert body["computer_use_consent"] == ("approved" if on_a_card else stored)
+    assert body["computer_use_tools"] == ["click"]
+
+
 def test_executor_status_offers_no_tools_without_a_driver() -> None:
     manager = MagicMock()
     manager.get_hello_async = AsyncMock(
@@ -487,7 +627,7 @@ def test_executor_status_offers_no_tools_without_a_driver() -> None:
             return_value=manager,
         ),
         patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
+            "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
             AsyncMock(return_value="pending"),
         ),
     ):
@@ -508,7 +648,7 @@ def test_executor_status_includes_server_side_consent() -> None:
             AsyncMock(return_value=_owned_session()),
         ),
         patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
+            "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
             AsyncMock(return_value="denied"),
         ),
         patch(
@@ -522,6 +662,7 @@ def test_executor_status_includes_server_side_consent() -> None:
     assert response.json() == {
         "kind": "none",
         "computer_use_consent": "denied",
+        "computer_use_asks_on_a_card": False,
         "platform": None,
         "arch": None,
         "allowed_root": None,
@@ -532,6 +673,7 @@ def test_executor_status_includes_server_side_consent() -> None:
         "computer_use_tools": None,
         "recording_channels": None,
         "recording_routes": None,
+        "organization_refusal": None,
     }
 
 
@@ -572,7 +714,7 @@ def test_executor_status_uses_persistent_machine_when_child_is_detached() -> Non
             AsyncMock(return_value=presence),
         ),
         patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
+            "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
             AsyncMock(return_value="pending"),
         ),
         patch(

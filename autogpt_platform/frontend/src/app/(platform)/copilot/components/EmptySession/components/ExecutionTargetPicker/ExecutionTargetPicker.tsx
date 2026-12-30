@@ -1,116 +1,169 @@
 "use client";
 
 import { LocalPCWarning } from "@/app/(platform)/copilot/components/LocalPCWarning/LocalPCWarning";
-import { Icon } from "@/components/atoms/Icon/Icon";
+import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/molecules/DropdownMenu/DropdownMenu";
-import {
-  ArrowDown01Icon,
-  CloudIcon,
-  ComputerIcon,
-  FolderOpenIcon,
+  Cancel01Icon,
+  Folder01Icon,
+  FolderAddIcon,
 } from "@hugeicons/core-free-icons";
 import { useState } from "react";
+import { ConnectComputerDialog } from "./components/ConnectComputerDialog/ConnectComputerDialog";
 import { LocalFolderPicker } from "./components/LocalFolderPicker/LocalFolderPicker";
+import { RunOnMenu } from "./components/RunOnMenu/RunOnMenu";
+import { folderName } from "./helpers";
+import { MAX_CHAT_FOLDERS } from "@/app/(platform)/copilot/store";
+import { useAnotherComputer } from "./useAnotherComputer";
 import { useExecutionTargetPicker } from "./useExecutionTargetPicker";
 
+// The row under the composer that says where the new chat runs: the cloud,
+// or a connected computer and a folder on it.
 export function ExecutionTargetPicker() {
   const picker = useExecutionTargetPicker();
   const [warningResolved, setWarningResolved] = useState(false);
-  const isLocal = picker.target.kind === "local";
+  const target = picker.target;
+  const isLocal = target.kind === "local";
+  const isFolderDialogOpen = isLocal && warningResolved && picker.isOpen;
+  const anotherComputer = useAnotherComputer({
+    isSetupOpen: picker.isSetupOpen,
+    hasCheckedMachines: picker.hasCheckedMachines,
+    machines: picker.machines,
+  });
+  const chosen =
+    target.kind === "local" && target.machineID
+      ? {
+          machineID: target.machineID,
+          label: target.machineLabel ?? "Your computer",
+        }
+      : null;
+  const displayPath = target.kind === "local" ? target.displayPath : null;
+  const extraFolders =
+    target.kind === "local" ? (target.extraFolders ?? []) : [];
+  const connectionKey =
+    target.kind === "local"
+      ? `${target.machineID ?? ""}:${target.connectionID ?? ""}`
+      : "";
+  const addFolderKey = `${displayPath ?? ""}:${connectionKey}`;
+  const [addingFolderFor, setAddingFolderFor] = useState<string | null>(null);
+  // Add mode belongs to the primary folder it was opened for. A changed path
+  // or connection drops it on this render, so a later recovery of the same
+  // folder cannot bring add mode back.
+  if (addingFolderFor !== null && addingFolderFor !== addFolderKey) {
+    setAddingFolderFor(null);
+  }
+  const isAddingFolder = addingFolderFor === addFolderKey && !!displayPath;
+  const canAddFolder =
+    isLocal && !!displayPath && extraFolders.length + 1 < MAX_CHAT_FOLDERS;
+  const isFolderPickerOpen =
+    isFolderDialogOpen || (isLocal && warningResolved && isAddingFolder);
 
-  function handleTargetChange(value: string) {
-    if (value === "local") picker.selectLocal();
-    else picker.selectCloud();
+  function handleFolderPickerOpenChange(open: boolean) {
+    picker.setOpen(open);
+    if (!open) setAddingFolderFor(null);
+  }
+
+  function handleUseComputer(machineID: string) {
+    picker.setSetupOpen(false);
+    picker.selectMachine(machineID);
   }
 
   return (
     <>
-      <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2 px-2 text-left">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
+      <div className="mt-2 flex min-w-0 items-center gap-1 px-1.5">
+        <RunOnMenu
+          isOpen={picker.isMenuOpen}
+          onOpenChange={picker.setMenuOpen}
+          machines={picker.machines}
+          chosen={chosen}
+          refusal={picker.refusal}
+          isLoading={picker.isLoadingMachines}
+          isError={picker.isMachinesError}
+          onSelectCloud={picker.selectCloud}
+          onSelectMachine={picker.selectMachine}
+          onConnect={() => picker.setSetupOpen(true)}
+        />
+        {isLocal ? (
+          <>
+            <span
+              aria-hidden="true"
+              className="h-4 w-px shrink-0 bg-separator"
+            />
+            <Button
               type="button"
-              aria-label={`Execution target: ${isLocal ? "Local PC" : "Cloud"}`}
-              className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-full border border-border-base bg-surface px-3 py-2 text-body font-medium text-foreground-emphasis shadow-sm outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2"
+              variant="ghost"
+              size="row"
+              tone="quiet"
+              leadingIcon={Folder01Icon}
+              title={displayPath ?? undefined}
+              aria-label={
+                displayPath
+                  ? `Folder: ${displayPath}. Change folder`
+                  : "Choose folder"
+              }
+              onClick={() => picker.setOpen(true)}
+              className="min-w-0 shrink"
             >
-              {isLocal ? (
-                <span className="flex shrink-0 text-brand">
-                  <Icon icon={ComputerIcon} size={17} aria-hidden="true" />
-                </span>
-              ) : (
-                <span className="flex shrink-0 text-info">
-                  <Icon icon={CloudIcon} size={17} aria-hidden="true" />
-                </span>
-              )}
-              <span>{isLocal ? "Local PC" : "Cloud"}</span>
-              <span className="flex shrink-0 text-foreground-tertiary">
-                <Icon icon={ArrowDown01Icon} size={14} aria-hidden="true" />
+              <span className="min-w-0 truncate">
+                {displayPath ? folderName(displayPath) : "Choose folder"}
               </span>
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-72">
-            <DropdownMenuLabel>Run This Chat In</DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuRadioGroup
-              value={picker.target.kind}
-              onValueChange={handleTargetChange}
-            >
-              <DropdownMenuRadioItem value="cloud" className="min-h-12">
-                <div className="flex min-w-0 flex-col">
-                  <span className="font-medium">Cloud</span>
-                  <span className="text-caption text-foreground-tertiary">
-                    Run in an isolated hosted environment
-                  </span>
-                </div>
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="local" className="min-h-12">
-                <div className="flex min-w-0 flex-col">
-                  <span className="font-medium">Local PC</span>
-                  <span className="text-caption text-foreground-tertiary">
-                    Run on a connected computer and folder
-                  </span>
-                </div>
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        {picker.target.kind === "local" ? (
-          <button
-            type="button"
-            onClick={() => picker.setOpen(true)}
-            aria-label={
-              picker.target.displayPath
-                ? `Local folder: ${picker.target.displayPath}. Change folder`
-                : "Choose a Local PC folder"
-            }
-            className="inline-flex min-h-11 max-w-full min-w-0 items-center gap-2 rounded-full border border-border-base bg-surface px-3 py-2 text-body text-foreground-body shadow-sm outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2"
-          >
-            <span className="flex shrink-0 text-warning">
-              <Icon icon={FolderOpenIcon} size={17} aria-hidden="true" />
-            </span>
-            <span className="max-w-72 min-w-0 truncate">
-              {picker.target.displayPath ?? "Choose a Folder"}
-            </span>
-          </button>
+            </Button>
+            {extraFolders.map((folder) => (
+              <span
+                key={folder.directoryRef}
+                className="inline-flex min-w-0 shrink items-center"
+              >
+                <Text
+                  as="span"
+                  variant="small"
+                  tone="secondary"
+                  title={folder.displayPath}
+                  className="min-w-0 truncate"
+                >
+                  + {folderName(folder.displayPath)}
+                </Text>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  tone="quiet"
+                  leadingIcon={Cancel01Icon}
+                  aria-label={`Remove folder ${folder.displayPath}`}
+                  onClick={() => picker.removeExtraFolder(folder.directoryRef)}
+                />
+              </span>
+            ))}
+            {canAddFolder ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="row"
+                tone="quiet"
+                leadingIcon={FolderAddIcon}
+                onClick={() => {
+                  setAddingFolderFor(addFolderKey);
+                  picker.setOpen(true);
+                }}
+              >
+                <span className="shrink-0">Add a folder</span>
+              </Button>
+            ) : null}
+          </>
         ) : null}
       </div>
 
-      {picker.error && picker.target.kind === "local" ? (
-        <p
-          role="alert"
-          className="mb-2 px-3 text-left text-caption font-medium text-warning-foreground"
-        >
-          {picker.error}
-        </p>
+      {picker.error ? (
+        <div className="mt-1 px-4">
+          <Text
+            role="alert"
+            variant="small"
+            weight="medium"
+            tone="warning-strong"
+            className="text-left"
+          >
+            {picker.error}
+          </Text>
+        </div>
       ) : null}
 
       {isLocal ? (
@@ -122,30 +175,50 @@ export function ExecutionTargetPicker() {
 
       <LocalFolderPicker
         key={
-          picker.target.kind === "local"
-            ? `${picker.target.machineID ?? "none"}:${picker.target.connectionID ?? "none"}`
+          target.kind === "local"
+            ? `${target.machineID ?? "none"}:${target.connectionID ?? "none"}`
             : "cloud"
         }
-        isOpen={isLocal && warningResolved && picker.isOpen}
+        isOpen={isFolderPickerOpen}
         machines={picker.machines}
-        selectedMachineID={
-          picker.target.kind === "local" ? picker.target.machineID : null
-        }
+        selectedMachineID={chosen?.machineID ?? null}
+        selectedMachineLabel={chosen?.label ?? null}
+        refusal={picker.refusal}
         isLoadingMachines={picker.isLoadingMachines}
         isMachinesError={picker.isMachinesError}
         isRefreshingMachines={picker.isRefreshingMachines}
-        onOpenChange={picker.setOpen}
-        onSelectMachine={picker.selectMachine}
+        onOpenChange={handleFolderPickerOpenChange}
         onRefreshMachines={() => void picker.retryMachines()}
-        onSelectDirectory={(machine, browseID, directory) =>
+        onSelectDirectory={(machine, browseID, directory) => {
+          if (isAddingFolder && displayPath) {
+            setAddingFolderFor(null);
+            picker.addExtraFolder(
+              machine,
+              browseID,
+              directory.directory_ref,
+              directory.path,
+            );
+            return;
+          }
           picker.selectDirectory(
             machine,
             browseID,
             directory.directory_ref,
             directory.path,
-          )
-        }
+          );
+        }}
         onStale={picker.invalidateDirectorySelection}
+      />
+
+      <ConnectComputerDialog
+        isOpen={picker.isSetupOpen}
+        onOpenChange={picker.setSetupOpen}
+        hasComputers={picker.machines.length > 0}
+        refusal={picker.refusal}
+        isRefreshing={picker.isRefreshingMachines}
+        onRefresh={() => void picker.retryMachines()}
+        anotherComputer={anotherComputer}
+        onUseComputer={handleUseComputer}
       />
     </>
   );

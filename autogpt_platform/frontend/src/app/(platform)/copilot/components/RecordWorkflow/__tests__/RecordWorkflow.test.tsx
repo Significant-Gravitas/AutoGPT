@@ -1,4 +1,6 @@
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
 import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import {
   fireEvent,
   render,
@@ -6,7 +8,7 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
-import { describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { RecordingStartRequestInterpretationRoute } from "@/app/api/__generated__/models/recordingStartRequestInterpretationRoute";
 import type { LocalPCExecutorStatus } from "../../../hooks/useLocalPCExecutor";
 import { RecordWorkflow } from "../RecordWorkflow";
@@ -75,6 +77,15 @@ function recordingResponse(
 }
 
 describe("RecordWorkflow", () => {
+  beforeEach(() => {
+    server.use(
+      getGetFeatureFlagsMockHandler({
+        flags: { [Flag.LOCAL_PC_EXECUTOR]: true },
+        configured: true,
+      }),
+    );
+  });
+
   test("starts recording through the owner-scoped backend API", async () => {
     useRecordingExecutor();
     const received = vi.fn();
@@ -162,6 +173,45 @@ describe("RecordWorkflow", () => {
       /could not start the recording/i,
     );
     expect(screen.queryByRole("button", { name: /stop/i })).toBeNull();
+  });
+
+  test("says why when the organization keeps Otto off the screen, before a recording and after one", async () => {
+    useRecordingExecutor();
+    const words = "Acme doesn't let Otto use members' screens.";
+    const refused = () =>
+      HttpResponse.json(
+        {
+          detail: {
+            code: "local_pc_screens_off_in_organization",
+            message: words,
+          },
+        },
+        { status: 403 },
+      );
+    server.use(http.post(START_URL, refused, { once: true }));
+
+    render(<RecordWorkflow sessionID="test-session-id" />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /record workflow/i }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe(words);
+
+    // Turned off while one is under way: that can be stopped, not kept.
+    server.use(
+      http.post(START_URL, () =>
+        HttpResponse.json({ recording_id: "rec-123" }),
+      ),
+      http.post(STOP_URL, () => HttpResponse.json(recordingResponse())),
+      http.post(REVIEW_URL, refused),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /record workflow/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /stop/i }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /finish review/i }),
+    );
+
+    expect(await screen.findByText(words)).toBeDefined();
   });
 
   test("keeps the recording state when stop fails so the user can retry", async () => {

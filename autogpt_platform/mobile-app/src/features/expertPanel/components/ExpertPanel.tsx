@@ -1,14 +1,12 @@
-import { useState } from "react";
-import { ScrollView, Text, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-
-import { ExpertAvatar } from "@/components/ExpertAvatar";
+import { Toast } from "@/components/Toast";
+import { useToast } from "@/components/useToast";
+import { ExpertConnections } from "@/features/connections/components/ExpertConnections/ExpertConnections";
 import { FileLibrary } from "@/features/files/components/FileLibrary";
-import { createStyles, spacing } from "@/lib/theme";
 
 import { ActivityTab } from "./ActivityTab";
-import { PanelTopBar } from "./PanelTopBar";
-import { PanelTabs, type PanelTab } from "./PanelTabs";
+import { NotificationsButton } from "./NotificationsButton";
+import { PanelLayout } from "./PanelLayout";
+import type { PanelTab } from "./PanelTabs";
 
 interface Props {
   sessionID: string;
@@ -19,9 +17,11 @@ interface Props {
   tint: string | null;
   isOpen: boolean;
   onClose: () => void;
+  /** Puts text in the chat's composer and closes the panel. */
+  onCompose: (text: string) => void;
 }
 
-/** The panel in an expert's chat: who they are, what they do, their files. */
+/** The panel in an expert's chat: who they are, what they do, their files and connections. */
 export function ExpertPanel({
   sessionID,
   expertID,
@@ -31,53 +31,55 @@ export function ExpertPanel({
   tint,
   isOpen,
   onClose,
+  onCompose,
 }: Props) {
-  const [tab, setTab] = useState<PanelTab>("activity");
-  const insets = useSafeAreaInsets();
-  const styles = useStyles();
+  const { toast, show } = useToast();
+
+  function renderTab(tab: PanelTab) {
+    if (tab === "activity") {
+      return (
+        <ActivityTab
+          expertID={expertID}
+          expertName={name}
+          isOpen={isOpen}
+          onCompose={onCompose}
+        />
+      );
+    }
+    if (tab === "library") {
+      return (
+        <FileLibrary sessionID={sessionID} expert={{ id: expertID, name }} isOpen={isOpen} />
+      );
+    }
+    return (
+      <ExpertConnections
+        sessionID={sessionID}
+        expertID={expertID}
+        expertName={name}
+        isOpen={isOpen}
+      />
+    );
+  }
 
   return (
-    <ScrollView
-      contentContainerStyle={[
-        styles.content,
-        { paddingTop: insets.top + spacing.xs, paddingBottom: insets.bottom + spacing.xl },
-      ]}
-    >
-      <PanelTopBar sessionID={sessionID} onClose={onClose} />
-      <View style={styles.identity}>
-        <ExpertAvatar name={name} source={avatar} size={76} tint={tint} />
-        <Text accessibilityRole="header" numberOfLines={1} style={styles.name}>
-          {name}
-        </Text>
-        {role ? (
-          <Text numberOfLines={1} style={styles.role}>
-            {role}
-          </Text>
-        ) : null}
-      </View>
-      <PanelTabs selected={tab} onSelect={setTab} />
-      {tab === "activity" ? (
-        <ActivityTab expertID={expertID} expertName={name} isOpen={isOpen} />
-      ) : (
-        <FileLibrary
-          sessionID={sessionID}
-          expert={{ id: expertID, name }}
+    <PanelLayout
+      sessionID={sessionID}
+      expertID={expertID}
+      name={name}
+      role={role}
+      avatar={avatar}
+      tint={tint}
+      notifications={
+        <NotificationsButton
+          expertID={expertID}
+          expertName={name}
           isOpen={isOpen}
+          onToast={show}
         />
-      )}
-    </ScrollView>
+      }
+      toast={toast ? <Toast toast={toast} /> : null}
+      onClose={onClose}
+      renderTab={renderTab}
+    />
   );
 }
-
-const useStyles = createStyles((colors) => ({
-  content: { gap: spacing.xl, paddingHorizontal: spacing.sm },
-  identity: { alignItems: "center", gap: spacing.xs, marginTop: -spacing.sm },
-  name: {
-    fontSize: 20,
-    lineHeight: 26,
-    fontWeight: "600",
-    color: colors.text,
-    marginTop: spacing.sm,
-  },
-  role: { fontSize: 13, lineHeight: 18, color: colors.textTertiary },
-}));
