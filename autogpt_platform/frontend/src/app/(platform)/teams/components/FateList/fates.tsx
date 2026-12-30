@@ -71,6 +71,12 @@ export function fatesOfLeaving({
       mark: "Deleted",
     },
     { icon: UserStar01Icon, ...experts },
+    {
+      icon: Store01Icon,
+      text: "Workflows you added from the Marketplace here",
+      mark: "Deleted",
+      detail: "You can add them again.",
+    },
     ...(mayHaveKeys
       ? [
           {
