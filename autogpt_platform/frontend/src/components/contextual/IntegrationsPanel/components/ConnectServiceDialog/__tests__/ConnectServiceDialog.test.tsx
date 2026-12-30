@@ -138,4 +138,58 @@ describe("ConnectServiceDialog", () => {
       screen.getByRole("heading", { name: "Google", level: 2 }),
     ).toBeDefined();
   });
+
+  test("renders Slack's catalog description in the list row and connect screen when native comes first with no description", async () => {
+    const slackDescription =
+      "Search public channels, files and people, and send messages.";
+    server.use(
+      getGetV1ListProvidersMockHandler([
+        provider("slack", {
+          description: null,
+          supported_auth_types: [],
+          service: "slack",
+          service_name: "Slack",
+          service_icon: "slack",
+        }),
+        provider("mcp_slack", {
+          display_name: "Slack",
+          description: slackDescription,
+          supported_auth_types: [],
+          service: "slack",
+          service_name: "Slack",
+          service_icon: "slack",
+          mcp_server: {
+            server_url: "https://mcp.slack.com/mcp",
+            documentation_url: "https://docs.slack.dev/ai/slack-mcp-server/",
+            setup_instructions: "Sign in to Slack.",
+            connection_mode: "hosted",
+            auth_methods: ["oauth", "bearer"],
+            icon_id: "slack",
+          },
+        }),
+      ]),
+    );
+    render(<ConnectServiceDialog open onOpenChange={() => {}} />);
+
+    const popular = await screen.findByRole("region", { name: "Popular" });
+    expect(within(popular).getByText(slackDescription)).toBeDefined();
+
+    await userEvent.type(screen.getByLabelText("Search services"), "slack");
+
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Popular" })).toBeNull(),
+    );
+    const dialog = screen.getByRole("dialog");
+    const list = within(dialog).getByRole("list");
+    const slackButton = within(list).getByRole("button", { name: /^Slack/ });
+    expect(within(slackButton).getByText(slackDescription)).toBeDefined();
+    expect(within(slackButton).queryByText("slack")).toBeNull();
+
+    await userEvent.click(slackButton);
+
+    expect(
+      await screen.findByRole("heading", { name: "Slack", level: 2 }),
+    ).toBeDefined();
+    expect(screen.getByText(slackDescription)).toBeDefined();
+  });
 });
