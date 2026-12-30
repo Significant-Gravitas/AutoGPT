@@ -39,7 +39,7 @@ export function CustomerPanel({
   if (isPhone) {
     return (
       <Dialog
-        title={title}
+        title={<span className="ph-no-capture">{title}</span>}
         className={isWide ? "h-dvh max-h-dvh" : undefined}
         controlled={{ isOpen: true, set: handleOpenChange }}
       >

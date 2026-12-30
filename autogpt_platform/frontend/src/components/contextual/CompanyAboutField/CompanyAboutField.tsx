@@ -10,6 +10,7 @@ interface Props {
   value: string;
   onChange: (value: string) => void;
   size?: "small" | "medium";
+  labelVariant?: "body" | "large";
 }
 
 export function CompanyAboutField({
@@ -19,6 +20,7 @@ export function CompanyAboutField({
   value,
   onChange,
   size,
+  labelVariant,
 }: Props) {
   const noteID = `${id}-note`;
 
@@ -27,6 +29,7 @@ export function CompanyAboutField({
       <Input
         id={id}
         label={label}
+        labelVariant={labelVariant}
         type="textarea"
         rows={5}
         size={size}

@@ -54,6 +54,8 @@ export function PlanFields({
     return isInDialog ? <span className="max-md:hidden">{text}</span> : text;
   }
 
+  // The sentence under a field takes no room of its own, so each field with one
+  // leaves it.
   return (
     <fieldset
       disabled={disabled}
@@ -64,6 +66,7 @@ export function PlanFields({
         <CompanyAboutField
           id={`${idPrefix}-about`}
           label="About the company"
+          labelVariant="body"
           note="Optional. The customer reads this and can change it. Otto and their experts read it in every chat there."
           size="small"
           value={form.about}
@@ -98,23 +101,25 @@ export function PlanFields({
           </Text>
         ) : null}
       </div>
-      <Input
-        id={`${idPrefix}-seats`}
-        label="Seats"
-        labelVariant="body"
-        type="number"
-        size="small"
-        textSize="body-lg"
-        min={1}
-        max={MAX_SEATS}
-        step={1}
-        placeholder="15"
-        value={form.seats}
-        onChange={(event) => onChange({ seats: event.target.value })}
-        error={problems.seats}
-        wrapperClassName={problems.seats ? "!mb-10" : "!mb-0"}
-      />
-      <div className={wide}>
+      <div className={problems.seats ? "pb-10" : undefined}>
+        <Input
+          id={`${idPrefix}-seats`}
+          label="Seats"
+          labelVariant="body"
+          type="number"
+          size="small"
+          textSize="body-lg"
+          min={1}
+          max={MAX_SEATS}
+          step={1}
+          placeholder="15"
+          value={form.seats}
+          onChange={(event) => onChange({ seats: event.target.value })}
+          error={problems.seats}
+          wrapperClassName="!mb-0"
+        />
+      </div>
+      <div className={cn(wide, lastDayError && "pb-6")}>
         <Input
           id={`${idPrefix}-last-day`}
           label="Last day"
@@ -132,7 +137,7 @@ export function PlanFields({
           onBlur={() => setIsLastDayLeft(true)}
           onChange={(event) => onChange({ lastDay: event.target.value })}
           error={lastDayError}
-          wrapperClassName={lastDayError ? undefined : "!mb-0"}
+          wrapperClassName="!mb-0"
         />
       </div>
       <label
@@ -157,7 +162,7 @@ export function PlanFields({
           No last day
         </Text>
       </label>
-      <div className={wide}>
+      <div className={cn(wide, problems.dollars && "pb-10")}>
         <Input
           id={`${idPrefix}-credits`}
           label="Credits ($)"
@@ -176,10 +181,10 @@ export function PlanFields({
           value={form.dollars}
           onChange={(event) => onChange({ dollars: event.target.value })}
           error={problems.dollars}
-          wrapperClassName={problems.dollars ? "!mb-10" : "!mb-0"}
+          wrapperClassName="!mb-0"
         />
       </div>
-      <div className={wide}>
+      <div className={cn(wide, problems.invoice && "pb-6")}>
         <Input
           id={`${idPrefix}-invoice`}
           label="Invoice"
@@ -194,7 +199,7 @@ export function PlanFields({
           value={form.invoice}
           onChange={(event) => onChange({ invoice: event.target.value })}
           error={problems.invoice}
-          wrapperClassName={problems.invoice ? undefined : "!mb-0"}
+          wrapperClassName="!mb-0"
         />
       </div>
       <div className="col-span-2">

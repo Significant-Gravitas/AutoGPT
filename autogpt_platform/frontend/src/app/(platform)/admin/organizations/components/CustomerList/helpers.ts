@@ -50,3 +50,10 @@ export function matchesSearch(setup: PendingCustomerSetup, search: string) {
     text?.toLowerCase().includes(term),
   );
 }
+
+export function putFirst(setups: PendingCustomerSetup[], id?: string) {
+  const first = setups.filter((setup) => setup.id === id);
+  return first.length > 0
+    ? [...first, ...setups.filter((setup) => setup.id !== id)]
+    : setups;
+}
