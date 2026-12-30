@@ -5,11 +5,12 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { JUST_YOU, useHireTargetStore } from "@/services/experts/hire-target";
+import { retryUnlessClosed } from "@/services/experts/team-experts-closed";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { sortTeams } from "@/services/org-team/team-order";
 import { useCompany } from "@/services/org-team/useCompany";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 
 const TEAM_EXPERTS_STALE_MS = 60_000;
 
@@ -53,10 +54,15 @@ export function useHireFor({ templateID, isYours }: Args) {
         listedTeamIDs ?? [],
       )
     : [];
+  const queryClient = useQueryClient();
   const answers = useQueries({
     queries: teams.map((team) =>
       getListTeamExpertsQueryOptions(team.orgId, team.id, {
-        query: { select: okData, staleTime: TEAM_EXPERTS_STALE_MS },
+        query: {
+          select: okData,
+          staleTime: TEAM_EXPERTS_STALE_MS,
+          retry: retryUnlessClosed(queryClient),
+        },
         request: getTenantRequestInit(team.orgId, null),
       }),
     ),
@@ -78,10 +84,12 @@ export function useHireFor({ templateID, isYours }: Args) {
       },
     ];
   });
-  const canPickTeams = hiringTeams.some(({ mayHire }) => mayHire);
+  // A team that failed is tried again, but holds nobody up meanwhile.
   const isPending =
     company !== null &&
-    (!isLoaded || answers.some((answer) => answer.isPending));
+    (!isLoaded ||
+      answers.some((answer) => answer.isPending && answer.failureCount === 0));
+  const canPickTeams = !isPending && hiringTeams.some(({ mayHire }) => mayHire);
 
   const wanted = getWanted();
   const free = hiringTeams.filter(isFree);

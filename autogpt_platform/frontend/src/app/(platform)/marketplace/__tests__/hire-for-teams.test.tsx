@@ -22,6 +22,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -357,6 +358,32 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
       ).toEqual([true, true]),
     );
   });
+
+  it.each([
+    ["are closed for the account", 403, 1],
+    ["can't be read", 500, 4],
+  ])(
+    "hires for the person alone where teams' experts %s",
+    async (_, status, tries) => {
+      const answers = vi.fn();
+      server.use(
+        http.get(EXPERTS_URL, ({ params }) => {
+          answers(params.teamID);
+          return HttpResponse.json({ detail: "No" }, { status });
+        }),
+      );
+      // As in the app, whose requests are tried again when they fail.
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: 3, retryDelay: 20 } },
+      });
+      render(<ExpertsSection />, { queryClient });
+
+      const [button] = await screen.findAllByRole("button", { name: "Hire" });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(answers).toHaveBeenCalledTimes(3 * tries);
+    },
+  );
 
   it("offers no choice to somebody who may hire for no team", async () => {
     mayHire = {};
