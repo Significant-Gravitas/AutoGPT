@@ -2,9 +2,9 @@
 
 import { tourTarget } from "@/lib/tour-targets";
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
-import { useGetV2GetUserProfile } from "@/app/api/__generated__/endpoints/store/store";
-import { okData } from "@/app/api/helpers";
 import { AccountMenu } from "@/components/layout/Navbar/components/AccountMenu/AccountMenu";
+import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
+import { useOwnProfile } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOwnProfile";
 import { Wallet } from "@/components/layout/Navbar/components/Wallet/Wallet";
 import { getAccountMenuItems } from "@/components/layout/Navbar/helpers";
 import {
@@ -17,26 +17,21 @@ import {
   TooltipTrigger as SidebarTooltipTrigger,
   TooltipPortal,
 } from "@/components/atoms/Tooltip/BaseTooltip";
-import { isLogoutInProgress } from "@/lib/autogpt-server-api/helpers";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 export function SidebarUserActions() {
   const { user, isLoggedIn, isUserLoading } = useAuth();
   const { state } = useSidebar();
   const isCollapsed = state === "collapsed";
-  const logoutInProgress = isLogoutInProgress();
   const isBillingEnabled = useIsBillingEnabled();
-  const dynamicMenuItems = getAccountMenuItems(user?.role, isBillingEnabled);
-
-  const { data: profile, isLoading: isProfileLoading } = useGetV2GetUserProfile(
-    {
-      query: {
-        select: okData,
-        enabled: isLoggedIn && !!user && !logoutInProgress,
-        queryKey: ["/api/store/profile", user?.id],
-      },
-    },
+  const { isInOrganization } = useOrganizationPlaces();
+  const dynamicMenuItems = getAccountMenuItems(
+    user?.role,
+    isBillingEnabled,
+    isInOrganization,
   );
+
+  const { data: profile, isLoading: isProfileLoading } = useOwnProfile();
 
   if (!isLoggedIn) return null;
 
