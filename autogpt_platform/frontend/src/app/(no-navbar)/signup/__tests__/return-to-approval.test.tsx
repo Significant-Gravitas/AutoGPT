@@ -122,12 +122,13 @@ describe("Signing up from an app's approval page", () => {
     expect(
       await screen.findByRole("heading", { name: "Check your inbox" }),
     ).toBeDefined();
-    // The action builds the link from its last argument.
+    // The action builds the link from its `next` argument.
     expect(mockSignupAction).toHaveBeenCalledWith(
       EMAIL,
       PASSWORD,
       false,
       APPROVAL,
+      "",
     );
     expect(routerReplace).not.toHaveBeenCalled();
   });
