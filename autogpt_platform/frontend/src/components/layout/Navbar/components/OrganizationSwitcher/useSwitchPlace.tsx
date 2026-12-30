@@ -63,7 +63,12 @@ export function useSwitchPlace() {
     say(
       pathname,
       `You're in ${name} now`,
-      `${role ? `You're ${role} here. ` : ""}New work belongs to ${destination}.`,
+      [
+        role && `You're ${role} here.`,
+        destination && `New work belongs to ${destination}.`,
+      ]
+        .filter(Boolean)
+        .join(" "),
     );
   }
 
@@ -82,11 +87,13 @@ export function useSwitchPlace() {
 }
 
 // Where new work goes there: the team last picked, if the person is still in
-// it, else the organization.
+// it, else the organization. Null when their teams couldn't be loaded, as
+// nothing is saved until they are.
 async function readDestination({ id, name }: Org) {
   const teamID = getLastUsedTeam(id);
   if (!teamID) return name;
   const teams = await whenTeamsLoad(id);
+  if (teams.length === 0) return null;
   return teams.find((team) => team.id === teamID)?.name ?? name;
 }
 

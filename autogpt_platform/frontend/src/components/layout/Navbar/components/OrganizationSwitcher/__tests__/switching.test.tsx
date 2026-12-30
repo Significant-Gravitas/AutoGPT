@@ -188,6 +188,15 @@ test("names the organization once you have left that team", async () => {
   ).toBeDefined();
 });
 
+test("promises no place for new work when your teams couldn't be loaded", async () => {
+  setLastUsedTeam(NORTHWIND.id, MARKETING.id);
+  await switchFrom("/library", /^Northwind/);
+  arrive();
+
+  expect(await screen.findByText("You're a member here.")).toBeDefined();
+  expect(screen.queryByText(/New work belongs/)).toBeNull();
+});
+
 test("still says where you are when your role can't be read", async () => {
   server.use(
     http.get("*/api/orgs/:id/members", () =>
