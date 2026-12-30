@@ -189,7 +189,7 @@ function teamListUnreadable() {
 }
 
 describe("A member's team place", () => {
-  it("opens on Chats, and only its chat, file and workflow requests name the team", async () => {
+  it("opens on Chats, and only its chat, file, workflow and run requests name the team", async () => {
     openTeam(DESIGN);
 
     render(<TeamPlacePage />);
@@ -212,6 +212,7 @@ describe("A member's team place", () => {
         (each) =>
           each.path.startsWith("/api/proxy/api/chat/sessions") ||
           each.path === "/api/proxy/api/workspace/files" ||
+          each.path === "/api/proxy/api/executions" ||
           each.path === "/api/proxy/api/library/agents",
       ),
     ).toBe(true);
@@ -222,6 +223,38 @@ describe("A member's team place", () => {
       "/api/proxy/api/library/agents",
     );
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
+  });
+
+  it("shows a workflow running in this team, whatever runs elsewhere", async () => {
+    openTeam(DESIGN);
+    server.use(
+      http.get("/api/proxy/api/executions", ({ request }) =>
+        HttpResponse.json(
+          request.headers.get(TEAM_HEADER_NAME) === DESIGN.id
+            ? [
+                {
+                  id: "run-1",
+                  user_id: ME,
+                  graph_id: WORKFLOW.graph_id,
+                  graph_version: 1,
+                  organization_id: ORG_ID,
+                  team_id: DESIGN.id,
+                  status: "RUNNING",
+                  started_at: "2026-12-02T10:00:00Z",
+                  ended_at: null,
+                },
+              ]
+            : [],
+        ),
+      ),
+    );
+
+    render(<TeamPlacePage />);
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Workflows" }),
+    );
+
+    expect(await screen.findByText("Running")).toBeDefined();
   });
 
   it("reads the team again when reading it fails for another reason", async () => {
