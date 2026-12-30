@@ -224,7 +224,7 @@ describe("Only you", () => {
     expect(list.getByText("Your own experts")).toBeDefined();
     expect(list.queryByText(/Hire for/)).toBeNull();
 
-    await userEvent.click(list.getByRole("button", { name: "Casey" }));
+    await userEvent.click(list.getByRole("button", { name: "Casey Casey's job" }));
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-casey&new=1",
     );
