@@ -22,6 +22,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -522,7 +523,7 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
   });
 
-  it("shows nothing about teams' experts while they are closed", async () => {
+  it("shows nothing about teams' experts while they are closed, and asks once", async () => {
     let answers = 0;
     server.use(
       http.get(EXPERTS_URL, () => {
@@ -533,13 +534,17 @@ describe("One team's experts on the Experts page", () => {
         );
       }),
     );
-    renderPage();
+    // As in the app, whose requests are tried again when they fail.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 3, retryDelay: 0 } },
+    });
+    render(<ExpertsPage />, { queryClient });
 
     await screen.findByRole("heading", { name: "Yours" });
     await waitFor(() => expect(answers).toBe(1));
-    await waitFor(() =>
-      expect(screen.queryByRole("region", { name: /experts$/ })).toBeNull(),
-    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(answers).toBe(1);
+    expect(screen.queryByRole("region", { name: /experts$/ })).toBeNull();
   });
 
   it("searches your own and the team's together", async () => {
