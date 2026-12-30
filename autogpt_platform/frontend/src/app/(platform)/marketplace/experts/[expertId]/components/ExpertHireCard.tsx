@@ -1,6 +1,7 @@
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { creditsToUsdLabel } from "@/lib/credits";
+import { useExpertWords } from "@/services/experts/experts-label";
 import { CheckmarkCircle02Icon, Coins01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 
@@ -16,6 +17,7 @@ interface Props {
 export function ExpertHireCard({ expert, firstName, actions }: Props) {
   const weeklyBudget = expert.weekly_budget ?? null;
   const workflowCount = expert.workflows.length;
+  const words = useExpertWords();
 
   return (
     <aside className="rounded-2xl bg-surface p-5 smooth-shadow-ring-sm">
@@ -23,7 +25,7 @@ export function ExpertHireCard({ expert, firstName, actions }: Props) {
 
       <ul className="mt-5 flex flex-col gap-2.5">
         <Perk icon={CheckmarkCircle02Icon}>No extra cost</Perk>
-        <Perk icon={CheckmarkCircle02Icon}>Joins your team instantly</Perk>
+        <Perk icon={CheckmarkCircle02Icon}>{words.startsPerk}</Perk>
         {workflowCount > 0 ? (
           <Perk icon={CheckmarkCircle02Icon}>
             {`${workflowCount} ${workflowCount === 1 ? "workflow" : "workflows"} installed and ready to run`}
@@ -42,7 +44,7 @@ export function ExpertHireCard({ expert, firstName, actions }: Props) {
         <p className="mt-1.5 text-body leading-6 text-foreground-secondary">
           {`Hiring ${firstName} costs nothing extra. Their work draws on your existing balance`}
           {weeklyBudget
-            ? `, capped at ${creditsToUsdLabel(weeklyBudget)} a week — a limit you can change once they are on your team.`
+            ? `, capped at ${creditsToUsdLabel(weeklyBudget)} a week${words.changeLimitLater}`
             : "."}
         </p>
       </div>

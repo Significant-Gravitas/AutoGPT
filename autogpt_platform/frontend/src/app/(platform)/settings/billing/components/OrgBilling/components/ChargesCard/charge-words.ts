@@ -50,6 +50,9 @@ export function noCharges(view: TransactionHistoryView) {
   return EMPTY[view ?? "own"];
 }
 
+// A workflow whose name the server leaves out, without saying why.
+export const UNNAMED_WORKFLOW = "Private workflow";
+
 export function chargeName(charge: Transaction) {
   if (charge.activity_type === "block_usage") return "A step run by hand";
   if (
@@ -57,7 +60,7 @@ export function chargeName(charge: Transaction) {
     !charge.details_hidden &&
     !charge.agent_name
   )
-    return "Private workflow";
+    return UNNAMED_WORKFLOW;
   return activityName(charge);
 }
 
@@ -65,11 +68,14 @@ export function chargeName(charge: Transaction) {
 // own charges, the team alone.
 export function chargedTo(charge: Transaction, view: TransactionHistoryView) {
   if (charge.transaction_type === "GRANT") return "AutoGPT";
+  // A step run by hand had a person behind it, so it never says that nobody
+  // started it.
+  const nobody = charge.activity_type === "block_usage" ? null : NOBODY;
   const person = charge.initiated_by_user_id
     ? withYou(charge.initiated_by_name, Boolean(charge.initiated_by_you))
-    : NOBODY;
+    : nobody;
   if (charge.transaction_type !== "USAGE")
-    return charge.initiated_by_user_id ? person : "";
+    return charge.initiated_by_user_id ? (person ?? "") : "";
   return [
     view === "own" ? null : person,
     charge.team_id ? charge.team_name || DELETED_TEAM : COMPANY_WIDE,

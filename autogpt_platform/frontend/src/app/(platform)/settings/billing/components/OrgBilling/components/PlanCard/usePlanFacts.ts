@@ -18,10 +18,9 @@ export function usePlanFacts(plan: OrgPlanResponse) {
   const now = new Date(useNowMinute());
   const people = useOrgPeople();
   const { members } = people;
-  const balance = useAutomationCreditsBalance({
-    enabled: people.canSeeBalance,
-  });
-  const canSeeBalance = people.canSeeBalance && !balance.isForbidden;
+  // Asked for at once: the server says who may not see it.
+  const balance = useAutomationCreditsBalance();
+  const canSeeBalance = !balance.isForbidden;
   const pace = useCreditsPace({ enabled: canSeeBalance });
   const month = useOrgSpend({
     from: startOfMonth(now),
@@ -54,13 +53,13 @@ export function usePlanFacts(plan: OrgPlanResponse) {
         plan,
         now,
       }),
-      isLoading: people.isLoading || balance.isLoading,
+      isLoading: balance.isLoading,
       onRetry: balance.isError ? () => void balance.refetch() : undefined,
     },
     usedThisMonth: {
       value: formatCents(month.data?.total_spent ?? 0),
       line: month.data ? mostUsedLine(month.data) : null,
-      isLoading: people.isLoading || month.isLoading,
+      isLoading: month.isLoading,
       onRetry: month.isError ? () => void month.refetch() : undefined,
     },
   };
