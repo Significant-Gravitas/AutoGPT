@@ -5,6 +5,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { InstallWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallWorkflowPicker";
 import { cn } from "@/lib/utils";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { EmptyTeamState } from "./components/EmptyTeamState";
 import { ExpertChatDrawer } from "./components/ExpertChatDrawer/ExpertChatDrawer";
 import { ExpertTeamCard } from "./components/ExpertTeamCard/ExpertTeamCard";
@@ -38,6 +39,7 @@ export default function TeamPage() {
     openChat,
     closeChat,
   } = useTeamPage();
+  const labels = useExpertsLabels();
   const roster = useTeamRosterView({
     experts: hiredExperts,
     schedulesForExpert,
@@ -58,7 +60,7 @@ export default function TeamPage() {
 
   return (
     <div className="flex w-full">
-      <OrganizationTabTitle page="Experts" />
+      <OrganizationTabTitle page={labels.name} />
       <main className={cn(MAIN_CLASS, "min-w-0 flex-1")}>
         <TeamPageHeader experts={hiredExperts} />
 

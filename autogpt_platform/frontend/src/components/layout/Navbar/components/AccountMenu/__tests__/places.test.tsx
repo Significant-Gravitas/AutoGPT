@@ -349,7 +349,12 @@ test.each([
     canInvite: false,
   },
   {
-    plan: { state: "canceled" },
+    plan: { state: "ended", ends_at: null, seats: 15, seats_in_use: 14 },
+    line: "Plan ended · 12 members",
+    canInvite: false,
+  },
+  {
+    plan: { state: "canceled", seats: 15, seats_in_use: 14 },
     line: "Plan canceled · 12 members",
     canInvite: false,
   },
@@ -530,6 +535,21 @@ test("offers to create an organization only while the server lets them", async (
   );
 });
 
+test("doesn't offer to create an organization when the server doesn't say", async () => {
+  server.use(
+    http.get("*/api/orgs/default", () =>
+      HttpResponse.json({ detail: "error" }, { status: 500 }),
+    ),
+  );
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu();
+
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(
+    screen.queryByRole("button", { name: "Create organization" }),
+  ).toBeNull();
+});
+
 test("Create organization opens its dialog", async () => {
   inPlaces(ACME, [OWN, ACME]);
   await openMenu();
@@ -705,7 +725,7 @@ test("on a phone it still switches when no place is open, as there is no chip th
   inPlaces(null, [OWN, ACME]);
   await openMenu({ isPhone: true });
 
-  await userEvent.click(screen.getByRole("button", { name: /Acme/ }));
+  await userEvent.click(screen.getByRole("button", { name: /^Acme/ }));
 
   expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
 });
