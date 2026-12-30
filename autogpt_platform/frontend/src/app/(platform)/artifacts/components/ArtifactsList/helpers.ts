@@ -11,13 +11,13 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { fetchArtifactResource } from "@/app/(platform)/copilot/components/ArtifactPanel/artifactRequest";
-import type { ArtifactRef } from "@/app/(platform)/copilot/store";
 import { getBuilderHref, getCopilotHref } from "@/services/org-team/builder";
 import {
   getGetWorkspaceStorageUsageQueryKey,
   getListWorkspaceFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
+import { getExpertWords } from "@/services/experts/experts-label";
 import type { QueryClient } from "@tanstack/react-query";
 import { ARTIFACTS_LIST_QUERY_KEY } from "../../useArtifactsPage";
 
@@ -111,25 +111,18 @@ export function getFileDownloadUrl(fileId: string): string {
 export async function downloadFileBlob(
   fileId: string,
   fileName: string,
-  organizationId?: string | null,
-  teamId?: string | null,
+  organizationId: string | null,
+  teamId: string | null,
 ): Promise<void> {
-  const sourceUrl = getFileDownloadUrl(fileId);
-  const baseArtifact: ArtifactRef = {
+  const res = await fetchArtifactResource({
     id: fileId,
     title: fileName,
     mimeType: null,
-    sourceUrl,
+    sourceUrl: getFileDownloadUrl(fileId),
     origin: "agent",
-  };
-  const res =
-    organizationId === undefined && teamId === undefined
-      ? await fetch(sourceUrl)
-      : await fetchArtifactResource({
-          ...baseArtifact,
-          organizationId: organizationId ?? null,
-          teamId: teamId ?? null,
-        });
+    organizationId,
+    teamId,
+  });
   if (!res.ok) throw new Error(`Download failed: ${res.status}`);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -559,8 +552,7 @@ export function getEmptyState(opts: {
   }
   return {
     ...base,
-    description:
-      "Files your team generates and files you upload will show up here.",
+    description: getExpertWords().filesEmpty,
     showUpload: true,
     chatHref: "/copilot",
   };

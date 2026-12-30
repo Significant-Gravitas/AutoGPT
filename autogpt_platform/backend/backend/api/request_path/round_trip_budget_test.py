@@ -28,6 +28,7 @@ from backend.api.request_path.conftest import Accounts
 from backend.api.utils.exceptions import REQUEST_SLOT_RETRY_AFTER_SECONDS
 from backend.blocks.basic import StoreValueBlock
 from backend.data import request_slots, tenancy
+from backend.data.db import prisma
 from backend.data.round_trip_count import RoundTrips
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -195,6 +196,48 @@ async def test_a_team_org_members_read_makes_its_round_trips(
     assert (
         counted.lock_statements_on("agent-graph") == budget.workflow_lock_statements
     ), made
+
+
+async def test_a_listing_over_several_teams_reads_no_more_to_say_what_may_be_deleted(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    round_trips: CountRoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """At the organization's home the library lists every team the caller is
+    in: their role in each comes from the read of their teams that picks the
+    page's entries, so entries in more teams cost no more round trips."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    owner, me = await accounts.personal(), await accounts.personal()
+    org_id, default_team = await accounts.team_org(owner)
+    await accounts.join(me, org_id, default_team)
+    runs_it, joined = [await accounts.team(org_id, me) for _ in range(2)]
+    await prisma.teammember.update_many(
+        where={"teamId": runs_it, "userId": me.user_id}, data={"isAdmin": True}
+    )
+    headers = {**me.signed_in(), "X-Org-Id": org_id}
+
+    async def listed() -> tuple[dict[str, bool], RoundTrips]:
+        with round_trips() as counted:
+            response = await api.get("/api/library/agents", headers=headers)
+        assert response.status_code == 200, response.text
+        agents = response.json()["agents"]
+        return {agent["id"]: agent["can_delete"] for agent in agents}, counted
+
+    first = await accounts.workflow(me, org_id, runs_it)
+    await listed()
+    may_delete, one_team = await listed()
+    assert may_delete == {first.library_agent_id: True}
+
+    second = await accounts.workflow(me, org_id, joined)
+    may_delete, two_teams = await listed()
+
+    assert may_delete == {
+        first.library_agent_id: True,
+        second.library_agent_id: False,
+    }
+    assert two_teams.total == one_team.total, f"{one_team}\n\n{two_teams}"
+    assert "findManyOrgMember" not in two_teams.calls
 
 
 async def _team_org_members_headers(

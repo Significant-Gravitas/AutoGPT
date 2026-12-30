@@ -6,25 +6,34 @@ import pytest_asyncio
 from prisma import Prisma
 
 from backend.data.db import prisma
-from backend.util.testing import moved_migration_sql, sql_statements
+from backend.util.testing import (
+    migration_sql,
+    moved_migration_sql,
+    sql_statements,
+    without_commits,
+)
 
 pytestmark = pytest.mark.asyncio
 
 # The backfill of the two retired migrations, which the later steps now hold:
 # the fills in data step 1, the skill files' move in data step 2 and the owner
-# keys in data step 3.
+# keys in 20261222120100 and 20261222120101: the merge with the heads' and
+# suppressions' keys, then the other four tables' keys in batches, which
+# commit between them and so run whole here, without their COMMITs.
 _BACKFILL = sql_statements(
     moved_migration_sql(
         "20261016173000_private_experts_skills_org",
         "20261219130000_data_step_1",
         "20261219140000_data_step_2",
-        "20261219150000_data_step_3_owner_keys",
-        "20261219150000_data_step_3",
+        "20261222120100_skill_owner_keys_merge",
     )
 ) + sql_statements(
     moved_migration_sql(
         "20261016173500_skill_submission_org", "20261219130000_data_step_1"
     )
+)
+_OWNER_KEYS_REWRITE = without_commits(
+    migration_sql("20261222120101_skill_owner_keys_rewrite")
 )
 
 
@@ -241,8 +250,8 @@ async def _legacy_resources(db: Prisma, user: str) -> str:
 
 async def _apply_backfill(db: Prisma) -> None:
     """Run the backfill's updates, the rest of what it moved being schema. The
-    skill files' move runs before data step 4 adds their guard, so the guard is
-    off around it here."""
+    skill files' move runs before 20261222120202_tenancy_guards adds their
+    guard, so the guard is off around it here."""
     for sql in _BACKFILL:
         if not sql.startswith("UPDATE"):
             continue
@@ -252,17 +261,11 @@ async def _apply_backfill(db: Prisma) -> None:
         await db.execute_raw(sql)
         if unguarded:
             await db.execute_raw(_WORKSPACE_FILE_GUARD.format("ENABLE"))
+    await db.execute_raw(_OWNER_KEYS_REWRITE)
 
 
-# The guard comes with data step 4: toggled only where it is.
-_WORKSPACE_FILE_GUARD = """
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_trigger
-        WHERE tgname = 'enforce_workspace_artifact_scope'
-    ) THEN
-        ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope;
-    END IF;
-END $$;
-"""
+# The workspace guard of 20261222120202_tenancy_guards, which stands once the
+# migrations are in.
+_WORKSPACE_FILE_GUARD = (
+    'ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope'
+)

@@ -59,6 +59,7 @@ LETS_GO: frozenset[Route] = frozenset(
         ("GET", "/api/graphs/{graph_id}/versions"),
         ("GET", "/api/graphs/{graph_id}/versions/{version}"),
         ("GET", "/api/library/agents"),
+        ("GET", "/api/library/agents/batch"),
         ("GET", "/api/library/agents/by-graph/{graph_id}"),
         ("GET", "/api/library/agents/favorites"),
         ("GET", "/api/library/agents/marketplace/{store_listing_version_id}"),
@@ -150,6 +151,10 @@ VIEW_BARRIERS: dict[str, str] = {
     "api/features/library/db.py::get_library_agent": (
         "reads a library entry and its workflow"
     ),
+    "api/features/library/shared_entries.py::_roles_in": (
+        "tells a reader which workflows their role lets them delete; deleting "
+        "one checks under a barrier of its own"
+    ),
     "api/features/store/db.py::get_available_graph": "reads a workflow version",
     "api/live_auth.py::requires_live_resource_permission.dependency": (
         "a route's own check: the lists above name the routes it lets go"
@@ -173,7 +178,14 @@ _ACCESS = {
     "live_agent_graph_access_barrier": (3, "access"),
 }
 _ACTIONS = {"live_resource_permission_barrier": ((3, "org_action"), (4, "team_action"))}
-_ALWAYS_VIEWS = {"agent_graph_view_barrier", "view_takes_workflow_locks"}
+# Not a barrier: hands the check's answer to a view, to tell its reader what
+# their role lets them do.
+_READS_THE_CHECK = {"roles_already_read"}
+_ALWAYS_VIEWS = {
+    "agent_graph_view_barrier",
+    "view_takes_workflow_locks",
+    *_READS_THE_CHECK,
+}
 _NOT_VIEWS = {"create", "execute", "delete"}
 # The check itself: the barrier every other one opens, and its answer.
 _THE_CHECK_ITSELF = {"_live_context_barrier", "_checked_read"}
@@ -237,7 +249,7 @@ def test_only_the_scanned_barriers_can_answer_from_a_check():
         and any(_may_answer_from_a_check(call) for call in ast.walk(node))
     }
 
-    assert answering == {*_ACCESS, *_ACTIONS}, (
+    assert answering == {*_ACCESS, *_ACTIONS, *_READS_THE_CHECK}, (
         "Add each barrier that may answer from the request's check to the "
         "scan (_ACCESS or _ACTIONS), then list its calls in VIEW_BARRIERS."
     )

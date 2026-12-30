@@ -11,6 +11,7 @@ from prisma.enums import OwnerType, TeamJoinPolicy
 
 from backend.api.features.graphs import routes as graphs_routes
 from backend.api.features.library import db as library_db
+from backend.api.features.library._get_many import get_library_agents_by_ids
 from backend.api.features.library.exceptions import FolderValidationError
 from backend.api.features.library.model import parse_settings
 from backend.api.features.orgs import db as orgs_db
@@ -86,7 +87,16 @@ async def test_a_teams_entry_is_its_members_to_use_by_their_role(
             stored, colleague, organization_id=org.id, team_id=team
         )
 
-    # Taking it out of the library takes it out of everyone's: team admins only.
+    # Taking it out of the library takes it out of everyone's: team admins only,
+    # and each reader is told whether they may, listed or opened.
+    for reader, may in ((teammate, False), (maker, False), (team_admin, True)):
+        assert (await library_db.get_library_agent(entry.id, reader)).can_delete is may
+        listed = await library_db.list_library_agents(
+            reader, organization_id=org.id, team_id_restriction=team
+        )
+        assert [(agent.id, agent.can_delete) for agent in listed.agents] == [
+            (entry.id, may)
+        ]
     with pytest.raises(NotAuthorizedError, match=re.escape(ownership.ROLE_REFUSES)):
         await library_db.delete_library_agent(entry.id, teammate)
     await library_db.delete_library_agent(entry.id, team_admin)
@@ -130,6 +140,25 @@ async def test_giving_a_workflow_to_its_team_takes_what_it_runs_and_its_entry(
         }
     )
 
+    # Still the maker's own, but a team's admins alone delete anything in it.
+    assert (await library_db.get_library_agent(entry.id, maker)).can_delete is False
+    [listed] = (
+        await library_db.list_library_agents(
+            maker, organization_id=org.id, team_id_restriction=team
+        )
+    ).agents
+    [read] = await get_library_agents_by_ids([entry.id], maker)
+    assert (listed.id, listed.can_delete) == (entry.id, False)
+    assert (read.id, read.can_delete) == (entry.id, False)
+    with pytest.raises(NotAuthorizedError):
+        await library_db.delete_library_agent(entry.id, maker)
+    await prisma.models.TeamMember.prisma().update_many(
+        where={"teamId": team, "userId": maker}, data={"isAdmin": True}
+    )
+    assert (await library_db.get_library_agent(entry.id, maker)).can_delete is True
+    await prisma.models.TeamMember.prisma().update_many(
+        where={"teamId": team, "userId": maker}, data={"isAdmin": False}
+    )
     with pytest.raises(NotFoundError):
         await graph_db.give_graph_to_team(
             parent.id, user_id=teammate, organization_id=org.id
@@ -209,6 +238,44 @@ async def test_a_workflow_in_a_personal_organization_stays_its_persons(
         where={"id": graph.id}
     )
     assert (kept.userId, kept.ownerType) == (user_id, OwnerType.USER)
+    entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "organizationId": personal_org,
+            "teamId": personal_team,
+        }
+    )
+    assert (await library_db.get_library_agent(entry.id, user_id)).can_delete is True
+    await library_db.delete_library_agent(entry.id, user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_organizations_own_entry_is_its_admins_to_delete(
+    server: SpinTestServer,
+):
+    owner, admin, maker = await _user(), await _user(), await _user()
+    org = await orgs_db.create_org("Home org", f"home-{_hex()}", owner)
+    for user_id in (admin, maker):
+        await orgs_db.add_org_member(org.id, user_id)
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org.id, "userId": admin}, data={"isAdmin": True}
+    )
+    graph = await graphs_routes.create_new_graph(
+        CreateGraph(graph=create_test_graph()), maker, _ctx(maker, org.id, None)
+    )
+    entry = await prisma.models.LibraryAgent.prisma().find_first_or_raise(
+        where={"agentGraphId": graph.id}
+    )
+    assert (entry.ownerType, entry.teamId) == (OwnerType.ORG, None)
+
+    for reader, may in ((owner, True), (admin, True), (maker, False)):
+        assert (await library_db.get_library_agent(entry.id, reader)).can_delete is may
+    with pytest.raises(NotAuthorizedError, match=re.escape(ownership.ROLE_REFUSES)):
+        await library_db.delete_library_agent(entry.id, maker)
+    await library_db.delete_library_agent(entry.id, admin)
 
 
 async def _persons_graph(
@@ -241,7 +308,7 @@ async def _persons_graph(
     return graph
 
 
-def _ctx(user_id: str, organization_id: str, team_id: str) -> RequestContext:
+def _ctx(user_id: str, organization_id: str, team_id: str | None) -> RequestContext:
     return RequestContext(
         user_id=user_id,
         org_id=organization_id,

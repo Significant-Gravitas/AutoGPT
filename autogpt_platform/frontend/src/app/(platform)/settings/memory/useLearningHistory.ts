@@ -7,7 +7,7 @@ import {
   useListSkillLearningHistory,
 } from "@/services/skill-learning/scoped-queries";
 import { useDecideSkillLearningProposal } from "@/services/skill-learning/scoped-mutations";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { DecisionRequestAction } from "@/app/api/__generated__/models/decisionRequestAction";
 import { SkillVersionSummary } from "@/app/api/__generated__/models/skillVersionSummary";
 import { okData } from "@/app/api/helpers";
@@ -61,7 +61,7 @@ export function useLearningHistory(scopeExpertID: string | null) {
   const enabled = Boolean(useGetFlag(Flag.DREAM_SKILL_LEARNING_ENABLED));
   const queryClient = useQueryClient();
   const organizationId = useOrgTeamStore((state) => state.activeOrgID);
-  const isReady = useOrgTeamStore((state) => state.isLoaded);
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   const scope = { organizationId, teamId: null, isReady };
   const [origin, setOrigin] = useState("all");
   const [state, setState] = useState("all");

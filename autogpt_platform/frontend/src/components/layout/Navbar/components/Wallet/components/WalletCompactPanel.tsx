@@ -49,7 +49,7 @@ export function WalletCompactPanel({
 
   return (
     <div className="flex flex-col">
-      <WalletTrialNote id={trialNoteID} trial={trial} />
+      <WalletTrialNote id={trialNoteID} trial={isTeamOrg ? undefined : trial} />
       <div className="px-5 py-4">
         <WalletCopilotUsage />
       </div>

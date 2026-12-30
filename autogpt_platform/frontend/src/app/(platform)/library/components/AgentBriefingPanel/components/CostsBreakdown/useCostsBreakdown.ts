@@ -10,7 +10,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export function useCostsBreakdown(
   agents: LibraryAgent[],
@@ -18,7 +18,7 @@ export function useCostsBreakdown(
 ) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const {
     data: summary,
     isLoading,

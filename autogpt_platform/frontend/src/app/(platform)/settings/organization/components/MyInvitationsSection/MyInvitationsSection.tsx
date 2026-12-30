@@ -4,11 +4,20 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { VerifyEmailAction } from "@/components/auth/VerifyEmailAction/VerifyEmailAction";
+import { needsVerifiedEmail } from "@/services/org-team/invitation-refusal";
+
 import { useMyInvitationsSection } from "./useMyInvitationsSection";
 
 export function MyInvitationsSection() {
-  const { invitations, answeringId, refusals, handleAccept, handleDecline } =
-    useMyInvitationsSection();
+  const {
+    invitations,
+    userEmail,
+    answeringId,
+    refusals,
+    handleAccept,
+    handleDecline,
+  } = useMyInvitationsSection();
 
   if (invitations.length === 0) {
     return null;
@@ -65,6 +74,12 @@ export function MyInvitationsSection() {
               <Text variant="small" tone="danger" role="alert">
                 {refusals[invitation.id]}
               </Text>
+            ) : null}
+            {userEmail && needsVerifiedEmail(refusals[invitation.id]) ? (
+              <VerifyEmailAction
+                email={userEmail}
+                next="/settings/organization"
+              />
             ) : null}
           </li>
         ))}

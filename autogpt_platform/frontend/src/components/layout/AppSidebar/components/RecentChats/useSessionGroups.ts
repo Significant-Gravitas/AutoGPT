@@ -1,4 +1,4 @@
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -25,7 +25,7 @@ import {
 export function useSessionGroups(pinnedSeparately: boolean) {
   const organizationId = useOrgTeamStore((s) => s.activeOrgID);
   const teamId = useOrgTeamStore((s) => s.activeTeamID);
-  const isReady = useOrgTeamStore((s) => s.isLoaded);
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   const query = useQuery({
     queryKey: [
       ...getTeamScopedQueryKey(

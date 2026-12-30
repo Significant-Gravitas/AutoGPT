@@ -83,6 +83,17 @@ describe("workspace file download route", () => {
     expect(new Headers(storageInit?.headers).get("authorization")).toBeNull();
   });
 
+  it("sends an organization or team only when the link gives one", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(storedFile("text/plain", "bytes"));
+
+    const res = await download("?organizationId=&teamId=");
+
+    expect(res.status).toBe(200);
+    const sent = new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers);
+    expect(sent.get("x-org-id")).toBeNull();
+    expect(sent.get("x-team-id")).toBeNull();
+  });
+
   it("keeps the file's own name on the download", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(
       new Response("csv,data", {

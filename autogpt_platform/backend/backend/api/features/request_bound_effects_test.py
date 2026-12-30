@@ -110,7 +110,7 @@ async def test_an_invitation_stores_each_team_once(mocker):
         return_value=SimpleNamespace(isPersonal=False)
     )
     tx.user.find_first = AsyncMock(return_value=None)
-    tx.orginvitation.find_first = AsyncMock(return_value=None)
+    tx.orginvitation.find_many = AsyncMock(return_value=[])
     tx.team.find_many = AsyncMock(
         return_value=[SimpleNamespace(id=TEAM_ID, orgId=ORG_ID, archivedAt=None)]
     )

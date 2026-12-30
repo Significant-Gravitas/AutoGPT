@@ -152,6 +152,8 @@ async def graph_run(
         graph_id=graph.id,
         graph_exec_id=run.id,
         workspace_id=workspace.id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -317,9 +319,15 @@ async def _run(
 
 
 async def _write_file(context: ExecutionContext, content: bytes, path: str) -> str:
-    """Save a file in the run's workspace, and return its id."""
+    """Save a file in the run's workspace, in the run's scope, and return its
+    id."""
     assert context.user_id and context.workspace_id
-    manager = WorkspaceManager(context.user_id, context.workspace_id)
+    manager = WorkspaceManager(
+        context.user_id,
+        context.workspace_id,
+        organization_id=context.organization_id,
+        team_id=context.team_id,
+    )
     file = await manager.write_file(
         content=content, filename=posixpath.basename(path), path=path
     )
@@ -328,7 +336,12 @@ async def _write_file(context: ExecutionContext, content: bytes, path: str) -> s
 
 async def _read_file(context: ExecutionContext, reference: str) -> bytes:
     assert context.user_id and context.workspace_id
-    manager = WorkspaceManager(context.user_id, context.workspace_id)
+    manager = WorkspaceManager(
+        context.user_id,
+        context.workspace_id,
+        organization_id=context.organization_id,
+        team_id=context.team_id,
+    )
     return await manager.read_file_by_id(parse_workspace_uri(reference).file_ref)
 
 

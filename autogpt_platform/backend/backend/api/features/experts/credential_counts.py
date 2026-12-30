@@ -3,6 +3,7 @@ import asyncio
 import prisma.models
 
 from backend.api.features.experts.credentials import _seed_if_needed, _user_credentials
+from backend.data.expert_access import ExpertAccess, expert_access
 from backend.integrations.service_identity import service_for_credential
 
 
@@ -14,7 +15,11 @@ async def expert_credential_providers(
     One entry per grant, so ``len`` is the credential count and a service
     granted twice appears twice; the roster dedupes for its logos.
     """
-    owned = [expert for expert in experts if expert.ownerUserId == user_id]
+    owned = [
+        expert
+        for expert in experts
+        if expert_access(user_id, expert) is ExpertAccess.OWNER
+    ]
     if not owned:
         return {}
     semaphore = asyncio.Semaphore(8)

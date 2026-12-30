@@ -16,7 +16,7 @@ import { BuilderActions } from "../../BuilderActions/BuilderActions";
 import { DraftRecoveryPopup } from "../../DraftRecoveryDialog/DraftRecoveryPopup";
 import { FloatingSafeModeToggle } from "../../FloatingSafeModeToogle";
 import NewControlPanel from "../../NewControlPanel/NewControlPanel";
-import { ReadOnlyBanner } from "../../ReadOnlyBanner/ReadOnlyBanner";
+import { ReadOnlyControls } from "../../ReadOnlyControls/ReadOnlyControls";
 import CustomEdge from "../edges/CustomEdge";
 import { useCustomEdge } from "../edges/useCustomEdge";
 import { CustomNode } from "../nodes/CustomNode/CustomNode";
@@ -207,7 +207,7 @@ function FlowCanvas({
         isReadOnly={isReadOnly}
       />
       <NewControlPanel isReadOnly={isReadOnly} />
-      {isReadOnly && <ReadOnlyBanner />}
+      {isReadOnly && <ReadOnlyControls startsFromTrigger={hasWebhookNodes} />}
       {!isReadOnly &&
         (hasWebhookNodes ? <TriggerAgentBanner /> : <BuilderActions />)}
       <GraphLoadingBox flowContentLoading={isFlowContentLoading} />

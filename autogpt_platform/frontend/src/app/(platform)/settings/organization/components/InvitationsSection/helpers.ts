@@ -52,6 +52,12 @@ export function sentToast({ email, emailSent, isResend }: SentInvitation) {
   };
 }
 
+// Only an account with a verified address can accept an invitation that makes
+// it an admin or billing manager, and an install that doesn't verify addresses
+// has no such accounts.
+export const ROLE_INVITATION_HINT =
+  "They'll need a verified email address to accept. If they can't verify one, invite them as a member and give them the role once they've joined.";
+
 // The backend answers 409 when the organization has no free seat (or no team
 // plan at all). Its message says which and what to do, so it is shown as is.
 export function getSeatRefusal(error: unknown): string | null {

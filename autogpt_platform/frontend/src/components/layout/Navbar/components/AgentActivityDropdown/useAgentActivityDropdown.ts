@@ -36,13 +36,13 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export function useAgentActivityDropdown() {
   const [isOpen, setIsOpen] = useState(false);
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const { agents, agentInfoMap } = useLibraryAgents();
   const queryClient = useQueryClient();
   const scopeKey = JSON.stringify([activeOrgID, activeTeamID]);

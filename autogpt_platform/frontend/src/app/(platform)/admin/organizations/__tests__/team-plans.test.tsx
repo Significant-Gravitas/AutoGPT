@@ -319,6 +319,71 @@ describe("Team plans", () => {
     );
   });
 
+  it("removes an existing plan's end date, so it runs on", async () => {
+    const saved: unknown[] = [];
+    mockLookup(() => [org(saved.length ? { ends_at: null } : PLAN)]);
+    server.use(
+      http.put("*/api/admin/org-plans/orgs/:orgId", async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json(org({ ends_at: null }));
+      }),
+    );
+    renderPage();
+
+    const dialog = await openDialog("Set plan", "Plan for Acme");
+    const lastDay = within(dialog).getByLabelText("Last day");
+    expect(lastDay).toHaveProperty("value", "2027-01-31");
+    expect(within(dialog).queryByText("No end date")).toBeNull();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove end date" }),
+    );
+
+    expect(lastDay).toHaveProperty("value", "");
+    expect(document.activeElement).toBe(
+      within(dialog).getByText("No end date"),
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: "Remove end date" }),
+    ).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save plan" }));
+
+    await waitFor(() =>
+      expect(saved).toEqual([expect.objectContaining({ ends_at: null })]),
+    );
+    const card = await screen.findByTestId("team-org");
+    await waitFor(() => expect(fact(card, "End date")).toBe("No end date"));
+  });
+
+  it("sends no end date when a picked last day is removed again", async () => {
+    const saved: unknown[] = [];
+    mockLookup(() => [org(null)]);
+    server.use(
+      http.put("*/api/admin/org-plans/orgs/:orgId", async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json(org({ ends_at: null }));
+      }),
+    );
+    renderPage();
+
+    const dialog = await openDialog("Set plan", "Plan for Acme");
+    expect(within(dialog).getByText("No end date")).toBeDefined();
+    await chooseOption(dialog, /tier/i, "Business");
+    // What iOS does on the first tap: the empty field fills with today.
+    fireEvent.change(within(dialog).getByLabelText("Last day"), {
+      target: { value: "2026-12-22" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove end date" }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save plan" }));
+
+    await waitFor(() =>
+      expect(saved).toEqual([
+        expect.objectContaining({ tier: "BUSINESS", ends_at: null }),
+      ]),
+    );
+  });
+
   it("adds credits and shows the new balance", async () => {
     const grants: unknown[] = [];
     mockLookup(() => [org(PLAN, grants.length ? 62_500 : 12_500)]);

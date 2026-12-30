@@ -9,10 +9,12 @@ import {
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { invitationRefusal } from "@/services/org-team/invitation-refusal";
 import { useEnterJoinedOrganization } from "@/services/org-team/useEnterJoinedOrganization";
 
 export function useMyInvitationsSection() {
+  const { user } = useAuth();
   const invitationsQuery = useGetV2ListPendingInvitationsForCurrentUser({
     query: {
       select: (res) => res.data as UserInvitationResponse[],
@@ -22,6 +24,7 @@ export function useMyInvitationsSection() {
   const { mutateAsync: acceptInvitation } = usePostV2AcceptInvitationById();
   const { mutateAsync: declineInvitation } = usePostV2DeclineInvitationById();
   const [answeringId, setAnsweringId] = useState<string | null>(null);
+  const [enteringId, setEnteringId] = useState<string | null>(null);
   const [refusals, setRefusals] = useState<Record<string, string>>({});
 
   async function answer(
@@ -47,7 +50,9 @@ export function useMyInvitationsSection() {
   async function handleAccept(invitation: UserInvitationResponse) {
     if (!(await answer(invitation, acceptInvitation))) return;
     toast({ title: `You joined ${invitation.org_name}`, variant: "success" });
+    setEnteringId(invitation.id);
     await enterJoinedOrganization(invitation.org_id);
+    setEnteringId(null);
   }
 
   async function handleDecline(invitation: UserInvitationResponse) {
@@ -61,7 +66,8 @@ export function useMyInvitationsSection() {
 
   return {
     invitations: invitationsQuery.data ?? [],
-    answeringId,
+    userEmail: user?.email ?? null,
+    answeringId: answeringId ?? enteringId,
     refusals,
     handleAccept,
     handleDecline,

@@ -30,6 +30,7 @@ import { useState } from "react";
 import { MoveToFolderDialog } from "../../MoveToFolderDialog/MoveToFolderDialog";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { isInAPersonsLibrary } from "../helpers";
 import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
 import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
@@ -228,15 +229,19 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               </DropdownMenuItem>
             </>
           )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowMoveDialog(true);
-            }}
-          >
-            Move to folder
-          </DropdownMenuItem>
+          {isInAPersonsLibrary(agent) && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowMoveDialog(true);
+                }}
+              >
+                Move to folder
+              </DropdownMenuItem>
+            </>
+          )}
           {agent.folder_id && (
             <>
               <DropdownMenuSeparator />
@@ -251,16 +256,20 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               </DropdownMenuItem>
             </>
           )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowDeleteDialog(true);
-            }}
-            tone="error-strong"
-          >
-            Delete workflow
-          </DropdownMenuItem>
+          {agent.can_delete !== false && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowDeleteDialog(true);
+                }}
+                tone="error-strong"
+              >
+                Delete workflow
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 

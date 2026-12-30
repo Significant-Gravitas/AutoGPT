@@ -22,12 +22,12 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export function useKitSearch(scope: KitSearchScope) {
   const organizationId = useOrgTeamStore((state) => state.activeOrgID);
   const teamId = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const [searchQuery, setSearchQuery] = useState("");
   const debouncedQuery = useDebouncedValue(searchQuery, SEARCH_DEBOUNCE_MS);
   const trimmed = debouncedQuery.trim();

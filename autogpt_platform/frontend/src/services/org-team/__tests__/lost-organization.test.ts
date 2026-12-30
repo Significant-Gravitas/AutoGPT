@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   isLostOrganizationResponse,
+  isLostTeamResponse,
   organizationRefusalMessage,
 } from "../lost-organization";
 
@@ -47,6 +48,32 @@ function archivedRefusal() {
   expect(found, "the archived organization's refusal").not.toBeNull();
   return found![1];
 }
+
+// The 403 the backend refuses a request's team with, read from its own source
+// (`get_request_context`, step 4).
+function teamRefusal() {
+  const source = read("autogpt_libs/autogpt_libs/auth/dependencies.py");
+  const start = source.indexOf("# --- 4. team_id");
+  const end = source.indexOf("# --- 5. build context");
+  expect(start, "step 4 of get_request_context").toBeGreaterThanOrEqual(0);
+  expect(end, "step 5 after it").toBeGreaterThan(start);
+  const found = source
+    .slice(start, end)
+    .match(/status_code=403,\s*detail="([^"]+)"/);
+  expect(found, "step 4's refusal").not.toBeNull();
+  return found![1];
+}
+
+describe("isLostTeamResponse", () => {
+  it("recognises the refusal the backend gives a request's team, which leaves the organization", () => {
+    const detail = teamRefusal();
+
+    expect(isLostTeamResponse(403, { detail })).toBe(true);
+    expect(isLostOrganizationResponse(403, { detail })).toBe(false);
+    expectReadable(organizationRefusalMessage(403, { detail }), detail);
+    expect(isLostTeamResponse(404, { detail })).toBe(false);
+  });
+});
 
 describe("isLostOrganizationResponse", () => {
   it("recognises each refusal the backend gives a request's organization", () => {

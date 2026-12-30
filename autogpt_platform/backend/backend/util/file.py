@@ -10,17 +10,19 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote_to_bytes, urlparse
 
 from pydantic import BaseModel
 
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.cloud_storage import get_cloud_storage_handler
 from backend.util.filename import MAX_FILENAME_BYTES as MAX_FILENAME_BYTES
 from backend.util.filename import MAX_FILENAME_LENGTH as MAX_FILENAME_LENGTH
 from backend.util.filename import sanitize_filename as sanitize_filename
-from backend.util.request import Requests
+from backend.util.request import HTTPClientError, Requests, Response
 from backend.util.settings import Config
 from backend.util.type import MediaFileType
+from backend.util.url_redaction import redact_url, redact_urls_in_text
 from backend.util.virus_scanner import scan_content_safe
 
 MAX_FILE_SIZE_BYTES = Config().max_file_size_mb * 1024 * 1024
@@ -184,7 +186,15 @@ async def _expert_workspace_scope(
     webhooks, presets) write their outputs at the workspace root, so they
     keep the owner's full workspace until they get a folder of their own.
     Runs without expert attribution keep it too.
+
+    An expert a team owns gets the files of the one chat its work was started
+    from, and none without one: the workspace is a member's.
     """
+    from backend.data.workspace_scope import WorkspaceScope
+
+    if acting_team_expert() is not None:
+        chat = _files_session_id(execution_context)
+        return WorkspaceScope(session_ids=[chat] if chat else [])
     if (
         not execution_context.expert_id
         or not execution_context.session_id
@@ -198,6 +208,11 @@ async def _expert_workspace_scope(
         execution_context.user_id, execution_context.expert_id
     )
     return scope.with_session(execution_context.session_id)
+
+
+def _files_session_id(execution_context: "ExecutionContext") -> str | None:
+    """The chat a step's files are in; None where they are the run's."""
+    return execution_context.session_id or execution_context.files_session_id
 
 
 async def store_media_file(
@@ -249,12 +264,12 @@ async def store_media_file(
         workspace_manager = WorkspaceManager(
             user_id,
             execution_context.workspace_id,
-            execution_context.session_id,
+            _files_session_id(execution_context),
             organization_id=execution_context.organization_id,
             team_id=execution_context.team_id,
             execution_id=(
                 None
-                if execution_context.session_id
+                if _files_session_id(execution_context)
                 else execution_context.graph_exec_id
             ),
             access="execute",
@@ -359,6 +374,11 @@ async def store_media_file(
 
     # Check if this is a cloud storage path
     elif cloud_storage.is_cloud_path(file):
+        if acting_team_expert() is not None:
+            raise ValueError(
+                "A team's expert works with the files of its chat only. Attach the "
+                "file to the chat instead."
+            )
         # Download from cloud storage and store locally
         cloud_content = await cloud_storage.retrieve_file(
             file, user_id=user_id, graph_exec_id=graph_exec_id
@@ -382,24 +402,17 @@ async def store_media_file(
     # Process file
     elif file.startswith("data:"):
         # Data URI
-        parsed_uri = parse_data_uri(file)
-        if parsed_uri is None:
+        decoded = decode_data_uri(file, max_bytes=MAX_FILE_SIZE_BYTES)
+        if decoded is None:
             raise ValueError(
-                "Invalid data URI format. Expected data:<mime>;base64,<data>"
+                "Invalid data URI format. Expected data:<mime>[;base64],<data>"
             )
-        mime_type, b64_content = parsed_uri
+        mime_type, content = decoded
 
-        # Generate filename and decode
+        # Generate filename
         extension = _extension_from_mime(mime_type)
         filename = f"{uuid.uuid4()}{extension}"
         target_path = _new_copy_path(filename)
-        content = base64.b64decode(b64_content)
-
-        # Check file size limit
-        if len(content) > MAX_FILE_SIZE_BYTES:
-            raise ValueError(
-                f"File too large: {len(content)} bytes > {MAX_FILE_SIZE_BYTES} bytes"
-            )
 
         # Virus scan the base64 content before writing
         await scan_content_safe(content, filename=filename)
@@ -407,7 +420,7 @@ async def store_media_file(
 
     elif file.startswith(("http://", "https://")):
         # URL - download first to get Content-Type header
-        resp = await Requests().get(file)
+        resp = await _download(file)
 
         # Check file size limit
         if len(resp.content) > MAX_FILE_SIZE_BYTES:
@@ -510,6 +523,22 @@ async def store_media_file(
         raise ValueError(f"Invalid return_format: {return_format}")
 
 
+async def _download(url: str) -> Response:
+    """Fetch a media URL. One its site refuses (4xx) is a ``ValueError``, so a
+    block reports it as a bad input and not as an unknown error of ours."""
+    try:
+        return await Requests().get(url)
+    except HTTPClientError as e:
+        # Without what can be a credential: the login, the query and the
+        # fragment. The site's reason can repeat the query it was sent. Its body
+        # is left out too, as it is often a whole web page.
+        address = redact_url(url).partition("?")[0].partition("#")[0]
+        refusal = redact_urls_in_text(str(e).partition(", Body:")[0])
+        raise ValueError(
+            f"Could not download the file from {address}: {refusal}"
+        ) from e
+
+
 def get_dir_size(path: Path) -> int:
     """Get total size of directory.
 
@@ -593,13 +622,83 @@ def parse_data_uri(value: str) -> tuple[str, str] | None:
     return match.group(1).strip().lower(), match.group(2).strip()
 
 
+_MEDIA_TYPE = re.compile(r"[\w!#$&^.+-]+/[\w!#$&^.+-]+")
+
+
+def _split_data_uri(value: str) -> tuple[str, bool, str] | None:
+    """The media type, whether the data is base64, and the data of a ``data:``
+    URI, or ``None`` if *value* isn't one.
+
+    Without ``;base64`` the header must name a media type or nothing: other
+    text can start with ``data:`` and hold a comma, as a YAML file may."""
+    if not value.startswith("data:"):
+        return None
+    header, sep, data = value.removeprefix("data:").partition(",")
+    if not sep:
+        return None
+    mime_type, *parameters = header.lower().split(";")
+    is_base64 = bool(parameters) and parameters[-1].strip() == "base64"
+    # Unstripped: "data: a/b, c" is text, with a space where a URI has none.
+    if not is_base64 and mime_type and not _MEDIA_TYPE.fullmatch(mime_type):
+        return None
+    return mime_type.strip() or "text/plain", is_base64, data
+
+
+def is_data_uri(value: str) -> bool:
+    """Whether *value* is itself the file it names, as `decode_data_uri` reads it."""
+    return _split_data_uri(value) is not None
+
+
+def decode_data_uri(
+    value: str, max_bytes: int | None = None
+) -> tuple[str, bytes] | None:
+    """Decode an RFC 2397 ``data:`` URI into ``(mime_type, content_bytes)``, or
+    ``None`` if *value* isn't one.
+
+    The data is percent-encoded, and base64 under that when ``;base64`` ends
+    the header; a URI that names no media type holds ``text/plain``.
+
+    Raises ValueError when the data isn't the base64 the header says it is, and
+    when it comes to more than *max_bytes*: before decoding, where its length
+    alone says so.
+    """
+    parts = _split_data_uri(value)
+    if parts is None:
+        return None
+    mime_type, is_base64, data = parts
+    if max_bytes is not None and _least_decoded_size(data, is_base64) > max_bytes:
+        raise ValueError(f"File too large: over {max_bytes} bytes")
+    content = unquote_to_bytes(data)
+    if is_base64:
+        content = base64.b64decode(content)
+    if max_bytes is not None and len(content) > max_bytes:
+        raise ValueError(f"File too large: {len(content)} bytes > {max_bytes} bytes")
+    return mime_type, content
+
+
+# What base64 may be broken into lines with, as it is or percent-encoded.
+_BASE64_BREAKS = ("\n", "\r", "\t", " ", "%0A", "%0a", "%0D", "%0d", "%09", "%20")
+
+
+def _least_decoded_size(data: str, is_base64: bool) -> int:
+    """The fewest bytes a ``data:`` URI's *data* can decode to, by counting its
+    characters. Never more than it does decode to, for well-formed data."""
+    # A "%" starts three characters for one byte, or stands for itself.
+    encoded = len(data) - 2 * data.count("%")
+    if not is_base64:
+        return encoded
+    encoded -= sum(data.count(each) for each in _BASE64_BREAKS)
+    # Four characters hold three bytes, and up to two of the last are padding.
+    return encoded // 4 * 3 - 2
+
+
 def get_mime_type(file: str) -> str:
     """
     Get the MIME type of a file, whether it's a data URI, URL, or local path.
     """
     if file.startswith("data:"):
-        parsed_uri = parse_data_uri(file)
-        return parsed_uri[0] if parsed_uri else "application/octet-stream"
+        parts = _split_data_uri(file)
+        return parts[0] if parts else "application/octet-stream"
 
     elif file.startswith(("http://", "https://")):
         parsed_url = urlparse(file)

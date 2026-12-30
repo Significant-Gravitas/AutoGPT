@@ -26,17 +26,20 @@ from backend.api.utils.validation_errors import (
     bounded_validation_errors,
     loggable_validation_errors,
 )
+from backend.copilot.graphiti.forget_marker import ForgetNoteError
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.clients import SCHEDULER_SUSTAINED_OUTAGE_SECONDS
 from backend.util.exceptions import (
     ConflictError,
     MissingConfigError,
+    NewChatUnavailableError,
     NotAuthorizedError,
     NotFoundError,
     OrgAccessRefusedError,
     OrganizationBusyError,
     PreconditionFailed,
+    PrivateConflictError,
     RemovalUnfinishedError,
     RequestSlotUnavailableError,
     SchedulerUnavailableError,
@@ -56,6 +59,15 @@ SCHEDULER_UNAVAILABLE_DETAIL = (
 # request_slots.LIVE_REQUEST_SLOT_WAIT_SECONDS on a process that is busy.
 REQUEST_SLOT_RETRY_AFTER_SECONDS = 5
 REQUEST_SLOT_UNAVAILABLE_DETAIL = "The server is busy. Try again in a moment."
+
+
+class CodedHTTPException(fastapi.HTTPException):
+    """A refusal whose body has a stable `code` beside its `detail`: the sentence
+    is for a person to read, the code for a page to tell refusals apart by."""
+
+    def __init__(self, status_code: int, *, detail: str, code: str) -> None:
+        super().__init__(status_code, detail=detail)
+        self.code = code
 
 
 def add_exception_handlers(
@@ -112,6 +124,7 @@ def add_exception_handlers(
         PrismaRecordNotFoundError: _handle_error(status.HTTP_404_NOT_FOUND),
         FolderAlreadyExistsError: _handle_error(status.HTTP_409_CONFLICT),
         ConflictError: _handle_error(status.HTTP_409_CONFLICT),
+        PrivateConflictError: _handle_error(status.HTTP_409_CONFLICT, log_error=False),
         FolderValidationError: _handle_error(status.HTTP_400_BAD_REQUEST),
         # Bad/revoked node credentials during graph activation are the
         # client's problem, not an opaque 500.
@@ -122,6 +135,8 @@ def add_exception_handlers(
         UnhealthyServiceError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False
         ),
+        # An erase that could not record itself for the chats changed nothing.
+        ForgetNoteError: _handle_error(status.HTTP_503_SERVICE_UNAVAILABLE),
         MissingConfigError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             expose_detail=expose_missing_config_detail,
@@ -130,10 +145,15 @@ def add_exception_handlers(
         OrganizationBusyError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
         ),
+        # The same, for the person who started the chat.
+        NewChatUnavailableError: _handle_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
+        ),
         # The same; the removal logs it where it is raised.
         RemovalUnfinishedError: _handle_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR, log_error=False, expose_detail=True
         ),
+        CodedHTTPException: _handle_coded_refusal,
         SchedulerUnavailableError: _handle_scheduler_unavailable,
         RequestSlotUnavailableError: _handle_request_slot_unavailable,
         PrismaError: _handle_error(status.HTTP_500_INTERNAL_SERVER_ERROR),
@@ -181,6 +201,15 @@ def _error_handler(status_code: int, log_error: bool, server_error_detail: bool)
         )
 
     return handler
+
+
+def _handle_coded_refusal(
+    request: fastapi.Request, exc: Exception
+) -> fastapi.responses.Response:
+    assert isinstance(exc, CodedHTTPException)
+    return fastapi.responses.JSONResponse(
+        content={"detail": exc.detail, "code": exc.code}, status_code=exc.status_code
+    )
 
 
 def _handle_scheduler_unavailable(

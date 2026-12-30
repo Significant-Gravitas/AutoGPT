@@ -13,7 +13,7 @@ organization:
   (429, never "can't be checked", 503), and the refusal reported to analytics
   names the organization's plan;
 - so is a call the MCP server checks before a tool that spends what a turn
-  does (``check_spend_allowance``; no such tool is offered to clients yet).
+  does (``check_spend_allowance``; no such tool is offered to clients).
 """
 
 import uuid

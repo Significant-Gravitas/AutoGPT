@@ -1,4 +1,4 @@
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -168,7 +168,7 @@ function useOlderPages({
 }: OlderPagesArgs) {
   const organizationId = useOrgTeamStore((s) => s.activeOrgID);
   const teamId = useOrgTeamStore((s) => s.activeTeamID);
-  const isReady = useOrgTeamStore((s) => s.isLoaded);
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   return useInfiniteQuery({
     queryKey: [
       ...getTeamScopedQueryKey(

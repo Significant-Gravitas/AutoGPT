@@ -13,6 +13,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
   describeOwnedTurnedOn,
+  describeWaitingSetup,
   getErrorMessage,
   PAGE_SIZE,
 } from "../../helpers";
@@ -77,8 +78,9 @@ export function useOrgAccessView() {
   }
 
   async function disable(userId: string, email: string) {
+    let status: OrgAccessStatus | undefined;
     try {
-      await disableMutation.mutateAsync({ userId });
+      status = okData(await disableMutation.mutateAsync({ userId }));
     } catch (error) {
       toast({
         title: "Couldn't turn organizations off",
@@ -88,7 +90,11 @@ export function useOrgAccessView() {
       return false;
     }
     refresh();
-    toast({ title: `Organizations are off for ${email}`, variant: "success" });
+    toast({
+      title: `Organizations are off for ${email}`,
+      description: describeWaitingSetup(status),
+      variant: "success",
+    });
     return true;
   }
 

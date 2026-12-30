@@ -212,13 +212,15 @@ export function EmptyTasks({
             <Button variant="secondary" size="small" onClick={handleExport}>
               Export workflow to file
             </Button>
-            <Button
-              variant="secondary"
-              size="small"
-              onClick={() => setShowDeleteDialog(true)}
-            >
-              Delete workflow
-            </Button>
+            {agent.can_delete !== false ? (
+              <Button
+                variant="secondary"
+                size="small"
+                onClick={() => setShowDeleteDialog(true)}
+              >
+                Delete workflow
+              </Button>
+            ) : null}
           </div>
         </div>
       </div>

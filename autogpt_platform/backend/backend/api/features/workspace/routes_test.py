@@ -510,6 +510,10 @@ def test_upload_strips_path_components(mocker):
 
 def test_download_file_not_found(mocker):
     mocker.patch(
+        "backend.api.features.workspace.routes.get_workspace_file_scopes",
+        new=mocker.AsyncMock(return_value={}),
+    )
+    mocker.patch(
         "backend.api.features.workspace.routes.get_workspace",
         return_value=_make_workspace(),
     )
@@ -706,6 +710,19 @@ async def test_renaming_a_skill_file_reaches_the_owners_cached_skill_index():
         )
 
         assert await list_user_skills("u-1", "expert-1") == []
+
+
+def test_upload_rejects_nul_in_session_id(mocker):
+    mock_manager = mocker.patch(
+        "backend.api.features.workspace.service.WorkspaceManager"
+    )
+    response = client.post(
+        "/files/upload?session_id=sess%001",
+        files={"file": ("hello.txt", io.BytesIO(b"Hello, world!"), "text/plain")},
+    )
+    assert response.status_code == 400
+    assert "invisible character" in response.text
+    mock_manager.assert_not_called()
 
 
 def test_upload_write_file_too_large_returns_413(mocker):
@@ -1046,13 +1063,17 @@ def test_get_storage_usage_returns_tier_based_limit(mocker):
     assert data["internal_bytes"] == 3 * 1024 * 1024
     # Both read only the caller's organization and team.
     scope_files.assert_awaited_once_with(
-        "ws-001", organization_id="test-org", team_id="test-team"
+        "ws-001",
+        organization_id="test-org",
+        team_id="test-team",
+        with_team_ids=None,
     )
     # The count is of the files the user sees, not Otto's working files.
     assert count.call_args.kwargs == {
         "organization_id": "test-org",
         "team_id": "test-team",
         "include_internal": False,
+        "with_team_ids": None,
     }
 
 
@@ -1695,6 +1716,7 @@ def test_list_files_attributes_each_file_to_its_expert(
         ["sess-a", "sess-p"],
         organization_id="test-org",
         team_id="test-team",
+        with_team_ids=None,
     )
 
 
@@ -1792,7 +1814,11 @@ def test_rename_file_success(
         "f1", "ws-001", "plan.md", organization_id="test-org", team_id="test-team"
     )
     mock_expert_ids.assert_awaited_once_with(
-        test_user_id, ["sess-a"], organization_id="test-org", team_id="test-team"
+        test_user_id,
+        ["sess-a"],
+        organization_id="test-org",
+        team_id="test-team",
+        with_team_ids=None,
     )
 
 
@@ -1820,7 +1846,10 @@ def test_rename_file_conflict(mock_get_workspace, mock_rename, mocker):
     assert "already exists" in response.text
 
 
-@pytest.mark.parametrize("name", ["", "   ", ".", "..", "a/b.txt", "a\\b.txt"])
+@pytest.mark.parametrize(
+    "name",
+    ["", "   ", ".", "..", "a/b.txt", "a\\b.txt", "bad\x00name.txt", "\x00"],
+)
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
 def test_rename_file_rejects_bad_names(mock_get_workspace, mock_rename, name):

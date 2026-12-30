@@ -4,13 +4,14 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { signOutIfRefused } from "@/lib/auth/account-banned";
 import {
   organizationRefusalMessage,
-  withLostOrganizationHandling,
+  withRefusedScopeHandling,
 } from "@/services/org-team/lost-organization";
 import { DefaultChatTransport } from "ai";
 import type { ChatTransport, FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
 import { getAutopilotModeChoice } from "./autopilotModeStore";
+import { holdBehindStops } from "./chatRequestOrder";
 import { createSmoothingTransform } from "./copilotStreamSmoothing";
 import { getKickoffExpertIdFromMetadata } from "./expertKickoff";
 import { getCopilotAuthHeaders, type CopilotTenantScope } from "./helpers";
@@ -80,12 +81,15 @@ export function createCopilotTransport({
     // Tee the raw SSE into the stream converter's shadow, and in dev into the
     // token devtool, which reads the `: usage {...}` comments the SDK drops.
     fetch: keepRefusalStatus(
-      withLostOrganizationHandling(
-        createShadowFetch(
-          sessionId,
-          isTokenDevtoolEnabled()
-            ? createUsageCapturingFetch(sessionId)
-            : undefined,
+      holdBehindStops(
+        sessionId,
+        withRefusedScopeHandling(
+          createShadowFetch(
+            sessionId,
+            isTokenDevtoolEnabled()
+              ? createUsageCapturingFetch(sessionId)
+              : undefined,
+          ),
         ),
       ),
     ),

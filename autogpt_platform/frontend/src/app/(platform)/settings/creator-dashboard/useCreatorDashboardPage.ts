@@ -15,7 +15,7 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import type { PublishState } from "@/components/contextual/PublishAgentModal/usePublishAgentModal";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -42,7 +42,7 @@ export function useCreatorDashboardPage() {
   const { user } = useAuth();
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
 
   const [publishState, setPublishState] = useState<PublishState>({
     isOpen: false,

@@ -21,7 +21,7 @@ from backend.data.model import (
     is_credentials_field_name,
 )
 from backend.util.json import loads as json_loads
-from backend.util.models import Pagination
+from backend.util.models import GraphVersion, Pagination
 from backend.util.text_limits import (
     MAX_DESCRIPTION_LENGTH,
     MAX_ID_LENGTH,
@@ -236,12 +236,23 @@ class MarketplaceListing(pydantic.BaseModel):
     creator: MarketplaceListingCreator
 
 
+def library_display_name(stored_name: str | None, graph_name: str | None) -> str:
+    """Return a Library entry's display name.
+
+    A stored name wins, even when it is intentionally empty. Only a missing
+    snapshot falls back to the graph's name.
+    """
+    if stored_name is not None:
+        return stored_name
+    return graph_name or ""
+
+
 class LibraryAgentRef(pydantic.BaseModel):
     """Just enough of a library agent to label and deep-link a run.
 
-    Deliberately cheap: no relation includes, no schedule info, unlike
-    :class:`LibraryAgent`. Used where a caller only needs to turn a set of
-    graph ids into display names and links.
+    Includes only the linked graph (for its name). No schedules or nodes,
+    unlike :class:`LibraryAgent`. Used where a caller only needs to turn a set
+    of graph ids into display names and links.
     """
 
     id: str
@@ -353,6 +364,10 @@ class LibraryAgent(pydantic.BaseModel):
         default=prisma.enums.OwnerType.USER,
         description="Who owns the entry: its person, its team, or its organization",
     )
+    can_delete: bool | None = pydantic.Field(
+        default=None,
+        description="Whether the reader may delete it; null where it wasn't checked",
+    )
 
     is_hidden: bool = False
 
@@ -385,6 +400,7 @@ class LibraryAgent(pydantic.BaseModel):
         schedule_info: Optional[ScheduleInfo] = None,
         store_listing_version_id: Optional[str] = None,
         graph: Optional[GraphModel] = None,
+        can_delete: Optional[bool] = None,
     ) -> "LibraryAgent":
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
@@ -542,7 +558,7 @@ class LibraryAgent(pydantic.BaseModel):
             # time; fall back to the graph's own values for user-created agents
             # (which have no snapshot). `is not None` so an intentionally empty
             # published value is preserved rather than replaced by the graph's.
-            name=agent.name if agent.name is not None else graph.name,
+            name=library_display_name(agent.name, graph.name),
             description=(
                 agent.description
                 if agent.description is not None
@@ -571,6 +587,7 @@ class LibraryAgent(pydantic.BaseModel):
             organization_id=agent.organizationId,
             team_id=agent.teamId,
             owner_type=agent.ownerType,
+            can_delete=can_delete,
             recommended_schedule_cron=agent.AgentGraph.recommendedScheduleCron,
             is_scheduled=next_scheduled_run is not None,
             next_scheduled_run=next_scheduled_run,
@@ -646,7 +663,7 @@ class LibraryAgentPresetCreatable(pydantic.BaseModel):
     """
 
     graph_id: str
-    graph_version: int
+    graph_version: GraphVersion
 
     inputs: GraphInput
     credentials: dict[str, CredentialsMetaInput]
@@ -691,7 +708,7 @@ class TriggeredPresetSetupRequest(pydantic.BaseModel):
     description: str = pydantic.Field(default="", max_length=MAX_DESCRIPTION_LENGTH)
 
     graph_id: str = pydantic.Field(..., max_length=MAX_ID_LENGTH)
-    graph_version: int
+    graph_version: GraphVersion
 
     trigger_config: dict[str, Any]
     constant_inputs: dict[str, Any] = pydantic.Field(
@@ -819,7 +836,7 @@ class LibraryAgentUpdateRequest(pydantic.BaseModel):
     auto_update_version: Optional[bool] = pydantic.Field(
         default=None, description="Auto-update the agent version"
     )
-    graph_version: Optional[int] = pydantic.Field(
+    graph_version: Optional[GraphVersion] = pydantic.Field(
         default=None, description="Specific graph version to update to"
     )
     is_favorite: Optional[bool] = pydantic.Field(

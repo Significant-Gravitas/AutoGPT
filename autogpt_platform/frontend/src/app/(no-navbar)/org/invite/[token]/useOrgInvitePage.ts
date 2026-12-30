@@ -16,6 +16,7 @@ import { useState } from "react";
 import {
   getLoginRedirect,
   getSignupRedirect,
+  invitePath,
   resolveView,
   TOKEN_PATTERN,
 } from "./helpers";
@@ -28,6 +29,7 @@ export function useOrgInvitePage() {
   const { toast } = useToast();
   const { enterJoinedOrganization } = useEnterJoinedOrganization();
   const [hasDeclined, setHasDeclined] = useState(false);
+  const [isEntering, setIsEntering] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
 
   const detailsQuery = useGetV2GetInvitationDetails(token ?? "", {
@@ -41,6 +43,14 @@ export function useOrgInvitePage() {
   const decline = usePostV2DeclineInvitation();
   const details = detailsQuery.data;
 
+  // The buttons stay busy until the organization is open: opening it can wait
+  // for the account's flags.
+  async function enter(orgID: string) {
+    setIsEntering(true);
+    await enterJoinedOrganization(orgID);
+    setIsEntering(false);
+  }
+
   async function handleAccept() {
     if (!token || !details) return;
     setRefusal(null);
@@ -51,7 +61,7 @@ export function useOrgInvitePage() {
       return;
     }
     toast({ title: `You joined ${details.org_name}`, variant: "success" });
-    await enterJoinedOrganization(details.org_id);
+    if (details.org_id) await enter(details.org_id);
   }
 
   async function handleDecline() {
@@ -81,7 +91,7 @@ export function useOrgInvitePage() {
   }
 
   function handleOpenOrganization() {
-    if (details) void enterJoinedOrganization(details.org_id);
+    if (details?.org_id) void enter(details.org_id);
   }
 
   return {
@@ -96,10 +106,11 @@ export function useOrgInvitePage() {
     details,
     detailsError: detailsQuery.error,
     userEmail: user?.email ?? null,
+    invitePath: invitePath(token ?? ""),
     loginRedirect: token ? getLoginRedirect(token) : "/login",
     signupRedirect: token ? getSignupRedirect(token) : "/signup",
     refusal,
-    isAccepting: accept.isPending,
+    isAccepting: accept.isPending || isEntering,
     isDeclining: decline.isPending,
     handleAccept,
     handleDecline,

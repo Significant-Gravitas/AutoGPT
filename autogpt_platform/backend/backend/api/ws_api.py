@@ -299,9 +299,11 @@ async def handle_subscribe(
         sub_req = WSSubscribeGraphExecutionsRequest.model_validate(message.data)
         organization_id, team_id = sub_req.organization_id, sub_req.team_id
         if not {"organization_id", "team_id"} & sub_req.model_fields_set:
-            # A tab of the web app from before organizations, open while this
-            # release rolls out, names no scope at all: all its work is in the
-            # personal organization's default team.
+            # A web app tab loaded before v0.12.7, the first version to send a
+            # scope here, names none: all its work is in the personal
+            # organization's default team. Remove this once nothing subscribes
+            # without a scope: no tab that old is still open, and no other
+            # client of this socket predates organizations.
             organization_id, team_id = await orgs_db().get_user_default_team(user_id)
         channel_key = await connection_manager.subscribe_graph_execs(
             user_id=user_id,

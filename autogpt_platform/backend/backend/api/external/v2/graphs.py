@@ -25,6 +25,7 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import (
     on_graph_deactivate,
 )
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.models import GraphVersion
 
 from .integrations.helpers import get_credential_requirements
 from .models import (
@@ -98,7 +99,7 @@ async def list_graphs(
 )
 async def get_graph(
     graph_id: str,
-    version: Optional[int] = Query(
+    version: Optional[GraphVersion] = Query(
         default=None,
         description="Specific version to retrieve (default: active version)",
     ),
@@ -142,11 +143,15 @@ async def create_graph(
     # Before the writes: a graph that fails activation must not be saved, and
     # the credential edits activation makes must be.
     if graph.is_active:
-        graph = await before_graph_activate(graph, user_id=auth.user_id)
+        graph = await before_graph_activate(
+            graph, user_id=auth.user_id, organization_id=auth.organization_id
+        )
     else:
-        await clear_unowned_auto_credentials(graph, auth.user_id)
+        await clear_unowned_auto_credentials(
+            graph, auth.user_id, organization_id=auth.organization_id
+        )
 
-    await graph_db.create_graph(
+    saved = await graph_db.create_graph(
         graph,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
@@ -159,7 +164,7 @@ async def create_graph(
         team_id=auth.team_id,
     )
 
-    return Graph.from_internal(graph)
+    return Graph.from_internal(graph.owned_as(saved))
 
 
 @graphs_router.put(
@@ -210,9 +215,13 @@ async def update_graph(
     graph.validate_graph(for_run=False)
     # Before the write, for the same reason as in create_graph.
     if graph.is_active:
-        graph = await before_graph_activate(graph, user_id=auth.user_id)
+        graph = await before_graph_activate(
+            graph, user_id=auth.user_id, organization_id=auth.organization_id
+        )
     else:
-        await clear_unowned_auto_credentials(graph, auth.user_id)
+        await clear_unowned_auto_credentials(
+            graph, auth.user_id, organization_id=auth.organization_id
+        )
 
     new_graph_version = await graph_db.create_graph(
         graph,
@@ -375,7 +384,9 @@ async def set_active_version(
     current_active_graph = next((v for v in versions if v.is_active), None)
 
     new_active_graph = await before_graph_activate(
-        new_active_graph, user_id=auth.user_id
+        new_active_graph,
+        user_id=auth.user_id,
+        organization_id=new_active_graph.organization_id,
     )
     # Before the flag flips, as in update_graph: this can refuse (409), and
     # would leave the graph active on a version its library entry isn't on.
@@ -417,18 +428,11 @@ async def update_graph_settings(
     library_agent = await _library_agent_in_tenant(
         graph_id, auth, f"Workflow #{graph_id}"
     )
-    organization_id, team_id = pinned_scope(auth)
-    updated_agent = await library_db.update_library_agent(
-        user_id=auth.user_id,
-        library_agent_id=library_agent.id,
-        settings=settings.to_internal(),
-        organization_id=organization_id,
-        team_id_restriction=team_id,
+    saved = await library_db.save_graph_settings(
+        library_agent.id, auth.user_id, settings.to_internal()
     )
 
-    return GraphSettings(
-        human_in_the_loop_safe_mode=updated_agent.settings.human_in_the_loop_safe_mode
-    )
+    return GraphSettings(human_in_the_loop_safe_mode=saved.human_in_the_loop_safe_mode)
 
 
 @graphs_router.get(

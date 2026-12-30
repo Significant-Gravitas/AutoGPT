@@ -15,7 +15,7 @@ import {
 import type { ProfileDetails } from "@/app/api/__generated__/models/profileDetails";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { useLiveListingCheck } from "./useLiveListingCheck";
 
@@ -96,7 +96,7 @@ export function usePublishAgentModal({
   const { isLoggedIn } = useAuth();
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const queryOrganizationId =
     preSelectedAgentId && preSelectedOrganizationId !== undefined
       ? preSelectedOrganizationId

@@ -2,7 +2,6 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   getListWorkspaceFoldersQueryKey,
@@ -16,6 +15,7 @@ import { okData } from "@/app/api/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ARTIFACTS_LIST_QUERY_KEY } from "./useArtifactsPage";
+import { useFilesScope } from "./useFilesScope";
 
 interface TenantScope {
   organizationId: string | null;
@@ -23,13 +23,9 @@ interface TenantScope {
 }
 
 export function useArtifactsFolders(requestedScope?: TenantScope) {
-  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
-  const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
-  const organizationId = requestedScope
-    ? requestedScope.organizationId
-    : activeOrgID;
-  const teamId = requestedScope ? requestedScope.teamId : activeTeamID;
+  const pageScope = useFilesScope();
+  const { organizationId, teamId } = requestedScope ?? pageScope;
+  const isTenantReady = pageScope.isReady;
   const request = getTenantRequestInit(organizationId, teamId, isTenantReady);
 
   const queryClient = useQueryClient();
@@ -62,10 +58,12 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
         invalidate();
         toast({ title: "Folder created" });
       },
-      onError: () => {
+      onError: (error) => {
         toast({
           title: "Failed to create folder",
-          description: "A folder with this name may already exist.",
+          description:
+            describeRefusedValue(error) ??
+            "A folder with this name may already exist.",
           variant: "destructive",
         });
       },
@@ -79,9 +77,10 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
         invalidate();
         toast({ title: "Folder updated" });
       },
-      onError: () => {
+      onError: (error) => {
         toast({
           title: "Failed to update folder",
+          description: describeRefusedValue(error),
           variant: "destructive",
         });
       },
@@ -119,9 +118,22 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
   const moveMutation = useBulkMoveWorkspaceFiles({
     request,
     mutation: {
-      onSuccess: (_, variables) => {
+      onSuccess: (response, variables) => {
         invalidate();
         const count = variables.data.file_ids.length;
+        // A folder holds only files of the team it's in; the rest stay put.
+        const moved = response.status === 200 ? response.data.length : count;
+        if (moved < count) {
+          toast({
+            title:
+              count === 1
+                ? "This file wasn't moved"
+                : `${count - moved} of ${count} files weren't moved`,
+            description: "A file can only go in a folder of its own team.",
+            variant: "destructive",
+          });
+          return;
+        }
         toast({ title: count === 1 ? "File moved" : `${count} files moved` });
       },
       onError: (_, variables) => {
@@ -182,6 +194,16 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
         data: { file_ids: args.fileIds, folder_id: args.folderId },
       }),
   };
+}
+
+/** The server's own words for a value it refused, without the "Value error, "
+ *  Pydantic puts before them. Undefined for any other failure. */
+export function describeRefusedValue(error: unknown): string | undefined {
+  if (!(error instanceof ApiError) || error.status !== 422) return undefined;
+  const detail: unknown = error.response?.detail;
+  const refused: unknown = Array.isArray(detail) ? detail[0]?.msg : undefined;
+  if (typeof refused !== "string") return undefined;
+  return refused.replace(/^Value error, /, "");
 }
 
 export function describeFolderMoveError(error: unknown, name: string): string {

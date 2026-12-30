@@ -267,6 +267,7 @@ async def _fetch_recent_sessions(
                 limit=limit,
                 autopilot_only=True,
                 organization_id=organization_id,
+                without_team_experts=True,
             )
         else:
             sessions = await chat_db().get_user_chat_sessions(
@@ -285,7 +286,8 @@ async def _fetch_recent_sessions(
     return [
         await _session_row(session, user_id)
         for session in sessions
-        if session.session_id not in hidden
+        # Nor one with a team's expert, which a chat whose expert is gone still is.
+        if session.session_id not in hidden and not session.metadata.team_expert
     ]
 
 

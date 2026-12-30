@@ -31,7 +31,7 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { getTenantEntityKey } from "@/services/org-team/identity";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 function isRecentFailure(
   status: string,
@@ -61,7 +61,7 @@ export function useLibraryFleetSummary(
   const queryClient = useQueryClient();
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const isBillingEnabled = useIsBillingEnabled();
   const executionsQueryKey = getTeamScopedQueryKey(
     getGetV1ListAllExecutionsQueryKey(),

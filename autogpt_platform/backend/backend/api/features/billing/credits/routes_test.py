@@ -30,6 +30,7 @@ from backend.data.credit import (
     UserCredit,
     UserCreditBase,
 )
+from backend.data.credit_history.charge_filter import EVERY_CHARGE
 from backend.data.model import TransactionHistory
 from backend.data.org_credit import OrgCreditModel
 from backend.data.spend_view import SpendView
@@ -285,7 +286,7 @@ def test_request_top_up_in_a_team_organization_says_autogpt_adds_its_credits(
     mocker: pytest_mock.MockFixture,
     track_checkout_started: AsyncMock,
 ) -> None:
-    """A team organization has no checkout of its own yet, so its billing
+    """A team organization has no checkout of its own, so its billing
     manager hears why instead of a server error."""
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
@@ -1077,5 +1078,6 @@ async def test_history_route_forwards_cursor_and_org_context(monkeypatch):
         cursor="cursor",
         viewer_organization_id="org",
         spend_view=view,
+        charges=EVERY_CHARGE,
     )
     assert result.transactions == []

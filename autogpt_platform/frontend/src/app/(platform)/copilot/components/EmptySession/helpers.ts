@@ -1,4 +1,6 @@
 import type { User } from "@/lib/auth/types";
+import { SEND_AT_RESET_PLACEHOLDER } from "../SendAtReset/helpers";
+import type { ChatPlace } from "./chatPlace";
 import { getExpertRoleLabel as getExpertDisplayRoleLabel } from "@/services/experts/expert-role-label";
 
 export const AUTOPILOT_INTRO =
@@ -53,6 +55,61 @@ export function getExpertIntroSuffix(role: string | null) {
 
 export function getExpertInputPlaceholder(expertName: string) {
   return `What should ${expertName} work on?`;
+}
+
+// Whole sentences with named slots, filled by `SlottedText`.
+export function getGreetingTemplate(hasPlace: boolean) {
+  return hasPlace
+    ? "Tell {recipient} about your work in {place}{ending}"
+    : "Tell {recipient} about your work{ending}";
+}
+
+/** Who gets the workflows that Otto or an expert makes in a chat in `place`. */
+export function getTeamLineTemplate(place: ChatPlace) {
+  switch (place.kind) {
+    case "organization":
+      return "Workflows {maker} makes belong to all of {organization}: anyone here can run and change them.";
+    case "general":
+      return "Workflows {maker} makes belong to {place}, the team everyone at {organization} is in.";
+    case "private":
+      return "Workflows {maker} makes belong to {place}, a private team.";
+    case "open":
+      return "Workflows {maker} makes belong to {place}.";
+  }
+}
+
+const LONGEST_NAME_IN_PLACEHOLDER = 20;
+
+function getTeamPlaceholder(placeName: string | null) {
+  return placeName && [...placeName].length <= LONGEST_NAME_IN_PLACEHOLDER
+    ? `What should ${placeName} work on?`
+    : "What should we work on?";
+}
+
+interface ComposerPlaceholderArgs {
+  readOnlyReason: string | null;
+  isAtReset: boolean;
+  expertName: string | null;
+  isInOrganization: boolean;
+  /** The place the greeting names, when it names one. */
+  placeName: string | null;
+  defaultPlaceholder: string;
+}
+
+/** What the message field asks for: why it takes nothing comes first. */
+export function getComposerPlaceholder({
+  readOnlyReason,
+  isAtReset,
+  expertName,
+  isInOrganization,
+  placeName,
+  defaultPlaceholder,
+}: ComposerPlaceholderArgs) {
+  if (readOnlyReason !== null) return readOnlyReason;
+  if (isAtReset) return SEND_AT_RESET_PLACEHOLDER;
+  if (expertName !== null) return getExpertInputPlaceholder(expertName);
+  if (isInOrganization) return getTeamPlaceholder(placeName);
+  return defaultPlaceholder;
 }
 
 export function getInputPlaceholder(width?: number) {

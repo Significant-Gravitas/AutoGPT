@@ -8,16 +8,18 @@ import { Progress } from "@/components/atoms/Progress/Progress";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { formatFileSize } from "../ArtifactsList/helpers";
+import { useExpertWords } from "@/services/experts/experts-label";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export function StorageUsage() {
+  const words = useExpertWords();
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const { data, isLoading, isError } = useGetWorkspaceStorageUsage({
     query: {
       enabled: isTenantReady,
@@ -84,7 +86,7 @@ export function StorageUsage() {
           tone="secondary"
           className="hidden lg:inline"
         >
-          {`${formatFileSize(internalBytes)} is your team's skills and working files`}
+          {words.filesInternal(formatFileSize(internalBytes))}
         </Text>
       ) : null}
     </div>

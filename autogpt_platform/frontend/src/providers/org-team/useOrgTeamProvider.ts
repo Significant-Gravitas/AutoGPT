@@ -6,6 +6,7 @@ import {
   useAuthStore,
 } from "@/lib/auth/hooks/useAuthStore";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { resetScopedQueries } from "@/services/org-team/scoped-queries";
 import {
   type Org,
   type Team,
@@ -13,6 +14,7 @@ import {
 } from "@/services/org-team/store";
 import { useEffect, useRef, useState } from "react";
 import { useMemberTeams } from "./useMemberTeams";
+import { usePageChange } from "./usePageChange";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
 import {
   chooseOrg,
@@ -24,7 +26,6 @@ import {
   type Lookup,
   type PersonalWorkspace,
   readSavedOrg,
-  resetScopedQueries,
 } from "./workspace-lookup";
 
 interface PersonalScope {
@@ -45,6 +46,10 @@ interface PersonalScope {
  * unread. With them, the saved organization if the server's list holds it,
  * else the one whose plan covers them (a company's member works there), else
  * the personal one.
+ *
+ * Only the server's own "off" closes an organization. While nobody has said,
+ * one already open stays open; with none open the personal one opens, so the
+ * app works through an outage of the flag service.
  */
 export function useOrgTeamProvider() {
   const { isLoggedIn, user, isUserLoading } = useAuth();
@@ -57,14 +62,18 @@ export function useOrgTeamProvider() {
   const isSessionUnknown = useAuthStore(selectIsSessionUnknown);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const awaitingPersonalOrg = useOrgTeamStore(
-    (state) => state.awaitingPersonalOrg,
+  const needsPersonalOrg = useOrgTeamStore(
+    (state) => state.awaitingPersonalOrg || state.missesPersonalOrg,
   );
-  const [retry, setRetry] = useState(0);
+  const otherOrgOpen = useOrgTeamStore(isOtherOrgActive);
+  const retry = useOrgTeamStore((state) => state.lookupRetries);
+  const retryLookup = useOrgTeamStore((state) => state.retryLookup);
   const lookupKey = `${userID}:${retry}`;
   // The lookup that failed, by user and retry: a later attempt starts clear.
   const [failedLookup, setFailedLookup] = useState<string | null>(null);
   const personalScope = useRef<PersonalScope | null>(null);
+  // Whose workspace the store holds.
+  const openedFor = useRef<string | null>(null);
   // One lookup of the personal workspace per user and retry, asked for as
   // soon as the user is known so it runs beside the flag request, not after.
   // With organizations on, only a device with nothing saved reads it, for the
@@ -107,6 +116,15 @@ export function useOrgTeamProvider() {
       }
       return;
     }
+    // Another account took over this tab with no sign-out in between: what is
+    // open was the last one's, so it closes before anything is asked.
+    if (openedFor.current !== null && openedFor.current !== userID) {
+      personalScope.current = null;
+      personalLookup.current = null;
+      useOrgTeamStore.getState().dropScope();
+      useOrgTeamStore.getState().clearContext();
+    }
+    openedFor.current = userID;
     // An unanswered flag is not a disabled cohort: nothing opens until it
     // answers or times out. The personal lookup starts meanwhile, for when
     // it answers off.
@@ -181,7 +199,10 @@ export function useOrgTeamProvider() {
 
     if (collaborationEnabled) {
       void openListedOrg();
-    } else {
+    } else if (
+      collaborationAnswered ||
+      !isOtherOrgActive(useOrgTeamStore.getState())
+    ) {
       // Organizations just turned off with another workspace open (a shared
       // one, say): the API refuses anything but the personal scope now, so it
       // closes at once rather than once the personal lookup answers.
@@ -212,15 +233,14 @@ export function useOrgTeamProvider() {
   // select an organization or team afterwards: put the personal scope back.
   useEffect(() => {
     const personal = personalScope.current;
-    if (!collaborationReady || collaborationEnabled || isUserLoading) return;
+    if (!collaborationAnswered || collaborationEnabled || isUserLoading) return;
     if (!isLoggedIn || !personal || personal.userID !== userID) return;
     if (activeOrgID === personal.org.id && activeTeamID === personal.team.id) {
       return;
     }
-    if (collaborationAnswered) forgetSavedScope();
+    forgetSavedScope();
     useOrgTeamStore.getState().setPersonalScope(personal.org, personal.team);
   }, [
-    collaborationReady,
     collaborationEnabled,
     collaborationAnswered,
     isUserLoading,
@@ -231,34 +251,55 @@ export function useOrgTeamProvider() {
   ]);
 
   // A lost organization closed before the server had named the personal one
-  // (a device that never needed to ask): its answer opens it. A lookup that
-  // failed, the start-up's included, is asked once more rather than leaving
-  // the app waiting until a reload; not one that refused the account itself
-  // (closed or banned), which has no workspace to ask for.
+  // (a device that never needed to ask): its answer opens it. A menu can miss
+  // it the same way, and its answer lists it there; a lookup under way serves
+  // both, however often either asks. A lookup that failed, the start-up's
+  // included, is asked once more rather than leaving the app waiting until a
+  // reload; not one that refused the account itself
+  // (closed or banned), which has no workspace to ask for. When that fails
+  // too nothing is waited for any more, so the screens that need an
+  // organization can say so and offer a retry.
   useEffect(() => {
-    if (!awaitingPersonalOrg || !isLoggedIn || !userID) return;
+    if (!needsPersonalOrg || !isLoggedIn || !userID) return;
     const answer = lookUpPersonalWorkspace(lookupKey);
     const lookup = personalLookup.current;
     void answer.then((workspace) => {
       if (workspace.ok || workspace.refused) return;
       if (personalLookup.current !== lookup) return;
       personalLookup.current = null;
-      void lookUpPersonalWorkspace(lookupKey);
+      const secondAnswer = lookUpPersonalWorkspace(lookupKey);
+      const secondLookup = personalLookup.current;
+      void secondAnswer.then((second) => {
+        if (second.ok || personalLookup.current !== secondLookup) return;
+        useOrgTeamStore.getState().stopAwaitingPersonalOrg();
+      });
     });
-  }, [awaitingPersonalOrg, isLoggedIn, userID, lookupKey]);
+  }, [needsPersonalOrg, isLoggedIn, userID, lookupKey]);
 
   useMemberTeams({
     enabled:
       collaborationReady &&
-      collaborationEnabled &&
+      (collaborationEnabled || (!collaborationAnswered && otherOrgOpen)) &&
       isLoggedIn &&
       !isUserLoading,
   });
   useResetOnScopeSwitch();
+  usePageChange();
 
   return {
     showWorkspaceError:
       failedLookup === lookupKey && isLoggedIn && !collaborationEnabled,
-    retry: () => setRetry((value) => value + 1),
+    retry: retryLookup,
   };
+}
+
+// An organization other than the caller's own personal one is active, such as
+// one they just joined.
+function isOtherOrgActive(state: {
+  activeOrgID: string | null;
+  personalOrgID: string | null;
+}) {
+  return (
+    state.activeOrgID !== null && state.activeOrgID !== state.personalOrgID
+  );
 }

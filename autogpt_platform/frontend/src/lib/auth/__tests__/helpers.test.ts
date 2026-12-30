@@ -34,6 +34,7 @@ import {
   setupSessionEventListeners,
   setWebSocketDisconnectIntent,
 } from "../helpers";
+import { OTHER_ACCOUNT_PATH } from "../link-account";
 
 beforeEach(() => {
   storageGet.mockReset();
@@ -67,6 +68,11 @@ describe("isProtectedPage", () => {
     // The page itself sends them through sign-up or sign-in and back.
     expect(isProtectedPage("/org/invite/3b2f8f0e-6a1d-4b7e")).toBe(false);
     expect(getRedirectPath("/org/invite/3b2f8f0e-6a1d-4b7e")).toBeNull();
+  });
+
+  it("leaves the page for another account's link open after its sign-out", () => {
+    expect(isProtectedPage(OTHER_ACCOUNT_PATH)).toBe(false);
+    expect(getRedirectPath(OTHER_ACCOUNT_PATH)).toBeNull();
   });
   it("rejects public pages", () => {
     expect(isProtectedPage("/marketplace")).toBe(false);

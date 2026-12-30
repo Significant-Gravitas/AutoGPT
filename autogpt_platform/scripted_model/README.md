@@ -166,7 +166,8 @@ check that the platform recorded exactly what the provider billed.
 
 `GET http://localhost:4010/__scripted__/journal?nonce=<nonce>` (or
 `?script=<name>`) lists a scripted run's chat requests: dialect, model, which
-turn answered it, tool results, expectation checks, usage, cost, and whether
+turn answered it, tool results (the first 2,000 characters of each, and its
+whole length as `chars`), expectation checks, usage, cost, and whether
 the whole reply reached the platform (`completed`). Refused scripted turns are
 there with their reason. Unfiltered reads also include memory side calls and
 unexpected requests; memory calls deliberately have no script or nonce, usage,
@@ -187,8 +188,9 @@ a `sk_test_` key and a webhook secret), so a journey buys credits and plans
 through checkout and webhooks without a Stripe account. Objects live in
 memory for the stack's lifetime, so ids stay the same across create, retrieve
 and list: the backend reads Stripe back often. Objects take the shapes of the
-API version the platform's SDK pins (`2025-02-24.acacia`): a subscription's
-period is on the subscription, an invoice's subscription on the invoice.
+API version the platform's SDK pins (`2026-11-18.endive`): a subscription's
+period is on its items, an invoice's subscription under its `parent`, and an
+invoice lists its payments only when asked to expand them.
 
 **Plans.** The fake starts with the products and prices in
 `scripted_model/fake_stripe/catalog.json` for sale, under fixed ids (Pro and
@@ -202,7 +204,7 @@ on purpose: a price on a page is the one Stripe charges.
 | --- | --- |
 | `Customer.create` (its idempotency key too), `retrieve`, `modify`, `list` | keeps customers |
 | `checkout.Session.create`, `retrieve` (with `expand`), `list`, `expire` | keeps sessions; a session's `url` is the fake's checkout page |
-| `PaymentIntent.retrieve`, `PaymentMethod.list` | the payment a checkout took, and the card it saved |
+| `PaymentIntent.retrieve`, `PaymentMethod.list` | the payment a checkout or a plan's invoice took, and the card it saved |
 | `Price.retrieve` | the catalogue's prices |
 | `Subscription.list`/`retrieve` | the subscriptions checkouts started; a list leaves out cancelled ones unless `status` asks |
 | `Subscription.modify` with `cancel_at_period_end`, `metadata`, `cancellation_details` | changes it, then sends `customer.subscription.updated` with `previous_attributes` |
@@ -215,8 +217,9 @@ Anything else gets Stripe's 404 for an unknown URL and is listed at
 fake serves with parameters it doesn't model, refused with a 400 that says
 so: a subscription's price change (`items`) or trial end, a final invoice on
 cancelling, an inline price or a one-time price on a subscription checkout,
-a subscription checkout without a customer or with `subscription_data`
-beyond its metadata (a trial). Subscription schedules (paid
+a subscription checkout without a customer, with `subscription_data`
+beyond its metadata and billing mode (a trial), or in flexible billing mode,
+which is what Stripe takes one without a billing mode for. Subscription schedules (paid
 downgrades) aren't modelled at all. That list is never trimmed. A journey
 reads `GET /__stripe__/requests/cursor` when it starts and checks that nothing
 after that is unserved. A request needs a test key (`sk_test_…`); a live key
@@ -224,7 +227,8 @@ is refused. As Stripe does, the fake refuses an inline price (`price_data`)
 without a product (`product` or `product_data`) or an amount (`unit_amount`
 or `unit_amount_decimal`), a recurring price in payment mode, and a
 subscription checkout whose prices recur on different intervals (that takes
-flexible billing, which this API version lacks). It keeps no result under an
+flexible billing). It also refuses what this API version dropped: a checkout's
+`payment_method_types` and the `ui_mode` value `hosted`. It keeps no result under an
 idempotency key for a request it refused. It totals a line as
 Stripe does: the unit price times the quantity, rounded up to a whole minor
 unit.
@@ -391,11 +395,19 @@ Both list the same tools:
 | `unavailable` | HTTP 503: "The fake MCP server is down for this call." |
 | `hang_up` | nothing: the fake closes the connection |
 
+A key starting `catalog-` lists 275 tools instead, about as many and as
+large as Higgsfield's (667 KB): those four first, then tools named in
+Higgsfield's largest name families, with `list_projects` at position 111,
+where Higgsfield lists it, one tool with a 42 KB input schema
+(`scene_frames`) and one with a 7 KB description (`get_presets`).
+`list_projects` answers two projects; every other tool answers `ran <name>`.
+
 `GET /__mcp__/calls?key=<key>` lists the requests made to the key's
 endpoints, oldest first: the era, whether it came over TLS, the HTTP and
 JSON-RPC methods, a tool call's tool and arguments, the session and
-protocol-version headers, the status and how the fake answered (`result`,
-`tool error`, `no session`, `unavailable`, `hung up`, `session ended`).
+protocol-version headers, the status, how the fake answered (`result`,
+`tool error`, `no session`, `unavailable`, `hung up`, `session ended`) and
+the size of its answer in bytes.
 `frontend/src/playwright/journeys/mcp-client.ts` wraps it. The list lives in
 memory for the stack's lifetime, the oldest dropped past 5,000.
 

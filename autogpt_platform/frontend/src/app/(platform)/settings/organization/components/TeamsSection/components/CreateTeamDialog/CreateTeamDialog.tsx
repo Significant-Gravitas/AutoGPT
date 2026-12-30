@@ -67,6 +67,7 @@ export function CreateTeamDialog({
                     id={field.name}
                     label="Name"
                     placeholder="Engineering"
+                    textSize="body-lg"
                     wrapperClassName="!mb-0"
                   />
                 </FormControl>
@@ -86,6 +87,7 @@ export function CreateTeamDialog({
                     id={field.name}
                     label="Description (optional)"
                     placeholder="What is this team for?"
+                    textSize="body-lg"
                     wrapperClassName="!mb-0"
                   />
                 </FormControl>

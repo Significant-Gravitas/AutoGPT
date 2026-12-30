@@ -57,8 +57,9 @@ STOPPABLE = {
 
 
 class World(BaseModel):
-    """One user in teams A and B of one organization, with rows in A, B and
-    the organization's home, and two keys: one pinned to A, one not."""
+    """One user, the admin of teams A and B of one organization, with rows in
+    A, B and the organization's home, and two keys: one pinned to A, one
+    not."""
 
     org: str
     user: str
@@ -104,8 +105,14 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     teams: dict[str, str | None] = {HOME: None}
     for place in (A, B):
         team = await prisma.team.create(data={"name": f"Team {place}", "orgId": org.id})
+        # Its admin: deleting there takes that role, as in the web app.
         await prisma.teammember.create(
-            data={"teamId": team.id, "userId": user, "status": "ACTIVE"}
+            data={
+                "teamId": team.id,
+                "userId": user,
+                "status": "ACTIVE",
+                "isAdmin": True,
+            }
         )
         teams[place] = team.id
     return World(

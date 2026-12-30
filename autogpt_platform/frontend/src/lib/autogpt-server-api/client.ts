@@ -11,7 +11,7 @@ import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
 } from "@/services/org-team/header-names";
-import { handleRefusedOrganization } from "@/services/org-team/lost-organization";
+import { handleRefusedScope } from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type {
   AddUserCreditsResponse,
@@ -793,10 +793,11 @@ export default class BackendAPI {
     if (!response.ok) {
       const error = await handleFetchError(response);
       handleRefusedAccount(error.status, error.response);
-      handleRefusedOrganization(
+      handleRefusedScope(
         error.status,
         error.response,
         tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
       );
       throw error;
     }
@@ -865,10 +866,11 @@ export default class BackendAPI {
           try {
             const errorData = JSON.parse(xhr.responseText);
             handleRefusedAccount(xhr.status, errorData);
-            handleRefusedOrganization(
+            handleRefusedScope(
               xhr.status,
               errorData,
               tenantHeaders[ORG_HEADER_NAME],
+              tenantHeaders[TEAM_HEADER_NAME],
             );
             if (errorData.detail) {
               if (
@@ -991,10 +993,11 @@ export default class BackendAPI {
     if (!response.ok) {
       const error = await handleFetchError(response);
       handleRefusedAccount(error.status, error.response);
-      handleRefusedOrganization(
+      handleRefusedScope(
         error.status,
         error.response,
         tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
       );
       if (
         isAuthenticationError(response, error.message) &&

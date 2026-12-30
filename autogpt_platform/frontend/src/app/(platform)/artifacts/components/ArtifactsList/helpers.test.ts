@@ -114,10 +114,11 @@ describe("downloadFileBlob", () => {
       .spyOn(HTMLAnchorElement.prototype, "click")
       .mockImplementation(() => {});
 
-    await downloadFileBlob("file 1", "out.txt");
+    await downloadFileBlob("file 1", "out.txt", "org-1", "team-1");
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/proxy/api/workspace/files/file%201/download",
+      { headers: { "X-Org-Id": "org-1", "X-Team-Id": "team-1" } },
     );
     expect(clickSpy).toHaveBeenCalled();
     expect(URL.createObjectURL).toHaveBeenCalled();
@@ -128,7 +129,7 @@ describe("downloadFileBlob", () => {
       new Response("nope", { status: 404 }),
     );
 
-    await expect(downloadFileBlob("f", "n")).rejects.toThrow(/404/);
+    await expect(downloadFileBlob("f", "n", null, null)).rejects.toThrow(/404/);
   });
 });
 

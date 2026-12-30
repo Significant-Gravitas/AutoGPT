@@ -20,19 +20,26 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
+from backend.api.org_rollout import require_personal_scope_without_collaboration
+from backend.api.utils.address_text import AddressText
 from backend.copilot.db import ChatSessionSource, get_chat_session_sources
 from backend.copilot.tools.skills import invalidate_skills_index_for_path
 from backend.data import workspace as workspace_db
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import (
+    enforce_payment_paywall,
+    enforce_payment_paywall_to_read,
+)
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.scoped_writes import checked_writes
-from backend.data.skill_capacity import SkillLimitError, SkillNameTakenError
+from backend.data.skill_capacity import SkillLimitError
+from backend.data.tenancy import get_user_team_ids
 from backend.data.workspace import (
     WorkspaceFile,
     count_workspace_files,
     get_or_create_workspace,
     get_workspace,
+    get_workspace_file_scopes,
     rename_workspace_file,
 )
 from backend.data.workspace_scope import (
@@ -40,6 +47,7 @@ from backend.data.workspace_scope import (
     session_path_prefix,
 )
 from backend.util.exceptions import NotAuthorizedError
+from backend.util.text_limits import UNSAVEABLE_CHARACTER
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import (
     WorkspaceStorageBackend,
@@ -248,6 +256,8 @@ class RenameFileRequest(BaseModel):
     @classmethod
     def _plain_file_name(cls, value: str) -> str:
         name = value.strip()
+        if "\x00" in name:
+            raise ValueError(f"File name {UNSAVEABLE_CHARACTER}")
         if not name or name in {".", ".."} or "/" in name or "\\" in name:
             raise ValueError("File name must be a plain name without slashes")
         return name
@@ -300,12 +310,15 @@ def _derive_origin(metadata: dict | None) -> Literal["uploaded", "generated"]:
 )
 async def download_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
 ) -> Response:
     """
     Download a file by its ID.
 
     Returns the file content directly or redirects to a signed URL for GCS.
+    A file of the caller's that isn't in the request's workspace is served from
+    the one it's in, if they can use that one now: a workflow's output can link
+    a file from another, and the link carries only the file's ID.
     """
     workspace = await get_workspace(ctx.user_id)
     if workspace is None:
@@ -316,21 +329,49 @@ async def download_file(
         await _require_live_workspace(ctx, "view")
         file = await manager.get_file_info(file_id)
         if file is None:
+            file = await _own_file_elsewhere(ctx, workspace.id, file_id)
+        if file is None:
             raise fastapi.HTTPException(status_code=404, detail="File not found")
         return await create_file_download_response(file)
     except LiveResourceAccessRevoked as exc:
         raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
 
 
+async def _own_file_elsewhere(
+    ctx: RequestContext, workspace_id: str, file_id: str
+) -> WorkspaceFile | None:
+    """The caller's own file *file_id* from another organization or team, as a
+    request naming that one would get it: the account may use the
+    organization, and is active in it and in the team."""
+    scopes = await get_workspace_file_scopes(ctx.user_id, [file_id])
+    organization_id, team_id = scopes.get(file_id, (None, None))
+    if organization_id is None:
+        return None
+    try:
+        await require_personal_scope_without_collaboration(
+            ctx.user_id, organization_id, team_id
+        )
+    except fastapi.HTTPException:
+        return None
+    # Refuses unless they are active in it, and in the team, as it reads.
+    return await WorkspaceManager(
+        ctx.user_id,
+        workspace_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        access="view",
+    ).get_file_info(file_id)
+
+
 @router.get(
     "/files/{file_id}/preview",
-    dependencies=[Depends(enforce_payment_paywall)],
+    dependencies=[Depends(enforce_payment_paywall_to_read)],
     summary="Preview file by ID",
     operation_id="getWorkspaceFilePreview",
 )
 async def preview_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
     w: int = Query(default=400, ge=16, le=1024),
     bytes_: int = Query(default=4096, ge=256, le=131072, alias="bytes"),
 ) -> Response:
@@ -363,7 +404,7 @@ async def preview_file(
 )
 async def delete_workspace_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
 ) -> DeleteFileResponse:
     """
     Soft-delete a workspace file and attempt to remove it from storage.
@@ -402,7 +443,7 @@ async def delete_workspace_file(
 )
 async def rename_workspace_file_route(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    file_id: str,
+    file_id: AddressText,
     payload: RenameFileRequest,
 ) -> WorkspaceFileItem:
     """Rename a file; it stays in its folder and conversation."""
@@ -432,7 +473,7 @@ async def rename_workspace_file_route(
         raise fastapi.HTTPException(
             status_code=409, detail="A file with this name already exists here"
         )
-    except (SkillLimitError, SkillNameTakenError) as exc:
+    except SkillLimitError as exc:
         raise fastapi.HTTPException(status_code=409, detail=str(exc))
     finally:
         # A rename stays in its folder, including after a lost acknowledgement.
@@ -501,8 +542,9 @@ async def get_storage_usage(
         raise fastapi.HTTPException(
             status_code=404, detail="Workspace not found"
         ) from exc
+    team_ids = await _member_team_ids(ctx)
     (used_bytes, internal_bytes), file_count, limit_bytes = await asyncio.gather(
-        _scope_size_breakdown(ctx, workspace.id),
+        _scope_size_breakdown(ctx, workspace.id, team_ids),
         # Bytes count every file in the scope, since all of them use the
         # quota, and name the share the user cannot see in Files; the count
         # is of the files the user can see.
@@ -511,6 +553,7 @@ async def get_storage_usage(
             organization_id=ctx.org_id,
             team_id=ctx.team_id,
             include_internal=False,
+            with_team_ids=team_ids,
         ),
         get_workspace_storage_limit_bytes(ctx.user_id, ctx.org_id),
     )
@@ -524,14 +567,26 @@ async def get_storage_usage(
     )
 
 
+async def _member_team_ids(ctx: RequestContext) -> list[str] | None:
+    """The teams whose files a list at an organization's home takes in too:
+    those the caller is active in now. None when the request names a team."""
+    if ctx.team_id is not None:
+        return None
+    return await get_user_team_ids(ctx.user_id, ctx.org_id)
+
+
 async def _scope_size_breakdown(
-    ctx: RequestContext, workspace_id: str
+    ctx: RequestContext, workspace_id: str, team_ids: list[str] | None
 ) -> tuple[int, int]:
-    """The size of the caller's files in their organization and team, and the
+    """The size of the caller's files in their organization and team, those in
+    *team_ids* included at the organization's home, and the
     part of it held by files the user's lists leave out (``isInternal``: skill
     packages and Otto's working files), from one scan."""
     files = await workspace_db.list_workspace_files(
-        workspace_id, organization_id=ctx.org_id, team_id=ctx.team_id
+        workspace_id,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        with_team_ids=team_ids,
     )
     return (
         sum(f.size_bytes for f in files),
@@ -548,16 +603,23 @@ def _session_id_of(path: str) -> str | None:
 
 
 async def _sources_by_session(
-    ctx: RequestContext, files: list[WorkspaceFile]
+    ctx: RequestContext,
+    files: list[WorkspaceFile],
+    team_ids: list[str] | None = None,
 ) -> dict[str, ChatSessionSource]:
     """Attribute listed files to the chat (and expert) they live in, linking
     each to its chat only where the chat page would open it: in the
-    request's organization and team, where the files were listed."""
+    request's organization and team, or *team_ids*, where the files were
+    listed."""
     session_ids = sorted({sid for f in files if (sid := _session_id_of(f.path))})
     if not session_ids:
         return {}
     return await get_chat_session_sources(
-        ctx.user_id, session_ids, organization_id=ctx.org_id, team_id=ctx.team_id
+        ctx.user_id,
+        session_ids,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        with_team_ids=team_ids,
     )
 
 
@@ -597,7 +659,7 @@ def _to_file_item(
 )
 async def list_workspace_files(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    session_id: str | None = Query(default=None),
+    session_id: AddressText | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     q: str | None = Query(
@@ -618,7 +680,7 @@ async def list_workspace_files(
             "Ignored when ``session_id`` is set."
         ),
     ),
-    folder_id: str | None = Query(
+    folder_id: AddressText | None = Query(
         default=None,
         min_length=1,
         description="Only return files in this folder.",
@@ -627,7 +689,7 @@ async def list_workspace_files(
         default=False,
         description="Only return root-level files (not in any folder).",
     ),
-    expert_id: str | None = Query(
+    expert_id: AddressText | None = Query(
         default=None,
         min_length=1,
         description=(
@@ -652,6 +714,15 @@ async def list_workspace_files(
                 "packages hired experts read (under /skills/ and "
                 "/experts/{id}/skills/) and Otto's own working files. Each "
                 "such file is listed with is_internal set."
+            ),
+        ),
+    ] = False,
+    include_team_files: Annotated[
+        bool,
+        Query(
+            description=(
+                "At an organization's home, also list your files in every "
+                "team you're in. No effect with session_id, or in a team."
             ),
         ),
     ] = False,
@@ -687,6 +758,12 @@ async def list_workspace_files(
     files (``isInternal``, decided when each file is written) are left out in
     the query, so paging stays correct. ``include_internal`` lists them too,
     for a view that shows them apart.
+
+    A file is listed where it lives: a chat's files are in the chat's team.
+    ``include_team_files`` lists those beside the organization home's, as the
+    chat list does, for a view of everything the caller has. It is opt-in
+    because what a chat may attach is only what lives where the chat does.
+    Files are private, so these are the caller's own in every team.
     """
     # Treat empty-string session_id the same as omitted — an empty value
     # would otherwise silently list files across every session instead of
@@ -770,6 +847,10 @@ async def list_workspace_files(
         list_kwargs["include_user_files"] = (
             include_user_files and scope.reads_user_files
         )
+    team_ids = None
+    if include_team_files and session_id is None:
+        team_ids = await _member_team_ids(ctx)
+        list_kwargs["with_team_ids"] = team_ids
     try:
         files = await manager.list_files(**list_kwargs)
     except LiveResourceAccessRevoked as exc:
@@ -778,7 +859,7 @@ async def list_workspace_files(
         ) from exc
     has_more = len(files) > limit
     page = files[:limit]
-    source_by_session = await _sources_by_session(ctx, page)
+    source_by_session = await _sources_by_session(ctx, page, team_ids)
 
     return ListFilesResponse(
         files=[_to_file_item(f, source_by_session) for f in page],

@@ -21,12 +21,6 @@ class SkillOwnedError(Exception):
     """A platform install would replace a skill saved by its owner."""
 
 
-class SkillNameTakenError(ValueError):
-    """A skill of the name is saved in another team of the same workspace.
-    One live file per workspace path stands until data step 3 drops that key
-    (data_steps/20261219150000_data_step_3); then each team may hold its own."""
-
-
 def normalize_skill_origin(value: object) -> str | None:
     return value if isinstance(value, str) and value in SKILL_ORIGINS else None
 

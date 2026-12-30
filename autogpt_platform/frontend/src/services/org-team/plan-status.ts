@@ -12,14 +12,52 @@ function lastDayOf(timestamp: Date | string) {
 }
 
 export function formatPlanDay(timestamp: Date | string, now = new Date()) {
+  return formatDay(timestamp, now, {});
+}
+
+// The server warns of the end this long before (`org_plan_status.py`).
+const ENDING_WARNING_MS = 14 * 24 * 60 * 60_000;
+
+function isPlanEnding(endsAt: Date | string, now = new Date()) {
+  return new Date(endsAt).getTime() - now.getTime() <= ENDING_WARNING_MS;
+}
+
+// A last day still to come: with its weekday once the end is near.
+export function formatComingPlanDay(
+  timestamp: Date | string,
+  now = new Date(),
+) {
+  return formatDay(
+    timestamp,
+    now,
+    isPlanEnding(timestamp, now) ? { weekday: "short" } : {},
+  );
+}
+
+function formatDay(
+  timestamp: Date | string,
+  now: Date,
+  options: Intl.DateTimeFormatOptions,
+) {
   const day = lastDayOf(timestamp);
   return day.toLocaleDateString("en-US", {
+    ...options,
     month: "short",
     day: "numeric",
     timeZone: "UTC",
     ...(day.getUTCFullYear() === now.getUTCFullYear()
       ? {}
       : { year: "numeric" }),
+  });
+}
+
+/** The plan's last day with its weekday: "Thu, Dec 31". */
+export function formatPlanWeekday(timestamp: Date | string) {
+  return lastDayOf(timestamp).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
   });
 }
 
@@ -32,7 +70,7 @@ const BOUNDARY_GRACE_MS = 1_000;
 // or the end of the grace days, whichever comes next, and never later than
 // the poll.
 export function msUntilPlanStatusChanges(
-  status: OrgPlanStatus | null,
+  status: Pick<OrgPlanStatus, "ends_at" | "full_access_until"> | null,
   now = Date.now(),
 ) {
   const boundaries = [status?.ends_at, status?.full_access_until]

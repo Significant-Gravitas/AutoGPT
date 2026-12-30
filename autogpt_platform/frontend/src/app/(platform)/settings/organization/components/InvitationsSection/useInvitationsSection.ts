@@ -69,6 +69,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
     defaultValues: { email: "", role: "member", teamIds: [] },
     mode: "onChange",
   });
+  const role = form.watch("role");
 
   const { mutateAsync: createInvitation, isPending: isInviting } =
     usePostV2CreateInvitation({
@@ -193,6 +194,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
     isInviting,
     seatRefusal,
     sent,
+    roleNeedsVerifiedAddress: role !== "member",
     revokingId,
     resendingId,
     handleInvite,

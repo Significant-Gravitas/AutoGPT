@@ -27,13 +27,7 @@ from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import member_removal, team_db
 from backend.data import shared_credential_access as access
 from backend.data import tenancy
-from backend.data.account_erasure.database import delete_rows
-from backend.data.account_erasure.marketplace import delete_marketplace
-from backend.data.account_erasure.preflight import load_subject
-from backend.data.account_erasure.shared_agents import (
-    plan_transfer,
-    transfer_shared_agents,
-)
+from backend.data.account_erasure.testing import erase_account_rows
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.shared_credentials import (
     get_near_expiry_shared_oauth_credentials,
@@ -122,7 +116,7 @@ async def test_a_teams_connection_outlives_the_admin_who_added_it(
     # The teammate takes over the team, so its last admin can leave.
     await _make_team_admin(team, teammate)
     await member_removal.remove_org_member(org.id, team_admin, requesting_user_id=owner)
-    await _erase(team_admin)
+    await erase_account_rows(team_admin)
 
     row = await prisma.models.IntegrationCredential.prisma().find_unique_or_raise(
         where={"id": added.id}
@@ -910,18 +904,6 @@ def _sign_in(idle_days: int = 0) -> OAuth2Credentials:
         scopes=["repo"],
         title="Team GitHub",
     )
-
-
-async def _erase(user_id: str) -> None:
-    """The erasure's steps that change rows, as account_erasure_db_test runs
-    them, without the routine's outside services."""
-    subject = await load_subject(user_id)
-    plan = await plan_transfer(user_id)
-    subject.shared_graph_ids = plan.graph_ids
-    subject.kept_listing_ids = plan.listing_ids
-    await transfer_shared_agents(subject, dry_run=False)
-    await delete_marketplace(subject, dry_run=False)
-    await delete_rows(subject, dry_run=False)
 
 
 def _ctx(user_id: str, organization_id: str, team_id: str | None) -> RequestContext:

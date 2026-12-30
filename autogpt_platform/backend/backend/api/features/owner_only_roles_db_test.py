@@ -7,12 +7,14 @@ its address, by its link as by its id.
 Lives outside ``orgs/``, whose conftest stubs out the ``server`` fixture these
 tests need for Postgres."""
 
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import fastapi
 import prisma.models
 import pytest
+import pytest_asyncio
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.features.member_removal_busy_db_test import (
@@ -21,7 +23,8 @@ from backend.api.features.member_removal_busy_db_test import (
     people,
 )
 from backend.api.features.orgs import db as orgs_db
-from backend.api.features.orgs import invitation_routes
+from backend.api.features.orgs import invitation_routes, invitee_routes
+from backend.data.user import forget_user_email_verification
 from backend.util.exceptions import NotAuthorizedError
 
 __all__ = ["people"]
@@ -135,12 +138,42 @@ async def test_only_the_owner_revokes_or_resends_an_invitation_with_a_role(
     sent.assert_not_awaited()
 
 
+@pytest_asyncio.fixture(loop_scope="session")
+async def sign_ins() -> AsyncIterator[list[str]]:
+    """The accounts a test gave a sign-in identity, removed after it."""
+    made: list[str] = []
+    yield made
+    await prisma.models.AuthUser.prisma().delete_many(where={"id": {"in": made}})
+
+
+async def _signs_in_with(
+    sign_ins: list[str], user_id: str, email: str, *, proven: bool
+) -> None:
+    await prisma.models.AuthUser.prisma().upsert(
+        where={"id": user_id},
+        data={
+            "create": {
+                "id": user_id,
+                "name": "Invitee",
+                "email": email,
+                "emailVerified": proven,
+            },
+            "update": {"email": email, "emailVerified": proven},
+        },
+    )
+    sign_ins.append(user_id)
+    forget_user_email_verification(user_id)
+
+
+@pytest.mark.parametrize("by", ["link", "id"])
 @pytest.mark.parametrize(
     "roles", [{"isAdmin": True}, {"isBillingManager": True}], ids=["admin", "billing"]
 )
-async def test_a_role_invitation_takes_a_proven_address_by_its_link_too(
-    people: list[str], monkeypatch: pytest.MonkeyPatch, roles: dict[str, bool]
+async def test_a_role_invitation_takes_the_proven_address_it_was_sent_to(
+    people: list[str], sign_ins: list[str], roles: dict[str, bool], by: str
 ):
+    """By its link as by its id: neither an address nobody proved, nor another
+    address the account proved, will do."""
     org, _team, owner, _member = await _shared_organization(people)
     invitee = await _person(people)
     email = (
@@ -152,16 +185,41 @@ async def test_a_role_invitation_takes_a_proven_address_by_its_link_too(
             where={"id": invitation}
         )
     ).token
-    proven = AsyncMock(return_value=False)
-    monkeypatch.setattr(invitation_routes, "get_user_email_verification", proven)
 
-    with pytest.raises(fastapi.HTTPException) as refused:
-        await invitation_routes.accept_invitation(token, invitee)
-    proven.return_value = True
-    await invitation_routes.accept_invitation(token, invitee)
+    async def accept() -> int:
+        try:
+            if by == "link":
+                await invitation_routes.accept_invitation(token, invitee)
+            else:
+                await invitee_routes.accept_invitation_by_id(invitation, invitee)
+        except fastapi.HTTPException as refused:
+            return refused.status_code
+        return 200
 
-    assert (refused.value.status_code, refused.value.detail) == (
-        403,
-        invitation_routes.ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL,
+    answers = {}
+    await _signs_in_with(sign_ins, invitee, email, proven=False)
+    answers["nobody proved it"] = await accept()
+    # Google vouched for the address of its own account, not for this one.
+    await prisma.models.AuthAccount.prisma().create(
+        data={
+            "id": f"linked-{invitee}",
+            "accountId": f"google-{invitee}",
+            "providerId": "google",
+            "userId": invitee,
+        }
     )
+    answers["only Google is linked"] = await accept()
+    await _signs_in_with(sign_ins, invitee, f"own-{email}", proven=True)
+    answers["another was proved"] = await accept()
+    listed = await invitation_routes.list_pending_for_user(invitee)
+    await _signs_in_with(sign_ins, invitee, email.upper(), proven=True)
+    answers["this one was proved"] = await accept()
+
+    assert answers == {
+        "nobody proved it": 403,
+        "only Google is linked": 403,
+        "another was proved": 403,
+        "this one was proved": 200,
+    }
+    assert listed == []
     assert await _status(org, invitee) == "ACTIVE"

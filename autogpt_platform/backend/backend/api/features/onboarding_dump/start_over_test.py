@@ -206,7 +206,7 @@ async def test_typing_over_a_calls_take_replaces_it_only_once_handed_off(
 
     started = await interview.start_onboarding_interview(USER, start_over=call_id)
 
-    assert started.session is fresh.session
+    assert started is fresh.session
     assert rig.interviews.taken is None
     assert rig.interviews.latest_call is None
     assert rig.interviews.typed is fresh.session
@@ -350,13 +350,10 @@ async def test_a_live_call_still_refuses_a_start_over(
 
 
 async def test_a_typed_start_over_past_the_turn_budget_sets_nothing_aside(
-    rig: Rig,
-    opening: dict[str, MagicMock],
-    allowance: AsyncMock,
-    turn_budget: AsyncMock,
+    rig: Rig, opening: dict[str, MagicMock], allowance: AsyncMock
 ):
     taken = await _call_took_the_interview(rig)
-    turn_budget.side_effect = HTTPException(status_code=429, detail="later")
+    opening["budget"].side_effect = HTTPException(status_code=429, detail="later")
 
     with pytest.raises(HTTPException) as refused:
         await interview.start_onboarding_interview(USER, start_over=taken)
@@ -1043,7 +1040,9 @@ async def test_a_fresh_interview_after_a_start_over_spends_the_same_turn_budget(
         USER, start_over=stored.session.session_id
     )
 
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
+    # Its opening is charged nothing, so the budget still holds one answer.
+    await interview.enforce_onboarding_interview_allowance(USER)
     with pytest.raises(HTTPException) as refused:
         await interview.enforce_onboarding_interview_allowance(USER)
     assert refused.value.status_code == 429
