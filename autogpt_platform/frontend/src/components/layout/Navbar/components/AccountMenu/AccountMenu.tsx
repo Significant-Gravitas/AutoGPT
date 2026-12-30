@@ -6,13 +6,14 @@ import {
 import { environment } from "@/services/environment";
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 import { MenuItemGroup } from "../../helpers";
 import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
+import { AccountMenuAloneRows } from "./components/AccountMenuAloneRows";
 import { AccountMenuButton } from "./components/AccountMenuButton";
-import { AccountMenuCreateRow } from "./components/AccountMenuCreateRow";
 import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
 import { AccountMenuPlaces } from "./components/AccountMenuPlaces";
@@ -45,11 +46,14 @@ export function AccountMenu({
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
-  const { isOn, isAlone, listState } = useOrganizationPlaces();
+  const { isOn, isAlone, active, listState } = useOrganizationPlaces();
+  const { invitations } = useWaitingInvitations();
   // On a phone the chip on the page holds them, once they have loaded.
   const showsPlaces = isOn && (!isPhone || listState === "failed");
   // With no other place there is no chip.
   const isAloneOnPhone = isOn && isPhone && isAlone;
+  // A phone's chip has the dot, where there is one.
+  const hasChip = isPhone && !isAlone && active !== null;
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
@@ -61,6 +65,7 @@ export function AccountMenu({
       <PopoverTrigger asChild>
         <AccountMenuButton
           person={{ name: userName, handle: userHandle, avatarSrc }}
+          isInvited={invitations.length > 0 && !hasChip}
           aria-controls={popupId}
           aria-haspopup="true"
         />
@@ -98,7 +103,9 @@ export function AccountMenu({
               onSwitch={() => setIsOpen(false)}
             />
           )}
-          {isAloneOnPhone ? <AccountMenuCreateRow /> : null}
+          {isAloneOnPhone ? (
+            <AccountMenuAloneRows onPick={() => setIsOpen(false)} />
+          ) : null}
 
           {menuItemGroups.map((group, groupIndex) => {
             const isLogoutGroup = group.items.some(

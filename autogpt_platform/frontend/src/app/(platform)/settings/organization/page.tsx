@@ -5,7 +5,6 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
-import { MyInvitationsSection } from "./components/MyInvitationsSection/MyInvitationsSection";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
 import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
 import { useOrganizationSettingsPage } from "./useOrganizationSettingsPage";
@@ -68,7 +67,6 @@ function OrganizationSettingsPageContent() {
           Manage {org.name}
         </Text>
       </div>
-      <MyInvitationsSection />
       <TeamOrgSettings
         org={org}
         members={members}

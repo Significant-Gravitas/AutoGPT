@@ -25,7 +25,6 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import {
   getDeleteV2RevokeInvitationMockHandler,
-  getGetV2ListPendingInvitationsForCurrentUserMockHandler,
   getGetV2ListPendingInvitationsMockHandler,
   getPostV2CreateInvitationMockHandler,
 } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
@@ -39,9 +38,7 @@ import {
   DEFAULT_TEAM,
   ENGINEERING_TEAM,
   MARKETING_TEAM,
-  OTHER_ORG,
   OWNER_MEMBER,
-  PENDING_INVITATION_FROM_OTHER_ORG,
   PERSONAL_ORG,
   PLAIN_MEMBER,
   TEAM_ORG,
@@ -410,99 +407,6 @@ describe("OrganizationSettingsPage", () => {
     );
   });
 
-  it("lets an invitee accept from their list, and takes them into the organization", async () => {
-    let acceptedId = "";
-    mockOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
-    server.use(
-      http.post(
-        "/api/proxy/api/invitations/by-id/:invitationId/accept",
-        ({ params }) => {
-          acceptedId = String(params.invitationId);
-          return HttpResponse.json({
-            orgId: OTHER_ORG.id,
-            message: "Invitation accepted",
-          });
-        },
-      ),
-      http.get("/api/proxy/api/orgs", () =>
-        HttpResponse.json([TEAM_ORG, OTHER_ORG]),
-      ),
-    );
-    render(<OrganizationSettingsPage />);
-
-    const section = await screen.findByTestId("my-invitations-section");
-    expect(within(section).getByText("Other Corp")).toBeDefined();
-    await userEvent.click(
-      within(section).getByRole("button", {
-        name: "Accept the invitation to Other Corp",
-      }),
-    );
-
-    await waitFor(() =>
-      expect(useOrgTeamStore.getState().activeOrgID).toBe(OTHER_ORG.id),
-    );
-    expect(acceptedId).toBe(PENDING_INVITATION_FROM_OTHER_ORG.id);
-    expect(toastSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "You joined Other Corp" }),
-    );
-  });
-
-  it("lets an invitee decline from their list", async () => {
-    let declinedId = "";
-    let invitations = [PENDING_INVITATION_FROM_OTHER_ORG];
-    mockOrg();
-    server.use(
-      getGetV2ListPendingInvitationsForCurrentUserMockHandler(
-        () => invitations,
-      ),
-      http.post(
-        "/api/proxy/api/invitations/by-id/:invitationId/decline",
-        ({ params }) => {
-          declinedId = String(params.invitationId);
-          invitations = [];
-          return new HttpResponse(null, { status: 204 });
-        },
-      ),
-    );
-    render(<OrganizationSettingsPage />);
-
-    const section = await screen.findByTestId("my-invitations-section");
-    await userEvent.click(
-      within(section).getByRole("button", {
-        name: "Decline the invitation to Other Corp",
-      }),
-    );
-
-    await waitFor(() =>
-      expect(screen.queryByTestId("my-invitations-section")).toBeNull(),
-    );
-    expect(declinedId).toBe(PENDING_INVITATION_FROM_OTHER_ORG.id);
-    expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_ORG.id);
-  });
-
-  it("says why an invitation can't be answered from the list", async () => {
-    const refusal =
-      "Verify your email address to answer invitations here, or open the invitation's link. If it makes you an admin or billing manager and you can't verify your address, ask whoever invited you to invite you as a member and then give you the role.";
-    mockOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
-    server.use(
-      http.post("/api/proxy/api/invitations/by-id/:invitationId/accept", () =>
-        HttpResponse.json({ detail: refusal }, { status: 403 }),
-      ),
-    );
-    render(<OrganizationSettingsPage />);
-
-    const section = await screen.findByTestId("my-invitations-section");
-    await userEvent.click(
-      within(section).getByRole("button", {
-        name: "Accept the invitation to Other Corp",
-      }),
-    );
-
-    expect((await within(section).findByRole("alert")).textContent).toBe(
-      refusal,
-    );
-    expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_ORG.id);
-  });
   it("shows an error when the members query fails", async () => {
     mockOrg();
     server.use(getGetV2ListOrganizationMembersMockHandler401());
@@ -971,19 +875,6 @@ describe("OrganizationSettingsPage", () => {
     expect(await screen.findByTestId("org-invitations-section")).toBeDefined();
     expect(screen.getByPlaceholderText("teammate@example.com")).toBeDefined();
     expect(screen.queryByTestId("org-members-section")).toBeNull();
-  });
-
-  it("keeps the invitation banner visible from every tab", async () => {
-    mockOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
-    render(<OrganizationSettingsPage />);
-
-    expect(await screen.findByTestId("my-invitations-section")).toBeDefined();
-    await goToTab("Members");
-    expect(screen.getByTestId("my-invitations-section")).toBeDefined();
-    await goToTab("Invitations");
-    expect(screen.getByTestId("my-invitations-section")).toBeDefined();
-    await goToTab("Spend");
-    expect(screen.getByTestId("my-invitations-section")).toBeDefined();
   });
 
   it("opens the tab a ?tab= deep link names", async () => {

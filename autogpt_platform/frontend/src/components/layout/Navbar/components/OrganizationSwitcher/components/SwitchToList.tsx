@@ -10,6 +10,7 @@ import { JUST_YOU, type Person, rowLine } from "../helpers";
 import { useOrganizationPlaces } from "../useOrganizationPlaces";
 import { useSwitchPlace } from "../useSwitchPlace";
 import { CreateOrganizationRow } from "./CreateOrganizationRow";
+import { InvitationRows } from "./InvitationRows";
 import { PlaceRow } from "./PlaceRow";
 
 interface Props {
@@ -18,7 +19,8 @@ interface Props {
   onSwitch: () => void;
 }
 
-/** Every place to switch to: the other organizations, then the person's own. */
+/** Every place to switch to: those the person is invited to, the other
+ *  organizations, then their own. */
 export function SwitchToList({ person, onSwitch }: Props) {
   const labelID = useId();
   const { switchToOrganization, switchToOwnPlace } = useSwitchPlace();
@@ -47,6 +49,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
       >
         Switch to
       </Text>
+      <InvitationRows onPick={onSwitch} />
       {listState === "loading" ? <LoadingRows /> : null}
       {listState === "failed" ? <CouldNotLoad /> : null}
       {listState === "ready" ? (
