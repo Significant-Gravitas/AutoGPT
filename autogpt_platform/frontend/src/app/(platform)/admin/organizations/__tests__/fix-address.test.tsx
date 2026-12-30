@@ -1,5 +1,10 @@
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,7 +76,9 @@ async function check(dialog: Dialog, address = NEW) {
 }
 
 function isOff(dialog: Dialog) {
-  return dialog.getByRole("button", { name: "Move it" }).matches(":disabled");
+  return dialog
+    .getByRole("button", { name: /^(Move it|Try again)$/ })
+    .matches(":disabled");
 }
 
 beforeEach(() => {
@@ -150,10 +157,12 @@ describe("Fix the address", () => {
     expect(receipt.getByText("$2,500.00 for INV-1042")).toBeDefined();
   });
 
-  it("asks whose account has the new address, and names it to the server", async () => {
+  it("asks whose account has the new address, names it to the server, and has the new address in the row", async () => {
     accounts({ email: NEW, id: "user-9" });
     const sent = moving({ body: { pending: MOVED } });
-    const dialog = await openFixAddress();
+    const dialog = await openFixAddress(SETUP, () => [
+      sent.length > 0 ? MOVED : SETUP,
+    ]);
     type(dialog, "New address", NEW);
     press(dialog, "Check");
     await dialog.findByText("Is this the buyer's account?");
@@ -164,6 +173,10 @@ describe("Fix the address", () => {
     await waitFor(() =>
       expect(sent).toEqual([{ ...PLAIN, confirmed_account_id: "user-9" }]),
     );
+    await waitFor(() =>
+      expect(screen.getByTestId("customer-row").textContent).toContain(NEW),
+    );
+    expect(screen.queryByText(EMAIL)).toBeNull();
   });
 
   it("asks what the server asks back, one thing after the other, and says that nothing moved", async () => {
@@ -194,12 +207,15 @@ describe("Fix the address", () => {
     const dialog = await openFixAddress();
     await check(dialog);
     press(dialog, "Move it");
-    await dialog.findByText("Nothing moves until you answer this.");
+    await dialog.findByText("Is this the buyer's account?");
     expect(isOff(dialog)).toBe(true);
     press(dialog, "Yes, it's theirs");
     await dialog.findByText("Which organization?");
-    dialog.getByRole("radio", { name: /^Acme Lab/ }).click();
-    press(dialog, await findAnswer(dialog, "Give it to Acme Lab"));
+    // One button does it, as soon as one is chosen.
+    expect(isOff(dialog)).toBe(true);
+    expect(dialog.queryByRole("button", { name: /^Give it to/ })).toBeNull();
+    fireEvent.click(dialog.getByRole("radio", { name: /^Acme Lab/ }));
+    press(dialog, "Move it");
 
     await waitFor(() => expect(sent).toHaveLength(3));
     expect(sent[1]).toEqual({ ...PLAIN, confirmed_account_id: "user-7" });
@@ -218,7 +234,9 @@ describe("Fix the address", () => {
     expect(dialog.queryByLabelText("Organization")).toBeNull();
     press(dialog, "Move it");
 
-    expect(await dialog.findByText(OWNS.body.detail)).toBeDefined();
+    const why =
+      "This account already owns Acme. Open its record to change its plan, or give another name.";
+    expect(await dialog.findByText(why)).toBeDefined();
     expect(dialog.getByLabelText("Organization")).toHaveProperty(
       "value",
       "Acme",
@@ -226,7 +244,7 @@ describe("Fix the address", () => {
     type(dialog, "Organization", " ");
     expect(isOff(dialog)).toBe(true);
     type(dialog, "Organization", "Acme Bakery");
-    expect(dialog.queryByText(OWNS.body.detail)).toBeNull();
+    expect(dialog.queryByText(why)).toBeNull();
     press(dialog, "Move it");
 
     await waitFor(() => expect(sent).toHaveLength(2));
@@ -250,19 +268,23 @@ describe("Fix the address", () => {
     await check(dialog);
     press(dialog, "Move it");
     await dialog.findByText("Which organization?");
-    dialog.getByRole("radio", { name: /^Acme Lab/ }).click();
-    press(dialog, await findAnswer(dialog, "Give it to Acme Lab"));
-    expect(await dialog.findByText(refusal)).toBeDefined();
+    fireEvent.click(dialog.getByRole("radio", { name: /^Acme Lab/ }));
     press(dialog, "Move it");
+    expect(await dialog.findByText(refusal)).toBeDefined();
+    press(dialog, "Try again");
 
     await dialog.findByText("Which organization?");
     expect(sent[2]).toEqual(PLAIN);
   });
 
-  it("leaves everything as it was when the server refuses", async () => {
+  it("leaves everything as it was when the server refuses, and tries again", async () => {
     accounts();
-    const refusal = "The plan's last day has already passed";
-    moving({ status: 422, body: { detail: refusal } });
+    const refusal =
+      "This account is being erased, so nothing was saved. Save it again once that is done.";
+    const sent = moving(
+      { status: 409, body: { detail: refusal } },
+      { body: { pending: MOVED } },
+    );
     const dialog = await openFixAddress();
     await check(dialog);
     press(dialog, "Move it");
@@ -270,13 +292,49 @@ describe("Fix the address", () => {
     expect(await dialog.findByText(refusal)).toBeDefined();
     expect(dialog.getByLabelText("New address")).toHaveProperty("value", NEW);
     expect(dialog.queryByLabelText("Organization")).toBeNull();
-    expect(isOff(dialog)).toBe(false);
+    expect(dialog.queryByRole("button", { name: "Keep it" })).toBeNull();
     expect(mockToast).not.toHaveBeenCalled();
+    press(dialog, "Try again");
+    await waitFor(() => expect(sent).toHaveLength(2));
   });
 
-  it("doesn't claim to know what became of a move that wasn't answered, and shows where the setup is", async () => {
+  const TOO_LATE =
+    "The plan's last day has already passed. Change the last day first, then fix the address.";
+
+  it("has nothing to try for a plan whose last day has passed, also when that is found out on the way", async () => {
     accounts();
-    const sent = moving({ status: 0 });
+    moving({
+      status: 422,
+      body: { detail: "The plan's last day has already passed" },
+    });
+    const dialog = await openFixAddress();
+    await check(dialog);
+    press(dialog, "Move it");
+
+    expect(await dialog.findByText(TOO_LATE)).toBeDefined();
+    expect(
+      dialog.queryByRole("button", { name: /^(Move it|Try again)$/ }),
+    ).toBeNull();
+  });
+
+  it("doesn't start on a plan whose last day has passed", async () => {
+    const dialog = await openFixAddress({
+      ...SETUP,
+      ends_at: "2026-12-01T00:00:00Z",
+    });
+    expect(dialog.getByText(TOO_LATE)).toBeDefined();
+    expect(dialog.queryByLabelText("New address")).toBeNull();
+  });
+
+  it("finds out with a second try whether a move that wasn't answered was made", async () => {
+    accounts();
+    const sent = moving(
+      { status: 0 },
+      {
+        status: 409,
+        body: { detail: "This setup is for that address already." },
+      },
+    );
     const dialog = await openFixAddress(SETUP, () => [
       sent.length > 0 ? MOVED : SETUP,
     ]);
@@ -285,18 +343,54 @@ describe("Fix the address", () => {
 
     expect(
       await dialog.findByText(
-        "No answer came, so it isn't known whether the setup was moved. Close this and look at the list before you try again.",
+        "No answer came, so it isn't known whether the setup was moved. Try again finds out: a setup that has moved isn't moved twice.",
       ),
     ).toBeDefined();
+    expect(dialog.queryByRole("button", { name: "Keep it" })).toBeNull();
     expect(mockToast).not.toHaveBeenCalled();
-    // It did move: the list has it under the new address, and a second press
-    // can't send it.
-    expect(
-      await dialog.findByText(/A setup for this address is already waiting/),
-    ).toBeDefined();
-    expect(isOff(dialog)).toBe(true);
-    expect(sent).toHaveLength(1);
+    expect(await screen.findAllByText(NEW)).not.toHaveLength(0);
+    press(dialog, "Try again");
+
+    // It was, so the receipt shows, with the message for the new address.
+    const receipt = await findDialog(
+      `Saved. Acme waits for ${NEW} to sign up.`,
+    );
+    expect(receipt.getAllByText(new RegExp(NEW))).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
   });
+
+  it.each([
+    [
+      "an account that proved it",
+      {},
+      SETUP,
+      `${NEW} has proved this address, so the plan and credits are given at once. Credits can't be taken back.`,
+    ],
+    [
+      "a setup without credits",
+      {},
+      { ...SETUP, credits: null, credit_reference: null },
+      `${NEW} has proved this address, so the plan is given at once.`,
+    ],
+    ["one that hasn't", { emailVerified: false }, SETUP, null],
+    ["a banned one", { banned: true }, SETUP, null],
+  ])(
+    "says when the move gives it at once: %s",
+    async (_, account, setup, sentence) => {
+      accounts({ email: NEW, id: "user-9", ...account });
+      const dialog = await openFixAddress(setup as typeof SETUP);
+      type(dialog, "New address", NEW);
+      press(dialog, "Check");
+      await dialog.findByText("Is this the buyer's account?");
+      expect(dialog.queryByText(/has proved this address/)).toBeNull();
+      press(dialog, "Yes, it's theirs");
+
+      await dialog.findByText(/^The setup moves to/);
+      expect(
+        dialog.queryByText(/has proved this address/)?.textContent ?? null,
+      ).toBe(sentence);
+    },
+  );
 
   it("leads to the setup that waits for the new address already", async () => {
     accounts();
@@ -312,8 +406,3 @@ describe("Fix the address", () => {
     expect(sent).toEqual([]);
   });
 });
-
-async function findAnswer(dialog: Dialog, name: string) {
-  await dialog.findByRole("button", { name });
-  return name;
-}

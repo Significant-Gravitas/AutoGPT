@@ -15,13 +15,14 @@ interface Props {
   keepLabel: string;
   /** What that button does, when it isn't to close. */
   onKeep?: () => void;
-  actionLabel: string;
+  /** Left out when there is nothing to do but close it. */
+  actionLabel?: string;
   isDestructive?: boolean;
   isOff?: boolean;
   isSending: boolean;
   /** A quiet way to another question, apart from the two buttons. */
   aside?: ReactNode;
-  onAction: () => void;
+  onAction?: () => void;
   onClose: () => void;
 }
 
@@ -46,7 +47,7 @@ export function StaffDialog({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!isOff && !isSending) onAction();
+    if (!isOff && !isSending) onAction?.();
   }
 
   function handleOpenChange(open: boolean) {
@@ -89,15 +90,17 @@ export function StaffDialog({
               >
                 {keepLabel}
               </Button>
-              <Button
-                type="submit"
-                variant={isDestructive ? "destructive" : "primary"}
-                size="small"
-                loading={isSending}
-                disabled={isOff}
-              >
-                {actionLabel}
-              </Button>
+              {actionLabel ? (
+                <Button
+                  type="submit"
+                  variant={isDestructive ? "destructive" : "primary"}
+                  size="small"
+                  loading={isSending}
+                  disabled={isOff}
+                >
+                  {actionLabel}
+                </Button>
+              ) : null}
             </Dialog.Footer>
           </div>
         </form>

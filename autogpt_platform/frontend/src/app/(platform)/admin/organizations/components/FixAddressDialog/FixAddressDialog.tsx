@@ -4,9 +4,13 @@ import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendin
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { AddressCheck } from "../AddressCheck/AddressCheck";
+import { AccountCard, getServerFacts } from "../AddressCheck/AccountCard";
+import { AccountQuestion } from "../AddressCheck/AccountQuestion";
 import { ORGANIZATION_NAME_MAX_LENGTH } from "../CustomerSetups/helpers";
-import { SetupQuestion } from "../SetupFixes/components/SetupQuestion";
+import { DestinationPicker } from "../SetupFixes/components/DestinationPicker";
+import { describeNewOne } from "../SetupFixes/newOne";
 import { StaffDialog } from "../StaffDialog";
+import { describeGivenAtOnce } from "./helpers";
 import { type OnMoved, useFixAddress } from "./useFixAddress";
 
 interface Props {
@@ -25,23 +29,43 @@ export function FixAddressDialog({
   onClose,
 }: Props) {
   const fix = useFixAddress({ setup, setups, onMoved });
-  const { check, choice, name } = fix;
+  const { check, askedAbout, choice, name } = fix;
+  const atOnce = check.isSettled
+    ? describeGivenAtOnce(setup, check.account)
+    : null;
+
+  if (fix.isTooLate) {
+    return (
+      <StaffDialog
+        title="Fix the address"
+        maxWidth="32rem"
+        keepLabel="Close"
+        isSending={false}
+        onClose={onClose}
+      >
+        <Address>{setup.email}</Address>
+        <Text variant="body" tone="secondary">
+          {
+            "The plan's last day has already passed. Change the last day first, then fix the address."
+          }
+        </Text>
+      </StaffDialog>
+    );
+  }
 
   return (
     <StaffDialog
       title="Fix the address"
       maxWidth="32rem"
       error={fix.error}
-      keepLabel="Keep it"
-      actionLabel="Move it"
+      keepLabel={fix.isTriedAlready ? "Close" : "Keep it"}
+      actionLabel={fix.isTriedAlready ? "Try again" : "Move it"}
       isOff={!fix.isReady}
       isSending={fix.isSending}
       onAction={fix.move}
       onClose={onClose}
     >
-      <Text variant="body" weight="medium" className="break-all">
-        {setup.email}
-      </Text>
+      <Address>{setup.email}</Address>
       <AddressCheck
         id="setup-new-address"
         label="New address"
@@ -57,7 +81,41 @@ export function FixAddressDialog({
             : null}
         </Text>
       ) : null}
-      {name !== null ? (
+      {atOnce ? (
+        <Text variant="body" className="break-words">
+          {atOnce}
+        </Text>
+      ) : null}
+      {askedAbout ? (
+        <div className="flex flex-col gap-3">
+          <AccountCard
+            email={check.checked ?? ""}
+            facts={getServerFacts(askedAbout)}
+          />
+          <AccountQuestion
+            disabled={fix.isSending}
+            onConfirm={() => fix.confirm(askedAbout.id)}
+          />
+        </div>
+      ) : null}
+      {choice ? (
+        <div className="flex flex-col gap-2">
+          <Text variant="body" weight="medium">
+            Which organization?
+          </Text>
+          <Text variant="body" tone="secondary">
+            Nothing moves until you choose.
+          </Text>
+          <DestinationPicker
+            organizations={choice.without_plan ?? []}
+            value={fix.destination}
+            onChange={fix.choose}
+            newNote={describeNewOne()}
+            disabled={fix.isSending}
+          />
+        </div>
+      ) : null}
+      {name !== null && !choice ? (
         <Input
           id="setup-new-organization"
           label="Organization"
@@ -73,19 +131,14 @@ export function FixAddressDialog({
           wrapperClassName="!mb-0"
         />
       ) : null}
-      {choice ? (
-        <>
-          <Text variant="body" tone="secondary">
-            Nothing moves until you answer this.
-          </Text>
-          <SetupQuestion
-            email={check.checked ?? ""}
-            choice={choice}
-            isSending={fix.isSending}
-            onAnswer={fix.answer}
-          />
-        </>
-      ) : null}
     </StaffDialog>
+  );
+}
+
+function Address({ children }: { children: string }) {
+  return (
+    <Text variant="body" weight="medium" className="break-all">
+      {children}
+    </Text>
   );
 }
