@@ -470,53 +470,6 @@ def test_datadog_offers_a_server_for_each_site():
         assert found is not None and found.name == "mcp_datadog"
 
 
-def test_netlify_env_var_form_and_install_changes_are_irreversible():
-    effects = get_mcp_effect_maps()["mcp_netlify"]
-    assert sorted(effects.irreversible) == sorted(
-        [
-            "netlify-project-services-updater",
-            "netlify-extension-services-updater",
-            "netlify-project-manage-env-vars",
-            "netlify-project-manage-form-submissions",
-            "netlify-project-update-project-name",
-            "netlify-project-update-visitor-access-controls",
-            "netlify-extension-change-extension-installation",
-        ]
-    )
-    assert "netlify-deploy-services-updater" in effects.external
-    assert "netlify-project-services-reader" in effects.read
-
-
-def test_netlify_previous_server_url_still_finds_the_entry():
-    entry = get_mcp_catalog_entry_for_url("https://netlify-mcp.netlify.app/mcp")
-    assert entry is not None and entry.name == "mcp_netlify"
-    current = get_mcp_catalog_entry_for_url("https://mcp.netlify.com/mcp")
-    assert current is not None and current.name == "mcp_netlify"
-
-
-def test_launchdarkly_deletes_and_experiment_stops_are_irreversible():
-    effects = get_mcp_effect_maps()["mcp_launchdarkly"]
-    for tool in (
-        "delete-flag",
-        "delete-segment",
-        "start-experiment-iteration",
-        "stop-experiment-iteration",
-        "copy-flag-config",
-    ):
-        assert tool in effects.irreversible
-    assert "toggle-flag" in effects.external
-    assert "create-flag" in effects.external
-    assert "get-flags" in effects.read
-    assert "invite-members" in effects.read
-
-
-def test_launchdarkly_is_connected_through_its_plain_hosted_url():
-    entry = get_mcp_catalog_entry_for_url("https://mcp.launchdarkly.com/mcp")
-    assert entry is not None and entry.name == "mcp_launchdarkly"
-    assert entry.mcp_server.auth_methods == ["oauth"]
-    assert "?" not in (entry.mcp_server.server_url or "")
-
-
 RIZAMO_URL = "https://mcp.rizamo.com/mcp"
 
 # Tools that post, reply, send a private message or delete for good, on the
@@ -569,6 +522,53 @@ def test_rizamo_asks_every_time_before_it_posts_replies_or_deletes():
     assert mcp_tool_effect(RIZAMO_URL, "validate_post") == "read"
     assert mcp_tool_effect(RIZAMO_URL, "test_comment_automation") == "read"
     assert mcp_tool_effect(RIZAMO_URL, "unlisted_tool") is None
+
+
+def test_netlify_env_var_form_and_install_changes_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_netlify"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "netlify-project-services-updater",
+            "netlify-extension-services-updater",
+            "netlify-project-manage-env-vars",
+            "netlify-project-manage-form-submissions",
+            "netlify-project-update-project-name",
+            "netlify-project-update-visitor-access-controls",
+            "netlify-extension-change-extension-installation",
+        ]
+    )
+    assert "netlify-deploy-services-updater" in effects.external
+    assert "netlify-project-services-reader" in effects.read
+
+
+def test_netlify_previous_server_url_still_finds_the_entry():
+    entry = get_mcp_catalog_entry_for_url("https://netlify-mcp.netlify.app/mcp")
+    assert entry is not None and entry.name == "mcp_netlify"
+    current = get_mcp_catalog_entry_for_url("https://mcp.netlify.com/mcp")
+    assert current is not None and current.name == "mcp_netlify"
+
+
+def test_launchdarkly_deletes_and_experiment_stops_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_launchdarkly"]
+    for tool in (
+        "delete-flag",
+        "delete-segment",
+        "start-experiment-iteration",
+        "stop-experiment-iteration",
+        "copy-flag-config",
+    ):
+        assert tool in effects.irreversible
+    assert "toggle-flag" in effects.external
+    assert "create-flag" in effects.external
+    assert "get-flags" in effects.read
+    assert "invite-members" in effects.read
+
+
+def test_launchdarkly_is_connected_through_its_plain_hosted_url():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.launchdarkly.com/mcp")
+    assert entry is not None and entry.name == "mcp_launchdarkly"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    assert "?" not in (entry.mcp_server.server_url or "")
 
 
 @pytest.mark.parametrize(
