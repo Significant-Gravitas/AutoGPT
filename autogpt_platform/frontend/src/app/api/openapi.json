@@ -3293,7 +3293,7 @@
       "post": {
         "tags": ["admin", "admin"],
         "summary": "Set up a customer",
-        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. When the email belongs to an account\nthat has only a password, or the account created team organizations without a\nplan and the request doesn't say it is for one of them, nothing is saved and\nthe answer is what to confirm or choose. Admin-only.",
+        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. When the email belongs to an account the\nrequest doesn't confirm, or the account created team organizations without a\nplan and the request doesn't say it is for one of them, nothing is saved and\nthe answer is what to confirm or choose. Admin-only.",
         "operationId": "postAdminSet up a customer",
         "security": [{ "HTTPBearerJWT": [] }],
         "requestBody": {
@@ -3360,7 +3360,7 @@
       "put": {
         "tags": ["admin", "admin"],
         "summary": "Change a waiting customer setup",
-        "description": "Replace everything but the email of a setup that isn't applied yet.\nAdmin-only.",
+        "description": "Replace everything but the email of a setup that isn't applied yet. Asks\nabout its account and its organization as setting one up does. Admin-only.",
         "operationId": "putAdminChange a waiting customer setup",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -13412,14 +13412,35 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "403": {
-            "description": "The account hasn't proved its email is its own"
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "404": {
             "description": "No invitation with this id was sent to this account"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13448,14 +13469,35 @@
         ],
         "responses": {
           "204": { "description": "Successful Response" },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "403": {
-            "description": "The account hasn't proved its email is its own"
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "404": {
             "description": "No invitation with this id was sent to this account"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13472,7 +13514,7 @@
       "get": {
         "tags": ["v2", "invitations", "invitations"],
         "summary": "List pending invitations for current user",
-        "description": "The invitations sent to the signed-in account's address. An account\nthat hasn't proved the address is its own (a verified email, or a Google\nsign-in) sees none, as anyone can sign up with an address and the list\nnames each invitation's organization; their emailed links still work.",
+        "description": "The invitations sent to the signed-in account's address. An account\nthat hasn't proved the address is its own (a verified email, or a Google\nsign-in) sees none, as anyone can sign up with an address and the list\nnames each invitation's organization and who sent it; their emailed links\nstill work.",
         "operationId": "getV2List pending invitations for current user",
         "responses": {
           "200": {
@@ -13521,8 +13563,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13551,8 +13617,32 @@
         ],
         "responses": {
           "204": { "description": "Successful Response" },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13594,7 +13684,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
-          "403": { "description": "The organization isn't taking new members" },
+          "403": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "404": { "description": "No invitation has this token" },
           "422": {
             "description": "Validation Error",
@@ -13698,6 +13795,18 @@
               "title": "Is Hidden"
             },
             "description": "Filter by hidden status. True = only hidden, False = only non-hidden, omit = all agents."
+          },
+          {
+            "name": "company_wide",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only return the organization's own agents, which are in none of its teams, whichever team the request names.",
+              "default": false,
+              "title": "Company Wide"
+            },
+            "description": "Only return the organization's own agents, which are in none of its teams, whichever team the request names."
           }
         ],
         "responses": {
@@ -17964,6 +18073,14 @@
           },
           "403": { "description": "Not a member of this organization" },
           "404": { "description": "Invitation not found in this organization" },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -31351,10 +31468,16 @@
             "title": "Covering Org Id",
             "description": "The team organization whose plan covers the caller, the one they joined most recently if several do, when their personal organization would ask them for a plan (none of their own, payments on). A device with no workspace saved opens it rather than that paywall. Null otherwise, and with organizations off."
           },
+          "team_plan_ready": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Team Plan Ready",
+            "description": "AutoGPT set up a team plan for the caller, which starts when they create their team organization. Told to every account that may create one. Null when that couldn't be read.",
+            "default": false
+          },
           "team_plan_waiting": {
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Team Plan Waiting",
-            "description": "AutoGPT set up a team plan for the caller, which starts when they create their team organization. The paywall offers that first. Null when that couldn't be read.",
+            "description": "`team_plan_ready`, for a caller who would otherwise meet the paywall: no organization's plan covers them and they have none of their own. The paywall offers the team plan first. Null when that couldn't be read.",
             "default": false
           },
           "team_plan_organization_name": {
@@ -31366,6 +31489,13 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Plan About",
             "description": "What AutoGPT wrote about the company when it set that plan up, to start its description from."
+          },
+          "team_plan_terms": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/WaitingPlanTerms" },
+              { "type": "null" }
+            ],
+            "description": "What that plan gives; null while none is ready."
           }
         },
         "type": "object",
@@ -37601,6 +37731,35 @@
         ],
         "title": "InvitationDetailsResponse",
         "description": "An invitation as its link shows it to a signed-in account. An account\nit wasn't sent to gets only the organization's name and, partly hidden,\nthe address it went to; the rest is None for it."
+      },
+      "InvitationRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "type": "string",
+            "enum": [
+              "already_accepted",
+              "revoked",
+              "expired",
+              "no_longer_available",
+              "sent_to_another_address",
+              "email_not_proven",
+              "already_a_member",
+              "too_many_organizations",
+              "not_open_to_account",
+              "no_plan",
+              "no_free_seat",
+              "sender_may_not_give_role",
+              "personal_organization"
+            ],
+            "title": "Code",
+            "description": "`no_plan`: the organization's plan has ended, was canceled or was never set up. `no_free_seat`: its plan's seats are all taken. `sender_may_not_give_role`: whoever sent it can't give that role any more. `not_open_to_account`: organizations aren't on for this account."
+          }
+        },
+        "type": "object",
+        "required": ["detail", "code"],
+        "title": "InvitationRefusal",
+        "description": "The body of a refused answer. One that isn't found is a plain 404."
       },
       "InvitationResponse": {
         "properties": {
@@ -45565,7 +45724,7 @@
         },
         "type": "object",
         "title": "SetupChoice",
-        "description": "What the admin has to settle before the setup is saved, one thing at a\ntime. Either the email belongs to an account that has only a password\n(``account``), and they save it again with ``confirmed_account_id``. Or the\naccount created team organizations that have no plan, and the setup doesn't\nsay it is for one of them: they save it again with the id of one of them, or\nwith ``create_another``."
+        "description": "What the admin has to settle before the setup is saved, one thing at a\ntime. Either the email belongs to an account they haven't confirmed\n(``account``), and they save it again with ``confirmed_account_id``. Or the\naccount created team organizations that have no plan, and the setup doesn't\nsay it is for one of them: they save it again with the id of one of them, or\nwith ``create_another``."
       },
       "SetupInfo": {
         "properties": {
@@ -48700,6 +48859,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Name"
           },
+          "team_is_private": {
+            "type": "boolean",
+            "title": "Team Is Private",
+            "description": "Whether the team it names is private, also for a reader who isn't in it and finds it in no list of teams.",
+            "default": false
+          },
           "includes_everyone": {
             "type": "boolean",
             "title": "Includes Everyone"
@@ -51366,6 +51531,11 @@
             "type": "boolean",
             "title": "Is Billing Manager"
           },
+          "invited_by": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By",
+            "description": "Who sent it, as its email and its link name them: name, else email. None once their account is gone."
+          },
           "expires_at": {
             "type": "string",
             "format": "date-time",
@@ -51947,6 +52117,29 @@
         "required": ["label", "text"],
         "title": "VoiceSample",
         "description": "A short writing sample in a persona's own voice, offered as a pick in\nthe hire or raise flow. The first sample is choice \"a\", the second choice\n\"b\"."
+      },
+      "WaitingPlanTerms": {
+        "properties": {
+          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "seats": { "type": "integer", "title": "Seats" },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At",
+            "description": "When it ends; null for a plan that runs on."
+          },
+          "credits": {
+            "type": "integer",
+            "title": "Credits",
+            "description": "Credits the organization starts with, 100 to a dollar."
+          }
+        },
+        "type": "object",
+        "required": ["tier", "seats", "ends_at", "credits"],
+        "title": "WaitingPlanTerms",
+        "description": "What the team plan set up for someone gives, as they may read it: not\nAutoGPT's own note, nor its payment reference."
       },
       "WebPresenceReport": {
         "properties": {

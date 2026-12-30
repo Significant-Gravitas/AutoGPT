@@ -129,9 +129,9 @@ written one row at a time (`backend/data/shared_credentials.py`,
 `shared_credential_access.py`), never by replacing a person's list.
 
 - **Who may do what.** Team members use the team's connections; the team's
-  admins add, give and remove them. The org's owner and admins may also
-  remove a team's connection, in the team or not, but from outside the team
-  they may not use it: no run reads it for them. Such a removal is
+  admins, and the org's owner and admins who are in the team, add, give and
+  remove them. The org's owner and admins may also remove a team's connection
+  from outside the team, but not use it: no run reads it for them. Such a removal is
   audit-logged as `SHARED_CREDENTIAL_REMOVED` with `removedFromOutsideTheTeam`
   set. Every member uses the org's own; its owner and admins manage them
   (`OrgAction.MANAGE_ORG_CREDENTIALS`).

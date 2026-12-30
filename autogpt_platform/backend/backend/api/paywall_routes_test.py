@@ -17,7 +17,10 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
 from backend.api.rest_api import app
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import (
+    enforce_payment_paywall,
+    enforce_payment_paywall_to_read,
+)
 
 # These check in the handler, because whether the request does paid work
 # depends on its input: a chat's model route (the platform needs a plan, a
@@ -532,7 +535,9 @@ CLOSED_SAMPLES = [
 def test_every_route_checks_the_paywall_or_is_listed_open():
     unlisted, checked_but_listed = [], []
     for key, route in _routes_with_a_user():
-        checked = _depends_on(route.dependant, enforce_payment_paywall)
+        checked = _depends_on(route.dependant, enforce_payment_paywall) or _depends_on(
+            route.dependant, enforce_payment_paywall_to_read
+        )
         listed = (
             key in OPEN_WHILE_PAYWALLED
             or key in CHECKED_IN_HANDLER
@@ -551,6 +556,14 @@ def test_every_route_checks_the_paywall_or_is_listed_open():
         f"These routes check the paywall, so drop them from the open lists: "
         f"{sorted(checked_but_listed)}"
     )
+
+
+def test_only_what_shows_things_stays_open_in_a_read_only_organization():
+    assert {
+        key
+        for key, route in _routes_with_a_user()
+        if _depends_on(route.dependant, enforce_payment_paywall_to_read)
+    } == {"GET /api/workspace/files/{file_id}/preview"}
 
 
 def test_the_open_lists_name_only_routes_that_exist():
