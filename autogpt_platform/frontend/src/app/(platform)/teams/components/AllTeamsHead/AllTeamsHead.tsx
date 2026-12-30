@@ -58,7 +58,7 @@ function CompanyWide({ orgName }: { orgName: string }) {
           </Text>
           <Text variant="small" tone="secondary">
             Workflows that belong to all of {orgName}, not to one team. Anyone
-            here can run them.
+            here can run and change them.
           </Text>
         </div>
       </div>
