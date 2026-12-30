@@ -143,8 +143,7 @@ export default function ArtifactsPage() {
       ) : null}
       {isEveryTeam ? (
         <Text variant="body" tone="secondary">
-          All your files, in every team. A file you add here isn&apos;t put in a
-          team.
+          All your files, from every team. A file you add here is in no team.
         </Text>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-4">

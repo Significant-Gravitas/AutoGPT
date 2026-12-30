@@ -120,7 +120,7 @@ test("shows every file when asked, even with a team open in the app", async () =
   expect(asked).not.toContain("files team-ops");
   expect(
     screen.getByText(
-      "All your files, in every team. A file you add here isn't put in a team.",
+      "All your files, from every team. A file you add here is in no team.",
     ),
   ).toBeDefined();
 });

@@ -133,6 +133,7 @@ describe("Leaving a team", () => {
       "2 files you made or added hereSee them first, to keep a copyDeleted",
       "Your runs, schedules, triggers and templates hereDeleted",
       "Alex, your own expert hereDeleted",
+      "Workflows you added from the Marketplace hereYou can add them again.Deleted",
       "API keys you made for DesignAnything built on them stops working.Deleted",
       "Workflows you made in DesignThey stay with the teamKept",
     ]);
@@ -173,7 +174,7 @@ describe("Leaving a team", () => {
     });
 
     const dialog = await openLeave();
-    expect(await lines(dialog)).toHaveLength(5);
+    expect(await lines(dialog)).toHaveLength(6);
     expect(dialog.queryByText(/API keys/)).toBeNull();
   });
 
@@ -186,6 +187,7 @@ describe("Leaving a team", () => {
       "No files here",
       "Your runs, schedules, triggers and templates hereDeleted",
       "No experts of your own here",
+      "Workflows you added from the Marketplace hereYou can add them again.Deleted",
       "Workflows you made in DesignThey stay with the teamKept",
     ]);
     expect(
@@ -211,11 +213,19 @@ describe("Leaving a team", () => {
     );
 
     const dialog = await openLeave();
-    const [chats, files, , experts, keys] = await lines(dialog);
+    const [chats, files, , experts, , keys] = await lines(dialog);
     expect(chats).toBe("Your chats hereDeleted");
     expect(files).toContain("100 or more files you made or added here");
     expect(experts).toBe("Your own experts hereDeleted");
     expect(keys).toContain("API keys you made for Design");
+  });
+
+  it("names two of many experts, and counts the rest", async () => {
+    openPage({ experts: ["Alex", "Quinn", "Casey", "Remy"].map(expert) });
+
+    expect(await lines(await openLeave())).toContain(
+      "Alex, Quinn and 2 others, your own experts hereDeleted",
+    );
   });
 
   it("stays open when leaving fails", async () => {

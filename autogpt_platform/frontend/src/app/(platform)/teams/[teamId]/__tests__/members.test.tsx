@@ -454,6 +454,7 @@ describe("One member", () => {
       "Lee's chats and files hereDeleted",
       "Lee's runs, schedules, triggers and templates hereDeleted",
       "Lee's own experts hereDeleted",
+      "Workflows Lee added from the Marketplace hereLee can add them again.Deleted",
       "API keys Lee made for DesignAnything built on them stops working.Deleted",
       "Workflows Lee made in DesignThey stay with the teamKept",
     ]);
