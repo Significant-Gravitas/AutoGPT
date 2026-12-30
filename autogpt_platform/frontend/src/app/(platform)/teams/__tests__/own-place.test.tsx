@@ -17,13 +17,7 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
-import {
-  act,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@/tests/integrations/test-utils";
+import { act, render, screen, within } from "@/tests/integrations/test-utils";
 import { toast as sonner } from "sonner";
 
 import TeamPlacePage from "../[teamId]/page";
