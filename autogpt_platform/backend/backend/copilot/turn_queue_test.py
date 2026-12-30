@@ -20,13 +20,16 @@ from backend.copilot import turn_queue
 from backend.copilot.gate import held
 from backend.copilot.model import ChatMessage as PydanticChatMessage
 from backend.copilot.model import ChatSessionInfo
+from backend.copilot.offers import EntitlementUnavailable
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.service import EmptyUserMessage
-from backend.copilot.tree import TreeRefusal, TurnEnvelope
+from backend.copilot.tree import TREE_KEY, TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
+from backend.copilot.turn_queue import TurnCheck
 from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.util import posthog_client
+from backend.util.entitlements import EntitlementVerdict
 
 _COST_CONTEXT = TrialCostContext(user_id="u1", trial_id=None)
 
@@ -146,7 +149,7 @@ async def test_enqueue_turn_packs_metadata_into_metadata_payload() -> None:
             message="hello",
             message_id="msg-1",
             message_metadata={"hidden": True, "kind": "expert_kickoff"},
-            context={"url": "https://example.com"},
+            context={"url": "https://example.com", TREE_KEY: "somebody-elses"},
             file_ids=["f1", "f2"],
             model="advanced",
             permissions={"tool_filter": "allow"},
@@ -156,7 +159,12 @@ async def test_enqueue_turn_packs_metadata_into_metadata_payload() -> None:
     assert kwargs["session_id"] == "s1"
     assert kwargs["sequence"] == 42
     metadata = kwargs["metadata"]
-    assert metadata["context"] == {"url": "https://example.com"}
+    assert metadata["context"] == {
+        "url": "https://example.com",
+        TREE_KEY: "somebody-elses",
+    }
+    # The page's context is the sender's to fill. The turn's tree is not.
+    assert TREE_KEY not in metadata
     assert metadata["file_ids"] == ["f1", "f2"]
     assert "mode" not in metadata
     assert metadata["model"] == "advanced"
@@ -440,7 +448,7 @@ async def test_cancel_queued_turn_returns_true_and_invalidates_cache() -> None:
     invalidates the session cache so the frontend drops the badge."""
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=None)
+    db.get_queued_chat_message = AsyncMock(return_value=None)
     invalidate = AsyncMock()
     with (
         patch.object(turn_queue, "chat_db", return_value=db),
@@ -461,7 +469,7 @@ async def test_cancel_queued_turn_returns_true_and_invalidates_cache() -> None:
 async def test_cancel_queued_turn_returns_false_when_not_owned_or_not_queued() -> None:
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=False)
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(metadata={"envelope": _CHILD})
     )
     release = AsyncMock()
@@ -478,7 +486,7 @@ async def test_cancel_queued_turn_returns_false_when_not_owned_or_not_queued() -
 @pytest.mark.parametrize(
     "metadata, released",
     [
-        ({"envelope": _CHILD}, True),
+        ({"envelope": _CHILD, "envelope_tree_id": "t1"}, True),
         ({"envelope": {"depth": "deep"}, "envelope_tree_id": "t1"}, True),
         # A wake carries the node of the turn that held its call, not its own.
         ({"envelope": _CHILD, held._WAKE_KEY: True}, False),
@@ -492,9 +500,7 @@ async def test_cancelling_a_queued_turn_returns_only_a_childs_node(
     """A cancelled child also gets the note its waiter reads; nothing else does."""
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(
-        return_value=_pyd_message(metadata=metadata)
-    )
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message(metadata=metadata))
     db.get_next_sequence = AsyncMock(return_value=2)
     db.add_chat_message = AsyncMock()
     release = AsyncMock()
@@ -511,7 +517,11 @@ async def test_cancelling_a_queued_turn_returns_only_a_childs_node(
             "assistant",
             turn_queue.TURN_CANCELLED,
         )
-        assert note["metadata"] == {turn_queue._REFUSED_KEY: True}
+        # Named, so whoever delegated the task can tell the note is about it.
+        assert note["metadata"] == {
+            turn_queue._REFUSED_KEY: True,
+            TREE_KEY: _CHILD["tree_id"],
+        }
     else:
         release.assert_not_awaited()
         db.add_chat_message.assert_not_awaited()
@@ -524,7 +534,7 @@ async def test_a_queued_turn_cancelled_before_it_started_is_logged(
 ) -> None:
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=flipped)
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(metadata={"envelope": _CHILD})
     )
     db.get_next_sequence = AsyncMock(return_value=2)
@@ -562,7 +572,7 @@ async def test_a_queued_sub_session_that_starts_is_logged(
     head.metadata.llm_auth_provider = "codex"
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(metadata={"envelope": _CHILD})
     )
     dispatched = AsyncMock(
@@ -684,7 +694,7 @@ async def test_a_cancelled_child_returns_its_node_when_its_note_cannot_be_writte
 ):
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(metadata={"envelope": _CHILD})
     )
     db.get_next_sequence = AsyncMock(return_value=2)
@@ -734,7 +744,7 @@ async def test_promotion_without_the_session_lock_leaves_the_turn_queued() -> No
     head.metadata.llm_auth_provider = "microsoft_365_copilot"
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=_pyd_message())
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message())
     dispatched = AsyncMock()
 
     with (
@@ -837,7 +847,7 @@ async def test_promoted_turn_tracking_preserves_session_attribution(
         }
     pending = _pyd_message(role=role, metadata=metadata)
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     db.update_chat_session_status = AsyncMock(return_value=True)
     dispatched = AsyncMock(
         side_effect=RuntimeError("dispatch failed") if dispatch_fails else None
@@ -894,11 +904,11 @@ async def test_a_long_run_of_wakes_that_may_not_start_drains_without_recursing()
     for row in queue:
         row.metadata.llm_auth_provider = "codex"
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(metadata={held._WAKE_KEY: True})
     )
 
-    async def closed(head, reason):
+    async def closed(head, reason, *, tree_id):
         queue.remove(head)
 
     with (
@@ -927,7 +937,7 @@ async def test_a_head_taken_since_it_was_listed_does_not_stop_promotion() -> Non
     for row in (gone, waiting):
         row.metadata.llm_auth_provider = "codex"
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(return_value=_pyd_message())
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message())
     dispatched = AsyncMock()
 
     with (
@@ -961,7 +971,7 @@ async def test_a_claimed_head_whose_owner_lost_access_is_put_back_unstarted(
     head = _queued_row("head")
     head.metadata.llm_auth_provider = "codex"
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(return_value=_pyd_message())
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message())
     db.update_chat_session_status = AsyncMock()
     dispatched = AsyncMock()
     evicted = AsyncMock()
@@ -1013,7 +1023,7 @@ async def test_a_turn_the_access_gate_refuses_does_not_hold_up_the_next() -> Non
     }
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(side_effect=waiting.get)
+    db.get_queued_chat_message = AsyncMock(side_effect=waiting.get)
     claim = AsyncMock(return_value="admitted")
     dispatched = AsyncMock()
 
@@ -1146,9 +1156,7 @@ async def test_a_refused_queued_turn_closes_and_returns_any_child_node(
     head.metadata.llm_auth_provider = "microsoft_365_copilot"
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(
-        return_value=_pyd_message(metadata=stored)
-    )
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message(metadata=stored))
     posted = AsyncMock()
     release = AsyncMock()
     dispatched = AsyncMock(side_effect=TreeRefusal(refusal) if refusal else None)
@@ -1188,7 +1196,7 @@ async def test_a_refused_child_returns_its_node_when_its_slot_cannot_be_freed() 
     head.metadata.llm_auth_provider = "microsoft_365_copilot"
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(side_effect=RuntimeError("db down"))
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(metadata={"envelope": _CHILD})
     )
     release = AsyncMock()
@@ -1224,7 +1232,7 @@ async def test_a_queued_child_is_sub_work_started_under_its_own_tool_call(
     head.metadata.delegated_by_session_id = "parent"
     head.metadata.llm_auth_provider = "microsoft_365_copilot"
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(
             metadata={
                 "envelope": _CHILD,
@@ -1263,7 +1271,7 @@ async def test_unparseable_stored_permissions_read_the_sessions_current_ones() -
     head.metadata.llm_auth_provider = "codex"
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(metadata={"permissions": {"tools": 5}})
     )
     today = CopilotPermissions(tools=["web_fetch"], tools_exclude=True)
@@ -1305,7 +1313,7 @@ async def test_a_promoted_turn_runs_under_its_stored_and_current_filters(
     stored = {"tools": ["web_fetch"], "tools_exclude": False}
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         return_value=_pyd_message(metadata={"permissions": stored})
     )
     dispatched = AsyncMock()
@@ -1348,7 +1356,7 @@ async def test_a_typed_message_behind_sub_work_that_does_not_fit_still_starts() 
         "typed": _pyd_message(),
     }
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(side_effect=waiting.get)
+    db.get_queued_chat_message = AsyncMock(side_effect=waiting.get)
     dispatched = AsyncMock()
 
     with (
@@ -1372,6 +1380,53 @@ async def test_a_typed_message_behind_sub_work_that_does_not_fit_still_starts() 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "metadata",
+    [
+        {"envelope": _CHILD},
+        {"envelope": {"depth": "deep"}},
+        {"background_task_id": "b1", "turn_id": "turn-b1"},
+        {held._WAKE_KEY: True},
+    ],
+    ids=["tree-refusal", "child-unreadable", "background-unreadable", "wake"],
+)
+async def test_the_note_of_a_queued_turn_that_may_not_start_names_its_tree(
+    metadata: dict,
+) -> None:
+    """Whoever gave the task tells by it that the note is about the task."""
+    head = _queued_row()
+    head.metadata.delegated_by_session_id = "parent"
+    head.metadata.llm_auth_provider = "codex"
+    pending = _pyd_message(metadata={**metadata, TREE_KEY: "t1"})
+    db = MagicMock()
+    db.update_chat_session_status = AsyncMock(return_value=True)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
+    saved = AsyncMock()
+    with (
+        patch.object(
+            turn_queue, "list_queued_sessions", new=AsyncMock(side_effect=[[head], []])
+        ),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "has_codex_access", new=AsyncMock(return_value=True)),
+        patch.object(
+            turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
+        ),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+        patch.object(turn_queue, "append_and_save_message", new=saved),
+        patch.object(turn_queue, "release_turn", new=AsyncMock()),
+        patch(
+            "backend.copilot.executor.utils.dispatch_turn",
+            new=AsyncMock(side_effect=TreeRefusal("This tree has closed.")),
+        ),
+    ):
+        await turn_queue.dispatch_next_for_user("u1")
+
+    note = saved.await_args.args[1]
+    assert turn_queue.is_refusal_note(note)
+    assert note.metadata[TREE_KEY] == "t1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "stored_envelope",
     [None, {"tree_id": "t1", "depth": 1}],
     ids=["unrecorded-wake", "tree-refusal"],
@@ -1388,9 +1443,7 @@ async def test_a_refusal_that_cannot_be_posted_still_frees_the_slot(
         metadata["envelope"] = stored_envelope
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(
-        return_value=_pyd_message(metadata=metadata)
-    )
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message(metadata=metadata))
 
     with (
         patch.object(
@@ -1432,7 +1485,7 @@ async def test_a_failure_between_the_claim_and_the_dispatch_requeues_the_turn(
     head.metadata.llm_auth_provider = "codex"
     db = MagicMock()
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(side_effect=failure)
+    db.get_queued_chat_message = AsyncMock(side_effect=failure)
 
     with (
         _patch_queued_list([head]),
@@ -1543,7 +1596,7 @@ async def test_codex_dispatch_skips_platform_billing_gates() -> None:
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     dispatch_turn_mock = AsyncMock()
     paywall_check = AsyncMock(side_effect=AssertionError("platform paywall checked"))
     global_limits = AsyncMock(side_effect=AssertionError("USD limits fetched"))
@@ -1595,7 +1648,7 @@ def _promotable() -> tuple[MagicMock, AsyncMock]:
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=_pyd_message())
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message())
     return db, AsyncMock()
 
 
@@ -1721,6 +1774,27 @@ async def test_one_users_turns_that_cant_start_dont_hold_up_the_others(
 
 
 @pytest.mark.asyncio
+async def test_a_plan_change_starts_no_more_of_a_users_turns_than_may_run() -> None:
+    """Whatever each try reports, so one user's queue never keeps the look at
+    the others' from ending."""
+    db = MagicMock()
+    db.list_chat_session_users_by_status = AsyncMock(return_value=["user-a", "user-b"])
+    dispatch = AsyncMock(return_value=True)
+
+    with (
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "dispatch_next_for_user", new=dispatch),
+        patch.object(turn_queue, "get_running_turn_limit", return_value=2),
+    ):
+        async with asyncio.timeout(30):
+            assert await turn_queue.resume_queued_turns("team-org") == 4
+
+    assert [c.args[0] for c in dispatch.await_args_list] == ["user-a"] * 2 + [
+        "user-b"
+    ] * 2
+
+
+@pytest.mark.asyncio
 async def test_promotion_rechecks_the_advanced_tier_before_spending() -> None:
     """A queued Advanced turn is a decision to spend, taken later.
 
@@ -1735,9 +1809,9 @@ async def test_promotion_rechecks_the_advanced_tier_before_spending() -> None:
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     dispatch_turn_mock = AsyncMock()
-    entitled = AsyncMock(return_value=False)
+    entitled = AsyncMock(return_value=EntitlementVerdict(granted=False))
     claim = AsyncMock(return_value="admitted")
 
     with (
@@ -1753,18 +1827,58 @@ async def test_promotion_rechecks_the_advanced_tier_before_spending() -> None:
         ),
         patch("backend.copilot.turn_queue.check_rate_limit", new=AsyncMock()),
         patch.object(turn_queue, "claim_queued_session", new=claim),
-        patch.object(turn_queue, "advanced_tier_entitled", new=entitled),
+        patch.object(turn_queue, "advanced_tier_verdict", new=entitled),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
         patch("backend.copilot.executor.utils.dispatch_turn", new=dispatch_turn_mock),
     ):
         promoted = await turn_queue.dispatch_next_for_user("u1")
 
     assert promoted is False
-    entitled.assert_awaited_once_with("u1")
+    entitled.assert_awaited_once_with("u1", head.organization_id, "platform")
     dispatch_turn_mock.assert_not_awaited()
     # Left queued rather than quietly re-run on Standard: nothing here
     # changes what a turn runs on without being asked.
     claim.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_one_pass_judges_each_organizations_advanced_turn_by_its_own_plan() -> (
+    None
+):
+    """The person's own plan lacks Advanced, so their own chat, first in line,
+    waits; the team's chat behind it starts on the team's plan."""
+    own, team = _queued_row("own"), _queued_row("team")
+    own.organization_id, team.organization_id = "personal-org", "team-org"
+    for row in (own, team):
+        row.metadata.llm_auth_provider = "platform"
+    db = MagicMock()
+    db.update_chat_session_status = AsyncMock(return_value=True)
+    db.get_queued_chat_message = AsyncMock(
+        return_value=_pyd_message(metadata={"model": "advanced"})
+    )
+    dispatched = AsyncMock()
+
+    async def verdict(_user_id: str, org_id: str | None, _route: str):
+        return EntitlementVerdict(
+            granted=org_id == "team-org", by_org_plan=org_id == "team-org"
+        )
+
+    with (
+        _patch_queued_list([own, team]),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "turn_refusal", AsyncMock(return_value=TurnCheck())),
+        patch.object(
+            turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
+        ),
+        patch.object(turn_queue, "advanced_tier_verdict", new=verdict),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+        patch("backend.copilot.executor.utils.dispatch_turn", new=dispatched),
+    ):
+        assert await turn_queue.dispatch_next_for_user("u1") is True
+
+    dispatched.assert_awaited_once()
+    assert dispatched.await_args.kwargs["session_id"] == "team"
+    assert dispatched.await_args.kwargs["model"] == "advanced"
 
 
 @pytest.mark.asyncio
@@ -1776,7 +1890,7 @@ async def test_promotion_refuses_when_the_entitlement_cannot_be_resolved() -> No
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     dispatch_turn_mock = AsyncMock()
     claim = AsyncMock(return_value="admitted")
 
@@ -1795,8 +1909,8 @@ async def test_promotion_refuses_when_the_entitlement_cannot_be_resolved() -> No
         patch.object(turn_queue, "claim_queued_session", new=claim),
         patch.object(
             turn_queue,
-            "advanced_tier_entitled",
-            new=AsyncMock(side_effect=turn_queue.EntitlementUnavailable("down")),
+            "advanced_tier_verdict",
+            new=AsyncMock(side_effect=EntitlementUnavailable("down")),
         ),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
         patch("backend.copilot.executor.utils.dispatch_turn", new=dispatch_turn_mock),
@@ -1842,7 +1956,7 @@ async def test_promotion_order(
         for session_id, delegated_by, _ in queue
     }
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(side_effect=waiting.get)
+    db.get_queued_chat_message = AsyncMock(side_effect=waiting.get)
     claim = AsyncMock(return_value="admitted")
     dispatched = AsyncMock()
 
@@ -1877,7 +1991,7 @@ async def test_an_advanced_turn_without_the_tier_does_not_hold_up_the_queue() ->
     sub.metadata.delegated_by_session_id = "parent"
     models = {"chat": "advanced", "sub": "standard"}
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(
+    db.get_queued_chat_message = AsyncMock(
         side_effect=lambda sid: _pyd_message(metadata={"model": models[sid]})
     )
     paywalled = AsyncMock(return_value=False)
@@ -1894,7 +2008,9 @@ async def test_an_advanced_turn_without_the_tier_does_not_hold_up_the_queue() ->
         ),
         patch.object(turn_queue, "check_rate_limit", new=AsyncMock()),
         patch.object(
-            turn_queue, "advanced_tier_entitled", new=AsyncMock(return_value=False)
+            turn_queue,
+            "advanced_tier_verdict",
+            new=AsyncMock(return_value=EntitlementVerdict(granted=False)),
         ),
         patch.object(turn_queue, "claim_queued_session", new=claim),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
@@ -1914,7 +2030,7 @@ async def test_a_degraded_rate_limit_service_leaves_the_whole_queue() -> None:
     sub.metadata.llm_auth_provider = "codex"
     codex = AsyncMock(return_value=True)
     db = MagicMock()
-    db.get_latest_user_message_in_session = AsyncMock(return_value=_pyd_message())
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message())
     claim = AsyncMock(return_value="admitted")
 
     with (
@@ -1953,7 +2069,7 @@ async def test_promotion_does_not_recheck_the_tier_for_a_standard_turn() -> None
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     entitled = AsyncMock(side_effect=AssertionError("tier checked for Balanced"))
 
     with (
@@ -1971,7 +2087,7 @@ async def test_promotion_does_not_recheck_the_tier_for_a_standard_turn() -> None
         patch.object(
             turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
         ),
-        patch.object(turn_queue, "advanced_tier_entitled", new=entitled),
+        patch.object(turn_queue, "advanced_tier_verdict", new=entitled),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
         patch("backend.copilot.executor.utils.dispatch_turn", new=AsyncMock()),
     ):
@@ -1996,7 +2112,7 @@ async def test_promotion_uses_current_codex_route_not_stale_platform_tier() -> N
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     dispatch_turn_mock = AsyncMock()
     entitled = AsyncMock(side_effect=AssertionError("platform tier checked for Codex"))
 
@@ -2007,7 +2123,7 @@ async def test_promotion_uses_current_codex_route_not_stale_platform_tier() -> N
         patch.object(
             turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
         ),
-        patch.object(turn_queue, "advanced_tier_entitled", new=entitled),
+        patch.object(turn_queue, "advanced_tier_verdict", new=entitled),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
         patch("backend.copilot.executor.utils.dispatch_turn", new=dispatch_turn_mock),
     ):
@@ -2028,7 +2144,7 @@ async def test_microsoft_promotion_skips_platform_billing_gates() -> None:
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     dispatch_turn_mock = AsyncMock()
     platform_gate = AsyncMock(
         side_effect=AssertionError("platform billing gate checked for Microsoft")
@@ -2038,7 +2154,7 @@ async def test_microsoft_promotion_skips_platform_billing_gates() -> None:
         _patch_queued_list([head]),
         patch.object(turn_queue, "chat_db", return_value=db),
         patch.object(turn_queue, "is_user_paywalled", new=platform_gate),
-        patch.object(turn_queue, "advanced_tier_entitled", new=platform_gate),
+        patch.object(turn_queue, "advanced_tier_verdict", new=platform_gate),
         patch.object(
             turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
         ),
@@ -2148,9 +2264,7 @@ async def test_a_held_queued_turn_is_marked_as_it_was_queued(
     stored: dict = {"impersonated": True} if queued_by_admin else {}
     db = MagicMock()
     db.update_chat_session_status = AsyncMock()
-    db.get_latest_user_message_in_session = AsyncMock(
-        return_value=_pyd_message(metadata=stored)
-    )
+    db.get_queued_chat_message = AsyncMock(return_value=_pyd_message(metadata=stored))
     token = posthog_client.set_impersonated(ending_turn_by_admin)
     try:
         with (
@@ -2180,7 +2294,7 @@ async def test_a_held_queued_turn_is_marked_as_it_was_queued(
 
     assert promoted is False
     assert marked == [queued_by_admin]
-    db.get_latest_user_message_in_session.assert_awaited_once_with("s1")
+    db.get_queued_chat_message.assert_awaited_once_with("s1")
 
 
 @pytest.mark.asyncio
@@ -2193,9 +2307,7 @@ async def test_a_held_queued_turn_whose_row_cant_be_read_still_waits(
 
     db = MagicMock()
     db.update_chat_session_status = AsyncMock()
-    db.get_latest_user_message_in_session = AsyncMock(
-        side_effect=RuntimeError("db down")
-    )
+    db.get_queued_chat_message = AsyncMock(side_effect=RuntimeError("db down"))
     with (
         _patch_queued_list([_queued_row("s1")]),
         patch.object(turn_queue, "chat_db", return_value=db),
@@ -2262,7 +2374,7 @@ async def test_dispatch_happy_path_claims_and_dispatches(impersonated: bool) -> 
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     dispatch_turn_mock = AsyncMock()
     invalidate = AsyncMock()
     with (
@@ -2310,7 +2422,7 @@ async def test_dispatch_rolls_claim_back_on_dispatch_failure() -> None:
     db = MagicMock()
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.update_chat_session_status = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
     dispatch_turn_mock = AsyncMock(side_effect=RuntimeError("RabbitMQ blip"))
     with (
         _patch_queued_list([head]),

@@ -2,13 +2,16 @@ import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/i
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { AuthCard } from "@/components/auth/AuthCard";
+import { VerifyEmailAction } from "@/components/auth/VerifyEmailAction/VerifyEmailAction";
+import { needsVerifiedEmail } from "@/services/org-team/invitation-refusal";
+import { invitedRole } from "@/services/org-team/invitation-words";
 
-import { roleDescription } from "../helpers";
 import { SignedInAs } from "./SignedInAs";
 
 interface Props {
   details: InvitationDetailsResponse;
   userEmail: string | null;
+  invitePath: string;
   refusal: string | null;
   isAccepting: boolean;
   isDeclining: boolean;
@@ -20,6 +23,7 @@ interface Props {
 export function ReadyView({
   details,
   userEmail,
+  invitePath,
   refusal,
   isAccepting,
   isDeclining,
@@ -33,7 +37,7 @@ export function ReadyView({
       <div className="flex w-full flex-col items-center gap-6">
         <Text variant="body" tone="muted" className="text-center">
           {details.invited_by ?? "Someone"} invited you to join{" "}
-          {details.org_name} on AutoGPT as {roleDescription(details)}.
+          {details.org_name} on AutoGPT as {invitedRole(details)}.
         </Text>
         <Text variant="small" tone="muted" className="text-center">
           Once you join, you can switch to {details.org_name} from the account
@@ -48,6 +52,9 @@ export function ReadyView({
           >
             {refusal}
           </Text>
+        ) : null}
+        {userEmail && needsVerifiedEmail(refusal) ? (
+          <VerifyEmailAction email={userEmail} next={invitePath} />
         ) : null}
         <div className="flex w-full flex-col gap-3 sm:flex-row">
           <Button

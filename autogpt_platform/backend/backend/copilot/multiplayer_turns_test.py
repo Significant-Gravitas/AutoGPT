@@ -9,11 +9,11 @@ import pytest_asyncio
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from backend.api.features.chat.routes import _refuse_someone_elses_turn
 from backend.api.features.orgs.db import create_org
 from backend.copilot import db as chat_db
 from backend.copilot import participants_db, stream_registry
 from backend.copilot.active_turns import release_turn_slot
+from backend.copilot.chats.admission import refuse_someone_elses_turn
 from backend.copilot.executor import utils as executor_utils
 from backend.copilot.model import (
     cache_chat_session,
@@ -95,9 +95,9 @@ async def test_a_participants_message_runs_as_them_in_the_creators_slot(
     ]
 
     # Only the sender's own follow-ups join the running turn.
-    await _refuse_someone_elses_turn(session, chat.bob)
+    await refuse_someone_elses_turn(session, chat.bob)
     with pytest.raises(HTTPException) as refused:
-        await _refuse_someone_elses_turn(session, chat.alice)
+        await refuse_someone_elses_turn(session, chat.alice)
     assert refused.value.status_code == 409
 
     # Completion gives the slot back to the creator it was taken from.

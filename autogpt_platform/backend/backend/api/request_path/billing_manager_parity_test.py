@@ -75,8 +75,10 @@ ORG_BILLING: dict[str, Billing] = {
     "GET /api/credits/refunds": "refused to the member",
     "GET /api/credits/invoices": "refused to the member",
     "POST /api/credits/auto-top-up": "refused to the member",
+    "GET /api/orgs/{org_id}/invitations": "refused to the member",
     "GET /api/orgs/{org_id}/spend": "everyone's charges",
     "GET /api/home": "the balance",
+    "GET /api/orgs/{org_id}/plan": "renewing",
     "GET /api/orgs/{org_id}/plan-status": "renewing",
 }
 TEAM_BILLING: dict[str, Billing] = {

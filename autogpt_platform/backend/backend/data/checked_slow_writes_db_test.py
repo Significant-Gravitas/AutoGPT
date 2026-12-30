@@ -129,9 +129,9 @@ async def test_a_save_whose_credentials_take_long_holds_no_lock_meanwhile(
     )
     checks = library_db.before_graph_activate
 
-    async def slow_token_refresh(graph: Any, user_id: str) -> Any:
+    async def slow_token_refresh(graph: Any, **asked: Any) -> Any:
         await asyncio.sleep(SLOW)
-        return await checks(graph, user_id=user_id)
+        return await checks(graph, **asked)
 
     monkeypatch.setattr(library_db, "before_graph_activate", slow_token_refresh)
     before = _counts("update_graph_in_library")
@@ -286,9 +286,9 @@ class _Trigger:
         self.written.append(f"webhook {webhook_id}")
         return self._preset(webhook_id), self.replaced
 
-    async def _delete(self, **_kwargs: Any) -> str:
+    async def _delete(self, *, detached: list[str], **_kwargs: Any) -> None:
         self.written.append("deleted")
-        return self.replaced
+        detached.append(self.replaced)
 
     async def _create(
         self, *, user_id: str, preset: Any, webhook_id: str, **kwargs: Any

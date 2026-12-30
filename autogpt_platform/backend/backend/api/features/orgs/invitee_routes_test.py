@@ -21,6 +21,16 @@ NOW = datetime.now(timezone.utc)
 INVITED = "sam@example.com"
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [EMAIL_NOT_PROVEN, invitation_routes.ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL],
+)
+def test_a_refusal_for_an_unproven_address_starts_as_the_web_app_reads_it(refusal):
+    """The web app offers to verify the address by how these start:
+    ``VERIFY_EMAIL_REFUSAL`` in ``services/org-team/invitation-refusal.ts``."""
+    assert refusal.startswith("Verify your email address")
+
+
 def _invitation(**overrides):
     invitation = MagicMock()
     invitation.id = "inv-1"
@@ -214,11 +224,11 @@ class TestByID:
     @pytest.fixture(autouse=True)
     def edges(self, mocker):
         self.org_gate = mocker.patch.object(
-            invitee_routes, "require_org_collaboration", AsyncMock(return_value=None)
+            invitation_routes, "org_collaboration_enabled", AsyncMock(return_value=True)
         )
         self.proven = mocker.patch.object(
             invitee_routes,
-            "get_user_email_verification",
+            "has_proven_email",
             AsyncMock(return_value=True),
         )
         self.join = mocker.patch.object(

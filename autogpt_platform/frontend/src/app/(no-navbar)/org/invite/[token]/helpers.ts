@@ -58,7 +58,7 @@ function viewForError(error: unknown): InviteView {
   return "error";
 }
 
-function invitePath(token: string) {
+export function invitePath(token: string) {
   return `/org/invite/${token}`;
 }
 
@@ -68,16 +68,4 @@ export function getLoginRedirect(token: string) {
 
 export function getSignupRedirect(token: string) {
   return `/signup?next=${encodeURIComponent(invitePath(token))}`;
-}
-
-export function roleDescription(details: {
-  is_admin: boolean | null;
-  is_billing_manager: boolean | null;
-}) {
-  if (details.is_admin && details.is_billing_manager) {
-    return "an admin and billing manager";
-  }
-  if (details.is_admin) return "an admin";
-  if (details.is_billing_manager) return "a billing manager";
-  return "a member";
 }

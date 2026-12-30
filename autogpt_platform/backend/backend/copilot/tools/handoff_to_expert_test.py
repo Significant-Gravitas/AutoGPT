@@ -52,9 +52,13 @@ def _session(
     # delegator id would send the chain walk off reading ancestors.
     sess.metadata.origin = origin
     sess.metadata.delegated_by_session_id = None
+    sess.metadata.team_expert = False
     sess.metadata.autopilot_mode = None
     sess.metadata.source_platform = source_platform
     sess.expert_id = expert_id
+    sess.is_multiplayer = False
+    sess.external_team_id_restriction = None
+    sess.messages = []
     return sess
 
 
@@ -108,6 +112,7 @@ def roster(monkeypatch):
         lambda: db,
         raising=True,
     )
+    monkeypatch.setattr("backend.copilot.expert_context.experts_db", lambda: db)
     return experts
 
 
@@ -153,6 +158,7 @@ def mock_sessions(monkeypatch, deleted_sessions):
         # Without this the MagicMock answers any origin assertion truthily, so
         # a test for origin propagation would pass with the kwarg dropped.
         sess.metadata.origin = kwargs.get("origin")
+        sess.metadata.for_workflow = kwargs.get("for_workflow")
         sess.metadata.handed_off_from_expert_id = kwargs.get(
             "handed_off_from_expert_id"
         )
@@ -317,20 +323,27 @@ class TestGuards:
         assert isinstance(r, ErrorResponse)
         assert "paused" in r.message
 
+    @pytest.mark.parametrize(
+        ("elsewhere", "others_read"),
+        [("organization_id", False), ("team_id", True)],
+    )
     @pytest.mark.asyncio
     async def test_target_from_another_workspace_is_rejected(
-        self, roster, mock_turn, mock_sessions
+        self, roster, mock_turn, mock_sessions, elsewhere, others_read
     ):
-        roster["expert-b"].team_id = "other-team"
+        """Another organization's; another team's, where others are in the chat."""
+        setattr(roster["expert-b"], elsewhere, "another")
+        session = _session()
+        session.is_multiplayer = others_read
         response = await HandoffToExpertTool()._execute(
             user_id="alice",
-            session=_session(),
+            session=session,
             expert_id="expert-b",
             prompt="hi",
         )
 
         assert isinstance(response, ErrorResponse)
-        assert "on this team" in response.message
+        assert "you can work with here" in response.message
         assert mock_sessions == []
         mock_turn.assert_not_awaited()
 
@@ -476,6 +489,21 @@ class TestTransfer:
             prompt="own the weekly summary",
         )
         assert mock_sessions[0].metadata.origin == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("for_workflow", [True, False])
+    async def test_a_workflows_chat_opens_a_thread_of_that_kind(
+        self, for_workflow, roster, mock_turn, mock_sessions
+    ):
+        parent = _session(expert_id="expert-a")
+        parent.metadata.for_workflow = for_workflow
+        await HandoffToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="own the weekly summary",
+        )
+        assert mock_sessions[0].metadata.for_workflow is for_workflow
 
     @pytest.mark.asyncio
     async def test_the_result_carries_the_tree_state(
@@ -817,20 +845,23 @@ class TestHandoffPolling:
         sub.metadata.handed_off_from_expert_id = "expert-a"
         return sub
 
-    def test_source_session_cannot_poll_a_handed_off_sub(self) -> None:
+    @pytest.mark.asyncio
+    async def test_source_session_cannot_poll_a_handed_off_sub(self) -> None:
         source = _session(session_id="s1", expert_id="expert-a")
-        assert _in_caller_scope(self._sub(), source) is False
+        assert await _in_caller_scope("alice", self._sub(), source) is False
 
-    def test_receiving_expert_scope_still_reads_its_own_task(self) -> None:
+    @pytest.mark.asyncio
+    async def test_receiving_expert_scope_still_reads_its_own_task(self) -> None:
         target = _session(session_id="s2", expert_id="expert-b")
-        assert _in_caller_scope(self._sub(), target) is True
+        assert await _in_caller_scope("alice", self._sub(), target) is True
 
-    def test_delegation_without_handoff_keeps_the_capability(self) -> None:
+    @pytest.mark.asyncio
+    async def test_delegation_without_handoff_keeps_the_capability(self) -> None:
         sub = _session(session_id="inner-1", expert_id="expert-b")
         sub.metadata.delegated_by_session_id = "s1"
         sub.metadata.handed_off_from_expert_id = None
         source = _session(session_id="s1", expert_id="expert-a")
-        assert _in_caller_scope(sub, source) is True
+        assert await _in_caller_scope("alice", sub, source) is True
 
 
 class TestExpertToolGate:
@@ -839,7 +870,14 @@ class TestExpertToolGate:
     experts_enabled=False for user_id=None)."""
 
     def test_flag_off_disables_every_team_group(self) -> None:
-        expected = ["experts", "expert_admin", "delegation", "expert_resources"]
+        expected = [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+            "routines",
+            "routine_run",
+        ]
         assert (
             expert_tool_disabled_groups(experts_enabled=False, expert_id=None)
             == expected
@@ -851,13 +889,14 @@ class TestExpertToolGate:
 
     def test_plain_session_loses_expert_session_tools(self) -> None:
         assert expert_tool_disabled_groups(experts_enabled=True, expert_id=None) == [
-            "experts"
+            "experts",
+            "routine_run",
         ]
 
     def test_expert_session_loses_staffing_tools(self) -> None:
         assert expert_tool_disabled_groups(
             experts_enabled=True, expert_id="expert-a"
-        ) == ["expert_admin"]
+        ) == ["expert_admin", "routine_run"]
 
 
 class TestExecuteToolEnforcesDisabledGroups:

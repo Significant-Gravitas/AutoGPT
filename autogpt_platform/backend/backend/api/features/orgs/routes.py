@@ -13,6 +13,7 @@ from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, Depends, HTTPException, Query, Security, UploadFile
 from fastapi.responses import StreamingResponse
+from prisma.models import OrgCustomerSetup
 
 from backend.api.features.store import exceptions as store_exceptions
 from backend.api.features.store import media as store_media
@@ -24,13 +25,14 @@ from backend.api.live_auth import (
 )
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data import org_spend
-from backend.data.entitlement import covering_org_to_open
+from backend.data.entitlement import covering_org_to_open, is_user_paywalled
 from backend.data.spend_view import SpendView
 from backend.data.tenancy import live_org_context_barrier, live_org_permission_barrier
 from backend.util.settings import Settings
 
 from . import db as org_db
 from . import member_removal
+from .customer_setup_creation import setup_awaiting_creation
 from .model import (
     CreateAliasRequest,
     CreateOrgRequest,
@@ -42,6 +44,7 @@ from .model import (
     UpdateMemberRequest,
     UpdateOrgData,
     UpdateOrgRequest,
+    WaitingPlanTerms,
 )
 from .rollout import (
     org_collaboration_enabled,
@@ -85,12 +88,14 @@ async def create_org(
 ) -> OrgResponse:
     """Create a team organization owned by the caller. Needs organizations
     turned on for the caller's own account, not only inherited access."""
-    await require_org_creation(user_id)
+    needs_grant = await require_org_creation(user_id)
     return await org_db.create_org(
         name=request.name,
         slug=request.slug,
         user_id=user_id,
         description=request.description,
+        needs_grant=needs_grant,
+        for_team_plan=request.for_team_plan,
     )
 
 
@@ -134,12 +139,50 @@ async def get_default_org(
     can_create, covering = await asyncio.gather(
         org_creation_enabled(user_id), _covering_org_id(user_id, org.id)
     )
+    # One read by an indexed column for an account that may create, and none for
+    # anyone else: this answers every page load.
+    is_ready, setup = await _team_plan_ready(user_id) if can_create else (False, None)
+    is_waiting: bool | None = False
+    if covering is None:
+        is_waiting = await _meets_the_paywall(user_id, org.id) if is_ready else is_ready
     return DefaultOrgResponse(
         **org.model_dump(),
         default_team=default_team,
         can_create_organization=can_create,
         covering_org_id=covering,
+        team_plan_ready=is_ready,
+        team_plan_waiting=is_waiting,
+        team_plan_organization_name=setup.organizationName if setup else None,
+        team_plan_about=setup.about if setup else None,
+        team_plan_terms=WaitingPlanTerms.of(setup) if setup else None,
     )
+
+
+async def _team_plan_ready(user_id: str) -> tuple[bool | None, OrgCustomerSetup | None]:
+    """Whether a team plan starts with the organization *user_id* creates next,
+    and which; None when it can't be read."""
+    try:
+        setup = await setup_awaiting_creation(user_id)
+        return setup is not None, setup
+    except Exception:
+        logger.warning(
+            f"Could not read whether a plan waits for user {user_id[:8]}",
+            exc_info=True,
+        )
+        return None, None
+
+
+async def _meets_the_paywall(user_id: str, personal_org_id: str) -> bool | None:
+    """Whether *user_id*'s personal organization would ask them for a plan;
+    None when it can't be read."""
+    try:
+        return await is_user_paywalled(user_id, personal_org_id)
+    except Exception:
+        logger.warning(
+            f"Could not read whether user {user_id[:8]} meets the paywall",
+            exc_info=True,
+        )
+        return None
 
 
 async def _covering_org_id(user_id: str, personal_org_id: str) -> str | None:
@@ -198,8 +241,9 @@ async def update_org(
             name=request.name,
             slug=request.slug,
             description=request.description,
-            avatar_url=request.avatar_url,
             memory_hold_buffer=request.memory_hold_buffer,
+            members_computers_allowed=request.members_computers_allowed,
+            members_screens_allowed=request.members_screens_allowed,
         ),
         actor_user_id=ctx.user_id,
     )

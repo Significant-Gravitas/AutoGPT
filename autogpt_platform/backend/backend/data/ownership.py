@@ -11,7 +11,8 @@ anyone leaves or deletes their account, and a member acts on it by their role
 where it lives (`require_shared_role`). Someone who may only look at a team
 (`team_access`) views its rows and joins it to act on them; without joining,
 an owner or admin of the organization may still remove a connection there,
-and see or stop a workflow's shares (`grant_access`), but not share one.
+and see or stop a workflow's shares (`grant_access`), but not share one. In the
+team, they also add and give its connections, as its admins do.
 New work in a team organization belongs to its team, or to the
 org in the org's home; a personal organization's work stays its person's
 (`owner_type_for_new_row`).
@@ -31,6 +32,7 @@ from autogpt_libs.auth.permissions import (
 from prisma import Prisma
 from prisma.enums import OwnerType, TeamJoinPolicy
 from prisma.models import OrgMember, Team, TeamMember
+from pydantic import BaseModel, ConfigDict
 
 from backend.data.db import prisma
 from backend.util.exceptions import NotAuthorizedError
@@ -51,7 +53,8 @@ class SharedAction(str, Enum):
 
 # The role each action needs: in the org's home, then in a team. Someone who
 # only views a team may VIEW there and, as the org's owner or an admin,
-# REMOVE_CONNECTION; nothing else (`shared_role_refusal`).
+# REMOVE_CONNECTION; nothing else (`shared_role_refusal`). In a team, the org's
+# owner and admins may also MANAGE_CONNECTIONS, whatever their role in it.
 _ROLES: dict[SharedAction, tuple[OrgAction, TeamAction]] = {
     SharedAction.VIEW: (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS),
     SharedAction.EDIT: (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS),
@@ -72,6 +75,9 @@ _ROLES: dict[SharedAction, tuple[OrgAction, TeamAction]] = {
         TeamAction.MANAGE_CREDENTIALS,
     ),
 }
+
+# Where a row lives: its organization, and its team, or None at the org's home.
+Place = tuple[str | None, str | None]
 
 NOT_A_MEMBER = "You're not a member of the organization this belongs to."
 NOT_IN_THE_TEAM = "This belongs to a team you're not in."
@@ -155,13 +161,69 @@ async def shared_role_refusal(
 
     They need an active membership of the live organization. On the org's
     row their role there decides. On a team's row they need an active
-    membership of the team, not archived, whose role allows it. Someone who
-    may only look at the team (`team_access`) may VIEW its rows and do nothing
-    else there until they join it, except that the organization's owner and
-    admins may REMOVE_CONNECTION on any of its live teams, in it or not.
+    membership of the team, not archived, whose role allows it; the
+    organization's owner and admins need no more than that membership to
+    MANAGE_CONNECTIONS. Someone who may only look at the team (`team_access`)
+    may VIEW its rows and do nothing else there until they join it, except that
+    the organization's owner and admins may REMOVE_CONNECTION on any of its live
+    teams, in it or not.
     """
     refusal, _, _ = await _decide(user_id, organization_id, team_id, action, client)
     return refusal
+
+
+def may_delete(context: RequestContext) -> bool:
+    """`shared_role_refusal` for a delete, answered from the caller's live
+    roles where the row lives, which the request has read already: at the
+    org's home, or in a live team as its member."""
+    org_action, team_action = _ROLES[SharedAction.DELETE]
+    if context.team_id is None:
+        return check_org_permission(context, org_action)
+    return (
+        check_org_permission(context, OrgAction.VIEW_RESOURCES)
+        and not context.team_view_only
+        and check_team_permission(context, team_action)
+    )
+
+
+async def deletable_places(user_id: str, places: set[Place]) -> set[Place]:
+    """Which of *places* *user_id*'s role lets them delete a row in, by the
+    rules of `shared_role_refusal`, read for all of them in one query."""
+    members = await OrgMember.prisma().find_many(
+        where={
+            "userId": user_id,
+            "orgId": {"in": list({org for org, _ in places if org is not None})},
+            "status": "ACTIVE",
+            "Org": {"is": {"deletedAt": None}},
+        },
+        include={
+            "Org": {
+                "include": {
+                    "Teams": {
+                        "where": {
+                            "id": {"in": [t for _, t in places if t is not None]}
+                        },
+                        "include": {
+                            "Members": {
+                                "where": {"userId": user_id, "status": "ACTIVE"}
+                            }
+                        },
+                    }
+                }
+            }
+        },
+    )
+    allowed: set[Place] = set()
+    for member in members:
+        context = _context(member)
+        if may_delete(context):
+            allowed.add((member.orgId, None))
+        for team in (member.Org.Teams if member.Org else None) or []:
+            team_member = team.Members[0] if team.Members else None
+            refusal, _ = decide_in_team(context, team, team_member, SharedAction.DELETE)
+            if refusal is None:
+                allowed.add((member.orgId, team.id))
+    return allowed & places
 
 
 async def shared_access(
@@ -196,6 +258,40 @@ async def shared_access_in_team(
     return (None if refusal is not None else access), team
 
 
+class TeamRoles(BaseModel):
+    """Someone's live roles where a team's rows live."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    # Their roles in the organization, and whether it is personal.
+    org: RequestContext
+    team: Team
+    access: TeamAccess
+    is_team_admin: bool
+
+
+async def team_roles(
+    user_id: str, organization_id: str, team_id: str, client: Prisma | None = None
+) -> TeamRoles | None:
+    """*user_id*'s live roles in the organization and its live team *team_id*,
+    when they may see the team's rows (`decide_in_team`); None otherwise."""
+    db = client or prisma
+    org_member = await _active_org_member(db, user_id, organization_id)
+    if org_member is None:
+        return None
+    org = _context(org_member)
+    team, team_member = await _team_with_membership(db, org_member, team_id)
+    refusal, access = decide_in_team(org, team, team_member, SharedAction.VIEW)
+    if refusal is not None or access is None or team is None:
+        return None
+    return TeamRoles(
+        org=org,
+        team=team,
+        access=access,
+        is_team_admin=team_member is not None and team_member.isAdmin,
+    )
+
+
 async def member_organization_ids(user_id: str) -> list[str]:
     """The organizations *user_id* is an active member of: the only places a
     row a team or an organization owns, which names no user, can be theirs to
@@ -219,15 +315,7 @@ async def _decide(
     if organization_id is None:
         return NOT_A_MEMBER, None, None
     db = client or prisma
-    org_member = await db.orgmember.find_first(
-        where={
-            "userId": user_id,
-            "orgId": organization_id,
-            "status": "ACTIVE",
-            "Org": {"is": {"deletedAt": None}},
-        },
-        include={"Org": True},
-    )
+    org_member = await _active_org_member(db, user_id, organization_id)
     if org_member is None:
         return NOT_A_MEMBER, None, None
     org_action, _ = _ROLES[action]
@@ -285,6 +373,11 @@ def decide_in_team(
     if access is TeamAccess.VIEW or team_member is None:
         # Looking is all they may do there; anything else takes joining.
         return (None if action is SharedAction.VIEW else NOT_IN_THE_TEAM), access
+    if action is SharedAction.MANAGE_CONNECTIONS and check_org_permission(
+        org_context, OrgAction.MANAGE_ORG_CREDENTIALS
+    ):
+        # In the team, they also add and give its connections.
+        return None, access
     in_team = org_context.in_team(
         live.id,
         is_admin=team_member.isAdmin,
@@ -293,6 +386,21 @@ def decide_in_team(
     if check_team_permission(in_team, _ROLES[action][1]):
         return None, access
     return ROLE_REFUSES, access
+
+
+async def _active_org_member(
+    db: Prisma, user_id: str, organization_id: str
+) -> OrgMember | None:
+    """*user_id*'s active membership of the live organization, with it."""
+    return await db.orgmember.find_first(
+        where={
+            "userId": user_id,
+            "orgId": organization_id,
+            "status": "ACTIVE",
+            "Org": {"is": {"deletedAt": None}},
+        },
+        include={"Org": True},
+    )
 
 
 async def _team_with_membership(

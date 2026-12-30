@@ -7,7 +7,7 @@ import {
   groupedRead,
   type SidebarChat,
 } from "@/components/layout/AppSidebar/components/RecentChats/__tests__/sidebarBackend";
-import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
+import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -19,12 +19,14 @@ import {
   TEAM_HEADER_NAME,
 } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
   act,
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -294,7 +296,7 @@ function openTheApp({ withAccountMenu = false, also }: OpenOptions = {}) {
 // Signing back in opens it afresh, on whatever answer it has cached.
 function AccountMenuWhileSignedIn() {
   const user = useAuthStore((state) => state.user);
-  return user ? <AccountMenuOrgList /> : null;
+  return user ? <SwitchToList person={{}} onSwitch={() => {}} /> : null;
 }
 
 async function passTime(ms: number) {
@@ -616,6 +618,29 @@ describe("an organization the server stops letting the member use", () => {
     );
     expect(personalLookups).toBe(2);
     expect(await screen.findByText("My own notes")).toBeDefined();
+  });
+
+  it("when the personal organization can't be looked up at all, stops waiting, so Billing can offer a retry that opens one", async () => {
+    let isDown = true;
+    answerPersonalLookup = async () =>
+      isDown
+        ? HttpResponse.json({ detail: "unavailable" }, { status: 503 })
+        : HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await waitFor(() => expect(personalLookups).toBe(1));
+
+    await loseTheTeamOrg();
+
+    const scope = renderHook(() => usePlanScope());
+    await waitFor(() => expect(scope.result.current).toBe("unknown"));
+    expect(personalLookups).toBe(2);
+
+    isDown = false;
+    act(() => useOrgTeamStore.getState().retryLookup());
+
+    await waitFor(() => expect(scope.result.current).toBe("personal"));
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
   });
 
   it("doesn't ask again for a member who signed out while the lookup a lost organization waited on was still out", async () => {

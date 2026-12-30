@@ -206,7 +206,7 @@ const FULL_UUID =
  *  doesn't supply its own ``fileUrlBuilder``.  Centralising it here
  *  keeps the owner-side default in one place. */
 export function defaultWorkspaceFileUrl(fileId: string): string {
-  return `/api/proxy${getGetWorkspaceDownloadFileByIdUrl(fileId)}`;
+  return `/api/proxy${getGetWorkspaceDownloadFileByIdUrl(encodeURIComponent(fileId))}`;
 }
 
 export function extractWorkspaceArtifacts(

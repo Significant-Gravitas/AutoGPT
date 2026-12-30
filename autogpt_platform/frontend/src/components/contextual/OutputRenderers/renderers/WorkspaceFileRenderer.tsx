@@ -49,8 +49,9 @@ const audioExtensions: Record<string, string> = {
 };
 
 function buildDownloadURL(fileID: string, metadata?: OutputMetadata): string {
+  const encodedID = encodeURIComponent(fileID);
   if (metadata?.shareToken) {
-    return `/api/proxy/api/public/shared/${metadata.shareToken}/files/${fileID}/download`;
+    return `/api/proxy/api/public/shared/${metadata.shareToken}/files/${encodedID}/download`;
   }
   if (metadata && ("organizationId" in metadata || "teamId" in metadata)) {
     return getWorkspaceDownloadHref(
@@ -59,7 +60,7 @@ function buildDownloadURL(fileID: string, metadata?: OutputMetadata): string {
       metadata.teamId ?? null,
     );
   }
-  return `/api/proxy/api/workspace/files/${fileID}/download`;
+  return `/api/proxy/api/workspace/files/${encodedID}/download`;
 }
 
 function canRenderWorkspaceFile(value: unknown): boolean {

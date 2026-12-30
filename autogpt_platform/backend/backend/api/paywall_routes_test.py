@@ -17,7 +17,10 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
 from backend.api.rest_api import app
-from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement import (
+    enforce_payment_paywall,
+    enforce_payment_paywall_to_read,
+)
 
 # These check in the handler, because whether the request does paid work
 # depends on its input: a chat's model route (the platform needs a plan, a
@@ -121,7 +124,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/orgs/{org_id}/members",
     "DELETE /api/orgs/{org_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/members/{uid}",
-    # The banner that says the plan has ended, so it reads while refused.
+    # The Billing page says a plan is missing or has ended, so it reads while
+    # refused, as does the banner.
+    "GET /api/orgs/{org_id}/plan",
     "GET /api/orgs/{org_id}/plan-status",
     "POST /api/orgs/{org_id}/transfer-ownership",
     "GET /api/orgs/{org_id}/workspaces",
@@ -137,6 +142,27 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/members",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
+    # A team sees, changes and stops the experts it has. Hiring, raising,
+    # adding a workflow or a connection and resuming check the
+    # organization's plan. The approval mode is only what new chats start on:
+    # nothing acts on it until a message, and each message checks the plan.
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/avatar",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections/{credential_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/mode",
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/profile",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}",
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/runs/{session_id}/messages",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
     "GET /api/platform-linking/links",
     "DELETE /api/platform-linking/links/{link_id}",
     "GET /api/platform-linking/platforms",
@@ -148,6 +174,10 @@ OPEN_WHILE_PAYWALLED = {
     # A phone registers and leaves like a browser's Web Push subscription.
     "DELETE /api/push/devices",
     "POST /api/push/devices",
+    # So do the lock screen tasks it follows: a paywalled account starts no
+    # turn to follow, and one that ends must still be able to leave.
+    "DELETE /api/push/live-activities",
+    "POST /api/push/live-activities",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
     # A tab saying it is in use only decides where a notification goes.
@@ -321,6 +351,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/review/pending",
     "GET /api/review/session/{chat_session_id}",
     "GET /api/review/session/{chat_session_id}/answered",
+    "GET /api/routines",
+    "GET /api/routines/{routine_id}/runs",
     "GET /api/schedules",
     "GET /api/schedules/followups",
     "GET /api/schedules/followups/paused",
@@ -344,6 +376,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/workspace/storage/usage",
     # Stopping, deleting or revoking.
     "DELETE /api/chat/sessions/{session_id}",
+    "DELETE /api/chat/sessions/{session_id}/folders/{folder_id}",
     "DELETE /api/chat/sessions/{session_id}/at-reset/{kind}",
     "POST /api/chat/sessions/{session_id}/cancel",
     "DELETE /api/chat/sessions/{session_id}/share",
@@ -360,6 +393,8 @@ OPEN_WHILE_PAYWALLED = {
     # what checks the paywall.
     "POST /api/experts/{expert_id}/routines/{routine_id}/disable",
     "DELETE /api/experts/{expert_id}/routines/{routine_id}",
+    "POST /api/routines/{routine_id}/disable",
+    "DELETE /api/routines/{routine_id}",
     "DELETE /api/graphs/{graph_id}",
     "DELETE /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/stop",
@@ -499,7 +534,9 @@ CLOSED_SAMPLES = [
 def test_every_route_checks_the_paywall_or_is_listed_open():
     unlisted, checked_but_listed = [], []
     for key, route in _routes_with_a_user():
-        checked = _depends_on(route.dependant, enforce_payment_paywall)
+        checked = _depends_on(route.dependant, enforce_payment_paywall) or _depends_on(
+            route.dependant, enforce_payment_paywall_to_read
+        )
         listed = (
             key in OPEN_WHILE_PAYWALLED
             or key in CHECKED_IN_HANDLER
@@ -518,6 +555,14 @@ def test_every_route_checks_the_paywall_or_is_listed_open():
         f"These routes check the paywall, so drop them from the open lists: "
         f"{sorted(checked_but_listed)}"
     )
+
+
+def test_only_what_shows_things_stays_open_in_a_read_only_organization():
+    assert {
+        key
+        for key, route in _routes_with_a_user()
+        if _depends_on(route.dependant, enforce_payment_paywall_to_read)
+    } == {"GET /api/workspace/files/{file_id}/preview"}
 
 
 def test_the_open_lists_name_only_routes_that_exist():

@@ -40,7 +40,122 @@ A transfer of ownership changes nobody's answer.
 ## Testing or selling a team plan
 
 A team plan is sold, not bought in the product: sales invoices the customer,
-then an AutoGPT admin sets the plan up.
+then an AutoGPT admin sets the plan up, in one step.
+
+### Set up a customer
+
+**Admin → Organization Access → Set up a customer** (`/api/admin/org-customer-setups`)
+takes the buyer's email, tier, seats, and optionally a last day, credits with
+their payment reference, a note, an organization name and a text about the
+company ([What a company says about itself](#what-a-company-says-about-itself)).
+It works before or after the buyer signs up, and they never hold an organization without its plan:
+
+- **Without a name,** they get organization access when they sign in, and the
+  organization they create (or convert from their personal one) starts with its
+  plan, seats and credits, in the same transaction. Until then onboarding and
+  the paywall ask them to create it rather than to buy a personal plan
+  (`team_plan_waiting` in `GET /api/orgs/default`). With payments off neither
+  page shows, so they create it from the account menu. `team_plan_ready` in the
+  same answer says that a plan waits to every account that may create an
+  organization, also to one no paywall would stop: it has a plan of its own, or
+  another organization's covers it. `team_plan_terms` gives them its tier,
+  seats, last day and credits, never the note or the payment reference. This
+  costs one read by an indexed column per call, and none for an account that may
+  not create.
+- **With a name,** the organization is made for them, ready the first time they
+  sign in.
+- **An account that created one team organization without a plan** gets
+  everything on that one, when the form gives no name or that organization's.
+  With another name, or when they created several, nothing is saved until the
+  admin picks: one of theirs, or a new organization with the name given. The
+  setup keeps that choice, the organization's id or the new one's name, and is
+  checked against it when it is applied: if the organization has a plan by then
+  or isn't theirs, or they have one of the new one's name, it waits for an admin
+  and never goes on another. One with neither goes on the only organization they
+  created that has no plan, or on the one they create; with several, an admin
+  chooses. A sign-in, an admin's save, the list and the creation of an
+  organization all ask the same function (`customer_setup_destination.place_of`).
+- **Any other organization they own is never touched:** one with a plan, ended
+  or canceled ones included, or one that someone else created and handed over.
+  The form refuses and points to **Team plans**, unless it names a new one.
+
+What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
+on the page with what it waits for. An admin can change or cancel it; canceling
+takes back the access it gave, unless an admin has turned organizations on for
+the account since, and turns off the team organizations they own that got it
+through the account and have no plan (one switched on by itself stays on), so nobody can create or use an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
+address is kept after it. The applying code locks the account, then the row
+(`backend/data/org_customer_setup.py`), then the organization's plan, which
+**Team plans** locks too: a plan set by hand meanwhile stays, and the setup waits.
+
+- **Proof of the address.** A setup applies only to the address an account
+  signs in with and has proved is its own, the rule for an invitation that makes
+  someone an admin or a billing manager (`backend/data/proven_email.py`): a
+  verified auth identity, which a Google sign-up gets too. An installation that
+  doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
+  password sign-up as "Email not verified" and gives it nothing. An
+  admin cancels the setup there and uses the steps below on the account.
+- **An account that exists already.** When the email belongs to an account,
+  whatever it signs in with, the form shows when it was created and last signed
+  in, and nothing is saved until the admin confirms it is the customer's
+  (`confirmed_account_id`): saved, the plan and the credits are theirs at once.
+  Changing a waiting setup, or giving it again, asks the same, also about an
+  account that claimed it. If another account has the address by the time it is
+  saved, nothing is, and the admin is asked again. A buyer who signs up or signs
+  in later is asked nothing: they have to prove the address.
+- **A payment reference adds its credits once,** whichever organization they are
+  for. Saving a setup with one that an organization's credits or another waiting
+  setup has is refused, saying where it is; so is adding it by hand to a second
+  organization, or while a setup waits with it (change or cancel that one first).
+  Capitals, spaces and unseen characters make no difference; it is kept and shown
+  as typed.
+- **When it is applied.** `POST /api/auth/user`, which every sign-in calls once
+  the account and its personal organization exist. A failure there is logged,
+  leaves the setup whole and never fails the sign-in; the next sign-in tries
+  again. Saving or changing a setup also tries at once.
+- **A last day that passed while it waited** gives nothing, at sign-in and to an
+  organization they create or convert: the page says so, and an admin changes it
+  or cancels. It passes when the plan itself would stop counting, so
+  `ORG_PLAN_GRACE_DAYS` applies.
+- **A name they came to use meanwhile,** for an organization the setup can't go
+  on, leaves it waiting: the page says so, and an admin gives another name or
+  cancels.
+- **Taking access back wins.** Turning organizations off for the account stops
+  its waiting setup, claimed or not. Turning them on by hand doesn't start it
+  again; saving the setup again does, and gives the access back. A setup saved
+  for an address the account hasn't verified isn't the account's, so it goes on
+  waiting: the page and the answer (`setup_keeps_waiting`) say so, and an admin
+  who means to stop it cancels it.
+- **Once claimed, it stays theirs.** A setup claimed at a sign-in belongs to that
+  account, also if its address changes or loses its proof later. The proof
+  decides who may take a setup, not who keeps it.
+- **Creating it from "Your team plan is ready"** either starts the plan or
+  creates nothing, and says so (`for_team_plan` in `POST /api/orgs`). A creation
+  that rests on an admin's grant asks for the grant again as it is written.
+- **During a rollout, save no setup until every server runs this version.** An
+  older one doesn't know the table: it would erase an account without its setup,
+  or give access by hand that canceling the setup then takes back. Before going
+  back to an older version, cancel the setups that wait.
+- **An account being erased takes no setup.** Saving one holds the account's
+  lock, as its erasure does: it is refused once the erasure has begun, and one
+  saved before goes with the account.
+- **A closed or banned account** gets nothing, and the page says so. Erasing a
+  closed account deletes a setup it claimed or whose address it proved.
+- **With organizations forced off** (`FORCE_FLAG_SHOW_ORG_SETTINGS=false`),
+  setups wait.
+- **The text about the company** becomes the organization's when the setup goes
+  on it, unless the organization has one. A buyer who creates it from "Your team
+  plan is ready" finds it filled in, and what they send, an empty text included,
+  is what is kept.
+- **Personal details.** The note is kept with the organization's plan, and the
+  payment reference with its credits, as long as the organization is, so keep names
+  and addresses out of them. The setup's own audit entries hold only what was
+  sold and whether a note and a text about the company were given.
+
+### By hand
+
+For an account that needs something else, such as access without a plan or a
+change to a running plan:
 
 1. Turn organizations on for the buyer's account on **Admin → Organization
    Access**, with a note such as the invoice. Only an account with its own grant
@@ -79,6 +194,19 @@ the per-user checks in `backend/copilot/rate_limit.py` directly.
   own plans don't count there, so an owner with personal Pro is refused in their
   team organization until it has a plan, and the refusal asks for the
   organization's plan rather than a personal upgrade.
+- **The Advanced model** follows the same split, read from the chat's own
+  organization (`backend/util/entitlements.py`): a team's plan gives it from Max
+  up while the plan counts, and a member's own plan doesn't.
+  Their own ChatGPT connection goes by their own plan in a team too. With payments
+  off, a team no plan counts for goes by each member's own. A message queued on
+  Advanced whose team moves to a plan without it goes back to the member, with the
+  reason in the chat; one held by an ended plan waits for the renewal.
+- **To sell Advanced apart from the tier,** set `{"advanced_model_tier": true}` (or
+  `false` to withhold it) in the organization's `OrganizationSubscription.entitlements`:
+  it beats the tier while the plan counts, plan changes keep it, and there is no
+  admin control for it yet. Written straight into the database, it can take up to a
+  minute to apply, as servers cache the plan: clear that cache (`forget_org_plan`),
+  or wait a minute and check, before calling the change live.
 - With `ENABLE_PLATFORM_PAYMENT` off (self-hosted), nobody is refused and seats
   aren't counted.
 
@@ -89,13 +217,15 @@ The organization never disappears, and nothing in it is removed
 
 - **From 14 days before the end date,** its owners, admins and billing managers
   see a banner in the organization: "Acme's plan ends on Jan 15. Contact us to
-  renew." Members don't.
+  renew." Members don't see that banner, but
+  `GET /api/orgs/{org_id}/plan-status` tells every member the last day from then
+  on (`state` is `ending`, with `ends_at`).
 - **At the end date, plus the grace days,** it turns read-only. The grace days
   are one installation setting, `ORG_PLAN_GRACE_DAYS` (0 by default). During
   them everyone keeps full access under a banner: "The plan ended on Jan 15.
   Full access until Jan 22."
-- **Read-only:** everything stays visible, so workflows, chats and past results
-  still open. Runs, Otto turns (on any AI connection, onboarding interview
+- **Read-only:** everything stays visible, so workflows, chats, files and past
+  results still open. Runs, Otto turns (on any AI connection, onboarding interview
   turns included) and scheduled runs are refused with the `org_plan_ended`
   message, which ends "Contact AutoGPT to renew it." for owners, admins and
   billing managers and "Ask its owner to renew it." for everyone else. In
@@ -137,6 +267,36 @@ The organization never disappears, and nothing in it is removed
   every seat gets that tier's whole allowance, nothing is pooled. Each person's
   usage counters are their own in every organization.
 
+### What Billing shows
+
+In a team organization, **Settings → Billing** shows the organization's plan
+(`GET /api/orgs/{org_id}/plan`), never the person's own, and offers no personal
+plan or upgrade. `backend/data/org_plan_details.py` decides who sees what:
+
+- **Everyone:** the tier, whether the plan is in effect, has ended, was
+  canceled or was never set up, their own usage, and who to ask for a change.
+  With payments off, that no plan is needed.
+- **Owners, admins and billing managers:** also the seats, how many are taken,
+  and the last day, with a link that emails sales. This call tells members a
+  date only once it has passed; from two weeks before it, `plan-status` tells
+  them. The roles are those the live check
+  reads, so someone demoted while their request waits gets a member's answer.
+
+The page says only what the server refuses: without a plan, running workflows
+and chatting on AutoGPT's models, but not a chat on the person's own AI
+connection; once the plan has ended, everything.
+
+The plan's note is staff's, so nobody in the organization sees it.
+
+Its charges (`GET /api/credits/transactions`) are the ones the reader's role
+covers (`backend/data/spend_view.py`). They can be narrowed to a team
+(`team_id`, or `in_no_team` for the organization's own), to a person
+(`initiated_by_user_id`) and from a first day (`from`). A filter only leaves
+charges out of that list: a team or person the reader may not see gives an empty
+one, as one that doesn't exist does. A run counts whole, by its last entry, so
+its cost isn't cut at the first day, while `GET /api/orgs/{org_id}/spend` counts
+each entry by its own time.
+
 ### Where the plan lives
 
 `OrganizationSubscription`: `planTier`, `status`, and the `seats`, `endsAt` and
@@ -156,6 +316,15 @@ and converting a personal organization, drop the cached copy at once.
   expired invitation takes a seat again, since expiring gave its seat back.
 - Only the owner makes someone an admin or billing manager, or takes that away,
   on a member or on an invitation. Admins still invite and remove plain members.
+- The owner, admins and billing managers list who is invited, and to which
+  teams, expired invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting,
+  sending an invitation again and taking it back stay with the owner and admins,
+  and the list never carries an invitation's link or token.
+- One invitation to an address is pending at a time; creating another is
+  refused. The exception: the owner's invitation of a plain member revokes a
+  pending one that makes the same address an admin or billing manager, and takes
+  its place and its seat. Accepting such a role needs a proved address, so
+  this lets someone who can't prove theirs join and be given the role after.
 
 ### Joining
 
@@ -171,11 +340,17 @@ and converting a personal organization, drop the cached copy at once.
   or resending an invitation drops the cached access answers of the accounts
   it reaches, and the join page and Accept ask the database again before a
   cached "no" stands.
+- A refused answer to an invitation carries a `code` beside its sentence
+  (`orgs/invitation_refusal.py`), so a page can say it in words of its own:
+  `no_plan` when the organization's plan has ended or is missing, `no_free_seat`
+  when its seats are taken, and one for each other reason. One that isn't found
+  is a plain 404. Inviting without a free seat is refused with the same two.
 - "My invitations" in organization settings accepts or declines by id
   (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
   end of it. Without the link's token, the account must have proved its email
-  address is its own (a verified auth identity, or a Google sign-in); until it
-  has, its list (`GET /api/invitations/pending`) is empty.
+  address is its own (its sign-in is marked verified, and is for that address);
+  until it has, its list (`GET /api/invitations/pending`) is empty. The list says
+  who sent each one, as the email and its link do.
 
 ### Turning it off
 
@@ -216,6 +391,85 @@ and converting a personal organization, drop the cached copy at once.
 
 Every plan change and credit grant writes an `AuditLog` row (`entityType`
 `OrganizationSubscription` or `OrgCreditGrant`, actor = the admin).
+
+## Routines of a team's expert
+
+A routine of an expert that a team owns runs at its times, on the chat allowance of the
+manager who is responsible for it. Nobody is there to ask, so a run only reads, and does
+its reading in this order:
+
+1. **The web.** It opens the addresses its instructions name, and those that a search or a
+   page it opened gave it, exactly as they stood there. An account that itself searches,
+   opens pages, looks things up or asks a model counts as the web, the platform's own
+   included.
+2. **The team's accounts,** those picked for the routine, and what the expert stored. From
+   the first read on, the web is closed for the rest of the run, and with it the accounts
+   that count as the web. The others can still be read, as often as the run likes.
+3. **The last result.** The run asks for it, which closes the web as well. A result of a
+   run that read no account is shown from the start.
+
+Which side a service is on is one list, `backend/integrations/web_accounts.py`. A test
+fails for a new one until it is on it. One that searches the web and also keeps things, such
+as Exa, is on both: using it closes the web, and it closes with it.
+
+They have no switch of their own. A routine can be switched on where organizations are on
+and approvals are enforced for the manager.
+
+**Order of deployment.** The database manager first, then the chat executors, the workflow
+executors and the credential swap service, and the scheduler last: it starts the runs, and
+an executor from before them doesn't know what a run may do. To go back, take the
+scheduler first, and wait until the runs it queued and the workflows they started are done.
+
+**What a team's expert needs from its managers** is on their Home page. The threshold after
+which it waits for approval is a column of `Expert`, and the executors ask it through the
+database manager, so that goes first here too. An older one goes by the platform's default.
+
+## What a company says about itself
+
+**Settings → Organization → About \<name\>** is one text of up to 2,000
+characters, kept in `Organization.description`, without characters that show as
+nothing, so what people read is what the model reads. The two that hold an emoji
+or a word together (U+200D and U+200C) are kept for people, and the model gets the
+text without them. The owner and admins write it (the permission that renames the
+organization), and every member reads it there.
+**Create organization** and **Set up a customer** have the same field. An empty
+text clears it. Each change writes an `AuditLog` row
+(`ORGANIZATION_ABOUT_CHANGED`) with who made it and the text's length before and
+after, never the text. It follows the organizations gate above and has no flag of
+its own. A personal organization has no such text: its settings don't show one,
+no chat reads its description, and converting it drops that description, which
+one person wrote for themselves. A customer setup that goes on the converted
+organization still brings its text.
+
+Otto, a person's own expert and a team's expert all get it in a chat of that
+organization, as a `<company_context>` block (`backend/copilot/company_context.py`):
+
+- **Where.** In front of the chat's first message, beside `<user_context>`, on
+  both engines; never in the system prompt, which is the same for everyone. A
+  hire's getting-started card doesn't get it, and the person's first own message
+  after it does. It is read only for an active member of the chat's own
+  organization.
+- **An open chat** learns of a changed, removed or newly written text with the
+  person's next message. Once an `ORGANIZATION_ABOUT_CHANGED` row is later than
+  the chat's start (less a minute, for a save that was under way), the current text goes with each of its messages, or that there is none
+  any more, also when it is the first text again. It isn't stored. Every new way
+  to write the text has to write that row (`log_company_text`). Removing a text
+  tells open chats not to use it; what they were told stays in their history. A
+  chat that saw no change gets its text again when a compaction or a rebuilt
+  history drops the message that has it.
+- **The person's own answers.** Where there is a company text, the company name,
+  industry and size the person gave are left out of `<user_context>`: they may be
+  an earlier job's. Everything else they said still goes along. A team's expert
+  gets nothing about the person either way.
+- **A workflow's chat doesn't get it.** The prompt of an Otto block can come from
+  outside the organization, and its answer goes where the workflow sends it. Such
+  a chat, and each one it opens in turn, is marked `for_workflow`.
+- **It is background.** The block says so, and `SHARED_TOOL_NOTES` tells the model
+  how to read it. It is escaped, capped and quoted line by line. Its tag is one
+  only the server writes, so a typed one is removed, and the chat never shows it.
+  What approvals are judged by is what the person typed, without it.
+- **During a deploy** a worker that meets an older database service, which can't
+  answer for the text, starts the chat without it.
 
 ## Left out of the rollout
 
@@ -321,8 +575,12 @@ working the moment its owner stops being an active member:
   branch databases. `prisma migrate deploy` doesn't compare checksums, but
   `prisma migrate dev` asks to reset; update that migration's checksum in
   `_prisma_migrations` instead.
-- Deploy API, frontend, executor, scheduler, and other tenant-aware workers
-  together; do not run old unscoped workers against tenant-scoped writes.
+- Deploy API, DatabaseManager, frontend, executor, scheduler, and other
+  tenant-aware workers together; do not run old unscoped workers against
+  tenant-scoped writes. Change no plan override
+  (`OrganizationSubscription.entitlements`) until every server runs a version
+  that reads it: one that asks an older DatabaseManager is told of none, and
+  goes by the plan's tier.
 - With organizations off, verify personal work and cleanup still function and
   shared controls, direct API requests, and shared-memory tools are unavailable.
 - Turn organizations off with a shared context selected; ensure cached shared

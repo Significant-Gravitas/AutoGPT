@@ -1,4 +1,7 @@
+import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
 import { z } from "zod";
+
+const SLUG_MIN_LENGTH = 3;
 
 export const createOrgSchema = z.object({
   name: z
@@ -9,18 +12,25 @@ export const createOrgSchema = z.object({
   slug: z
     .string()
     .trim()
-    .min(3, "Slug must be at least 3 characters")
+    .min(SLUG_MIN_LENGTH, "Slug must be at least 3 characters")
     .max(50, "Slug must be 50 characters or less")
     .regex(
       /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
       "Lowercase letters, numbers and dashes only",
     ),
-  description: z
-    .string()
-    .trim()
-    .max(500, "Description must be 500 characters or less")
-    .optional(),
+  description: companyAboutSchema.optional(),
 });
+
+// The slug to start from for a name the person can't change. One too short for
+// the form, as a name with no Latin letter or digit gives, becomes "team" with
+// an ending of its own, since plain "team" is likely taken.
+export function slugForRequiredName(name: string): string {
+  if (!name) return "";
+  const slug = slugify(name);
+  return slug.length >= SLUG_MIN_LENGTH
+    ? slug
+    : `team-${crypto.randomUUID().slice(0, 8)}`;
+}
 
 export type CreateOrgFormValues = z.infer<typeof createOrgSchema>;
 

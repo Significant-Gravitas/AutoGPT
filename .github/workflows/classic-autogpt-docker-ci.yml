@@ -8,6 +8,11 @@ on:
       - '.github/actions/start-minio/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
+      - 'classic/direct_benchmark/**'
+      - 'classic/.dockerignore'
+      - 'classic/Dockerfile.autogpt'
+      - 'classic/pyproject.toml'
+      - 'classic/uv.lock'
   pull_request:
     branches: [ master, dev, release-* ]
     paths:
@@ -15,6 +20,11 @@ on:
       - '.github/actions/start-minio/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
+      - 'classic/direct_benchmark/**'
+      - 'classic/.dockerignore'
+      - 'classic/Dockerfile.autogpt'
+      - 'classic/pyproject.toml'
+      - 'classic/uv.lock'
 
 permissions:
   contents: read
@@ -149,8 +159,8 @@ jobs:
           docker run --env CI --env OPENAI_API_KEY \
             --network container:minio \
             --env S3_ENDPOINT_URL --env AWS_ACCESS_KEY_ID --env AWS_SECRET_ACCESS_KEY \
-            --entrypoint poetry ${{ env.IMAGE_NAME }} run \
-            pytest -v --cov=autogpt --cov-branch --cov-report term-missing \
+            --entrypoint pytest ${{ env.IMAGE_NAME }} \
+            -v --cov=autogpt --cov-branch --cov-report term-missing \
             --numprocesses=4 --durations=10 \
             original_autogpt/tests/unit original_autogpt/tests/integration 2>&1 | tee test_output.txt
 

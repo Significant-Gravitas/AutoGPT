@@ -1842,6 +1842,32 @@ async def test_a_delete_that_fails_after_detaching_still_prunes_its_webhook():
 
 
 @pytest.mark.asyncio
+async def test_a_prune_that_fails_after_a_failed_delete_keeps_the_deletes_error(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The provider can't be reached either: that is logged, and the caller
+    still gets the delete's own error."""
+    preset = _preset(webhook_id="wh-1")
+    with (
+        patch(f"{_PATH}.db.get_preset", new=AsyncMock(return_value=preset)),
+        patch(f"{_PATH}.db.set_preset_webhook", new=AsyncMock()),
+        patch(
+            f"{_PATH}.db.delete_preset",
+            new=AsyncMock(side_effect=RuntimeError("delete failed")),
+        ),
+        patch(
+            f"{_PATH}.get_webhook",
+            new=AsyncMock(side_effect=ConnectionError("provider unreachable")),
+        ),
+        caplog.at_level("WARNING", logger=_PATH),
+        pytest.raises(RuntimeError, match="delete failed"),
+    ):
+        await delete_preset_with_webhook_cleanup(user_id=_USER, preset_id="preset-1")
+
+    assert "provider unreachable" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_delete_without_webhook_skips_prune():
     with _delete_patches(preset=_preset(webhook_id=None)) as m:
         await delete_preset_with_webhook_cleanup(user_id=_USER, preset_id="preset-1")

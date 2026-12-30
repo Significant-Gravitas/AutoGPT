@@ -6,6 +6,7 @@ import pytest
 import pytest_mock
 from fastapi import HTTPException
 from prisma.enums import APIKeyPermission, SubmissionStatus
+from pydantic import ValidationError
 
 from backend.api.features.library import db as library_db
 from backend.api.features.library.exceptions import (
@@ -809,3 +810,17 @@ async def test_a_graph_someone_else_owns_is_read_as_its_shared_copy(
 
     assert (_OWNERS_SECRET not in body) is shared
     assert ('"organization_id":"org-1"' not in body) is shared
+
+
+@pytest.mark.parametrize("field_name", ["name", "description"])
+def test_a_graph_create_request_rejects_a_nul_in_its_metadata(field_name: str):
+    """Postgres cannot store NUL in a text column, so the external create
+    and update request refuses one up front (422) instead of failing the
+    database write (500)."""
+    fields = {"name": "Agent", "description": "Test", "nodes": [], "links": []}
+    fields[field_name] = "night\x00shift"
+
+    with pytest.raises(
+        ValidationError, match=f"Workflow {field_name} contains an invisible"
+    ):
+        GraphCreateRequest(**fields)

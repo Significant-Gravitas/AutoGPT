@@ -73,7 +73,7 @@ async def _entries_of_one_graph(
     for version, organization_id in enumerate(organizations, start=1):
         await AgentGraph.prisma().create(
             data={
-                "organizationId": organization_id,
+                "organizationId": await _org(user_id, organization_id),
                 "id": graph_id,
                 "version": version,
                 "name": "Graph Lookup Test",

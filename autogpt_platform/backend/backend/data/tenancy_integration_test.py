@@ -142,13 +142,6 @@ async def test_a_cross_team_grant_runs_the_workflow_but_only_its_team_copies_it(
     assert forked.team_id == target_team.id
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="Release D removes this: The database refuses a write by someone no longer a member once data "
-    "step 4 adds its guards (data_steps/20261219160000_data_step_4); until then "
-    "the barrier the app writes behind refuses it.",
-)
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope="session")
 async def test_scope_changes_wait_for_inflight_resource_writes(server):
@@ -290,27 +283,15 @@ async def test_scope_changes_wait_for_inflight_resource_writes(server):
         where={"id": execution.id}, data={"executionStatus": "TERMINATED"}
     )
     assert terminated.executionStatus == "TERMINATED"
-    with pytest.raises(prisma_errors.PrismaError, match="active workspace membership"):
-        await prisma.agentgraphexecution.create(
-            data={
-                "agentGraphId": graph_id,
-                "agentGraphVersion": 1,
-                "userId": member_id,
-                "organizationId": org.id,
-                "teamId": team.id,
-                "visibility": "TEAM",
-                "executionStatus": "INCOMPLETE",
-            }
-        )
+    # Runs and chats, the busiest tables, have no guard in the database
+    # (20261222120202_tenancy_guards leaves them out): the barrier a run is
+    # created behind refuses a new one.
+    async with live_agent_graph_access_barrier(
+        member_id, org.id, team.id, "create", graph_id, 1
+    ) as allowed:
+        assert not allowed
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="Release D removes this: The database refuses a write by someone no longer a member once data "
-    "step 4 adds its guards (data_steps/20261219160000_data_step_4); until then "
-    "the barrier the app writes behind refuses it.",
-)
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope="session")
 async def test_resource_validation_locks_allow_writes_and_recheck_revocation(server):

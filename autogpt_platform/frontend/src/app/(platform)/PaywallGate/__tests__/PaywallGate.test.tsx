@@ -3,8 +3,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 // Mock next/navigation — usePathname isn't available in jsdom.
 let mockPathname = "/build";
+let mockSearch = "";
 vi.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
+  useSearchParams: () => new URLSearchParams(mockSearch),
   useRouter: () => ({ replace: vi.fn() }),
 }));
 
@@ -95,6 +97,7 @@ function workIn(org: typeof PERSONAL_ORG | null, isLoaded = true) {
 describe("PaywallGate", () => {
   beforeEach(() => {
     mockPathname = "/build";
+    mockSearch = "";
     mockIsLoggedIn = true;
     mockIsPaymentEnabled = false;
     mockSubscriptionResult = { data: null, isLoading: false };
@@ -102,6 +105,21 @@ describe("PaywallGate", () => {
     mockIsLocal = false;
     workIn(PERSONAL_ORG);
     mockIsOnboardingComplete = true;
+  });
+
+  it("shows neither the picker nor the notice while a team's chat is on its way", () => {
+    mockIsPaymentEnabled = true;
+    mockSubscriptionResult = { data: { tier: "NO_TIER" }, isLoading: false };
+    mockPathname = "/home";
+    mockSearch = "?sessionId=chat-1&organizationId=org-team";
+    // The plan is known already, and the chat page isn't there yet.
+    render(
+      <PaywallGate>
+        <div>protected</div>
+      </PaywallGate>,
+    );
+    expect(screen.queryByTestId("paywall-modal")).toBeNull();
+    expect(screen.queryByTestId("migration-notice")).toBeNull();
   });
 
   it("renders children without modal when payment is off", () => {

@@ -1,7 +1,7 @@
 import { getGetV2ListWorkspacesQueryOptions } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { Providers } from "@/app/providers";
 import { useTeamPlacesNav } from "@/components/layout/AppSidebar/components/TeamPlacesNav/useTeamPlacesNav";
-import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
+import { AccountMenuPlaces } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuPlaces";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useLibraryAgents } from "@/hooks/useLibraryAgents/useLibraryAgents";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -172,7 +172,7 @@ function App() {
   const { enterJoinedOrganization } = useEnterJoinedOrganization();
   return (
     <>
-      <AccountMenuOrgList />
+      <AccountMenuPlaces person={{}} onSwitch={() => {}} />
       <ul aria-label="Workflows">
         {agents.map((agent) => (
           <li key={agent.id}>{agent.name}</li>
@@ -230,7 +230,9 @@ function expectInTeam() {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
   vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
   page.asked = [];
@@ -327,7 +329,9 @@ describe("switching to a team once the page has been open a while", () => {
     expect(screen.queryByText("My own report")).toBeNull();
     // Personal never opened again on the way.
     expect(sentTo(`/api/orgs/${PERSONAL.id}/workspaces`)).toEqual([]);
-    expect(orgRow(TEAM.name).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByTestId("account-menu-place").dataset.orgId).toBe(
+      TEAM.id,
+    );
   });
 
   it("stays in the team when the flag service stops answering", async () => {
@@ -404,6 +408,55 @@ describe("switching from the Library, before Home has opened", () => {
 
     await until(() => expect(screen.getByText("Team report")).toBeDefined());
     expect(page.pathname).toBe("/library");
+  });
+});
+
+describe("a page that writes to its URL while a switch is leaving it", () => {
+  // As a filter kept in the address does: the URL stays the same, and the
+  // navigation to Home is cancelled all the same.
+  function writeURL() {
+    window.history.replaceState({ written: true }, "", "/library");
+  }
+
+  beforeEach(async () => {
+    await openApp();
+    await pickTeam();
+    await pass(1_000);
+    expect(page.asked).toEqual(["/home"]);
+  });
+
+  it("goes to Home again, once, however late the write", async () => {
+    // The organization is long open.
+    await pass(LATE_MS);
+    writeURL();
+    await pass(1_000);
+    expect(page.asked).toEqual(["/home", "/home"]);
+
+    writeURL();
+    await pass(1_000);
+    expect(page.asked).toEqual(["/home", "/home"]);
+  });
+
+  it("asks for Home once when nothing wrote to the URL, however long it takes", async () => {
+    await pass(LATE_MS * 2);
+
+    expect(page.asked).toEqual(["/home"]);
+  });
+
+  it.each([
+    { what: "clicked something", act: () => fireEvent.click(document.body) },
+    {
+      what: "pressed Enter",
+      act: () => fireEvent.keyDown(document.body, { key: "Enter" }),
+    },
+    { what: "gone back", act: () => fireEvent.popState(window) },
+    { what: "reached another page", act: () => page.goTo("/marketplace") },
+  ])("leaves the person where they went once they have $what", async (then) => {
+    act(() => void then.act());
+    writeURL();
+    await pass(1_000);
+
+    expect(page.asked).toEqual(["/home"]);
   });
 });
 
@@ -536,7 +589,9 @@ describe("creating a team", () => {
     await pass(FLAGS_TAKE_MS);
     await until(() => expect(screen.getByText("Team report")).toBeDefined());
     expectInTeam();
-    expect(orgRow(TEAM.name).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByTestId("account-menu-place").dataset.orgId).toBe(
+      TEAM.id,
+    );
   });
 });
 

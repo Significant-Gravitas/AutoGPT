@@ -18,7 +18,7 @@ from prisma.models import (
 
 from backend.data.execution_cost_summary import get_user_cost_summary
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,7 @@ async def _create_member_org(user_id: str) -> str:
 
 
 async def _create_graph(graph_id: str, user_id: str, name: str = "Test") -> None:
+    await join_test_org(user_id)
     try:
         await AgentGraph.prisma().create(
             data={

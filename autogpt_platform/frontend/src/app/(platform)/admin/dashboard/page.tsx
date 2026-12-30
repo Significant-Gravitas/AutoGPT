@@ -1,18 +1,16 @@
 import { withRoleAccess } from "@/lib/withRoleAccess";
-import React from "react";
+import { redirect } from "next/navigation";
+import { ADMIN_HOME_HREF } from "../components/AdminSidebar/helpers";
 
-function AdminDashboard() {
-  return (
-    <div>
-      <h1>Admin Dashboard</h1>
-      {/* Add your admin-only content here */}
-    </div>
-  );
+// This page has no content of its own yet, so send anyone who has it
+// bookmarked to the admin home instead of an empty screen.
+function RedirectToAdminHome(): never {
+  redirect(ADMIN_HOME_HREF);
 }
 
 export default async function AdminDashboardPage() {
   "use server";
   const withAdminAccess = await withRoleAccess(["admin"]);
-  const ProtectedAdminDashboard = await withAdminAccess(AdminDashboard);
-  return <ProtectedAdminDashboard />;
+  const Protected = await withAdminAccess(RedirectToAdminHome);
+  return <Protected />;
 }

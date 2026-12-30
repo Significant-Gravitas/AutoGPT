@@ -43,6 +43,7 @@ function InviteView({ page }: Props) {
       <ReadyView
         details={details}
         userEmail={page.userEmail}
+        invitePath={page.invitePath}
         refusal={page.refusal}
         isAccepting={page.isAccepting}
         isDeclining={page.isDeclining}
