@@ -3,6 +3,7 @@ import {
   Folder01Icon,
   Key01Icon,
   PlayCircleIcon,
+  Store01Icon,
   UserStar01Icon,
   WorkflowIcon,
 } from "@hugeicons/core-free-icons";
@@ -70,6 +71,12 @@ export function fatesOfLeaving({
       mark: "Deleted",
     },
     { icon: UserStar01Icon, ...experts },
+    {
+      icon: Store01Icon,
+      text: "Workflows you added from the Marketplace here",
+      mark: "Deleted",
+      detail: "You can add them again.",
+    },
     ...(mayHaveKeys
       ? [
           {
@@ -112,6 +119,12 @@ export function fatesOfRemoval({ teamName, first }: Removal): Fate[] {
       icon: UserStar01Icon,
       text: `${first}'s own experts here`,
       mark: "Deleted",
+    },
+    {
+      icon: Store01Icon,
+      text: `Workflows ${first} added from the Marketplace here`,
+      mark: "Deleted",
+      detail: `${first} can add them again.`,
     },
     {
       icon: Key01Icon,
