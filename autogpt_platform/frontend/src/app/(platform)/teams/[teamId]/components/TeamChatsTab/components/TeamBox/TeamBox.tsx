@@ -8,6 +8,9 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useRouter } from "next/navigation";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -15,6 +18,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { getTeamBoxTone } from "@/components/atoms/TeamTile/helpers";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { FaceRow } from "../../../../../components/FaceRow/FaceRow";
 import { teamInSentence } from "../../../../../helpers";
@@ -43,6 +47,9 @@ export function TeamBox({
   onAddPeople,
 }: Props) {
   const router = useRouter();
+  const { offReason } = useOrgWork(orgID);
+  // Under the faces when they are off, which come first on the page.
+  const isLineElsewhere = useChatWork(orgID).offReason !== null;
   const {
     now,
     mayChange,
@@ -121,19 +128,25 @@ export function TeamBox({
           </li>
         </RowList>
       ) : (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-separator bg-surface px-4 py-3">
-          <Text variant="body" tone="secondary">
-            No workflows yet
-          </Text>
-          <Button
-            variant="secondary"
-            size="row"
-            leadingIcon={PlusSignIcon}
-            onClick={() => router.push(newWorkflowInTeam(orgID, team.id))}
-          >
-            New workflow
-          </Button>
-        </div>
+        <>
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-separator bg-surface px-4 py-3">
+            <Text variant="body" tone="secondary">
+              No workflows yet
+            </Text>
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <Button
+                variant="secondary"
+                size="row"
+                leadingIcon={PlusSignIcon}
+                disabled={offReason !== null}
+                onClick={() => router.push(newWorkflowInTeam(orgID, team.id))}
+              >
+                New workflow
+              </Button>
+            </ReadOnlyReasonTooltip>
+          </div>
+          {isLineElsewhere ? null : <PlanLine organizationID={orgID} />}
+        </>
       )}
       {isMembersError ? (
         <LoadFailed
