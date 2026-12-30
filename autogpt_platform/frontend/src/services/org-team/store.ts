@@ -19,6 +19,8 @@ export interface Team {
   isDefault: boolean;
   joinPolicy: string;
   orgId: string;
+  // Absent when the server didn't say.
+  memberCount?: number | null;
   // When the person last used it, else when they joined it, in milliseconds;
   // absent or null when the server doesn't say.
   lastUsedAt?: number | null;
