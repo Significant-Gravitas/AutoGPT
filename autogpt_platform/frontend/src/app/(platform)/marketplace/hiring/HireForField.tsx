@@ -85,6 +85,7 @@ export function HireForField({
       </MultiSelectorTrigger>
       <MultiSelectorContent>
         <MultiSelectorList
+          label="Your teams"
           emptyText={(typed) => `No team of yours matches “${typed}”.`}
         >
           {isYours ? null : justYou}

@@ -350,12 +350,15 @@ const MultiSelectorList = forwardRef<
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
     /** Said in the list's place when nothing matches what is typed. */
     emptyText?: string | ((typed: string) => string);
+    /** What the list is of, for a screen reader (`field` only). */
+    label?: string;
   }
->(({ className, children, emptyText = "No results found" }, ref) => {
+>(({ className, children, emptyText = "No results found", label }, ref) => {
   const { inputValue, isField } = useMultiSelect();
   // A press on a field's list, its scrollbar included, leaves the typing where
   // it is.
   const field = isField && {
+    label,
     onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
   };
   return (

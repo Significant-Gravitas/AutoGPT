@@ -217,6 +217,7 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     await openList();
 
     await screen.findByText("Nadia Rahman manages Design's experts.");
+    expect(screen.getByRole("listbox", { name: "Your teams" })).toBeDefined();
     // General isn't in it, and who can't be picked comes last.
     expect(getRows()).toEqual([
       expect.stringMatching(/Just you$/),
