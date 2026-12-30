@@ -458,11 +458,18 @@ describe("sharing with a team", () => {
 
     await waitFor(() => expect(acme.shares).toHaveLength(1));
     try {
-      const isOff = (role: string, name: RegExp) =>
-        screen.getByRole(role, { name }).hasAttribute("disabled");
-      expect(isOff("button", /^Change team/)).toBe(true);
-      expect(isOff("button", /^Stop sharing with Sales/)).toBe(true);
-      expect(isOff("tab", /^Can view/)).toBe(true);
+      expect(card.hasAttribute("disabled")).toBe(true);
+      expect(
+        within(card).getByRole("radio", {
+          name: /^Design keeps it as it is today/,
+          checked: true,
+        }),
+      ).toBeDefined();
+      expect(
+        screen
+          .getByRole("button", { name: "Stop sharing with Sales" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
       expect(screen.queryByText(/Nobody has been told/)).toBeNull();
     } finally {
       letGo();

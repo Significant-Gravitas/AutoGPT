@@ -42,8 +42,10 @@ export function PickedTeam({
   const [getsEveryChange, setGetsEveryChange] = useState(false);
 
   return (
-    <div
-      className="flex flex-col gap-4 rounded-2xl border border-border-base bg-surface p-4"
+    <fieldset
+      disabled={isSharing}
+      aria-label={team.name}
+      className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border-base bg-surface p-4"
       data-testid="share-picked-team"
     >
       <div className="flex items-center gap-3">
@@ -52,7 +54,6 @@ export function PickedTeam({
           variant="ghost"
           size="row"
           tone="secondary"
-          disabled={isSharing}
           onClick={onChangeTeam}
           className="shrink-0"
         >
@@ -65,10 +66,10 @@ export function PickedTeam({
           aria-label={`What ${team.name} can do`}
           className="w-auto"
         >
-          <TabsLineTrigger value={GrantCapability.View} disabled={isSharing}>
+          <TabsLineTrigger value={GrantCapability.View}>
             Can view
           </TabsLineTrigger>
-          <TabsLineTrigger value={GrantCapability.Execute} disabled={isSharing}>
+          <TabsLineTrigger value={GrantCapability.Execute}>
             Can run
           </TabsLineTrigger>
         </TabsLineList>
@@ -100,7 +101,6 @@ export function PickedTeam({
         >
           <TeamChoice
             isSelected={!getsEveryChange}
-            isDisabled={isSharing}
             isDrawer={false}
             onSelect={() => setGetsEveryChange(false)}
           >
@@ -111,7 +111,6 @@ export function PickedTeam({
           </TeamChoice>
           <TeamChoice
             isSelected={getsEveryChange}
-            isDisabled={isSharing}
             isDrawer={false}
             onSelect={() => setGetsEveryChange(true)}
           >
@@ -135,7 +134,7 @@ export function PickedTeam({
             : `Share with ${team.name}`}
         </Button>
       </div>
-    </div>
+    </fieldset>
   );
 }
 

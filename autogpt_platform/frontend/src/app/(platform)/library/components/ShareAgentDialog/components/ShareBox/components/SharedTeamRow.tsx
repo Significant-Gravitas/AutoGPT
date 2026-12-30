@@ -33,7 +33,12 @@ export function SharedTeamRow({
         {team ? (
           <TeamRow team={team} detail={detail} />
         ) : (
-          <NamedRow mark={null} name={name} detail={detail} isPrivate />
+          <NamedRow
+            mark={<span className="size-6" />}
+            name={name}
+            detail={detail}
+            isPrivate
+          />
         )}
         <div className="flex shrink-0 items-center gap-1 max-md:flex-col max-md:items-end">
           <Text variant="small" tone="muted" className="px-2">
