@@ -32,7 +32,7 @@ import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
-import { OffMenuItem } from "./OffMenuItem";
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
 
 interface Props {
   agent: LibraryAgent;

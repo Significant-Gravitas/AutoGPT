@@ -4,28 +4,46 @@ import { formatPlanDay } from "@/services/org-team/plan-status";
 // Where the line stands, which decides what it says of an ended plan.
 export type PlanLinePlace = "page" | "run" | "schedule" | "chat" | "connect";
 
-export function planLineSentence(
-  plan: OrgPlanResponse,
-  orgName: string,
-  place: PlanLinePlace,
-) {
-  if (plan.state === "none")
-    return `${orgName} has no plan yet. Chats and workflows start when it has one.`;
-  if (plan.state === "canceled")
-    return `${orgName}'s plan was canceled. Chats and workflows start again with a new plan.`;
+interface Args {
+  plan: OrgPlanResponse;
+  orgName: string;
+  place: PlanLinePlace;
+  // The reader's chats run on their own AI connection, which needs no plan.
+  doChatsWork: boolean;
+}
 
-  const day = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";
-  const ended = `${orgName}'s plan ended${day}`;
+export function planLineSentence({ plan, orgName, place, doChatsWork }: Args) {
+  const stopped = whatStopped(plan, orgName);
+  if (place === "connect")
+    return `${stopped}, so nothing new can be connected until ${WHEN_BACK[plan.state]}. Removing still works.`;
+
+  const what = doChatsWork ? "Workflows" : "Chats and workflows";
+  if (plan.state === "none")
+    return `${stopped}. ${what} start when it has one.`;
+  if (plan.state === "canceled")
+    return `${stopped}. ${what} start again with a new plan.`;
+
   switch (place) {
     case "page":
-      return `${ended}. It's read-only for now, and everything is saved.`;
+      return `${stopped}. It's read-only for now, and everything is saved.`;
     case "run":
-      return `${ended}. Runs start again when it's renewed.`;
+      return `${stopped}. Runs start again when it's renewed.`;
     case "schedule":
-      return `Paused because ${ended}. It runs again by itself once the plan is renewed.`;
+      return `Paused because ${stopped}. It runs again by itself once the plan is renewed.`;
     case "chat":
-      return `${ended}. This chat is open to read, and everything is saved.`;
-    case "connect":
-      return `${ended}, so nothing new can be connected until it's renewed. Removing still works.`;
+      return `${stopped}. This chat is open to read, and everything is saved.`;
   }
+}
+
+const WHEN_BACK: Partial<Record<OrgPlanResponse["state"], string>> = {
+  ended: "it's renewed",
+  none: "it has one",
+  canceled: "it has a new one",
+};
+
+function whatStopped(plan: OrgPlanResponse, orgName: string) {
+  if (plan.state === "none") return `${orgName} has no plan yet`;
+  if (plan.state === "canceled") return `${orgName}'s plan was canceled`;
+  const day = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";
+  return `${orgName}'s plan ended${day}`;
 }
