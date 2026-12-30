@@ -5,6 +5,7 @@ import {
   unsavedWorkSentence,
 } from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { PlanLink } from "@/app/(platform)/components/PlanLine/PlanLink";
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { Text } from "@/components/atoms/Text/Text";
@@ -37,7 +38,11 @@ export function BuilderPlanNotice({ organizationID, status }: Props) {
       >
         {stoppedPlan ? (
           <>
-            <StoppedSentence plan={stoppedPlan} orgName={orgName} />{" "}
+            <StoppedSentence
+              plan={stoppedPlan}
+              orgName={orgName}
+              organizationID={organizationID}
+            />{" "}
             <PlanLink plan={stoppedPlan} organizationID={organizationID} />
           </>
         ) : (
@@ -52,12 +57,18 @@ export function BuilderPlanNotice({ organizationID, status }: Props) {
 interface StoppedSentenceProps {
   plan: OrgPlanResponse;
   orgName: string;
+  organizationID: string | null;
 }
 
 // Reads the canvas only while the plan has stopped.
-function StoppedSentence({ plan, orgName }: StoppedSentenceProps) {
+function StoppedSentence({
+  plan,
+  orgName,
+  organizationID,
+}: StoppedSentenceProps) {
+  const { startsWithoutPlan: doChatsWork } = useChatWork(organizationID);
   const unsaved = useUnsavedWork();
   return unsaved
     ? unsavedWorkSentence(plan, orgName, unsaved)
-    : planLineSentence(plan, orgName, "page");
+    : planLineSentence({ plan, orgName, place: "page", doChatsWork });
 }

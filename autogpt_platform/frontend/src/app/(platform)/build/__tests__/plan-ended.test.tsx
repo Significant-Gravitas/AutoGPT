@@ -28,6 +28,7 @@ import {
 import { http, HttpResponse, type RequestHandler } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { serveChatConnections } from "../../components/PlanLine/__tests__/serve-plan";
 import { setTabIntroSeen } from "../../components/TabIntroCard/helpers";
 import BuilderPage from "../page";
 import { useEdgeStore } from "../stores/edgeStore";
@@ -154,6 +155,7 @@ function openWorkflowInAcme(
   searchParams = `?flowID=${GRAPH_ID}&flowVersion=1`,
 ) {
   workInAcme(planStatus(status));
+  serveChatConnections(false);
   server.use(
     getGetV1GetSpecificGraphMockHandler200(SAVED_WORKFLOW),
     getGetV2GetSpecificBlocksMockHandler200([STORE_VALUE_BLOCK]),
