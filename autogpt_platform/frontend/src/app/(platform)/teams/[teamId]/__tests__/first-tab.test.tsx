@@ -179,13 +179,13 @@ describe("Only you", () => {
     const box = await openBox("Only you");
     expect(getLastUsedTeam(ORG_ID)).toBeNull();
 
-    await userEvent.click(await box.findByRole("button", { name: /Alex/ }));
+    await userEvent.click(await box.findByRole("button", { name: "Alex" }));
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-alex&new=1",
     );
     expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
 
-    await userEvent.click(box.getByRole("button", { name: /Otto/ }));
+    await userEvent.click(box.getByRole("button", { name: "Otto" }));
     expect(route.push).toHaveBeenLastCalledWith("/home");
   });
 
@@ -224,7 +224,9 @@ describe("Only you", () => {
     expect(list.getByText("Your own experts")).toBeDefined();
     expect(list.queryByText(/Hire for/)).toBeNull();
 
-    await userEvent.click(list.getByRole("button", { name: /Casey/ }));
+    await userEvent.click(
+      list.getByRole("button", { name: "Casey Casey's job" }),
+    );
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-casey&new=1",
     );
@@ -256,7 +258,7 @@ describe("Only you", () => {
       ),
     ).toBeDefined();
     expect(
-      box.getByRole<HTMLButtonElement>("button", { name: /Otto/ }).disabled,
+      box.getByRole<HTMLButtonElement>("button", { name: "Otto" }).disabled,
     ).toBe(true);
     expect(
       await box.findByRole("link", { name: /Launch page copy/ }),
