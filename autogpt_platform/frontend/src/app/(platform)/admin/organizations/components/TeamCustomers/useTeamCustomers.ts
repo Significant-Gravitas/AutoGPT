@@ -7,7 +7,7 @@ import { useState } from "react";
 import { getAdminUsersHref } from "../../../users/helpers";
 import { lookUpUser } from "../../../users/useAdminUserLookup";
 import type { TabID } from "../CustomerList/helpers";
-import type { SetupFix } from "../CustomerSetups/states";
+import { needsStaff, type SetupFix } from "../CustomerSetups/states";
 import { useWaitingSetups } from "../CustomerSetups/useWaitingSetups";
 import type { SetupAction } from "../SetupRecord/SetupRecord";
 import { useStaffToast } from "../../useStaffToast";
@@ -65,7 +65,9 @@ export function useTeamCustomers() {
 
   function handleSaved(result: CustomerSetupResult) {
     setPanel(null);
-    if (result.pending) setTab("waiting");
+    if (result.pending) {
+      setTab(needsStaff(result.pending) ? "needs-you" : "waiting");
+    }
   }
 
   return {

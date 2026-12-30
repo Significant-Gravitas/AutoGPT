@@ -125,6 +125,12 @@ describe("A setup's record", () => {
       "Their account is closed or banned, so nothing is given while it is.",
       "Open account",
     ],
+    [
+      "one_from_a_newer_server",
+      "Waiting",
+      "This page doesn't know what the setup waits for. Load the page again.",
+      null,
+    ],
   ])("says what %s means and names its fix", async (state, word, why, fix) => {
     waiting(() => [{ ...SETUP, state }]);
     render(<TeamCustomers />);
@@ -138,7 +144,9 @@ describe("A setup's record", () => {
     } else {
       expect(record.getByRole("button", { name: "Change" })).toBeDefined();
     }
-    const canCopy = fix === null && state !== "tier_unknown";
+    const canCopy =
+      fix === null &&
+      !["tier_unknown", "one_from_a_newer_server"].includes(state);
     expect(
       record.queryAllByRole("button", { name: "Copy message" }),
     ).toHaveLength(canCopy ? 1 : 0);

@@ -98,6 +98,19 @@ describe("Set up a customer", () => {
     });
   });
 
+  it("opens Needs you when what was saved is stuck", async () => {
+    const stuck = { ...SETUP, state: "account_unavailable" };
+    const { sent, handler } = answers({ body: { pending: stuck } });
+    waiting(() => (sent.length ? [stuck] : []));
+    server.use(http.post(SETUPS, handler));
+    const form = await openForm();
+    await fillIn(form);
+    fireEvent.click(submitButton(form));
+
+    const tab = await screen.findByRole("tab", { name: "Needs you 1" });
+    await waitFor(() => expect(tab.getAttribute("aria-selected")).toBe("true"));
+  });
+
   it.each([
     [
       { credits_skipped: true, organization_created: false },
