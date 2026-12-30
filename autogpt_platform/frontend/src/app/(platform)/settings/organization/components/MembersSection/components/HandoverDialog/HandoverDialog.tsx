@@ -45,11 +45,14 @@ export function HandoverDialog({
   onClose,
   onHandedOver,
 }: Props) {
-  const { isHandingOver, hasFailed, isDone, handOver } = useHandoverDialog({
+  const { state, handOver, check } = useHandoverDialog({
     org,
     member,
     onHandedOver,
   });
+  const isHandingOver = state === "busy";
+  const isDone = state === "done";
+  const isUnknown = state === "unknown";
   // As it was before: once it is handed over, the server no longer tells.
   const [isBillingManager] = useState(owner.is_billing_manager);
   const balance = useOrgBalance({
@@ -110,7 +113,7 @@ export function HandoverDialog({
                 : null,
             })}
           />
-          {hasFailed ? (
+          {isUnknown || state === "unchanged" ? (
             <Text
               variant="small"
               tone="error-strong"
@@ -118,7 +121,9 @@ export function HandoverDialog({
               className="flex items-center gap-2"
             >
               <Icon icon={Alert02Icon} size={16} />
-              We couldn&apos;t hand {org.name} over. Nothing has changed.
+              {isUnknown
+                ? `We don't know whether ${org.name} was handed over.`
+                : `We couldn't hand ${org.name} over. Nothing has changed.`}
             </Text>
           ) : (
             <Text variant="small" tone="muted">
@@ -128,15 +133,22 @@ export function HandoverDialog({
           )}
         </div>
         <div className="flex flex-col gap-2 pt-6 lg:flex-row-reverse">
-          <Button loading={isHandingOver} onClick={handOver}>
-            {hasFailed ? "Try again" : `Make ${name} the owner`}
+          <Button
+            loading={isHandingOver}
+            onClick={isUnknown ? check : handOver}
+          >
+            {isUnknown
+              ? "Check again"
+              : state === "unchanged"
+                ? "Try again"
+                : `Make ${name} the owner`}
           </Button>
           <Button
             variant="secondary"
             disabled={isHandingOver}
             onClick={onClose}
           >
-            Stay the owner
+            {isUnknown ? "Close" : "Stay the owner"}
           </Button>
         </div>
       </Dialog.Content>
