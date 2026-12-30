@@ -22,6 +22,7 @@ import { LibraryEmptyState } from "../LibraryEmptyState/LibraryEmptyState";
 import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUnavailableNotice/SchedulesUnavailableNotice";
 import type { LibraryTab, AgentStatusFilter, FleetSummary } from "../../types";
 import { useLibraryAgentList } from "./useLibraryAgentList";
+import { useScrollToTabs } from "./useScrollToTabs";
 import { AgentBriefingPanel } from "../AgentBriefingPanel/AgentBriefingPanel";
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { useAgentStatusMap, getAgentStatus } from "../../hooks/useAgentStatus";
@@ -78,6 +79,8 @@ interface Props {
   onFolderSelect: (folderId: string | null) => void;
   tabs: LibraryTab[];
   activeTab: string;
+  /** A link opened the page on this tab. */
+  isTabFromLink?: boolean;
   onTabChange: (tabId: string) => void;
   statusFilter?: AgentStatusFilter;
   onStatusFilterChange?: (filter: AgentStatusFilter) => void;
@@ -93,6 +96,7 @@ export function LibraryAgentList({
   onFolderSelect,
   tabs,
   activeTab,
+  isTabFromLink = false,
   onTabChange,
   statusFilter = "all",
   onStatusFilterChange,
@@ -143,6 +147,9 @@ export function LibraryAgentList({
     statusFilter,
   });
 
+  const tabsRef = useScrollToTabs(
+    isTabFromLink && isCompanyWideTab && !agentLoading,
+  );
   const agentStatusMap = useAgentStatusMap(agents);
 
   const hasNoFolders =
@@ -177,18 +184,20 @@ export function LibraryAgentList({
         )}
 
       {!selectedFolderId && (
-        <LibrarySubSection
-          tabs={tabs}
-          activeTab={activeTab}
-          onTabChange={onTabChange}
-          allCount={displayedCount}
-          favoritesCount={favoritesCount}
-          librarySort={librarySort}
-          setLibrarySort={setLibrarySort}
-          statusFilter={statusFilter}
-          onStatusFilterChange={onStatusFilterChange}
-          fleetSummary={fleetSummary}
-        />
+        <div ref={tabsRef} className="scroll-mt-20">
+          <LibrarySubSection
+            tabs={tabs}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            allCount={displayedCount}
+            favoritesCount={favoritesCount}
+            librarySort={librarySort}
+            setLibrarySort={setLibrarySort}
+            statusFilter={statusFilter}
+            onStatusFilterChange={onStatusFilterChange}
+            fleetSummary={fleetSummary}
+          />
+        </div>
       )}
 
       <div className="pt-4">

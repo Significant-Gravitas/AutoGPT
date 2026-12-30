@@ -28,6 +28,7 @@ export function useLibraryTabs() {
   const [address, setAddress] = useQueryState(TAB_PARAM);
   const isLinked = address === COMPANY_WIDE_TAB;
   const [picked, setPicked] = useState(isLinked ? COMPANY_WIDE_TAB : "all");
+  const [isFromLink, setIsFromLink] = useState(isLinked);
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
   const isCompany = useGetFlag(Flag.SHOW_ORG_SETTINGS) && isTeamOrg;
 
@@ -38,7 +39,10 @@ export function useLibraryTabs() {
   return {
     tabs: isCompany ? COMPANY_TABS : TABS,
     activeTab: picked === COMPANY_WIDE_TAB && !isCompany ? "all" : picked,
+    // Opened on Company-wide, and no tab pressed since.
+    isFromLink,
     setActiveTab: (tab: string) => {
+      setIsFromLink(false);
       setPicked(tab);
       void setAddress(tab === COMPANY_WIDE_TAB ? tab : null);
     },

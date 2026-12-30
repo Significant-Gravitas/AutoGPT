@@ -79,7 +79,10 @@ beforeEach(() => {
   signInAs(GRACE);
 });
 
-afterEach(signOut);
+afterEach(() => {
+  signOut();
+  vi.restoreAllMocks();
+});
 
 describe("The Company-wide tab", () => {
   test("lists only what belongs to no team, those in folders too", async () => {
@@ -116,6 +119,26 @@ describe("The Company-wide tab", () => {
     ).toBeDefined();
     expect(await screen.findByText("New starter checklist")).toBeDefined();
     expect(screen.queryByText("Banner resizer")).toBeNull();
+  });
+
+  test("a link brings its list on screen, a press on the tab moves nothing", async () => {
+    const scrolled = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => {});
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      ...new DOMRect(),
+      top: window.innerHeight,
+    } as DOMRect);
+    serve([CHECKLIST]);
+    openPage("?tab=company-wide");
+
+    expect(await screen.findByText("New starter checklist")).toBeDefined();
+    await waitFor(() => expect(scrolled).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(screen.getByRole("tab", { name: /^All/ }));
+    await userEvent.click(screen.getByRole("tab", { name: "Company-wide" }));
+    expect(await screen.findByText("New starter checklist")).toBeDefined();
+    expect(scrolled).toHaveBeenCalledTimes(1);
   });
 
   test.each([

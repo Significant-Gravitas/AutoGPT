@@ -18,7 +18,7 @@ export default function LibraryPage() {
     useLibraryListPage();
   // In the URL, so a link can open a folder (the approval card links one).
   const [selectedFolderId, setSelectedFolderId] = useQueryState("folder");
-  const { tabs, activeTab, setActiveTab } = useLibraryTabs();
+  const { tabs, activeTab, setActiveTab, isFromLink } = useLibraryTabs();
   const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>("all");
   const [isImportOpen, setIsImportOpen] = useState(false);
   const { agents } = useLibraryAgents();
@@ -53,6 +53,7 @@ export default function LibraryPage() {
           onFolderSelect={setSelectedFolderId}
           tabs={tabs}
           activeTab={activeTab}
+          isTabFromLink={isFromLink}
           onTabChange={handleTabChange}
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
