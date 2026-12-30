@@ -212,16 +212,21 @@ async def test_an_organization_there_is_chosen_first(shop: Shop) -> None:
     assert [_plan(org) for org in await shop.orgs(owner)] == [WHOLE]
 
 
+@pytest.mark.parametrize("has_an_account", [True, False])
 async def test_an_organization_chosen_for_the_address_before_stays_behind(
-    shop: Shop,
+    shop: Shop, has_an_account: bool
 ) -> None:
     first, buyer = await _team_owner(shop, "Acme"), shop.buyer()
     (acme,) = await shop.orgs(first)
     setup = await shop.saved_not_applied(first, organization_id=acme["org_id"])
 
-    moved = (await _move(shop, setup, buyer)).json()["pending"]
+    if has_an_account:
+        await shop.sign_in(buyer)
 
-    assert (moved["organization_id"], moved["organization_name"]) == (None, None)
+    moved = (await _move(shop, setup, buyer, confirmed_account_id=buyer)).json()
+
+    waits = moved["pending"]
+    assert (waits["organization_id"], waits["organization_name"]) == (None, None)
     await shop.sign_in(first)
     assert [_plan(org) for org in await shop.orgs(first)] == [BARE]
 
