@@ -2,7 +2,7 @@
 
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { useCheckedAccount } from "../../AddressCheck/useAddressCheck";
+import { useCheckedAccount } from "../../AddressCheck/useCheckedAccount";
 import { nameInTitle } from "../../CustomerSetups/names";
 import { EffectLine } from "../../EffectLine";
 import { StaffDialog } from "../../StaffDialog";

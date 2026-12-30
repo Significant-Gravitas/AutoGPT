@@ -18,8 +18,6 @@ interface Props {
   isDestructive?: boolean;
   isOff?: boolean;
   isSending: boolean;
-  /** Only its buttons close it, as something would be lost with it. */
-  isHeld?: boolean;
   /** A quiet way to another question, apart from the two buttons. */
   aside?: ReactNode;
   onAction: () => void;
@@ -39,7 +37,6 @@ export function StaffDialog({
   isDestructive = false,
   isOff = false,
   isSending,
-  isHeld = false,
   aside,
   onAction,
   onClose,
@@ -50,15 +47,13 @@ export function StaffDialog({
   }
 
   function handleOpenChange(open: boolean) {
-    if (!open && !isSending && !isHeld) onClose();
+    if (!open && !isSending) onClose();
   }
 
   return (
     <Dialog
       title={title}
       styling={{ maxWidth }}
-      // Leaves out the ✕ too.
-      forceOpen={isHeld}
       controlled={{ isOpen: true, set: handleOpenChange }}
     >
       <Dialog.Content>
