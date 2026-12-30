@@ -21,6 +21,7 @@ interface Props {
     terms: ChangedCustomerSetup,
   ) => void;
   onCanceled: () => void;
+  onShowSetup: (setupID: string) => void;
   onClose: () => void;
 }
 
@@ -30,6 +31,7 @@ export function SetupDialog({
   setups,
   onSaved,
   onCanceled,
+  onShowSetup,
   onClose,
 }: Props) {
   function handleSaved(
@@ -62,6 +64,7 @@ export function SetupDialog({
           setup={setup}
           setups={setups}
           onSaved={onSaved}
+          onShowSetup={onShowSetup}
           onClose={onClose}
         />
       );

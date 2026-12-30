@@ -197,7 +197,7 @@ function ReceiptPanel({
         <div className="flex flex-col gap-3 rounded-xl border border-border-base bg-surface-muted p-4">
           <div className="flex items-center justify-between gap-3 max-md:flex-col max-md:items-start">
             <Text variant="small" tone="muted">
-              Message for the buyer. AutoGPT emails nobody.
+              {"Message for the buyer. AutoGPT doesn't send it."}
             </Text>
             <Button
               size="small"

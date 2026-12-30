@@ -53,7 +53,8 @@ export function FindCustomer({ onOpen }: Props) {
             size="small"
             loading={find.isLookingUp}
             disabled={!find.email.trim()}
-            className="shrink-0"
+            // The field keeps 2px under itself.
+            className="shrink-0 md:mb-0.5"
           >
             Look up
           </Button>

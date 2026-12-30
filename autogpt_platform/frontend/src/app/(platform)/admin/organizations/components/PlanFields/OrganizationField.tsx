@@ -28,7 +28,7 @@ export function OrganizationField({ idPrefix, form, onChange }: Props) {
           type="button"
           variant="secondary"
           size="small"
-          className="shrink-0"
+          className="mb-0.5 shrink-0"
           onClick={() => onChange({ organization: null })}
         >
           Choose again

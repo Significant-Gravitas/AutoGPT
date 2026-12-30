@@ -57,6 +57,8 @@ export function StaffDialog({
     <Dialog
       title={title}
       styling={{ maxWidth }}
+      // Leaves out the ✕ too.
+      forceOpen={isHeld}
       controlled={{ isOpen: true, set: handleOpenChange }}
     >
       <Dialog.Content>
@@ -66,34 +68,37 @@ export function StaffDialog({
           className="ph-no-capture flex flex-col gap-4 px-1 pb-1"
         >
           {children}
-          {error ? (
-            <Alert variant="error">
-              <AlertDescription className="break-words">
-                {error}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          <Dialog.Footer className="max-lg:flex-col-reverse max-lg:items-stretch">
-            {aside ? <div className="flex lg:mr-auto">{aside}</div> : null}
-            <Button
-              type="button"
-              variant="secondary"
-              size="small"
-              disabled={isSending}
-              onClick={onKeep ?? onClose}
-            >
-              {keepLabel}
-            </Button>
-            <Button
-              type="submit"
-              variant={isDestructive ? "destructive" : "primary"}
-              size="small"
-              loading={isSending}
-              disabled={isOff}
-            >
-              {actionLabel}
-            </Button>
-          </Dialog.Footer>
+          {/* Stays in view at the foot of a dialog that scrolls. */}
+          <div className="sticky bottom-0 z-raised -mx-1 flex flex-col bg-surface px-1">
+            {error ? (
+              <Alert variant="error">
+                <AlertDescription className="break-words">
+                  {error}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            <Dialog.Footer className="max-lg:flex-col-reverse max-lg:items-stretch">
+              {aside ? <div className="flex lg:mr-auto">{aside}</div> : null}
+              <Button
+                type="button"
+                variant="secondary"
+                size="small"
+                disabled={isSending}
+                onClick={onKeep ?? onClose}
+              >
+                {keepLabel}
+              </Button>
+              <Button
+                type="submit"
+                variant={isDestructive ? "destructive" : "primary"}
+                size="small"
+                loading={isSending}
+                disabled={isOff}
+              >
+                {actionLabel}
+              </Button>
+            </Dialog.Footer>
+          </div>
         </form>
       </Dialog.Content>
     </Dialog>

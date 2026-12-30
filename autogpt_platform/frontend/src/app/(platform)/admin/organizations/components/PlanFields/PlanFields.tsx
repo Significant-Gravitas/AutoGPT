@@ -24,6 +24,8 @@ interface Props {
   onChange: (patch: Partial<SetupForm>) => void;
   /** The organization's field, or the choice among theirs. */
   organization: ReactNode;
+  /** The server's sentence about one of them, shown under it. */
+  refusal?: { field: "invoice" | "last-day"; message: string } | null;
   /** Two fields side by side where a dialog has the room. A phone's dialog
    * drops the hints. */
   isInDialog?: boolean;
@@ -35,6 +37,7 @@ export function PlanFields({
   form,
   onChange,
   organization,
+  refusal,
   isInDialog = false,
   disabled = false,
 }: Props) {
@@ -43,10 +46,16 @@ export function PlanFields({
   const problems = getProblems(form);
   // A day that is only missing is no mistake until staff move past it.
   const lastDayError =
-    form.lastDay || isLastDayLeft ? problems.lastDay : undefined;
+    (form.lastDay || isLastDayLeft ? problems.lastDay : undefined) ??
+    getRefusal("last-day");
+  const invoiceError = problems.invoice ?? getRefusal("invoice");
   const endsAt = getEnd(form);
   const credits = parseDollars(form.dollars);
   const wide = isInDialog ? "col-span-2 md:col-span-1" : "col-span-2";
+
+  function getRefusal(field: "invoice" | "last-day") {
+    return refusal?.field === field ? refusal.message : undefined;
+  }
 
   function hint(text: string) {
     return isInDialog ? <span className="max-md:hidden">{text}</span> : text;
@@ -65,6 +74,7 @@ export function PlanFields({
           id={`${idPrefix}-about`}
           label="About the company"
           labelVariant="body"
+          placeholder="What they do, who their customers are, the tools they use"
           note="Optional. The customer reads this and can change it. Otto and their experts read it in every chat there."
           size="small"
           value={form.about}
@@ -182,7 +192,7 @@ export function PlanFields({
           wrapperClassName="!mb-0"
         />
       </div>
-      <div className={cn(wide, problems.invoice && "pb-6")}>
+      <div className={cn(wide, invoiceError && (refusal ? "pb-12" : "pb-6"))}>
         <Input
           id={`${idPrefix}-invoice`}
           label="Invoice"
@@ -196,7 +206,7 @@ export function PlanFields({
           placeholder="INV-1042"
           value={form.invoice}
           onChange={(event) => onChange({ invoice: event.target.value })}
-          error={problems.invoice}
+          error={invoiceError}
           wrapperClassName="!mb-0"
         />
       </div>

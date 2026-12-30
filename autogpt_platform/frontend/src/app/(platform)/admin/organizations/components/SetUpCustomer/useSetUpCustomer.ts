@@ -50,7 +50,12 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
   const [serverAccount, setServerAccount] = useState<ExistingAccount | null>(
     null,
   );
+  const [isServerAccountTheirs, setIsServerAccountTheirs] = useState(false);
   const [serverChoices, setServerChoices] = useState<OrganizationOption[]>();
+  // The server saw an account that the check may not see, so its word counts.
+  const isBuyerSettled = serverAccount
+    ? isServerAccountTheirs && !check.waiting
+    : check.isSettled;
   const theirs = serverChoices ?? getChoices(check.account);
   const destination = getDestination(form, isNewOne);
   // With theirs there, a setup that names none of them, or a new one without a
@@ -70,6 +75,7 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
     check.change(value);
     setError(null);
     setServerAccount(null);
+    setIsServerAccountTheirs(false);
     setServerChoices(undefined);
     // It was one of the other account's.
     setForm((current) => ({ ...current, organization: null }));
@@ -97,8 +103,7 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
   function answer(choice: SetupChoice) {
     if (choice.account) {
       setServerAccount(choice.account);
-      // The account is new since the check, which has to say whose it is.
-      check.check();
+      setIsServerAccountTheirs(false);
       goTo("buyer");
       return;
     }
@@ -110,7 +115,10 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
 
   function refuse(message: string) {
     const place = placeRefusal(message);
-    if (place.isCheckedAgain) check.check();
+    if (place.isCheckedAgain) {
+      setServerAccount(null);
+      check.check();
+    }
     setStep(place.step);
     setFocus(place.field ?? null);
     setError(message);
@@ -118,12 +126,13 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
 
   function save() {
     const email = check.checked;
-    if (!terms || !email || !check.isSettled) return;
+    if (!terms || !email || !isBuyerSettled) return;
     void send(async () => {
       setError(null);
       const sent = {
         ...terms,
-        confirmed_account_id: check.account?.user.id ?? null,
+        confirmed_account_id:
+          serverAccount?.id ?? check.account?.user.id ?? null,
         // Staff saw theirs and chose a new one.
         create_another: theirs.length > 0 && !terms.organization_id,
       };
@@ -148,6 +157,11 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
   return {
     check: { ...check, change: changeAddress },
     serverAccount,
+    isBuyerSettled,
+    confirmServerAccount: () => {
+      setIsServerAccountTheirs(true);
+      goTo(terms ? "review" : "plan");
+    },
     step,
     goTo,
     form,
@@ -156,8 +170,9 @@ export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
     destination,
     choose,
     canReview: terms !== null,
-    error,
-    focus,
+    // A sentence about a field shows under it.
+    error: focus ? null : error,
+    refusal: focus && error ? { field: focus, message: error } : null,
     isSending,
     save,
   };

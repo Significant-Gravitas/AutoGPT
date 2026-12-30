@@ -127,6 +127,7 @@ export function TeamCustomers() {
           setups={customers.setups ?? []}
           onSaved={customers.handleDialogSaved}
           onCanceled={customers.handleCanceled}
+          onShowSetup={customers.showInstead}
           onClose={customers.closeDialog}
         />
       ) : null}
