@@ -1,7 +1,7 @@
 "use client";
 
 import { PlugSocketIcon } from "@hugeicons/core-free-icons";
-import { groupExpertIntegrations } from "@/app/(platform)/team/[expertId]/components/ExpertIntegrationsSection/ExpertIntegrationGroups";
+import { groupExpertIntegrations } from "@/app/(platform)/experts/[expertId]/components/ExpertIntegrationsSection/ExpertIntegrationGroups";
 import {
   Tooltip,
   TooltipContent,

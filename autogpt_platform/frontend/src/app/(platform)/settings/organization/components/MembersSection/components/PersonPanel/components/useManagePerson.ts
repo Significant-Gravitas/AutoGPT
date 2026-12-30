@@ -35,6 +35,9 @@ export function useManagePerson({ orgId, member, onRoleSaved }: Args) {
   const { mutate: updateRole, isPending: isSaving } =
     usePatchV2UpdateMemberRole({
       mutation: {
+        // One change of a person's role after the other, so that the list ends
+        // on the last one.
+        scope: { id: `role-${member.user_id}` },
         onSuccess: async (_, { data }) => {
           const saved = flagsToRole({
             is_admin: Boolean(data.is_admin),

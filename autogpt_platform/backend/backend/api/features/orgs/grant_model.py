@@ -4,6 +4,7 @@ from datetime import datetime
 from enum import Enum
 
 from prisma.enums import GrantCredentialMode
+from prisma.models import AgentGraph, AgentGraphGrant
 from pydantic import BaseModel, Field
 
 from backend.util.models import GraphVersion
@@ -105,9 +106,32 @@ class ReceivedGrantResponse(BaseModel):
     graph_name: str | None
     graph_description: str | None
     created_at: datetime
+    shared_by_name: str | None = Field(
+        default=None,
+        description="Who shared it, as the members list names them; for someone who "
+        "has left, only by a name they gave.",
+    )
+    from_team_id: str | None = Field(
+        default=None,
+        description="The team that owns it, if the caller may see that team. Null for "
+        "a person's own workflow too.",
+    )
+    from_team_name: str | None = None
+    has_external_trigger: bool = Field(
+        default=False, description="Whether it starts by itself, from a trigger."
+    )
 
     @staticmethod
-    def from_db(grant) -> "ReceivedGrantResponse":
+    def of(
+        grant: AgentGraphGrant,
+        graph: AgentGraph | None,
+        *,
+        shared_by: str | None,
+        from_team_id: str | None,
+        from_team_name: str | None,
+        has_external_trigger: bool,
+    ) -> "ReceivedGrantResponse":
+        """*graph* is the version *grant* opens."""
         return ReceivedGrantResponse(
             id=grant.id,
             agent_graph_id=grant.agentGraphId,
@@ -116,9 +140,11 @@ class ReceivedGrantResponse(BaseModel):
             principal_id=grant.principalId,
             capability=grant.capability,
             credential_mode=GrantCredentialMode.CONSUMER,
-            graph_name=grant.AgentGraph.name if grant.AgentGraph else None,
-            graph_description=(
-                grant.AgentGraph.description if grant.AgentGraph else None
-            ),
+            graph_name=graph.name if graph else None,
+            graph_description=graph.description if graph else None,
             created_at=grant.createdAt,
+            shared_by_name=shared_by,
+            from_team_id=from_team_id,
+            from_team_name=from_team_name,
+            has_external_trigger=has_external_trigger,
         )
