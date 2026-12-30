@@ -29,15 +29,12 @@ export function OrganizationButtons({ facts, name }: Props) {
         variant="secondary"
         size="small"
         leadingIcon={Settings01Icon}
-        className={cn(
-          "max-w-full min-w-fit flex-1",
-          isInviteOff && "basis-full",
-        )}
+        className={cn("min-w-fit flex-1", isInviteOff && "basis-full")}
       >
         {fitsOnButton(name) ? (
           // Wide letters can still be too much: then the name is cut.
-          <span className="flex min-w-0 whitespace-pre">
-            <span className="truncate">{name}</span> settings
+          <span className="flex whitespace-pre">
+            <span className="max-w-40 truncate">{name}</span> settings
           </span>
         ) : (
           "Organization settings"
