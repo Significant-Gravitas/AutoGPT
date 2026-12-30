@@ -122,9 +122,9 @@ function renderButton() {
   );
 }
 
-async function pickFromMenu(teamName: string) {
+async function pickTeam(teamName: string) {
   const menu = screen.getByRole("button", {
-    name: "Choose where to add Test Agent",
+    name: "Change the team",
   });
   await waitFor(() => expect(menu).toHaveProperty("disabled", false));
   fireEvent.click(menu);
@@ -193,7 +193,7 @@ describe("AddToLibraryButton", () => {
     });
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     expect(
-      screen.queryByRole("button", { name: /^Choose where to add / }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
     expect(screen.queryByText(/Add to (General|Growth|Design)/)).toBeNull();
     await userEvent.click(button);
@@ -217,7 +217,7 @@ describe("AddToLibraryButton", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     // A personal workspace has no teams to pick between.
     expect(
-      screen.queryByRole("button", { name: /^Choose where to add / }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
     await userEvent.click(button);
 
@@ -262,7 +262,7 @@ describe("AddToLibraryButton", () => {
     }) as HTMLButtonElement;
     await waitFor(() => expect(button.disabled).toBe(false));
     expect(
-      screen.queryByRole("button", { name: /Choose where to add/i }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
   });
 
@@ -276,11 +276,11 @@ describe("AddToLibraryButton", () => {
     }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(
-      screen.queryByRole("button", { name: /Choose where to add/i }),
+      screen.queryByRole("button", { name: "Change the team" }),
     ).toBeNull();
   });
 
-  it("does not remember a picked team when the add request fails", async () => {
+  it("keeps the picked team on the button when the add request fails", async () => {
     seedTeams([GENERAL, TEAM_A, TEAM_B]);
     let addCalls = 0;
     server.use(
@@ -291,11 +291,14 @@ describe("AddToLibraryButton", () => {
     );
 
     renderButton();
-    await pickFromMenu("Design");
+    await pickTeam("Design");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add Test Agent to Design" }),
+    );
 
     await waitFor(() => expect(addCalls).toBe(1));
     await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
-    expect(getLastUsedTeam("org-1")).toBeNull();
+    await screen.findByRole("button", { name: "Add Test Agent to Design" });
   });
 
   it("primary action adds to the last-used team via the X-Team-Id header", async () => {
@@ -316,7 +319,7 @@ describe("AddToLibraryButton", () => {
     expect(add.teamHeader).toBe(TEAM_A.id);
   });
 
-  it("menu selection adds with the chosen team and persists it as last-used", async () => {
+  it("a pick changes the button, and only the press adds", async () => {
     seedTeams([GENERAL, TEAM_A, TEAM_B]);
     const add = captureAddHeader();
 
@@ -326,11 +329,16 @@ describe("AddToLibraryButton", () => {
       screen.getByRole("button", { name: "Add Test Agent to General" }),
     ).toBeDefined();
 
-    await pickFromMenu("Design");
+    await pickTeam("Design");
+    const addToDesign = await screen.findByRole("button", {
+      name: "Add Test Agent to Design",
+    });
+    expect(getLastUsedTeam("org-1")).toBe(TEAM_B.id);
+    expect(add.called).toBe(0);
 
+    await userEvent.click(addToDesign);
     await waitFor(() => expect(add.called).toBe(1));
     expect(add.teamHeader).toBe(TEAM_B.id);
-    await waitFor(() => expect(getLastUsedTeam("org-1")).toBe(TEAM_B.id));
   });
 
   it("keeps the picked team when it has the workflow and the button adds elsewhere", async () => {
@@ -377,9 +385,7 @@ describe("AddToLibraryButton", () => {
       renderButton();
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
-      fireEvent.click(
-        screen.getByRole("button", { name: "Choose where to add Test Agent" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Change the team" }));
       const rows = await screen.findAllByRole("radio");
       expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
         "General",
@@ -390,33 +396,55 @@ describe("AddToLibraryButton", () => {
       expect(rows[2].textContent).toContain("In no team.");
 
       fireEvent.click(rows[2]);
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add Test Agent to Acme" }),
+      );
       await waitFor(() => expect(add.called).toBe(1));
       expect(add.teamHeader).toBeNull();
       await waitFor(() =>
         expect(toastMocks.toast).toHaveBeenCalledWith(
-          expect.objectContaining({ title: "Added to Acme" }),
+          expect.objectContaining({ title: "Added to your workflows" }),
         ),
       );
       // Used this once: the button still says General.
       expect(getLastUsedTeam("org-1")).toBeNull();
       expect(
-        screen.getByRole("button", { name: "Add Test Agent to General" }),
+        await screen.findByRole("button", {
+          name: "Add Test Agent to General",
+        }),
       ).toBeDefined();
     },
   );
 
   it.each([
-    ["Design", false, "Only you can run it. It's deleted if you leave Design."],
+    [
+      "Design",
+      false,
+      "Only you can run it. It's deleted if you leave Design.",
+      "Added to your workflows in Design",
+    ],
     [
       "Customer onboarding and renewals, Europe",
       true,
       "Only you can run it. It's deleted if you leave this team.",
+      "Added to your workflows in this team",
     ],
-    ["General", false, "Only you can run it. It's deleted if you leave Acme."],
-    ["General", true, "Only you can run it."],
+    [
+      "General",
+      false,
+      "Only you can run it. It's deleted if you leave Acme.",
+      "Added to your workflows in General",
+    ],
+    [
+      "General",
+      true,
+      "Only you can run it.",
+      "Added to your workflows in General",
+    ],
   ])(
-    "says whose the workflow is in %s, to the owner: %s",
-    async (name, isOwner, line) => {
+    "says whose the workflow is in %s, before and after, to the owner: %s",
+    async (name, isOwner, line, title) => {
+      captureAddHeader();
       useAuthStore.setState({ user: { id: "me" } as User });
       server.use(
         http.get("*/api/orgs/org-1/members", () =>
@@ -440,6 +468,17 @@ describe("AddToLibraryButton", () => {
       );
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(screen.getByText(line)).toBeDefined();
+
+      await userEvent.click(
+        screen.getByRole("button", { name: `Add Test Agent to ${name}` }),
+      );
+      await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
+      const [message] = toastMocks.toast.mock.calls[0];
+      expect(message.title).toBe(title);
+      const { container } = render(message.description);
+      expect(container.textContent).toMatch(
+        new RegExp(`^${line.replaceAll(".", "\\.")}Open workflow`),
+      );
     },
   );
 
@@ -461,9 +500,7 @@ describe("AddToLibraryButton", () => {
     expect(
       await screen.findByRole("button", { name: "Add Test Agent to Design" }),
     ).toHaveProperty("disabled", false);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Choose where to add Test Agent" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Change the team" }));
     const rows = await screen.findAllByRole("radio");
     expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
       "Design",
@@ -540,7 +577,7 @@ describe("AddToLibraryButton", () => {
     await userEvent.click(addButton);
     await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
     const addedToast = toastMocks.toast.mock.calls.find(
-      ([options]) => options.title === "Added to Design",
+      ([options]) => options.title === "Added to your workflows in Design",
     )?.[0];
     expect(addedToast).toBeDefined();
     render(addedToast!.description);

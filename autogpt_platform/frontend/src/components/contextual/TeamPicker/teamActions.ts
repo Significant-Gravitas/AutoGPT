@@ -74,6 +74,10 @@ export function getCompanyWideDetail(organizationName: string) {
 // A longer name comes first in its sentence, so the rest stays in one piece.
 const LONGEST_NAME_IN_SENTENCE = 20;
 
+function isLongName(name: string) {
+  return [...name].length > LONGEST_NAME_IN_SENTENCE;
+}
+
 function countMembers(count: number) {
   return `${count} ${count === 1 ? "member" : "members"}`;
 }
@@ -90,14 +94,16 @@ export function getActionLine(
   if (action === "schedule") {
     return `Your own schedule, kept with the workflows in ${name}.`;
   }
+  // The workflow it is copied from stays as it is.
+  const may = `can run and change ${action === "duplicate" ? "the duplicate" : "it"}.`;
   if (!team) {
-    return `All ${countMembers(organizationMemberCount)} of ${name} can run and change it.`;
+    return `All ${countMembers(organizationMemberCount)} of ${name} ${may}`;
   }
   const count = team.memberCount ?? null;
-  if (count === null) return `Everyone in ${name} can run and change it.`;
-  return [...name].length > LONGEST_NAME_IN_SENTENCE
-    ? `${name}: its ${countMembers(count)} can run and change it.`
-    : `The ${countMembers(count)} of ${name} can run and change it.`;
+  if (count === null) return `Everyone in ${name} ${may}`;
+  return isLongName(name)
+    ? `${name}: its ${countMembers(count)} ${may}`
+    : `The ${countMembers(count)} of ${name} ${may}`;
 }
 
 /** Under the button of a workflow that has its place already. */
@@ -109,8 +115,8 @@ export function getSavedLine({ name, team }: WorkPlace) {
     : `In ${name}. Its ${countMembers(count)} can run and change it.`;
 }
 
-/** Under the marketplace's button. What is added there is the person's own
- *  entry, in a team too, and goes when they leave. */
+/** Of a workflow added from the marketplace. It is the person's own entry, in
+ *  a team too, and goes when they leave. */
 export function getAddedLine(
   { name, team }: WorkPlace,
   organizationName: string,
@@ -118,8 +124,7 @@ export function getAddedLine(
 ) {
   const onlyYou = "Only you can run it.";
   if (team && !team.isDefault) {
-    const left =
-      [...name].length > LONGEST_NAME_IN_SENTENCE ? "this team" : name;
+    const left = isLongName(name) ? "this team" : name;
     return `${onlyYou} It's deleted if you leave ${left}.`;
   }
   // An owner can't leave.
@@ -130,11 +135,15 @@ export function getAddedLine(
 
 /** The message once it is made, such as "Saved to Design". */
 export function getDoneMessage(
-  verb: "Saved" | "Imported" | "Uploaded" | "Duplicated" | "Added",
+  verb: "Saved" | "Imported" | "Uploaded" | "Duplicated",
   { name, team }: WorkPlace,
 ) {
-  // What is added from the marketplace is the person's own, there too.
-  return team || verb === "Added"
-    ? `${verb} to ${name}`
-    : `${verb} for all of ${name}`;
+  return team ? `${verb} to ${name}` : `${verb} for all of ${name}`;
+}
+
+/** The message once a workflow is added from the marketplace. */
+export function getAddedMessage({ name, team }: WorkPlace) {
+  const added = "Added to your workflows";
+  if (!team) return added;
+  return `${added} in ${isLongName(name) ? "this team" : name}`;
 }

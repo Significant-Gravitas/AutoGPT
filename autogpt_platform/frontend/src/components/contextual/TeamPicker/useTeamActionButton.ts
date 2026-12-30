@@ -16,10 +16,9 @@ interface Args {
     ReturnType<typeof useCreateTeamSelection>,
     "teamId" | "hasTeams"
   >;
-  hasLine: boolean;
 }
 
-export function useTeamActionButton({ action, selection, hasLine }: Args) {
+export function useTeamActionButton({ action, selection }: Args) {
   const { teamId, hasTeams } = selection;
   const orgs = useOrgTeamStore((state) => state.orgs);
   const allTeams = useOrgTeamStore((state) => state.teams);
@@ -33,14 +32,12 @@ export function useTeamActionButton({ action, selection, hasLine }: Args) {
   const place = hasTeams
     ? findWorkPlace({ orgs, teams }, activeOrgID, teamId)
     : null;
-  const leftTeamName = useLeftTeamName(
-    hasLine && place?.team?.isDefault === true,
-  );
+  const leftTeamName = useLeftTeamName(place?.team?.isDefault === true);
   const organization = orgs.find((org) => org.id === activeOrgID);
   const organizationName = organization?.name ?? "";
 
   function getLine() {
-    if (!place || !hasLine) return null;
+    if (!place) return null;
     if (leftTeamName !== null) {
       return `You are no longer in ${leftTeamName}, so this goes to ${place.name}.`;
     }

@@ -180,7 +180,7 @@ describe("TeamPicker", () => {
     render(<Harness />);
 
     expect(changeTeam()).toBeNull();
-    expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+    expect(screen.queryByText("Couldn't load your teams.")).toBeNull();
     expect(screen.getByTestId("ready").textContent).toBe("true");
     expect(currentValue()).toBe("org-home");
   });
@@ -351,7 +351,7 @@ describe("TeamPicker", () => {
     seedTeams([]);
     render(<Harness />);
 
-    expect(screen.getByText("We couldn't load your teams.")).toBeDefined();
+    expect(screen.getByText("Couldn't load your teams.")).toBeDefined();
     expect(screen.getByTestId("ready").textContent).toBe("false");
     // Not the organization's home: the server refuses this one.
     expect(screen.getByTestId("team-header").textContent).toBe(

@@ -24,8 +24,6 @@ interface Props {
   isBusy: boolean;
   isDisabled: boolean;
   size?: "small" | "large";
-  /** Whether the line under the button says who gets it. */
-  hasLine?: boolean;
   isInDialog?: boolean;
   className?: string;
   "data-id"?: string;
@@ -41,13 +39,12 @@ export function TeamActionButton({
   isBusy,
   isDisabled,
   size = "large",
-  hasLine = true,
   isInDialog = false,
   className,
   ...ids
 }: Props) {
   const { place, teams, organizationName, companyWideDetail, line } =
-    useTeamActionButton({ action, selection, hasLine });
+    useTeamActionButton({ action, selection });
   const { teamId, setTeamId, teamsFailed, retryTeams, isLoadingTeams } =
     selection;
   const words = ACTION_WORDS[action];

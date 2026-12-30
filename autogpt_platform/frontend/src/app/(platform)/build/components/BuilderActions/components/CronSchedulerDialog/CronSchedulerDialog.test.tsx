@@ -134,6 +134,27 @@ describe("CronSchedulerDialog team picker", () => {
       expect(sent).toEqual([{ org: "org-1", team: "team-b" }]);
     });
   });
+
+  it("names the company for a company-wide workflow", () => {
+    renderDialog("?flowID=graph-xyz&organizationId=org-1&teamId=__org_home__");
+
+    expect(
+      screen.getByRole("button", { name: "Schedule in Acme" }),
+    ).toBeDefined();
+    expect(
+      screen.getByText("Your own schedule, kept with the workflows in Acme."),
+    ).toBeDefined();
+  });
+
+  it("names no place in the person's own organization", () => {
+    useOrgTeamStore.setState((state) => ({
+      orgs: state.orgs.map((org) => ({ ...org, isPersonal: true })),
+    }));
+    renderDialog("?flowID=graph-xyz&organizationId=org-1&teamId=team-home");
+
+    expect(screen.getByRole("button", { name: "Schedule" })).toBeDefined();
+    expect(screen.queryByText(/^Your own schedule/)).toBeNull();
+  });
 });
 
 describe("CronSchedulerDialog interval", () => {

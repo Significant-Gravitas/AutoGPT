@@ -420,7 +420,7 @@ it("saves a workflow that has its team already, also when the teams can't be loa
   expect(
     await screen.findByRole("button", { name: save.submit }),
   ).toHaveProperty("disabled", false);
-  expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+  expect(screen.queryByText("Couldn't load your teams.")).toBeNull();
 });
 
 describe("the save shortcut in the builder", () => {

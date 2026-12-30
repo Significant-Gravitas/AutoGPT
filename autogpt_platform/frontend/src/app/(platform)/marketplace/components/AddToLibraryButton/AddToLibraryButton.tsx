@@ -20,7 +20,7 @@ import {
 import { sortTeams } from "@/components/contextual/TeamPicker/listedTeams";
 import {
   getAddedLine,
-  getDoneMessage,
+  getAddedMessage,
 } from "@/components/contextual/TeamPicker/teamActions";
 import { TeamMenu } from "@/components/contextual/TeamPicker/TeamMenu";
 import {
@@ -102,8 +102,7 @@ interface Props {
   className?: string;
   variant?: ButtonProps["variant"];
   size?: ButtonProps["size"];
-  /** Says under the button who gets the workflow: a line of its own in the
-   *  caller's wrapping row, for a page with room for it. */
+  /** Says under the button whose the workflow is, where there is room. */
   hasLine?: boolean;
 }
 
@@ -129,6 +128,7 @@ export function AddToLibraryButton({
   const {
     teamId: pickedTeamId,
     setTeamId,
+    forgetCompanyWide,
     teamsFailed,
     retryTeams,
   } = useCreateTeamSelection();
@@ -226,19 +226,13 @@ export function AddToLibraryButton({
   }
   const isCheckingLibrary = isLibraryLoading || libraryLookupPending;
 
-  async function handleAdd(
-    teamId: string | null,
-    { event, isPick = false }: { event?: React.MouseEvent; isPick?: boolean },
-  ) {
-    event?.stopPropagation();
-    event?.preventDefault();
+  async function handleAdd(teamId: string | null, event: React.MouseEvent) {
+    event.stopPropagation();
+    event.preventDefault();
 
     try {
       const data = await addToLibrary({ teamId });
-      // Only the list picks the team for new work, and only once the add
-      // succeeds. The button itself may name another place than the picked
-      // one, which has the workflow already.
-      if (isPick && teamId !== null) setTeamId(teamId);
+      forgetCompanyWide();
 
       await queryClient.invalidateQueries({
         queryKey: getGetV2ListLibraryAgentsQueryKey(),
@@ -249,37 +243,40 @@ export function AddToLibraryButton({
         : null;
       const addedToast = toast({
         title: place
-          ? getDoneMessage("Added", place)
+          ? getAddedMessage(place)
           : `Workflow ${agentName} added to your library.`,
         description: (
-          <UndoActions
-            libraryAgentID={data.id}
-            libraryHref={getLibraryAgentHref(
-              data.id,
-              data.organization_id ?? activeOrgID ?? null,
-              data.team_id ?? teamId,
-            )}
-            onUndo={async () => {
-              try {
-                await removeFromLibrary(data);
-                await queryClient.invalidateQueries({
-                  queryKey: getGetV2ListLibraryAgentsQueryKey(),
-                });
-                addedToast.dismiss();
-                toast({
-                  title: "Action undone.",
-                  variant: "info",
-                  duration: 3000,
-                });
-              } catch (undoError) {
-                Sentry.captureException(undoError);
-                toast({
-                  title: "Failed to undo. Please try again.",
-                  variant: "destructive",
-                });
-              }
-            }}
-          />
+          <>
+            {place && getAddedLine(place, orgName, role)}
+            <UndoActions
+              libraryAgentID={data.id}
+              libraryHref={getLibraryAgentHref(
+                data.id,
+                data.organization_id ?? activeOrgID ?? null,
+                data.team_id ?? teamId,
+              )}
+              onUndo={async () => {
+                try {
+                  await removeFromLibrary(data);
+                  await queryClient.invalidateQueries({
+                    queryKey: getGetV2ListLibraryAgentsQueryKey(),
+                  });
+                  addedToast.dismiss();
+                  toast({
+                    title: "Action undone.",
+                    variant: "info",
+                    duration: 3000,
+                  });
+                } catch (undoError) {
+                  Sentry.captureException(undoError);
+                  toast({
+                    title: "Failed to undo. Please try again.",
+                    variant: "destructive",
+                  });
+                }
+              }}
+            />
+          </>
         ),
         dismissable: false,
         duration: 10000,
@@ -312,7 +309,7 @@ export function AddToLibraryButton({
         loading={isPending}
         disabled={!isLoaded || teamsFailed || isCheckingLibrary}
         leftIcon={<Icon icon={PlusSignIcon} size={14} />}
-        onClick={(event) => handleAdd(personalTeamId, { event })}
+        onClick={(event) => handleAdd(personalTeamId, event)}
         onKeyDown={stopPropagation}
         className={buttonClassName}
         aria-label={`Add ${agentName} to library`}
@@ -346,45 +343,43 @@ export function AddToLibraryButton({
   );
 
   return (
-    <>
-      <span
-        onClick={stopPropagation}
-        onKeyDown={stopPropagation}
-        className="z-raised inline-flex"
-      >
-        <SplitButton
-          variant={variant}
-          size={size}
-          loading={isPending}
-          disabled={isCheckingLibrary}
-          leftIcon={<Icon icon={PlusSignIcon} size={14} />}
-          primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
-          primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
-          menuAriaLabel={`Choose where to add ${agentName}`}
-          onPrimaryClick={(event) => handleAdd(primaryTeamId, { event })}
-          buttonClassName={buttonClassName}
-          menu={(caret) => (
-            <TeamMenu
-              title="Add to"
-              teams={currentTeams.filter(({ id }) => canAddTo(id))}
-              selectedId={primaryTeamId}
-              organizationName={orgName}
-              organizationDetail={canAddTo(null) ? "In no team." : undefined}
-              onSelect={(teamId) => void handleAdd(teamId, { isPick: true })}
-              trigger={caret}
-            />
-          )}
-        />
-      </span>
+    <span
+      onClick={stopPropagation}
+      onKeyDown={stopPropagation}
+      className="z-raised inline-flex flex-col gap-2"
+    >
+      <SplitButton
+        variant={variant}
+        size={size}
+        loading={isPending}
+        disabled={isCheckingLibrary}
+        leftIcon={<Icon icon={PlusSignIcon} size={14} />}
+        primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
+        primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
+        menuAriaLabel="Change the team"
+        onPrimaryClick={(event) => handleAdd(primaryTeamId, event)}
+        buttonClassName={buttonClassName}
+        menu={(caret) => (
+          <TeamMenu
+            title="Add to"
+            teams={currentTeams.filter(({ id }) => canAddTo(id))}
+            selectedId={primaryTeamId}
+            organizationName={orgName}
+            organizationDetail={canAddTo(null) ? "In no team." : undefined}
+            onSelect={setTeamId}
+            trigger={caret}
+          />
+        )}
+      />
       {hasLine && primaryPlace && (
         <Text
           variant="small"
           tone="secondary"
-          className="order-last w-full break-words"
+          className="w-0 min-w-full break-words"
         >
           {getAddedLine(primaryPlace, orgName, role)}
         </Text>
       )}
-    </>
+    </span>
   );
 }

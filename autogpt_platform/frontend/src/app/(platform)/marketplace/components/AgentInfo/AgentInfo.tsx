@@ -187,7 +187,7 @@ export const AgentInfo = ({
           </div>
 
           {/* Buttons */}
-          <div className="mt-6 flex w-full flex-wrap items-center gap-2 lg:mt-8">
+          <div className="mt-6 flex w-full flex-wrap items-start gap-2 lg:mt-8">
             {user &&
               (libraryAgent || (organizationsKnown && !organizationsOn)) && (
                 <Button

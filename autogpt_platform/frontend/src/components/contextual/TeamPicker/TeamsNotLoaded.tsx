@@ -7,7 +7,7 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { cn } from "@/lib/utils";
 
-const MESSAGE = "We couldn't load your teams.";
+const MESSAGE = "Couldn't load your teams.";
 
 interface Props {
   onRetry: () => void;

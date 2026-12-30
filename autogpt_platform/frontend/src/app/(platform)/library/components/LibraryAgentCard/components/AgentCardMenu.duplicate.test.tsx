@@ -94,6 +94,9 @@ it.each([
   const sent = noteCopies();
   fireEvent.click(await openMenu({ ...WORKFLOW, team_id: at.owner }));
   await screen.findByRole("button", { name: "Duplicate to Design" });
+  expect(
+    screen.getByText("Everyone in Design can run and change the duplicate."),
+  ).toBeDefined();
   expect(sent).toEqual([]);
 
   fireEvent.click(screen.getByRole("button", { name: "Change the team" }));
@@ -120,7 +123,7 @@ it("copies nothing while the teams can't be loaded, and says so", async () => {
   const sent = noteCopies();
   fireEvent.click(await openMenu({ ...WORKFLOW, team_id: "team-finance" }));
 
-  await screen.findByText("We couldn't load your teams.");
+  await screen.findByText("Couldn't load your teams.");
   const duplicate = screen.getByRole("button", { name: "Duplicate" });
   expect(duplicate).toHaveProperty("disabled", true);
   fireEvent.click(duplicate);

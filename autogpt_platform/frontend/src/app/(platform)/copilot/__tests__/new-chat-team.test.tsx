@@ -306,7 +306,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     useOrgTeamStore.setState({ teams: [] });
     renderHost({ newChat: true });
 
-    await screen.findByText("We couldn't load your teams.");
+    await screen.findByText("Couldn't load your teams.");
     expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
     expect(screen.queryByRole("status", { name: "Loading teams" })).toBeNull();
     expect(ownerLine()).toBe("Only you see this chat.");
@@ -341,7 +341,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     window.history.replaceState({}, "", "/copilot#prompt=Original");
     renderHost({ newChat: true });
 
-    await screen.findByText("We couldn't load your teams.");
+    await screen.findByText("Couldn't load your teams.");
     const composer = screen.getByLabelText(
       "Chat message input",
     ) as HTMLTextAreaElement;
@@ -363,12 +363,12 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     const user = userEvent.setup();
     useOrgTeamStore.setState({ teams: [] });
     renderHost({ newChat: true });
-    await screen.findByText("We couldn't load your teams.");
+    await screen.findByText("Couldn't load your teams.");
 
     await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
     await user.click(await screen.findByRole("menuitem", { name: /^Maria/ }));
     await screen.findByRole("button", { name: /^Sending to Maria/ });
-    expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+    expect(screen.queryByText("Couldn't load your teams.")).toBeNull();
     await typeAndSend("send the invoices");
 
     await waitFor(() => expect(scopes).toHaveLength(1));
@@ -379,7 +379,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   it("waits for the teams when the address names no expert after all", async () => {
     useOrgTeamStore.setState({ teams: [] });
     renderHost({ newChat: true, searchParams: "?expertId=" });
-    await screen.findByText("We couldn't load your teams.");
+    await screen.findByText("Couldn't load your teams.");
     await typeAndSend("send the invoices");
 
     expect(
