@@ -48,15 +48,12 @@ export function TermsMenu({
         onValueChange={handleLevel}
         aria-label={`What ${names.inside} can do`}
       >
-        <DropdownMenuRadioItem
-          value={GrantCapability.Execute}
-          className="gap-2"
-        >
-          <Icon icon={PlayIcon} size={16} />
+        <DropdownMenuRadioItem value={GrantCapability.Execute}>
+          <Icon icon={PlayIcon} size={16} className="mr-2" />
           Can run
         </DropdownMenuRadioItem>
-        <DropdownMenuRadioItem value={GrantCapability.View} className="gap-2">
-          <Icon icon={EyeIcon} size={16} />
+        <DropdownMenuRadioItem value={GrantCapability.View}>
+          <Icon icon={EyeIcon} size={16} className="mr-2" />
           Can view
         </DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
@@ -78,14 +75,14 @@ export function TermsMenu({
         </>
       )}
       {kept.kind === "older" ? (
-        <DropdownMenuItem onSelect={onSendChanges} className="gap-2">
-          <Icon icon={ArrowUp02Icon} size={16} className="shrink-0" />
+        <DropdownMenuItem onSelect={onSendChanges}>
+          <Icon icon={ArrowUp02Icon} size={16} className="mr-2 shrink-0" />
           Send them the changes since {kept.since}
         </DropdownMenuItem>
       ) : null}
       <DropdownMenuSeparator />
-      <DropdownMenuItem tone="danger" onSelect={onStop} className="gap-2">
-        <Icon icon={Cancel01Icon} size={16} className="shrink-0" />
+      <DropdownMenuItem tone="danger" onSelect={onStop}>
+        <Icon icon={Cancel01Icon} size={16} className="mr-2 shrink-0" />
         Stop sharing with {names.inside}
       </DropdownMenuItem>
     </DropdownMenuContent>
