@@ -124,6 +124,24 @@ describe("All teams", () => {
     expect(asked.at(-1)?.get("detail")).toBe("full");
   });
 
+  it("leads everybody to the workflows no team has", async () => {
+    listTeams([GENERAL, DESIGN]);
+    openPage();
+
+    await group("Your teams");
+    expect(
+      screen.getByText(
+        "Workflows that belong to all of Acme, not to one team. Anyone here can run them.",
+      ),
+    ).toBeDefined();
+    // One is for a phone, where the whole band is the link.
+    for (const name of ["Open", "Open company-wide workflows"]) {
+      expect(screen.getByRole("link", { name }).getAttribute("href")).toBe(
+        "/library?tab=company-wide",
+      );
+    }
+  });
+
   it("says what each team is for, or how much it holds", async () => {
     listTeams([
       GENERAL,
