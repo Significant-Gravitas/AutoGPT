@@ -25,7 +25,7 @@ export function RunsTab({ expert, team }: Props) {
   const tab = useRunsTab(expert);
   const ref = useRef<HTMLElement>(null);
   const isPressedRef = useRef(false);
-  const { runs, open, isBeside } = tab;
+  const { open, isBeside } = tab;
   const teamName = nameInSentence(team.name);
   const isListShown = isBeside || !open;
 
