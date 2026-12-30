@@ -11,6 +11,8 @@ interface Props {
   maxWidth: string;
   children: ReactNode;
   error?: string | null;
+  /** Names what is asked at the end of the dialog now, to show that part. */
+  question?: string | null;
   /** The way out that changes nothing. */
   keepLabel: string;
   /** What that button does, when it isn't to close. */
@@ -33,6 +35,7 @@ export function StaffDialog({
   maxWidth,
   children,
   error,
+  question,
   keepLabel,
   onKeep,
   actionLabel,
@@ -43,7 +46,7 @@ export function StaffDialog({
   onAction,
   onClose,
 }: Props) {
-  const formRef = useShowEnd<HTMLFormElement>(error);
+  const formRef = useShowEnd<HTMLFormElement>(error, question);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

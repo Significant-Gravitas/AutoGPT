@@ -58,6 +58,13 @@ export function FixAddressDialog({
       title="Fix the address"
       maxWidth="32rem"
       error={fix.error}
+      question={
+        choice
+          ? fix.destination?.kind === "new"
+            ? "name"
+            : "organization"
+          : (askedAbout?.id ?? null)
+      }
       keepLabel={fix.isTriedAlready ? "Close" : "Keep it"}
       actionLabel={fix.isTriedAlready ? "Try again" : "Move it"}
       isOff={!fix.isReady}
