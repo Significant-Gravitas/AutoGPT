@@ -38,6 +38,7 @@ from backend.util.exceptions import (
     NotFoundError,
     OrgAccessRefusedError,
     OrganizationBusyError,
+    PickedFilesUnavailableError,
     PreconditionFailed,
     PrivateConflictError,
     RemovalUnfinishedError,
@@ -143,6 +144,10 @@ def add_exception_handlers(
         ),
         # Written for the person who made the change, so shown on every API.
         OrganizationBusyError: _handle_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
+        ),
+        # The same, for the person who opened or saved the workflow.
+        PickedFilesUnavailableError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
         ),
         # The same, for the person who started the chat.

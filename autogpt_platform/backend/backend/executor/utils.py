@@ -1174,6 +1174,35 @@ async def validate_graph_with_credentials(
     return node_input_errors, nodes_to_skip
 
 
+async def _defaults_out_of_reach(
+    graph: GraphModel,
+    graph_inputs: GraphInput,
+    nodes_input_masks: NodesInputMasks,
+    user_credentials: CredentialsSnapshot,
+) -> dict[str, str]:
+    """For each input this run was given no value for, whose default is a file picked
+    with a sign-in the run can't use: why it isn't used. Whoever starts the run isn't
+    shown that file (`picked_files`), so neither may the run record it."""
+    refused: dict[str, str] = {}
+    for node in graph.starting_nodes:
+        if (
+            node.block.block_type != BlockType.INPUT
+            or node.input_default.get("name") in graph_inputs
+            or "value" in nodes_input_masks.get(node.id, {})
+        ):
+            continue
+        for sign_in in graph_db.picked_with(node):
+            try:
+                if await user_credentials.get(sign_in) is None:
+                    refused[node.id] = (
+                        f"{CRED_ERR_NOT_AVAILABLE_PREFIX} the default file was picked "
+                        "with an account you can't use. Please pick a file of your own."
+                    )
+            except Exception as e:
+                refused[node.id] = f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {e}"
+    return refused
+
+
 async def _construct_starting_node_execution_input(
     graph: GraphModel,
     user_id: str,
@@ -1215,6 +1244,16 @@ async def _construct_starting_node_execution_input(
         nodes_input_masks,
         user_credentials=user_credentials,
     )
+    left_out = await _defaults_out_of_reach(
+        graph, graph_inputs, nodes_input_masks or {}, user_credentials
+    )
+    validation_errors = {
+        **validation_errors,
+        **{
+            node_id: {**validation_errors.get(node_id, {}), "value": error}
+            for node_id, error in left_out.items()
+        },
+    }
     # Dry runs simulate every block, and trigger setup runs before credentials are
     # picked: strip credential-only errors so the graph can proceed.
     if (dry_run or trigger_setup) and validation_errors:
@@ -1243,7 +1282,7 @@ async def _construct_starting_node_execution_input(
 
     nodes_input = []
     for node in graph.starting_nodes:
-        input_data = {}
+        input_data: BlockInput = {}
         block = node.block
 
         # Note block should never be executed.
@@ -1255,6 +1294,8 @@ async def _construct_starting_node_execution_input(
             input_name = cast(str | None, node.input_default.get("name"))
             if input_name and input_name in graph_inputs:
                 input_data = {"value": graph_inputs[input_name]}
+            elif node.id in left_out:
+                input_data = {"value": None}
 
         # Apply node input overrides
         if nodes_input_masks and (node_input_mask := nodes_input_masks.get(node.id)):
@@ -1276,16 +1317,15 @@ async def _construct_starting_node_execution_input(
                 "Please use the appropriate trigger to run this workflow."
             )
 
-        input_data, error = validate_exec(
+        checked, error = validate_exec(
             node,
             input_data,
             dry_run=dry_run,
             trigger_setup=trigger_setup,
         )
-        if input_data is None:
+        if checked is None:
             raise ValueError(error)
-        else:
-            nodes_input.append((node.id, input_data))
+        nodes_input.append((node.id, checked))
 
     if not nodes_input:
         raise ValueError(

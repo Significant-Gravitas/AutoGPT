@@ -66,6 +66,7 @@ async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None
         agentGraphVersion=2,
         organizationId="org-1",
         teamId="team-1",
+        ownerType=OwnerType.USER,
         AgentGraph=None,
     )
     agents = MagicMock()
@@ -98,6 +99,7 @@ async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None
     execution_counts.assert_awaited_once_with(USER_ID, [row])
     from_db.assert_called_once_with(
         row,
+        reader_id=USER_ID,
         usable_sign_ins=frozenset(),
         execution_count_override=7,
         schedule_info={},
@@ -118,6 +120,7 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
         isArchived=False,
         organizationId=None,
         teamId=None,
+        ownerType=OwnerType.USER,
         AgentGraph=SimpleNamespace(id="g1", userId=USER_ID),
     )
     agents = MagicMock()
@@ -139,6 +142,7 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
         row,
         sub_graphs=[sub_graph],
         schedule_info={"g1": "soon"},
+        reader_id=USER_ID,
         usable_sign_ins=frozenset(),
     )
 

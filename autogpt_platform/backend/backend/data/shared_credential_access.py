@@ -81,6 +81,27 @@ async def get_usable_shared_credential(
     return shared
 
 
+async def usable_shared_credential_ids(
+    user_id: str, organization_id: str, credential_ids: list[str]
+) -> list[str]:
+    """Those of *credential_ids* that `get_usable_shared_credential` finds for
+    *user_id*, without reading what the connections hold: one query for them all, and
+    one look at the role for each team that owns any."""
+    found = await IntegrationCredential.prisma().find_many(
+        where={
+            "id": {"in": credential_ids},
+            "organizationId": organization_id,
+            "ownerType": {"in": SHARED_OWNER_TYPES},
+            "status": "active",
+        }
+    )
+    allowed = {
+        team_id: await _may(user_id, organization_id, team_id)
+        for team_id in {row.teamId for row in found}
+    }
+    return [row.id for row in found if allowed[row.teamId]]
+
+
 async def get_manageable_shared_credential(
     user_id: str, organization_id: str, credential_id: str
 ) -> SharedCredential:

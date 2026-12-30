@@ -8,12 +8,11 @@ from pydantic import BaseModel
 
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
-from backend.data import ownership
 from backend.data.includes import library_agent_include
 from backend.data.tenancy import places_open_to
-from backend.integrations.picked_files import shown_sign_ins
 from backend.util.exceptions import SubGraphsTooLargeError
 
+from ._picked_files import seen_as, usable_by_place
 from ._schedule_info import _fetch_schedule_info
 from .db import (
     _fetch_execution_counts,
@@ -82,6 +81,10 @@ async def get_library_agents_by_ids(
         deletable_entries(rows, user_id),
     )
 
+    sign_ins = await usable_by_place(
+        user_id, [(d.row, d.sub_graphs) for d in details if d is not None]
+    )
+
     by_id: dict[str, library_model.LibraryAgent] = {}
     # A sub-graph several cards share is converted once for all of them, and once
     # more for the shared entries, whose owner is no person: those show a picked file
@@ -98,7 +101,7 @@ async def get_library_agents_by_ids(
             # raise, and a card whose workflow row is gone needs saying.
             logger.error(f"Error loading LibraryAgent #{detail.row.id}: no AgentGraph")
             continue
-        viewer = None if ownership.is_shared(detail.row.ownerType) else user_id
+        viewer = seen_as(detail.row, user_id)
         # By place, where a sign-in given to a team there may be used.
         converted = converted_sub_graphs.setdefault(
             (viewer, detail.row.organizationId), {}
@@ -111,7 +114,7 @@ async def get_library_agents_by_ids(
                     detail.sub_graphs,
                     converted,
                     viewer,
-                    keep_ids=detail.usable_sign_ins,
+                    keep_ids=sign_ins[detail.row.organizationId],
                 ),
                 store_listing=detail.store_listing,
                 schedule_info=schedule_info,
@@ -174,7 +177,6 @@ class _AgentDetails(BaseModel):
     store_listing: prisma.models.StoreListing | None
     sub_graphs: list[prisma.models.AgentGraph]
     settings: dict[str, graph_db.GraphSettings]
-    usable_sign_ins: frozenset[str]
 
 
 async def _load_details(
@@ -200,9 +202,4 @@ async def _load_details(
         store_listing=store_listing,
         sub_graphs=sub_graphs,
         settings=settings,
-        usable_sign_ins=await shown_sign_ins(
-            user_id,
-            row.organizationId,
-            graph_db.picked_sign_ins([row.AgentGraph, *sub_graphs], row.userId),
-        ),
     )

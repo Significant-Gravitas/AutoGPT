@@ -1358,7 +1358,7 @@ def _own_credentials(mocker: pytest_mock.MockFixture, *credentials_ids: str) -> 
     # None was given to a team or the organization.
     mocker.patch(
         "backend.integrations.picked_files.shared_credential_access_db",
-        return_value=Mock(get_usable_shared_credential=AsyncMock(return_value=None)),
+        return_value=Mock(usable_shared_credential_ids=AsyncMock(return_value=[])),
     )
 
 

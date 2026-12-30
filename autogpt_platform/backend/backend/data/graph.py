@@ -306,21 +306,49 @@ class NodeModel(Node):
         return stripped_node
 
 
+def _without_copied_defaults(node: Node) -> BlockInput:
+    """What is stored of a node's input. A step that runs another workflow has a copy of
+    that one's input schema, which is stored without the files picked as defaults there:
+    they show, and run, by that workflow's own (`picked_files`)."""
+    schema = node.input_default.get("input_schema")
+    if node.block_id != AgentExecutorBlock().id or not isinstance(schema, dict):
+        return node.input_default
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return node.input_default
+    kept = {
+        name: (
+            {key: value for key, value in field.items() if key != "default"}
+            if isinstance(field, dict)
+            and isinstance(field.get("default"), dict)
+            and "_credentials_id" in field["default"]
+            else field
+        )
+        for name, field in properties.items()
+    }
+    return {**node.input_default, "input_schema": {**schema, "properties": kept}}
+
+
 def _auto_credentials_field_names(node: Node) -> list[str]:
-    """Inputs of the node's block that hold a picked file: the auto-credentials
+    return _picked_file_fields(node.block_id, node.input_default)
+
+
+def _picked_file_fields(block_id: str, input_default: Mapping[str, Any]) -> list[str]:
+    """Inputs of a node's block that hold a picked file: the auto-credentials
     picker fields its schema declares, plus any input typed as a file carrying
     `_credentials_id`. The second covers the default of an agent's Google Drive
     file input, whose picker is only declared per node."""
-    if get_block_definition(node.block_id) is None:
+    block = get_block_definition(block_id)
+    if block is None:
         # The block was removed, so no schema says which inputs are pickers.
         # Treat any value that embeds a `_credentials_id` as one, so a picked
         # file doesn't slip through exports and non-owner reads.
         return [
             field_name
-            for field_name, value in node.input_default.items()
+            for field_name, value in input_default.items()
             if isinstance(value, dict) and "_credentials_id" in value
         ]
-    input_schema = node.block.input_schema
+    input_schema = block.input_schema
     declared = [
         info["field_name"]
         for info in input_schema.get_auto_credentials_fields().values()
@@ -2076,6 +2104,7 @@ async def get_graph(
         # The files picked in a version, and the credentials embedded in them, are
         # for whoever picked them and whoever may use the sign-in they were picked
         # with. Marketplace readers and other teammates pick their own.
+        # A failed check fails the read: the builder saves back what it was given.
         graph_model.clear_auto_credentials(
             keep_ids=await shown_sign_ins(
                 user_id, organization_id, graph_model.picked_sign_ins()
@@ -2761,13 +2790,34 @@ def picked_sign_ins(graphs: Iterable[AgentGraph], user_id: str | None) -> set[st
     """`GraphModel.picked_sign_ins` of those stored workflows that *user_id* doesn't
     own, without building them. Of their own they see every file anyway."""
     return {
-        value["_credentials_id"]
+        sign_in
         for graph in graphs
         if user_id is None or graph.userId != user_id
         for node in graph.Nodes or []
-        for value in type_utils.convert(node.constantInput, dict[str, Any]).values()
-        if isinstance(value, dict) and isinstance(value.get("_credentials_id"), str)
+        for sign_in in _sign_ins_of(
+            node.agentBlockId, type_utils.convert(node.constantInput, dict[str, Any])
+        )
     }
+
+
+def picked_with(node: Node) -> list[str]:
+    """The sign-ins the files picked in a step were picked with."""
+    return _sign_ins_of(node.block_id, node.input_default)
+
+
+def _sign_ins_of(block_id: str, input_default: Mapping[str, Any]) -> list[str]:
+    if not any(
+        isinstance(value, dict) and "_credentials_id" in value
+        for value in input_default.values()
+    ):
+        return []
+    files = [input_default.get(f) for f in _picked_file_fields(block_id, input_default)]
+    return [
+        sign_in
+        for file in files
+        if isinstance(file, dict)
+        and isinstance(sign_in := file.get("_credentials_id"), str)
+    ]
 
 
 def _graph_model_seen_by(
@@ -4114,7 +4164,7 @@ async def __create_graph(
                 agentGraphId=graph.id,
                 agentGraphVersion=graph.version,
                 agentBlockId=node.block_id,
-                constantInput=SafeJson(node.input_default),
+                constantInput=SafeJson(_without_copied_defaults(node)),
                 metadata=SafeJson(node.metadata),
             )
             for graph in graphs

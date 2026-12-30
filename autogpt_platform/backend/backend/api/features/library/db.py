@@ -1,7 +1,7 @@
 import asyncio
 import itertools
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Literal, LiteralString, Optional, cast
 
@@ -58,7 +58,6 @@ from backend.data.tenancy import (
     visibility_filter,
     writable_organization_ids,
 )
-from backend.integrations import picked_files
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.webhooks.graph_lifecycle_hooks import (
     before_graph_activate,
@@ -95,6 +94,7 @@ from ._add_to_library import (
     resolve_store_version_for_library,
     restore_existing_library_agent,
 )
+from ._picked_files import usable_by_place
 from ._schedule_info import _fetch_schedule_info
 from .embeddings import schedule_library_agent_embedding
 from .shared_entries import SHARED_ENTRY_IN_FOLDER
@@ -442,6 +442,8 @@ async def list_library_agents(
 
     logger.debug(f"Retrieved {len(library_agents)} library agents for user #{user_id}")
 
+    sign_ins = await usable_by_place(user_id, [(agent, ()) for agent in library_agents])
+
     # Only pass valid agents to the response
     valid_library_agents: list[library_model.LibraryAgent] = []
 
@@ -449,7 +451,8 @@ async def list_library_agents(
         try:
             library_agent = library_model.LibraryAgent.from_db(
                 agent,
-                usable_sign_ins=await _usable_sign_ins(user_id, agent),
+                reader_id=user_id,
+                usable_sign_ins=sign_ins[agent.organizationId],
                 execution_count_override=execution_counts.get(
                     _library_agent_scope_key(agent)
                 ),
@@ -655,7 +658,7 @@ async def _get_checked_library_agent(
         settings_if_archived(library_agent, user_id),
     )
 
-    sign_ins = await _usable_sign_ins(user_id, library_agent, sub_graphs)
+    sign_ins = await usable_by_place(user_id, [(library_agent, sub_graphs)])
 
     def with_schedules(
         schedule_info: library_model.ScheduleInfo,
@@ -663,7 +666,8 @@ async def _get_checked_library_agent(
         shown = library_model.LibraryAgent.from_db(
             library_agent,
             sub_graphs=sub_graphs,
-            usable_sign_ins=sign_ins,
+            reader_id=user_id,
+            usable_sign_ins=sign_ins[library_agent.organizationId],
             store_listing=store_listing,
             schedule_info=schedule_info,
             store_listing_version_id=store_version_ids.get(
@@ -692,20 +696,6 @@ async def settings_if_archived(
             entry.teamId,
         )
     }
-
-
-async def _usable_sign_ins(
-    user_id: str,
-    entry: prisma.models.LibraryAgent,
-    sub_graphs: Sequence[prisma.models.AgentGraph] = (),
-) -> frozenset[str]:
-    """Of the sign-ins that files in the entry's workflow were picked with, those
-    *user_id* may use where the entry is. Files of a workflow the entry's own person
-    made show without it."""
-    graphs = [entry.AgentGraph, *sub_graphs] if entry.AgentGraph else []
-    return await picked_files.shown_sign_ins(
-        user_id, entry.organizationId, graph_db.picked_sign_ins(graphs, entry.userId)
-    )
 
 
 async def _fetch_store_listing(graph_id: str) -> prisma.models.StoreListing | None:
@@ -1134,11 +1124,13 @@ async def get_library_agent_by_graph_id(
         graph_db.get_sub_graphs(agent.AgentGraph),
         _fetch_schedule_info(user_id, graph_id=agent.agentGraphId, exact_scope=True),
     )
+    sign_ins = await usable_by_place(user_id, [(agent, sub_graphs)])
     result = library_model.LibraryAgent.from_db(
         agent,
         sub_graphs=sub_graphs,
         schedule_info=schedule_info,
-        usable_sign_ins=await _usable_sign_ins(user_id, agent, sub_graphs),
+        reader_id=user_id,
+        usable_sign_ins=sign_ins[agent.organizationId],
     )
     if resolved_via_grant:
         assert organization_id is not None
@@ -1630,11 +1622,13 @@ async def update_agent_version_in_library(
     schedule_info = await _fetch_schedule_info(
         user_id, graph_id=agent_graph_id, exact_scope=True
     )
+    sign_ins = await usable_by_place(user_id, [(lib, sub_graphs or [])])
     library_agent = library_model.LibraryAgent.from_db(
         lib,
         sub_graphs=sub_graphs,
         schedule_info=schedule_info,
-        usable_sign_ins=await _usable_sign_ins(user_id, lib, sub_graphs or []),
+        reader_id=user_id,
+        usable_sign_ins=sign_ins[lib.organizationId],
     )
 
     # Re-embed so name/description/instructions changes are reflected in
