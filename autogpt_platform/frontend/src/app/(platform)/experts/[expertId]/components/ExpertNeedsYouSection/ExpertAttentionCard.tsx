@@ -93,14 +93,19 @@ export function ExpertAttentionCard({
               </span>
             ) : null}
           </div>
-          <Text variant="small" as="span" tone="subtle" className="break-words">
+          <Text
+            variant="small"
+            as="span"
+            tone={icon ? "secondary" : "subtle"}
+            className="break-words"
+          >
             {reason?.line ?? item.description}
           </Text>
           {note ? (
             <Text
               variant="small"
               as="span"
-              tone="subtle"
+              tone="muted"
               className="break-words"
             >
               {note}
