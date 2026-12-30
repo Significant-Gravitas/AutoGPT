@@ -35,7 +35,7 @@ export function ReadOnlyBanner() {
           isDisabled={!canDuplicate}
           size="small"
           hasLine={false}
-          className="max-sm:w-full sm:max-w-72"
+          className="max-sm:order-last max-sm:w-full sm:max-w-72"
         />
       )}
     </BannerShell>
