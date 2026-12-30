@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  describeHire,
+  describeOutcome,
+  describeOwners,
+  hireLabel,
+  type HireOutcome,
+} from "./helpers";
+import type { HireTargets, HiringTeam } from "./useHireFor";
+
+function team(name: string, over: Partial<HiringTeam> = {}): HiringTeam {
+  return {
+    mayHire: true,
+    hasExpert: false,
+    canChat: false,
+    ...over,
+    team: {
+      id: name,
+      name,
+      slug: null,
+      isDefault: false,
+      joinPolicy: "OPEN",
+      orgId: "org-acme",
+      memberCount: 4,
+    },
+  };
+}
+
+const DESIGN = team("Design");
+const PLATFORM = team("Platform");
+const LONG = team("Customer onboarding and renewals");
+
+function who(isYou: boolean, ...teams: HiringTeam[]): HireTargets {
+  return { isYou, teams };
+}
+
+describe("hireLabel", () => {
+  it.each([
+    [who(true), "Hire"],
+    [who(false), "Hire"],
+    [who(false, PLATFORM), "Hire for Platform"],
+    [who(false, LONG), "Hire for this team"],
+    [who(false, DESIGN, PLATFORM), "Hire for 2 teams"],
+    [who(true, PLATFORM), "Hire for you and Platform"],
+    [who(true, DESIGN, PLATFORM), "Hire for you and 2 teams"],
+  ])("%#: %o", (targets, label) => {
+    expect(hireLabel(targets)).toBe(label);
+  });
+});
+
+describe("describeHire", () => {
+  it.each([
+    [who(false), null],
+    [who(true), "Only you can use Remy. Remy uses your connections."],
+    [
+      who(false, DESIGN),
+      "All 4 members of Design will see Remy. Chat with a team's expert is not ready yet. Remy uses Design's connections.",
+    ],
+    [
+      who(false, team("Design", { canChat: true })),
+      "All 4 members of Design can use Remy. Remy uses Design's connections.",
+    ],
+    [
+      who(false, DESIGN, PLATFORM),
+      "Design and Platform each get their own Remy, with their own connections and weekly limit.",
+    ],
+    [
+      who(false, DESIGN, PLATFORM, LONG),
+      "Each team gets its own Remy, with its own connections and weekly limit.",
+    ],
+    [
+      who(true, DESIGN),
+      "You and Design each get your own Remy, with your own connections and weekly limit.",
+    ],
+    [
+      who(true, DESIGN, PLATFORM),
+      "You and 2 teams each get your own Remy, with your own connections and weekly limit.",
+    ],
+  ])("%#", (targets, line) => {
+    expect(describeHire("Remy", targets)).toBe(line);
+  });
+});
+
+describe("describeOwners", () => {
+  it.each([
+    [[], true, "Yours"],
+    [[PLATFORM], false, "Platform's"],
+    [[PLATFORM], true, "Yours and Platform's"],
+    [[DESIGN, PLATFORM], false, "2 teams'"],
+    [[DESIGN, PLATFORM], true, "Yours and 2 teams'"],
+  ])("%#", (teams, isYours, mark) => {
+    expect(
+      describeOwners(
+        teams.map((option) => option.team),
+        isYours,
+      ),
+    ).toBe(mark);
+  });
+});
+
+describe("describeOutcome", () => {
+  function outcome(
+    targets: HireTargets,
+    status: HireOutcome["status"],
+    failures: string[] = [],
+  ): HireOutcome {
+    return { targets, status, failures };
+  }
+
+  it("says who couldn't take the expert, and tries only them again", () => {
+    const { title, retry } = describeOutcome("Remy", [
+      outcome(who(true), "failed"),
+      outcome(who(false, DESIGN), "joined"),
+      outcome(who(false, PLATFORM), "failed"),
+    ]);
+    expect(title).toBe(
+      "Remy joined Design. Hiring for you and Platform didn't work.",
+    );
+    expect(retry).toEqual(who(true, PLATFORM));
+  });
+
+  it("names a full team, and doesn't try it again", () => {
+    const { title, detail, retry } = describeOutcome("Remy", [
+      outcome(who(false, DESIGN), "joined"),
+      outcome(who(false, LONG), "full"),
+    ]);
+    expect(title).toBe(
+      "Remy joined Design. The team can't add another expert yet",
+    );
+    expect(detail).toContain("20 experts at work");
+    expect(retry).toBeNull();
+  });
+
+  it("lists workflows that didn't install, and offers to finish", () => {
+    const { title, detail, retry } = describeOutcome("Remy", [
+      outcome(who(false, DESIGN), "unfinished", ["Calendar", "Digest"]),
+      outcome(who(false, PLATFORM), "joined"),
+    ]);
+    expect(title).toBe(
+      "Remy joined Design and Platform, but some workflows didn't install",
+    );
+    expect(detail).toBe("Calendar, Digest");
+    expect(retry).toEqual(who(false, DESIGN));
+  });
+});

@@ -32,7 +32,15 @@ function useWidthObserver(onResize: () => void) {
   const observer = useRef<ResizeObserver | null>(null);
   const widths = useRef(new WeakMap<Element, number>());
 
-  useEffect(() => () => observer.current?.disconnect(), []);
+  useEffect(
+    () => () => {
+      observer.current?.disconnect();
+      observer.current = null;
+      // React may set the same elements up again: they need observing anew.
+      widths.current = new WeakMap();
+    },
+    [],
+  );
 
   return function observe(elements: HTMLElement[]) {
     if (typeof ResizeObserver === "undefined") return;

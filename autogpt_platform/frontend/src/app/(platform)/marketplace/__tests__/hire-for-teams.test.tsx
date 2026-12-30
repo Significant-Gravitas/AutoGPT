@@ -3,7 +3,10 @@ import {
   getListExpertsMockHandler,
   getListExpertTemplatesMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
-import { getGetV2ListWorkspaceMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import {
+  getGetV2GetOrganizationPlanStatusMockHandler,
+  getGetV2ListWorkspaceMembersMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
@@ -13,6 +16,7 @@ import { useHireTargetStore } from "@/services/experts/hire-target";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -88,7 +92,7 @@ function serveTeams(...names: string[]) {
 }
 
 function renderList() {
-  render(
+  return render(
     <>
       <ExpertsSection />
       <Toaster />
@@ -187,6 +191,7 @@ afterEach(() => {
   useHireTargetStore.getState().forget();
   leaveCompany();
   setScreenWidth(COMPUTER);
+  window.history.replaceState({}, "", "/");
 });
 
 describe("Hiring for teams, from a card in the Marketplace", () => {
@@ -310,6 +315,48 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     ).toHaveLength(2);
   });
 
+  it("starts with the team the Experts page showed, and forgets it later", async () => {
+    useHireTargetStore
+      .getState()
+      .choose({ orgID: "org-acme", ids: ["Finance"] });
+    const { unmount } = renderList();
+    expect(
+      await screen.findAllByRole("button", { name: "Hire for Finance" }),
+    ).toHaveLength(2);
+
+    window.history.replaceState({}, "", "/marketplace/experts/template-remy");
+    unmount();
+    expect(useHireTargetStore.getState().chosen).not.toBeNull();
+
+    const again = renderList();
+    window.history.replaceState({}, "", "/home");
+    again.unmount();
+    expect(useHireTargetStore.getState().chosen).toBeNull();
+  });
+
+  it("hires nobody once the plan has ended", async () => {
+    server.use(
+      getGetPlatformConfigMockHandler({ payment_enabled: true }),
+      getGetV2GetOrganizationPlanStatusMockHandler({
+        state: "ended",
+        ends_at: new Date("2026-12-21T00:00:00Z"),
+        full_access_until: new Date("2026-12-21T00:00:00Z"),
+        org_id: "org-acme",
+        org_name: "Acme",
+        owner_name: "Dana",
+        can_renew: false,
+      }),
+    );
+    renderList();
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole("button", { name: "Hire for Platform" })
+          .map((button) => button.hasAttribute("disabled")),
+      ).toEqual([true, true]),
+    );
+  });
+
   it("offers no choice to somebody who may hire for no team", async () => {
     mayHire = {};
     renderList();
@@ -367,13 +414,13 @@ describe("Hiring for teams, on an expert's own page", () => {
     field.focus();
     await userEvent.keyboard("{Enter}");
     const drawer = await screen.findByRole("dialog", { name: "Hire for" });
-    await userEvent.click(
-      within(drawer).getByRole("option", { name: /Design/ }),
-    );
-    await userEvent.click(
+    fireEvent.click(within(drawer).getByRole("option", { name: /Design/ }));
+    fireEvent.click(
       within(drawer).getByRole("button", { name: "Hire for Design" }),
     );
     expect(await screen.findByText("Remy joined Design")).toBeDefined();
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(drawer.getAttribute("data-state")).toBe("closed"),
+    );
   });
 });

@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, Fragment, StrictMode, useState } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   MultiSelector,
@@ -99,6 +99,38 @@ function getChips() {
   return screen
     .queryAllByRole("button", { name: /^Remove / })
     .map((button) => button.getAttribute("aria-label"));
+}
+
+/** Stands in for the browser's; the function it returns reports every size. */
+function stubResizeObserver() {
+  const callbacks: (() => void)[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        callbacks.push(() =>
+          callback(
+            [...this.targets].map(
+              (target) => ({ target }) as unknown as ResizeObserverEntry,
+            ),
+            this as unknown as ResizeObserver,
+          ),
+        );
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    },
+  );
+  onTestFinished(() => void vi.unstubAllGlobals());
+  return () => callbacks.forEach((notify) => notify());
 }
 
 // The test page has no layout: chips of one width, in a box that holds them.
@@ -306,42 +338,23 @@ describe("MultiSelector as a field", () => {
     await waitFor(() => expect(getChips()).toHaveLength(1));
   });
 
-  it("counts again when a chip changes its size by itself", () => {
-    const callbacks: (() => void)[] = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        targets = new Set<Element>();
-        constructor(callback: ResizeObserverCallback) {
-          callbacks.push(() =>
-            callback(
-              [...this.targets].map(
-                (target) => ({ target }) as unknown as ResizeObserverEntry,
-              ),
-              this as unknown as ResizeObserver,
-            ),
-          );
-        }
-        observe(target: Element) {
-          this.targets.add(target);
-        }
-        unobserve(target: Element) {
-          this.targets.delete(target);
-        }
-        disconnect() {
-          this.targets.clear();
-        }
-      },
-    );
-    onTestFinished(() => void vi.unstubAllGlobals());
+  it.each([
+    ["", Fragment],
+    [" in strict mode", StrictMode],
+  ])("counts again when a chip changes its size%s", (_, Mode) => {
+    const resize = stubResizeObserver();
     const chips = mockChips({ perLine: 2 });
-    render(<HireFor initial={["t-1", "t-2", "t-3"]} />);
+    render(
+      <Mode>
+        <HireFor initial={["t-1", "t-2", "t-3"]} />
+      </Mode>,
+    );
     expect(getChips()).toHaveLength(3);
 
-    act(() => callbacks.forEach((notify) => notify()));
+    act(resize);
     expect(getChips()).toHaveLength(3);
     chips.perLine = 1;
-    act(() => callbacks.forEach((notify) => notify()));
+    act(resize);
     expect(getChips()).toHaveLength(1);
   });
 
