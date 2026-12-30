@@ -143,6 +143,11 @@ describe("SharedWithTeamsSection", () => {
     expect(
       await screen.findByRole("heading", { name: "Shared with your teams" }),
     ).toBeDefined();
+    expect(
+      screen.getByText(
+        "Workflows shared with a team you're in. They run with your own connections, or your team's.",
+      ),
+    ).toBeDefined();
     const rows = screen
       .getAllByRole("listitem")
       .map((row) => row.textContent ?? "");

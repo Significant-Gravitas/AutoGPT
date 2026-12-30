@@ -39,7 +39,7 @@ export function SharedWithTeamsSection() {
           )}
         </div>
         <Text variant="small" tone="muted">
-          Other teams&apos; workflows your teams can use. They run with your own
+          Workflows shared with a team you&apos;re in. They run with your own
           connections, or your team&apos;s.
         </Text>
       </div>
