@@ -184,7 +184,7 @@ describe("AccountMenu", () => {
     expect(getFallbackSVG(trigger)).toBe(getFallbackSVG(reference.container));
   });
 
-  test("keeps account details without an organization trigger when the flag is off", () => {
+  test("has the account details and no word of organizations when the flag is off", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     render(
       <AccountMenu
@@ -198,8 +198,8 @@ describe("AccountMenu", () => {
     expect(screen.getByTestId("account-menu-user-email").textContent).toBe(
       "ada@example.com",
     );
-    expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
-    expect(screen.queryByTestId("account-menu-org-popover")).toBeNull();
+    expect(screen.queryByText("Switch to")).toBeNull();
+    expect(screen.queryByText("Personal")).toBeNull();
   });
 
   test("renders the agent activity row trigger", () => {

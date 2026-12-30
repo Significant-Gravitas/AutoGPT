@@ -8,7 +8,7 @@ import { type Org, useOrgTeamStore } from "@/services/org-team/store";
  * shows for them.
  */
 export function useOrganizationPlaces() {
-  const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS) === true;
+  const isOn = useGetFlag(Flag.SHOW_ORG_SETTINGS) === true;
   const orgs = useOrgTeamStore((state) => state.orgs);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const personalOrgID = useOrgTeamStore((state) => state.personalOrgID);
@@ -23,8 +23,9 @@ export function useOrganizationPlaces() {
 
   const organizations = orgs.filter(isOther);
   const active = orgs.find((org) => org.id === activeOrgID) ?? null;
-  const isAlone = !isEnabled || (orgs.length > 0 && organizations.length === 0);
+  const isAlone = !isOn || (orgs.length > 0 && organizations.length === 0);
   return {
+    isOn,
     isAlone,
     organizations,
     ownPlace: orgs.find((org) => org.id === ownPlaceID) ?? null,

@@ -8,13 +8,13 @@ import type { Org } from "@/services/org-team/store";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { needsPlanToInvite, planLine, roleOf, sheetLine } from "./helpers";
 
-/** What the person is in the open organization, its plan, and what they can
+/** What the person is in the organization, its plan, and what they can
  *  do there. */
 export function useOrganizationFacts(org: Org) {
   const { user } = useAuth();
   const isBillingEnabled = useIsBillingEnabled();
-  const { plan, isLoading: isPlanLoading } = useTeamPlan();
-  const { status, isLoading: isStatusLoading } = useOrgPlanStatus();
+  const { plan, isLoading: isPlanLoading } = useTeamPlan(org.id);
+  const { status, isLoading: isStatusLoading } = useOrgPlanStatus(org.id);
   const endsSoonAt =
     status?.state === "ending" ? (status.ends_at ?? null) : null;
   const { data: members, isLoading: isRoleLoading } =

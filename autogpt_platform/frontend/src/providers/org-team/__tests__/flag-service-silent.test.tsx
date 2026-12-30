@@ -11,7 +11,7 @@ import { Providers } from "@/app/providers";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
+import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
@@ -147,7 +147,7 @@ async function openInTeam() {
   await act(async () => {
     render(
       <Providers>
-        <AccountMenuOrgList />
+        <SwitchToList person={{}} onSwitch={() => {}} />
         <Composer />
         <NotFoundBoundary>
           <AllTeamsPage />
@@ -255,7 +255,7 @@ it("keeps the team pages and the organization switcher", async () => {
 
   expect(screen.queryByText("Page not found")).toBeNull();
   expect(screen.getByRole("region", { name: "Your teams" })).toBeDefined();
-  expect(screen.getByText("Organizations")).toBeDefined();
+  expect(screen.getByRole("group", { name: "Switch to" })).toBeDefined();
   expect(areOrganizationsOff()).toBe(false);
 });
 
@@ -276,7 +276,7 @@ it("closes everything as soon as the service says off, without a reload", async 
   expect(areOrganizationsOff()).toBe(true);
   expect(picker()).toBeNull();
   expect(screen.getByText("Page not found")).toBeDefined();
-  expect(screen.queryByText("Organizations")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Switch to" })).toBeNull();
   expect(await create()).toEqual({ org: "personal-sam", team: "own-general" });
 });
 
@@ -296,7 +296,7 @@ it.each([
   await pass(LATE_MS);
 
   expect(picker()).toBeNull();
-  expect(screen.queryByText("Organizations")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Switch to" })).toBeNull();
   const personalID = `personal-${next}`;
   await until(() =>
     expect(useOrgTeamStore.getState().activeOrgID).toBe(personalID),

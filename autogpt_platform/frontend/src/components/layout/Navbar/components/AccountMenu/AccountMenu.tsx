@@ -11,6 +11,7 @@ import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
+import { AccountMenuCreateRow } from "./components/AccountMenuCreateRow";
 import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
 import { AccountMenuPlaces } from "./components/AccountMenuPlaces";
@@ -44,9 +45,11 @@ export function AccountMenu({
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
-  const { isAlone, listState } = useOrganizationPlaces();
+  const { isOn, isAlone, listState } = useOrganizationPlaces();
   // On a phone the chip on the page holds them, once they have loaded.
-  const showsPlaces = !isAlone && (!isPhone || listState === "failed");
+  const showsPlaces = isOn && (!isPhone || listState === "failed");
+  // With no other place there is no chip.
+  const isAloneOnPhone = isOn && isPhone && isAlone;
   const person = {
     name: isLoading ? undefined : userName,
     handle: userHandle,
@@ -91,7 +94,7 @@ export function AccountMenu({
           {!showsPlaces ? (
             <div className="px-2">
               <AccountMenuHeader
-                hasOrgList={isAlone}
+                isInOwnPlace={isAloneOnPhone}
                 userName={userName}
                 userHandle={userHandle}
                 userEmail={userEmail}
@@ -105,6 +108,7 @@ export function AccountMenu({
               onSwitch={() => setIsOpen(false)}
             />
           )}
+          {isAloneOnPhone ? <AccountMenuCreateRow /> : null}
 
           {menuItemGroups.map((group, groupIndex) => {
             const isLogoutGroup = group.items.some(
