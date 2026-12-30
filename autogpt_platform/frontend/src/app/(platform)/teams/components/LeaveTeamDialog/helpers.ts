@@ -1,5 +1,7 @@
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 
+import { joinNames } from "../../people";
+
 /** "2 chats, with Otto", "5 chats, with Otto and 2 others". `names`: whom each
  *  chat is with, the newest first. */
 export function describeChats(total: number, names: string[]) {
@@ -15,6 +17,13 @@ export function describeFiles(count: number, isMore: boolean) {
   if (isMore) return "100 or more files you made or added here";
   if (!count) return "No files here";
   return `${count} ${count === 1 ? "file" : "files"} you made or added here`;
+}
+
+/** "Alex, Quinn and Casey", or two of them and how many more. */
+export function nameExperts(names: string[]) {
+  return names.length > 3
+    ? `${names[0]}, ${names[1]} and ${names.length - 2} others`
+    : joinNames(names);
 }
 
 /** Who could be the next team admin: whoever has been in the team longest
