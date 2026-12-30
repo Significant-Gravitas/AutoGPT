@@ -6,6 +6,7 @@ import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpo
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -75,6 +76,8 @@ function openPage(place: Place = {}) {
     http.post(`${TEAM_PATH}/leave`, () => {
       sent.push("leave");
       team = { ...team, is_member: false };
+      const { user } = useAuthStore.getState();
+      members = members.filter((each) => each.user_id !== user?.id);
       return new HttpResponse(null, { status: 204 });
     }),
     getGetV2ListWorkspacesMockHandler(() => [GENERAL, team]),
