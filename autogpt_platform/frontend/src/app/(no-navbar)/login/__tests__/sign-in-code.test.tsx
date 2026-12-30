@@ -122,6 +122,33 @@ describe("LoginPage while a sign-in waits on its emailed code", () => {
     expect(sent).toEqual({ code: "123 456" });
   });
 
+  // SECRT-3983: the sign-in was asked for by an app's approval page, which
+  // the app expects back with its whole query.
+  test("the right code goes back by way of an app's approval address, whole", async () => {
+    const approval =
+      "/auth/authorize?response_type=code&client_id=autogpt-local-executor&redirect_uri=http%3A%2F%2Flocalhost%3A41899%2Fcallback&scope=CONNECT_LOCAL_EXECUTOR&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=af0ifjsldkj";
+    answerStatus(PENDING);
+    server.use(
+      http.post("*/api/auth/sign-in-code/verify", () =>
+        HttpResponse.json({ provider: "microsoft", newUser: false }),
+      ),
+    );
+    // As the provider route writes the page a waiting sign-in comes back to.
+    openLogin(
+      `error=sign_in_code_sent&provider=microsoft&next=${encodeURIComponent(approval)}`,
+    );
+
+    await enterCode("123456");
+
+    await waitFor(() =>
+      expect(pageLocation.href.startsWith("/auth/callback?")).toBe(true),
+    );
+    const callback = new URL(pageLocation.href, "http://localhost");
+    expect([...callback.searchParams.keys()]).toEqual(["provider", "next"]);
+    expect(callback.searchParams.get("provider")).toBe("microsoft");
+    expect(callback.searchParams.get("next")).toBe(approval);
+  });
+
   test("a wrong code says so and keeps what was typed", async () => {
     answerStatus(PENDING);
     server.use(

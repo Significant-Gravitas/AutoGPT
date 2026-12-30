@@ -10,6 +10,7 @@ import {
   type SessionDetail,
 } from "@/lib/api/chat";
 import { homeKeys } from "@/lib/api/home";
+import { reviewKeys } from "@/lib/api/reviews";
 import { SignedOutError } from "@/lib/auth/errors";
 import { isSessionGone, queryClient, sessionGeneration, signOut } from "@/lib/session";
 import { useMountEffect } from "@/lib/useMountEffect";
@@ -28,6 +29,12 @@ import { useEarlierMessages } from "./useEarlierMessages";
 
 const RECOVERY_DELAY_MS = 1500;
 const MAX_RECOVERIES = 3;
+// An answered card's turn starts on the server as the answer lands, or once
+// the running turn ends; its stream can show up a beat later.
+const FOLLOW_ATTEMPTS = 8;
+const FOLLOW_INTERVAL_MS = 500;
+// A sync holds its guard for a fetch; waiting on one spends no attempt, up to this many waits.
+const FOLLOW_SYNC_WAITS = 20;
 const STOP_FAILED_MESSAGE = "Couldn't stop Otto. Check your connection and try again.";
 
 interface Args {
@@ -35,9 +42,26 @@ interface Args {
   detail: SessionDetail;
   /** The detail came from the cache: shown at once, then checked with the server. */
   isCached: boolean;
+  /** Once the chat's first message has gone out, from Home or from this screen. */
+  onFirstSend?: () => void;
+  /** Each time a message goes out from this phone. */
+  onSent?: () => void;
+  /** A reply streamed to its end on this screen. */
+  onReplySeen?: () => void;
+  /** A send started no turn: the server refused it on purpose (a usage limit,
+   * no plan), or it failed and the server never took it. */
+  onNoTurn?: () => void;
 }
 
-export function useChatThread({ sessionID, detail, isCached }: Args) {
+export function useChatThread({
+  sessionID,
+  detail,
+  isCached,
+  onFirstSend,
+  onSent,
+  onReplySeen,
+  onNoTurn,
+}: Args) {
   const [chat] = useState(
     () =>
       new Chat<UIMessage>({
@@ -46,17 +70,25 @@ export function useChatThread({ sessionID, detail, isCached }: Args) {
           activeTurnStartedAt: detail.active_stream?.started_at,
         }),
         transport: createChatTransport(sessionID),
-        onFinish: ({ isError }) => {
+        onFinish: ({ isError, isAbort, isDisconnect }) => {
           if (!isError) recoveries.current = 0;
+          if (!isError && !isAbort && !isDisconnect) onReplySeen?.();
           void queryClient.invalidateQueries({ queryKey: chatKeys.sessions });
           // A finished turn can settle something Home lists as waiting.
           void queryClient.invalidateQueries({ queryKey: homeKeys.dashboard });
+          // It can also have held a call for approval.
+          void queryClient.invalidateQueries({ queryKey: reviewKeys.session(sessionID) });
+          if (followPending.current) {
+            followPending.current = false;
+            void followServerTurn().catch(() => undefined);
+          }
         },
         // A dead session goes back to Login instead of a stuck error line.
         onError: (chatError) => {
           if (chatError instanceof SignedOutError) void signOut();
           else if (isRecoverableChatError(chatError))
             void recover().catch(() => undefined);
+          else onNoTurn?.();
         },
       }),
   );
@@ -68,6 +100,8 @@ export function useChatThread({ sessionID, detail, isCached }: Args) {
   const isSyncing = useRef(false);
   const isMounted = useRef(true);
   const recoveries = useRef(0);
+  const followPending = useRef(false);
+  const isFollowing = useRef(false);
   // Held from Stop until the server has stopped the turn: it drops any
   // message queued behind a cancelled one, so none may be sent meanwhile.
   const [isStopping, setIsStopping] = useState(false);
@@ -102,7 +136,12 @@ export function useChatThread({ sessionID, detail, isCached }: Args) {
     try {
       fresh = await getSession(sessionID);
       if (!isMounted.current || startedIn !== sessionGeneration()) return;
-      if (hasUnsentMessage(fresh)) return;
+      if (hasUnsentMessage(fresh)) {
+        // Back online after a send that failed offline: no turn runs, so
+        // nothing on the server will end what it started.
+        if (chat.error && !isChatBusy()) onNoTurn?.();
+        return;
+      }
       queryClient.setQueryData(chatKeys.session(sessionID), fresh);
       await chat.stop();
       if (!isMounted.current) return;
@@ -161,18 +200,85 @@ export function useChatThread({ sessionID, detail, isCached }: Args) {
       fresh = await getSession(sessionID); // throws offline: the error line stays
       if (!isMounted.current || isChatBusy()) return;
       // Not taken, or taken but unanswered: keep the message and the error.
+      // No turn runs, so nothing on the server will end what it started.
       const local = messagesInWindow(
         sessionID,
         chat.messages,
         fresh.oldest_sequence,
       );
-      if (!turnLanded(fresh.messages, local, fresh.active_stream)) return;
+      if (!turnLanded(fresh.messages, local, fresh.active_stream)) {
+        onNoTurn?.();
+        return;
+      }
       earlier.showServerMessages(fresh);
       chat.clearError();
     } finally {
       isSyncing.current = false;
     }
     if (fresh.active_stream) await resumeTurn();
+  }
+
+  // An answered approval card starts the chat's next turn on the server; wait
+  // for it, then show it and pick its stream up. A follow asked for while a
+  // stream runs or another follow waits is queued, and runs once that is done.
+  async function followServerTurn() {
+    if (isChatBusy() || isFollowing.current) {
+      followPending.current = true;
+      return;
+    }
+    isFollowing.current = true;
+    let isTurnFound = false;
+    let hasFailed = false;
+    try {
+      isTurnFound = await waitForServerTurn();
+    } catch {
+      hasFailed = true;
+    } finally {
+      // Released before the turn streams, so an answer given during it queues.
+      isFollowing.current = false;
+    }
+    if (isTurnFound && isMounted.current) {
+      if (isChatBusy()) followPending.current = true;
+      else await syncWithServer().catch(() => (hasFailed = true));
+    }
+    // A follow queued meanwhile runs now. Each answer queues at most one, so
+    // a failed fetch retries once per answer, after a pause, never in a loop.
+    if (followPending.current && isMounted.current && !isChatBusy()) {
+      followPending.current = false;
+      if (hasFailed) await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
+      await followServerTurn();
+    }
+  }
+
+  // True once the server's turn is there to show and nothing holds the sync
+  // guard; false when this follow gave way to a stream, a history load (which
+  // runs it again once loaded) or an unmount. Time spent behind another sync
+  // costs no attempt: that sync may have read the session before the turn began.
+  async function waitForServerTurn() {
+    let attempts = 0;
+    let syncWaits = 0;
+    let isTurnThere = false;
+    while (isMounted.current && syncWaits <= FOLLOW_SYNC_WAITS) {
+      if (isChatBusy()) {
+        followPending.current = true;
+        return false;
+      }
+      if (isSyncing.current) {
+        if (earlier.deferUntilLoaded("follow")) return false;
+        syncWaits += 1;
+      } else if (isTurnThere) {
+        return true;
+      } else {
+        attempts += 1;
+        const fresh = await getSession(sessionID);
+        // A quick turn may be over already: the last try shows what landed.
+        isTurnThere = Boolean(fresh.active_stream) || attempts >= FOLLOW_ATTEMPTS;
+        if (isTurnThere && !isSyncing.current) return true;
+        if (isTurnThere) continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
+    }
+    return false;
   }
 
   useMountEffect(() => {
@@ -214,12 +320,16 @@ export function useChatThread({ sessionID, detail, isCached }: Args) {
           fileNames: files.map((file) => file.name),
         }
       : undefined;
+    const isFirst =
+      !earlier.hasEarlier && !chat.messages.some((message) => message.role === "user");
     void chat.sendMessage({ text, metadata });
+    onSent?.();
+    if (isFirst) onFirstSend?.();
     return true;
   }
 
   function loadEarlier() {
-    return earlier.loadEarlier({ sync: syncWithServer, recover });
+    return earlier.loadEarlier({ follow: followServerTurn, sync: syncWithServer, recover });
   }
 
   async function stop() {
@@ -254,5 +364,6 @@ export function useChatThread({ sessionID, detail, isCached }: Args) {
     hasEarlier: earlier.hasEarlier,
     isLoadingEarlier: earlier.isLoadingEarlier,
     loadEarlier,
+    followServerTurn,
   };
 }

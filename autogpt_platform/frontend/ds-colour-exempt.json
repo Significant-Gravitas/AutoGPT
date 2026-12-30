@@ -84,15 +84,15 @@
       "reason": "Chart series colours, written by recharts as SVG attributes, where CSS variables do not resolve."
     },
     {
-      "files": "src/app/(platform)/copilot/tools/RenderUI/components/ChartCanvas.tsx",
+      "files": "src/app/(platform)/copilot/components/RenderUI/components/ChartCanvas.tsx",
       "reason": "Chart series, grid and annotation colours, written by recharts as SVG attributes, where CSS variables do not resolve."
     },
     {
-      "files": "src/app/(platform)/team/[expertId]/components/ExpertOverview/components/ActivityChart.tsx",
+      "files": "src/app/(platform)/experts/[expertId]/components/ExpertOverview/components/ActivityChart.tsx",
       "reason": "Chart series colours and the bar separator, written by recharts as SVG attributes, where CSS variables do not resolve."
     },
     {
-      "files": "src/app/(platform)/team/[expertId]/components/ExpertOverview/helpers.ts",
+      "files": "src/app/(platform)/experts/[expertId]/components/ExpertOverview/helpers.ts",
       "allow": ["#2a78d6", "#eb6834"],
       "reason": "The activity chart's two series colours (see ActivityChart.tsx)."
     },

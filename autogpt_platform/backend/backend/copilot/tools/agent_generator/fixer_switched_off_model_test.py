@@ -39,10 +39,19 @@ OUTPUT_NODE = "33333333-3333-4333-8333-333333333333"
 NEW_AI_NODE = "44444444-4444-4444-8444-444444444444"
 
 ENABLED = {model.slug for model in get_catalog().models if model.is_enabled}
-SWITCHED_OFF = sorted(
+_ALL_SWITCHED_OFF = [
     model.slug
     for model in get_catalog().models
     if not model.is_enabled and model.slug in {m.value for m in LLMModel}
+]
+# Switched off with a fallback of the same provider, which the fixer writes.
+SWITCHED_OFF = sorted(
+    slug for slug in _ALL_SWITCHED_OFF if scheduled_model_fallback(slug) is not None
+)
+# Switched off with no such fallback (its provider shut down, say), so the
+# fixer writes the block's default.
+SWITCHED_OFF_WITHOUT_A_FALLBACK = sorted(
+    slug for slug in _ALL_SWITCHED_OFF if scheduled_model_fallback(slug) is None
 )
 LLM_ENUM: list[str] = AITextGeneratorBlock().input_schema.jsonschema()["properties"][
     "model"
@@ -71,6 +80,7 @@ ENABLED_OPENAI = next(m for m in UNRELATED if LLMModel(m).provider == "openai")
 # The parametrized tests read these lists from the catalog, and an empty one
 # would skip them without a word.
 assert SWITCHED_OFF, "the catalog switches no model off"
+assert SWITCHED_OFF_WITHOUT_A_FALLBACK, "every switched-off model has a fallback"
 assert len(UNRELATED) >= 4, "the catalog enables too few unrelated models"
 
 
@@ -165,6 +175,17 @@ async def test_a_new_workflow_on_a_switched_off_model_is_saved_on_its_fallback(
 
     assert model_on(result, AI_NODE) == fallback_of(switched_off)
     assert model_on(result, AI_NODE) in ENABLED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switched_off", SWITCHED_OFF_WITHOUT_A_FALLBACK)
+async def test_a_new_workflow_on_a_switched_off_model_without_a_fallback_gets_the_default(
+    switched_off: str,
+):
+    result = await preview(workflow(AITextGeneratorBlock, switched_off))
+
+    assert model_on(result, AI_NODE) == DEFAULT_LLM_MODEL.value
+    assert moved(switched_off, DEFAULT_LLM_MODEL.value) in result.message
 
 
 @pytest.mark.asyncio

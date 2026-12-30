@@ -1,5 +1,6 @@
 "use client";
 
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 import Avatar, {
   AvatarFallback,
@@ -13,11 +14,11 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { cn } from "@/lib/utils";
-import { formatCount } from "@/lib/pluralize";
+import { pluralize } from "@/lib/pluralize";
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import { useRef, useState } from "react";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 
 interface Props {
   agent: StoreAgent;
@@ -73,9 +74,9 @@ export function FeaturedAgentCard({ agent, backgroundColor }: Props) {
             )}
             <Image
               src={agent.agent_image}
-              unoptimized={isLocalStoreMediaUrl(agent.agent_image)}
               alt={`${agent.agent_name} preview image`}
               fill
+              unoptimized={shouldBypassImageOptimization(agent.agent_image)}
               className="object-cover"
               onLoad={() => setImageLoaded(true)}
               onError={() => setImageError(true)}
@@ -128,7 +129,9 @@ export function FeaturedAgentCard({ agent, backgroundColor }: Props) {
 
       <div className="relative mt-auto flex w-full items-center pt-3">
         <span className="text-caption text-foreground-tertiary">
-          {agent.runs === 0 ? "No runs" : formatCount(agent.runs ?? 0, "run")}
+          {agent.runs === 0
+            ? "No runs"
+            : `${formatMarketplaceCount(agent.runs ?? 0)} ${pluralize(agent.runs ?? 0, "run")}`}
         </span>
       </div>
       {agent.creator && agent.slug && agent.agent_graph_id && (

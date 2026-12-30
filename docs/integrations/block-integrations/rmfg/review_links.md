@@ -1,7 +1,16 @@
+---
+description: Create RMFG review links that open a design in the 3D configurator on rmfg.com, and read back the configuration a person saved.
+layout:
+  description:
+    visible: false
+---
+
 # Rmfg Review Links
 <!-- MANUAL: file_description -->
 Blocks for handing a design to a person on rmfg.com. A review link opens the 3D configurator with a starting configuration; whatever the person saves can be read back and used for quoting.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Create Review Link
 

@@ -1,5 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
+import { getOrganizationUsageQueryKey } from "@/app/(platform)/copilot/components/UsageLimits/useCopilotUsage";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 
 import {
   getGetTrialsGetTrialStatusQueryKey,
@@ -24,6 +27,7 @@ export async function refreshActivation(
     getGetSubscriptionStatusQueryKey(),
     getGetV2GetCopilotUsageQueryKey(),
   ];
+  const personalUsage = personalUsageRequest();
   await Promise.all(keys.map((queryKey) => client.cancelQueries({ queryKey })));
   await Promise.all(
     keys.map((queryKey) =>
@@ -44,9 +48,11 @@ export async function refreshActivation(
       staleTime: 0,
     }),
     client.fetchQuery({
-      queryKey: keys[2],
+      queryKey: personalUsage.queryKey,
       queryFn: ({ signal }) =>
-        ownedResponse(() => getV2GetCopilotUsage({ signal })),
+        ownedResponse(() =>
+          getV2GetCopilotUsage({ ...personalUsage.request, signal }),
+        ),
       staleTime: 0,
     }),
   ]);
@@ -60,7 +66,25 @@ export async function refreshActivation(
     (expectedPlan != null && subscription.data.tier !== expectedPlan)
   )
     throw new Error("Your plan and allowance are still being refreshed");
+  // A chat on screen keeps its own copy of the usage (`useCopilotUsage`).
+  await client.refetchQueries({
+    queryKey: keys[2],
+    type: "active",
+    stale: true,
+  });
   return subscription.data.tier === "MAX" ? "MAX" : "PRO";
+}
+
+// The plan is the person's own, so the usage it changes is their personal
+// organization's, even while they start it from a team.
+function personalUsageRequest() {
+  const state = useOrgTeamStore.getState();
+  if (!isTeamOrgActive(state))
+    return { queryKey: getGetV2GetCopilotUsageQueryKey(), request: undefined };
+  return {
+    queryKey: getOrganizationUsageQueryKey(state.personalOrgID),
+    request: getTenantRequestInit(state.personalOrgID, null),
+  };
 }
 
 async function ownedResponse<T>(

@@ -147,6 +147,26 @@ updates:
           - "minor"
           - "patch"
 
+  # Linked roles Worker (.github/community/linked-roles, pnpm project)
+  - package-ecosystem: "npm"
+    directory: ".github/community/linked-roles"
+    schedule:
+      interval: "weekly"
+    # Must stay >= `minimum-release-age` in its .npmrc (10080 min = 7 days), as
+    # for the frontend.
+    cooldown:
+      default-days: 8
+    open-pull-requests-limit: 5
+    target-branch: "dev"
+    commit-message:
+      prefix: "chore(community/deps)"
+    groups:
+      development-dependencies:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+
   # Security updates. The entries above set `target-branch`, so none of their options
   # reach security updates (those always target the default branch), and the
   # repository setting would bundle them. These entries cover the same directories on
@@ -237,11 +257,26 @@ updates:
           - "ai"
           - "@ai-sdk/*"
 
+  - package-ecosystem: "npm"
+    directory: ".github/community/linked-roles"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: "chore(community/deps)"
+    groups:
+      security-updates:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
+
   # GitHub Actions
   - package-ecosystem: "github-actions"
     # "/" covers .github/workflows only; a composite action's pins need its folder.
     directories:
       - "/"
+      - ".github/actions/classic-ci-claude-token"
+      - ".github/actions/classic-setup"
       - ".github/actions/generate-prisma-client"
     schedule:
       interval: "weekly"

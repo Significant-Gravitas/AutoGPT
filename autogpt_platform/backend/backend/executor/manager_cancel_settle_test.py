@@ -83,6 +83,8 @@ class _Run:
             get_node=AsyncMock(return_value=Node(id="node-1", block_id="block-1")),
             upsert_execution_output=AsyncMock(),
             get_node_execution=AsyncMock(return_value=None),
+            # The node runs and writes under live access to its workspace.
+            has_live_resource_access=AsyncMock(return_value=True),
         )
         self.charge_calls = 0
         self.update_node = AsyncMock()
@@ -99,6 +101,7 @@ class _Run:
         for target, kwargs in (
             ("backend.executor.manager.get_block", {"return_value": _BLOCK}),
             ("backend.data.graph.get_block", {"return_value": _BLOCK}),
+            ("backend.data.graph.get_block_definition", {"return_value": _BLOCK}),
             (
                 "backend.executor.manager.get_db_async_client",
                 {"return_value": self.db_client},

@@ -1,6 +1,7 @@
 "use client";
 
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 import dynamic from "next/dynamic";
 
 const RaiseFlow = dynamic(
@@ -12,7 +13,11 @@ const RaiseFlow = dynamic(
 );
 
 export default function RaisePage() {
-  return <RaiseFlow />;
+  const { user } = useAuth();
+  // A saved draft is only restored for the account that wrote it, so the
+  // flow waits to know who is signed in, and starts over for another one.
+  if (!user) return <RaiseSkeleton />;
+  return <RaiseFlow key={user.id} userId={user.id} />;
 }
 
 function RaiseSkeleton() {

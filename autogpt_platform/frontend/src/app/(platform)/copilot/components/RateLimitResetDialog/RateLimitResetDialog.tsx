@@ -15,7 +15,10 @@ import {
   type UsageExperience,
 } from "@/services/usageExperience/helpers";
 import { formatPaymentDue } from "@/services/usageExperience/payment";
-import { usagePresentation } from "@/services/usageExperience/presentation";
+import {
+  LOST_ORGANIZATION_NOTE,
+  usagePresentation,
+} from "@/services/usageExperience/presentation";
 import {
   budgetOutTitle,
   budgetResetSentence,
@@ -36,6 +39,8 @@ interface Props {
   unavailable?: boolean;
   checking?: boolean;
   failureWindow?: string;
+  /** Why the chat's organization won't answer, when the person has lost it. */
+  lostOrganizationMessage?: string;
   onRetry?: () => void;
   isBillingEnabled?: boolean;
   alternative?: { display_name: string } | null;
@@ -59,6 +64,7 @@ export function RateLimitResetDialog({
   unavailable = false,
   checking = false,
   failureWindow,
+  lostOrganizationMessage,
   onRetry,
   isBillingEnabled = true,
   alternative,
@@ -80,10 +86,10 @@ export function RateLimitResetDialog({
       },
     });
   const copy = usagePresentation(model, offer?.usageMultiplier);
-  // A top-tier plan has no upgrade to lead with, so waiting for the reset
-  // leads instead.
+  // Where no upgrade is offered (a top tier, or a team's plan), waiting for the
+  // reset leads.
   const waitTitle =
-    wait && model.isTopTier ? budgetOutTitle(wait.window) : null;
+    wait && !model.offersUpgrade ? budgetOutTitle(wait.window) : null;
   // Relative to the clock, so read on every render rather than cached.
   const resetSentence = useReadEveryRender(() =>
     wait ? budgetResetSentence(wait) : null,
@@ -97,6 +103,29 @@ export function RateLimitResetDialog({
         : failureWindow === "daily"
           ? "You’ve hit today’s limit"
           : "We couldn’t check your usage.";
+  if (lostOrganizationMessage && !checking)
+    return (
+      <Dialog
+        variant="compact"
+        title={lostOrganizationMessage}
+        styling={{ maxWidth: "35rem", minWidth: "auto" }}
+        controlled={{
+          isOpen,
+          set: (open) => {
+            if (!open) onClose();
+          },
+        }}
+      >
+        <Dialog.Content>
+          <Text tone="muted" variant="body" leading="6">
+            {LOST_ORGANIZATION_NOTE}
+          </Text>
+          <Button variant="ghost" className="mt-3 w-full" onClick={onClose}>
+            Back to my work
+          </Button>
+        </Dialog.Content>
+      </Dialog>
+    );
   function upgrade() {
     if (onUpgrade) onUpgrade();
     else {
@@ -187,7 +216,12 @@ export function RateLimitResetDialog({
                   Review billing details
                 </Button>
               ))}
-            {isBillingEnabled && model.isTopTier && (
+            {copy.teamNote && (
+              <Text variant="small" tone="muted">
+                {copy.teamNote}
+              </Text>
+            )}
+            {isBillingEnabled && model.isTopTier && !model.isTeamPlan && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-base p-4">
                 <div>
                   <Text variant="small" weight="medium">

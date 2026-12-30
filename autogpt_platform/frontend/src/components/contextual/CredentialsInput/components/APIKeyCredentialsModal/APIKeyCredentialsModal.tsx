@@ -9,6 +9,8 @@ import {
   BlockIOCredentialsSubSchema,
   CredentialsMetaInput,
 } from "@/lib/autogpt-server-api/types";
+import { getApiKeyWording } from "../../helpers";
+import { ApiKeyHelpLink } from "./ApiKeyHelpLink";
 import { useAPIKeyCredentialsModal } from "./useAPIKeyCredentialsModal";
 
 type Props = {
@@ -40,9 +42,11 @@ export function APIKeyCredentialsModal({
     return null;
   }
 
+  const wording = getApiKeyWording(schema.credentials_provider?.[0]);
+
   return (
     <Dialog
-      title={`Add new API key for ${providerName ?? ""}`}
+      title={`Add new ${wording.lower} for ${providerName ?? ""}`}
       controlled={{
         isOpen: open,
         set: (isOpen) => {
@@ -67,6 +71,8 @@ export function APIKeyCredentialsModal({
           </Text>
         )}
 
+        <ApiKeyHelpLink wording={wording} className="mb-4" />
+
         <FormProvider {...form}>
           <form
             onSubmit={form.handleSubmit(onSubmit)}
@@ -80,7 +86,7 @@ export function APIKeyCredentialsModal({
                   id="title"
                   label="Name"
                   type="text"
-                  placeholder="Enter a name for this API Key..."
+                  placeholder={`Enter a name for this ${wording.title}...`}
                   {...field}
                 />
               )}
@@ -92,9 +98,9 @@ export function APIKeyCredentialsModal({
                 <>
                   <Input
                     id="apiKey"
-                    label="API Key"
+                    label={wording.title}
                     type="password"
-                    placeholder="Enter API Key..."
+                    placeholder={`Enter ${wording.title}...`}
                     hint={
                       schema.credentials_scopes ? (
                         <FormDescription size="body-sm">
@@ -147,7 +153,7 @@ export function APIKeyCredentialsModal({
               loading={isSubmitting}
               disabled={isSubmitting}
             >
-              Add API Key
+              Add {wording.title}
             </Button>
           </form>
         </FormProvider>

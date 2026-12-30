@@ -282,7 +282,7 @@
       "id": "d5ec4382-2bca-4655-bf38-5c6f65010b75",
       "block_id": "1f292d4a-41a4-4977-9684-7c8d560b9f91",
       "input_default": {
-        "model": "gpt-4o",
+        "model": "gpt-6-luna",
         "retry": 3,
         "prompt": "You are a search term generator. Your task is to take an input story and turn it into a concise Google search term that can be used for further research on the topic. Here is the input story:\n\n<story>\n{{STORY}}\n</story>\n\nTo create an effective search term:\n1. Identify the main topic or key elements of the story\n2. Choose 2-5 words or short phrases that best represent these elements\n3. Arrange these words in a logical order\n4. Avoid unnecessary words like articles (a, an, the) or conjunctions (and, or, but)\n\nYour output should be only the search term, without any additional explanation or commentary. The search term should be concise enough to be used in a Google search bar but descriptive enough to yield relevant results for further research on the story's topic.\n\nRespond with just your generated search term with no additional commentary or text.",
         "ollama_host": "localhost:11434",
@@ -411,7 +411,7 @@
       "block_id": "a0a69be1-4528-491c-a85a-a4ab6873e3f0",
       "input_default": {
         "focus": "general information",
-        "model": "gpt-4.1-2025-04-14",
+        "model": "gpt-6-luna",
         "style": "detailed",
         "ollama_host": "localhost:11434",
         "chunk_overlap": 300

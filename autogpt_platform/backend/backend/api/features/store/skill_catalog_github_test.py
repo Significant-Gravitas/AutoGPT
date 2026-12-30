@@ -95,15 +95,11 @@ class OnlyCodeload(httpx.HTTPTransport):
 
 @pytest.fixture(autouse=True)
 def _download_from_github(monkeypatch: pytest.MonkeyPatch) -> None:
-    # CI points the backend's tests at a checkout; this file downloads. A
-    # token picks the route, so each test sets its own rather than CI's.
-    for name in (
-        "SKILLS_CATALOG_PATH",
-        "SKILLS_CATALOG_REPO",
-        "SKILLS_CATALOG_REF",
-        "GITHUB_TOKEN",
-    ):
+    # Naming a repo is what makes resolve_catalog download instead of using
+    # the bundled catalog. A token picks the route, so each test sets its own.
+    for name in ("SKILLS_CATALOG_PATH", "SKILLS_CATALOG_REF", "GITHUB_TOKEN"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SKILLS_CATALOG_REPO", REPO)
     monkeypatch.setenv("SKILLS_CATALOG_TOKEN", "test-token")
 
 
@@ -115,14 +111,15 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return slept
 
 
-def pack_catalog(directory: Path, root_name: str) -> bytes:
+def pack_catalog(directory: Path, root_name: str, under: str = "") -> bytes:
     """A catalog release packed as GitHub packs one, with ``git archive``:
     the tree under a single *root_name* directory, and the commit in the pax
-    global header."""
+    global header. *under* puts the catalog in a folder of that tree."""
     root = directory / root_name
-    root.mkdir(parents=True)
+    catalog = root / under
+    catalog.mkdir(parents=True)
     write_catalog(
-        root,
+        catalog,
         {"cold-email": {"references/a.md": "# a\n"}, "warm-intro": {}},
         experts={"max": expert_yaml("max", ["cold-email"])},
     )
@@ -328,6 +325,28 @@ def test_a_retry_after_past_the_wait_budget_ends_the_retries(
     assert raised.value.response.status_code == 429
     assert fake.requests.count(TARBALL_PATH) == attempts
     assert waits == waited
+
+
+def test_a_download_of_this_repository_publishes_its_catalog_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, into: Path
+):
+    """This repository and its forks keep the catalog in
+    autogpt_platform/catalog, not at the top of the tree."""
+    wrapped = f"Significant-Gravitas-AutoGPT-{SHA[:7]}"
+    fake = FakeGitHub(
+        pack_catalog(tmp_path / "packed", wrapped, under="autogpt_platform/catalog"),
+        {},
+    )
+    monkeypatch.setattr(
+        skill_catalog_github,
+        "Client",
+        partial(httpx.Client, transport=httpx.MockTransport(fake)),
+    )
+
+    source = resolve_catalog(into)
+
+    assert source.root == into / wrapped / "autogpt_platform" / "catalog"
+    assert load_release(source.root).slugs == SLUGS
 
 
 def test_without_a_token_the_catalog_comes_from_codeload_with_its_commit(

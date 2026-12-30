@@ -1,0 +1,1 @@
+GET /ws?token=abc HTTP/1.1

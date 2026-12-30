@@ -68,7 +68,8 @@ def _infos(*video_sizes: tuple[int, int]) -> dict:
 )
 def test_frame_size_check_accepts_frames_within_limit(sizes):
     with patch(
-        "backend.blocks.video._render.ffmpeg_parse_infos", return_value=_infos(*sizes)
+        "moviepy.video.io.ffmpeg_reader.ffmpeg_parse_infos",
+        return_value=_infos(*sizes),
     ) as probe:
         check_video_frame_size("video.mp4", block_name="b", block_id="id")
 
@@ -99,7 +100,7 @@ def test_frame_size_check_refuses_frames_over_limit(sizes, shown):
     assert width * height > MAX_VIDEO_FRAME_PIXELS
     with (
         patch(
-            "backend.blocks.video._render.ffmpeg_parse_infos",
+            "moviepy.video.io.ffmpeg_reader.ffmpeg_parse_infos",
             return_value=_infos(*sizes),
         ),
         pytest.raises(BlockExecutionError, match=f"{shown} is over the limit"),

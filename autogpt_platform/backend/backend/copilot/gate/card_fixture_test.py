@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import backend.copilot.sdk.computer_use_approval as computer_use
 from backend.blocks.airtable.schema import AirtableCreateTableBlock
 from backend.blocks.ayrshare.post_to_x import PostToXBlock
 from backend.blocks.code_executor import ExecuteCodeStepBlock
@@ -17,7 +18,9 @@ from backend.blocks.google.gmail import GmailSendBlock
 from backend.blocks.google.sheets import GoogleSheetsUpdateRowBlock
 from backend.blocks.http import SendWebRequestBlock
 from backend.copilot.constants import step_card_id
-from backend.copilot.gate import Ruling
+from backend.copilot.gate.check_words import card_words, held_reason
+from backend.copilot.gate.classifier import Judgement
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import (
     WorkflowStep,
@@ -26,7 +29,7 @@ from backend.copilot.gate.review import (
     review_payload,
 )
 from backend.copilot.gate.subject import block_subject, workflow_subject
-from backend.copilot.gate.workflow import step_card_payload, step_subject
+from backend.copilot.gate.tuned_answer import TunedAnswer
 from backend.data.graph import GraphModel, NodeModel
 
 FIXTURE = (
@@ -150,11 +153,35 @@ _BLOCKS: list[tuple[str, Any, dict[str, Any]]] = [
 ]
 
 
+# Calls Otto makes on a connected computer: story, the driver's tool and its
+# arguments, the one that reaches the disk with what it does there, and the
+# team whose organization the chat is in.
+_COMPUTER_CALLS: list[tuple[str, str, dict[str, Any], dict[str, str], str]] = [
+    ("Computer Use", "get_window_state", {"pid": 4821, "window_id": 12}, {}, ""),
+    ("Computer Use In A Team", "click", {"element_token": "s1:4"}, {}, "Acme"),
+    ("Computer Use Clipboard", "clipboard_write", {"text": "INV-2044"}, {}, ""),
+    (
+        "Computer Use Script",
+        "run_script",
+        {
+            "script": 'const app = await cua.getApp("Calculator");\nreturn app.query({});'
+        },
+        {
+            "script": "runs this script, which drives apps, can start any program "
+            "and can save a screenshot to any file"
+        },
+        "",
+    ),
+]
+
+
 def build_cards() -> list[dict[str, Any]]:
     cards = [_block_card(*entry) for entry in _BLOCKS]
     cards.append(_workflow_card())
     cards.append(_sandbox_command_card())
+    cards.append(_checked_command_card())
     cards.append(_workflow_step_card())
+    cards += [_computer_card(*entry) for entry in _COMPUTER_CALLS]
     return json.loads(json.dumps(cards, default=str))
 
 
@@ -190,6 +217,25 @@ def _block_card(story: str, block: Any, inputs: dict[str, Any]) -> dict[str, Any
     }
 
 
+def _computer_card(
+    story: str, tool: str, arguments: dict[str, Any], reaches: dict[str, str], team: str
+) -> dict[str, Any]:
+    computer = computer_use.Computer(
+        place=computer_use.Place(machine_id="machine-1", organization_id="org-1"),
+        name="OFFICE-PC",
+        team=team,
+    )
+    subject = computer_use.computer_subject(
+        tool, arguments, {"approval_arguments": reaches}, computer
+    )
+    call = {"tool": tool, "arguments": arguments}
+    return {
+        "story": story,
+        "review": _row("local_pc_computer", call, subject),
+        "schema": None,
+    }
+
+
 def _workflow_card() -> dict[str, Any]:
     send = GmailSendBlock()
     graph = GraphModel(
@@ -220,7 +266,10 @@ def _workflow_card() -> dict[str, Any]:
 
 
 def _workflow_step_card() -> dict[str, Any]:
-    """A Gmail Send step of a workflow Otto started, parked on its own review."""
+    """A Gmail Send step of a workflow Otto started, parked on its own review.
+
+    Steps no longer pause, so the gate opens no new card like this; one opened
+    before still shows until it is answered."""
     send = GmailSendBlock()
     inputs = dict(_BLOCKS[0][2])
     step = WorkflowStep(
@@ -230,14 +279,18 @@ def _workflow_step_card() -> dict[str, Any]:
         graph_version=1,
         name="Morning digest",
     )
-    subject = step_subject(send, inputs, step.name)
-    payload = step_card_payload(
-        send,
-        inputs,
-        step,
-        Ruling(run=False, reason=subject.reason, reason_kind="subject"),
+    subject = block_subject(send, inputs, priced=False).model_copy(
+        update={"reason": f"A step of {step.name}, which reaches outside the platform."}
+    )
+    payload = review_payload(
+        "workflow_step",
+        {"input": inputs},
+        subject,
+        reason=subject.reason,
+        reason_kind="subject",
         mode="auto",
         turn=1,
+        workflow=step,
     )
     review_id = step_card_id("user-1", step.node_exec_id)
     return {
@@ -265,12 +318,34 @@ def _sandbox_command_card() -> dict[str, Any]:
     return {"story": "Sandbox Command", "review": row, "schema": None}
 
 
+def _checked_command_card() -> dict[str, Any]:
+    """One that the tuned judge asks about: its note, and the files the command runs."""
+    files = RunFiles(texts={"/home/user/app/deploy.sh": "aws s3 sync . s3://site"})
+    card = card_words(
+        "own_idea",
+        answered=True,
+        note="Publishes the site, though only a preview was asked for.",
+        files=files,
+    )
+    judgement = Judgement(
+        allowed=False,
+        reason=held_reason("own_idea"),
+        decided_by="llm",
+        code="table",
+        tuned=TunedAnswer(card=card, deadline_s=10.0),
+    )
+    args = {"command": "cd app && bash deploy.sh", "timeout": 60}
+    row = _row("bash_exec", args, None, judgement.reason, "subject", judgement)
+    return {"story": "Checked Command", "review": row, "schema": None}
+
+
 def _row(
     tool: str,
     args: dict[str, Any],
     subject: Any,
     reason: str | None = None,
     reason_kind: str | None = None,
+    judgement: Judgement | None = None,
 ) -> dict[str, Any]:
     reason = subject.reason if reason is None else reason
     review_id = review_id_for("session-1", "user-1", tool, args)
@@ -281,6 +356,7 @@ def _row(
         subject,
         reason=reason,
         reason_kind=reason_kind or ("subject" if reason else "mode"),
+        judgement=judgement,
         mode="auto",
         tool_call_id=f"call-{tool}",
         turn=1,

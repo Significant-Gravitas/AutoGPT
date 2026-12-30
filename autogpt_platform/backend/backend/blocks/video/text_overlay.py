@@ -2,9 +2,8 @@
 
 from typing import Literal
 
-from moviepy import CompositeVideoClip, TextClip
-
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -26,6 +25,8 @@ from backend.util.file import MediaFileType, get_exec_file_path
 
 class VideoTextOverlayBlock(VideoMediaStorage, Block):
     """Add text overlay/caption to video."""
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         video_in: MediaFileType = SchemaField(
@@ -99,6 +100,8 @@ class VideoTextOverlayBlock(VideoMediaStorage, Block):
         bg_color: str | None,
     ) -> None:
         """Add text overlay to video. Extracted for testability."""
+        from moviepy import CompositeVideoClip, TextClip
+
         video = None
         final = None
         txt_clip = None

@@ -13,11 +13,8 @@ from backend.data.skill_version_files import SkillVersionFile
 
 
 @pytest.fixture
-def package_workspace(monkeypatch):
+def package_workspace():
     manager = _FakeWorkspaceManager()
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     with _patch_skills_path(manager):
         yield manager
 

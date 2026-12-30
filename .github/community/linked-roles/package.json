@@ -1,0 +1,30 @@
+{
+  "name": "community-linked-roles",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker that gives AutoGPT contributors Discord roles from their GitHub pull requests",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p scripts",
+    "register-metadata": "node scripts/register-metadata.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@10.34.9+sha512.f49b5a8ea0fdedb44bb3c0c1d6575092a53c2950d95b7ad15df11f17974877a2de3a01c07e934e9b28ce716e51c09a94962c7306d09be2e1e4b18a8c8762fd32",
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.9.2",
+    "@cloudflare/workers-types": "5.20261125.1",
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.168.0"
+  },
+  "pnpm": {
+    "//ws": "SECURITY PIN (dev-only): miniflare, under wrangler and @cloudflare/vitest-plugin, pins ws 8.21.0, which GHSA-37g9-w4hg-h9qr affects. 8.23.0 is the first fixed 8.x release.",
+    "overrides": {
+      "ws": "8.23.0"
+    }
+  }
+}

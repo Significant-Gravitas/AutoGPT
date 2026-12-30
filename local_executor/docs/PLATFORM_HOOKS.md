@@ -236,6 +236,35 @@ Both routes check the same things before they accept the connection
 After the HELLO it relays the protocol's messages, and it closes the
 connection when the token expires (4401), when it is revoked (4428, which
 tells the shim not to reconnect) or when the flag is turned off (4403).
+
+A shim that advertises `token_refresh` is told in `HELLO_ACK` when its token
+expires (`access_token_expires_at`) and sends the next token in a `REAUTH`
+message on the open connection, which the relay answers itself
+(`AccessWatch.accept_reauth`). The relay's reader hands each `REAUTH` to a task
+of the connection's own (`pump_reauths`) and goes on routing responses: a
+check takes up to 10 seconds, and a response held behind it could reach its
+worker after the worker stopped waiting. That task checks one `REAUTH` at a
+time, since each may swap the token the watch holds; two may wait meanwhile,
+and one past them gets a non-fatal `INTERNAL_ERROR` at once. The connection's
+end cancels a check under way, as it does the connection's other tasks. The
+new token goes through the handshake's own
+checks, steps 2 to 5 above (`_check_token`, then `_check_connection_may_go_on`),
+and must be for the same user and client; once it is taken, the expiry watch
+is woken and moves to the new token's expiry at once, also when that comes
+sooner. A token that fails steps 2 or 3, or is another user's or client's,
+gets a non-fatal `ERROR`, and the connection ends at the old expiry (4401), as
+it did before. So does a renewal during which the new token, or the
+connection's own, ran out: it never revives a connection whose token has run
+out, which the watch closes at once. When step 4 fails, or the flag says off
+for the user, the connection may no longer be held, so it gets a fatal `ERROR`
+and is closed with 4403, the refusal a new connection gets: without that, a
+connection renewed every hour would outlive the flag being turned off. A flag
+that could not be read (PostHog out of reach, or with no answer) refuses a new
+connection at step 5, but it ends no open one, as for the watch
+(`local_executor_turned_off`): like a check that fails or takes over 10
+seconds, it gets a non-fatal `INTERNAL_ERROR`, and the shim sends the token
+again. See [PROTOCOL.md](PROTOCOL.md#token-renewal).
+
 [PROTOCOL.md](PROTOCOL.md) lists the close codes after which the shim
 doesn't reconnect (4426 to 4428).
 
@@ -494,8 +523,9 @@ OAuth client registration must accept ALL ports in that range as valid
 
 **As built (#13050):** a redirect URI must equal one the client registered,
 so the registration lists all twelve. The command in
-[OAUTH_FLOW.md](OAUTH_FLOW.md) does, and so does the registration that
-preview deployments seed (`api/features/local_executor/preview_seed.py`).
+[OAUTH_FLOW.md](OAUTH_FLOW.md) does, and so does the one definition in
+`api/features/local_executor/oauth_app.py`, which the preview seed and the
+admin route `POST /api/oauth/admin/local-executor` both register.
 
 ### 10.9 Computer-use routing (platform side in #13050)
 

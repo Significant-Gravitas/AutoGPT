@@ -19,7 +19,7 @@ export function ShortcutHint({ letter, className }: Props) {
     <span
       aria-hidden
       className={cn(
-        "ml-auto flex items-center gap-0.5 opacity-0 group-hover/menu-item:opacity-100 group-data-[collapsible=icon]:hidden",
+        "ml-auto hidden items-center gap-0.5 group-hover/menu-item:flex group-data-[collapsible=icon]:!hidden",
         className,
       )}
     >

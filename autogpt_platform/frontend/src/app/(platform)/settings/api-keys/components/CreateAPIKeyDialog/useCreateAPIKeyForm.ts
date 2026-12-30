@@ -6,6 +6,7 @@ import { useForm } from "react-hook-form";
 
 import { useCreateAPIKey } from "../hooks/useCreateAPIKey";
 import { createAPIKeySchema, type CreateAPIKeyFormValues } from "./schema";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 
 type View = "form" | "success";
 
@@ -16,7 +17,11 @@ interface Args {
 export function useCreateAPIKeyForm({ onClose }: Args) {
   const [view, setView] = useState<View>("form");
   const [plainTextKey, setPlainTextKey] = useState("");
-  const { createKey, isPending } = useCreateAPIKey();
+  const { teamId, setTeamId, hasTeams, isReady } = useCreateTeamSelection(
+    null,
+    "api-key",
+  );
+  const { createKey, isPending } = useCreateAPIKey(teamId, isReady);
 
   const form = useForm<CreateAPIKeyFormValues>({
     resolver: zodResolver(createAPIKeySchema),
@@ -52,5 +57,9 @@ export function useCreateAPIKeyForm({ onClose }: Args) {
     isPending,
     handleSubmit,
     handleClose,
+    teamId,
+    setTeamId,
+    hasTeams,
+    isReady,
   };
 }

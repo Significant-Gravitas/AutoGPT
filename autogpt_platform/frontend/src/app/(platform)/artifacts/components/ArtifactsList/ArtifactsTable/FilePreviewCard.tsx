@@ -32,12 +32,14 @@ export function FilePreviewCard({ file }: Props) {
           <Icon icon={getFileTypeIcon(file.mime_type, file.name)} size={20} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col">
+          {/* Whole and wrapped: the card cannot be hovered, so a cut name
+              would have no way to be read in full. */}
           <Text
             variant="body"
             weight="medium"
             as="span"
             tone="primary"
-            className="truncate"
+            className="break-all"
           >
             {file.name}
           </Text>

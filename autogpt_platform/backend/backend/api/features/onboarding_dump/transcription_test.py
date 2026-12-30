@@ -1,5 +1,6 @@
 """Unit tests for the speech-to-text helpers. No network, no ffmpeg."""
 
+import importlib.util
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -7,6 +8,33 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import transcription
 from backend.api.features.onboarding_dump.models import MAX_DURATION_SECS
+
+
+@pytest.fixture(autouse=True)
+def default_models(mocker: MockerFixture):
+    # conftest loads .env, so a developer's BRAIN_DUMP_TRANSCRIPTION_MODEL or
+    # BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL would otherwise change the models
+    # these tests send. A test that wants a fallback patches it again on top.
+    mocker.patch.object(transcription, "PRIMARY_MODEL", "gpt-transcribe")
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "")
+
+
+def test_the_module_defaults_to_gpt_transcribe_with_no_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # A fresh copy of the module, not importlib.reload: reloading would swap
+    # the exception classes other test files already imported.
+    monkeypatch.delenv("BRAIN_DUMP_TRANSCRIPTION_MODEL", raising=False)
+    monkeypatch.delenv("BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL", raising=False)
+    spec = importlib.util.spec_from_file_location(
+        "transcription_fresh_copy", transcription.__file__
+    )
+    assert spec is not None and spec.loader is not None
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+
+    assert fresh.PRIMARY_MODEL == "gpt-transcribe"
+    assert fresh.FALLBACK_MODEL == ""
 
 
 @pytest.mark.parametrize(
@@ -70,10 +98,44 @@ def test_stitch_does_not_collapse_a_repeat_longer_than_the_overlap_window():
 
 
 @pytest.mark.asyncio
-async def test_transcribe_falls_back_to_whisper_after_the_primary_exhausts_retries(
+async def test_transcribe_asks_for_gpt_transcribe(mocker: MockerFixture):
+    create = AsyncMock(return_value=MagicMock(text="hello there"))
+    stt = MagicMock()
+    stt.audio.transcriptions.create = create
+    mocker.patch.object(transcription, "get_stt_client", return_value=stt)
+
+    result = await transcription.transcribe(b"opus", "dump.webm")
+
+    assert create.await_args is not None
+    assert create.await_args.kwargs["model"] == "gpt-transcribe"
+    assert result.model == "gpt-transcribe"
+
+
+@pytest.mark.asyncio
+async def test_a_failing_transcription_never_tries_a_retired_model(
+    mocker: MockerFixture,
+):
+    # whisper-1, gpt-4o-transcribe and gpt-4o-mini-transcribe all shut down
+    # on 2027-02-26, so falling back to one only adds failing retries.
+    mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    create = AsyncMock(side_effect=RuntimeError("everything is down"))
+    stt = MagicMock()
+    stt.audio.transcriptions.create = create
+    mocker.patch.object(transcription, "get_stt_client", return_value=stt)
+
+    with pytest.raises(transcription.TranscriptionFailedError):
+        await transcription.transcribe(b"opus", "dump.webm")
+
+    sent = [call.kwargs["model"] for call in create.await_args_list]
+    assert sent == ["gpt-transcribe"] * transcription.MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_transcribe_falls_back_to_a_configured_model_after_the_primary_exhausts_retries(
     mocker: MockerFixture,
 ):
     mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "some-other-stt-model")
     attempted_models: list[str] = []
 
     async def create(*, model: str, file: tuple[str, bytes]):
@@ -102,6 +164,7 @@ async def test_transcribe_raises_once_every_model_and_retry_is_exhausted(
     mocker: MockerFixture,
 ):
     mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "some-other-stt-model")
     create = AsyncMock(side_effect=RuntimeError("everything is down"))
     stt = MagicMock()
     stt.audio.transcriptions.create = create

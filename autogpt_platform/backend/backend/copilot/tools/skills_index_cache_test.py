@@ -4,6 +4,8 @@ lands while a rebuild is still reading the folder."""
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -31,6 +33,9 @@ from backend.copilot.tools.skills_test import (
     _cached_skills,
     _FakeRedis,
     _FakeWorkspaceManager,
+)
+from backend.copilot.tools.skills_test import (
+    registry_scope_boundary as registry_scope_boundary,
 )
 from backend.data import redis_client
 from backend.data.redis_client import get_redis_async
@@ -130,7 +135,9 @@ async def test_a_rejected_assigned_copy_still_allows_a_warm_index():
             assert len(first) == skills.MAX_SKILLS_PER_EXPERT
             assert "missing" not in first
             assert await _names("expert-1") == first
-            copy.assert_awaited_once_with(USER, "expert-1", "missing")
+            copy.assert_awaited_once_with(
+                USER, "expert-1", "missing", organization_id=None
+            )
 
 
 @pytest.mark.asyncio
@@ -169,6 +176,13 @@ async def test_external_file_delete_reaches_the_cached_index(expert_id, error):
         assert await _names(expert_id) == []
 
 
+@asynccontextmanager
+async def _let_through(*_args, **_kwargs) -> AsyncIterator[None]:
+    """The barrier the rename's write takes (`checked_writes`), letting it
+    through."""
+    yield
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error", [RuntimeError("lost acknowledgement"), asyncio.CancelledError()]
@@ -178,26 +192,45 @@ async def test_a_committed_rename_invalidates_after_failure(error):
     path = "/skills/brief/SKILL.md"
     fake.files[path] = _skill("brief")
 
-    async def rename(*_args):
+    async def rename(*_args, **_kwargs):
         fake.files["/skills/brief/notes.md"] = fake.files.pop(path)
         raise error
 
+    ctx = SimpleNamespace(user_id=USER, org_id="org-1", team_id="team-1")
+    manager = SimpleNamespace(
+        get_file_info=AsyncMock(return_value=SimpleNamespace(path=path))
+    )
     with (
         _cached_skills(fake),
         patch.object(
-            routes, "get_workspace", AsyncMock(return_value=SimpleNamespace(id="ws"))
+            skills,
+            "skill_learning_db",
+            return_value=SimpleNamespace(
+                resolve_skill_registry_scope=AsyncMock(
+                    return_value=SimpleNamespace(
+                        organization_id="org-1", team_id="team-1"
+                    )
+                )
+            ),
         ),
         patch.object(
-            routes,
-            "get_workspace_file",
-            AsyncMock(return_value=SimpleNamespace(path=path)),
+            routes, "get_workspace", AsyncMock(return_value=SimpleNamespace(id="ws"))
         ),
+        patch.object(routes, "_manager", return_value=manager),
+        patch.object(
+            routes,
+            "credit_db",
+            return_value=SimpleNamespace(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
+        ),
+        patch.object(routes, "checked_writes", _let_through),
         patch.object(routes, "rename_workspace_file", rename),
     ):
         assert await _names() == ["brief"]
         with pytest.raises(type(error)):
             await routes.rename_workspace_file_route(
-                USER, "file-1", routes.RenameFileRequest(name="notes.md")
+                ctx, "file-1", routes.RenameFileRequest(name="notes.md")
             )
         assert await _names() == []
 

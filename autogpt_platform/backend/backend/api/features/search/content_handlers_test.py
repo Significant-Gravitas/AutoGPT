@@ -21,6 +21,7 @@ from backend.api.features.search.content_handlers import (
     StoreAgentHandler,
     _get_enabled_blocks,
 )
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 
 
 @pytest.fixture(autouse=True)
@@ -686,6 +687,8 @@ async def test_content_handlers_registry():
     assert ContentType.BLOCK in CONTENT_HANDLERS
     assert ContentType.DOCUMENTATION in CONTENT_HANDLERS
     assert ContentType.LIBRARY_AGENT in CONTENT_HANDLERS
+    assert ContentType.WORKSPACE_FILE not in CONTENT_HANDLERS
+    assert ContentType.CHAT_SESSION not in CONTENT_HANDLERS
 
     assert isinstance(CONTENT_HANDLERS[ContentType.STORE_AGENT], StoreAgentHandler)
     assert isinstance(CONTENT_HANDLERS[ContentType.BLOCK], BlockHandler)
@@ -702,6 +705,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
         {
             "id": "la-1",
             "userId": "user-a",
+            "organizationId": "org-a",
+            "teamId": "team-a",
+            "agentGraphId": "graph-a",
+            "agentGraphVersion": 1,
             "name": "Email Bot",
             "description": "Summarises emails",
             "instructions": "Run nightly",
@@ -709,6 +716,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
         {
             "id": "la-2",
             "userId": "user-b",
+            "organizationId": "org-b",
+            "teamId": None,
+            "agentGraphId": "graph-b",
+            "agentGraphVersion": 2,
             "name": "Inbox Triage",
             "description": "",
             "instructions": None,
@@ -724,6 +735,10 @@ async def test_library_agent_handler_emits_user_scoped_items():
     assert len(items) == 2
     assert items[0].content_id == "la-1"
     assert items[0].user_id == "user-a"
+    assert items[0].organization_id == "org-a"
+    assert items[0].team_id == "team-a"
+    assert items[0].source_graph_id == "graph-a"
+    assert items[0].source_graph_version == 1
     assert items[0].content_type == ContentType.LIBRARY_AGENT
     assert "Email Bot" in items[0].searchable_text
     assert "Summarises emails" in items[0].searchable_text
@@ -780,6 +795,34 @@ async def test_chat_session_handler_excludes_dream_sessions_in_every_query():
     assert len(captured) == 4
     for sql in captured:
         assert "IS DISTINCT FROM 'dream'" in sql, f"missing dream filter in: {sql}"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_chat_session_handler_leaves_out_the_onboarding_interview_everywhere():
+    """The sign-up interview is not a chat to find again: no query embeds it,
+    counts it, or keeps an embedding of it as valid."""
+    captured: list[str] = []
+
+    async def fake_query_raw(sql: str, *args, **kwargs):
+        captured.append(sql)
+        if "COUNT" in sql.upper():
+            return [{"count": 0}]
+        return []
+
+    with patch(
+        "backend.api.features.search.content_handlers.query_raw_with_schema",
+        side_effect=fake_query_raw,
+    ):
+        handler = ChatSessionHandler()
+        await handler.get_missing_items(batch_size=10)
+        await handler.get_stats()
+        await handler.get_valid_content_ids()
+
+    assert len(captured) == 4
+    for sql in captured:
+        assert (
+            f"IS DISTINCT FROM '{ONBOARDING_INTERVIEW_KIND}'" in sql
+        ), f"missing interview filter in: {sql}"
 
 
 @pytest.mark.asyncio

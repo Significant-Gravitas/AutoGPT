@@ -47,10 +47,11 @@ const ROUTES = listAppRoutes();
 // id, so any id shows it.
 const BROWSER_RENDERED = new Set([
   "/link/[token]",
+  "/org/invite/[token]",
   "/share/[token]",
   "/share/chat/[token]",
   "/library/agents/[id]",
-  "/team/[expertId]",
+  "/experts/[expertId]",
 ]);
 const ANY_ID = "url-privacy-journey";
 // Each crawl may take 7 s a page: about five times what a page took in the

@@ -14,7 +14,6 @@ import {
   addToLibrary,
   approveDirectly,
   approveInReviewPage,
-  clickUntilOpen,
   createAgent,
   expectNotInMarketplace,
   expectRunOf,
@@ -33,6 +32,7 @@ import {
   TIMES_3,
   uniqueWord,
 } from "./marketplace";
+import { clickUntilOpen } from "../utils/waits";
 
 const test = journeyTest.extend<{ admin: Person; shopper: Person }>({
   // A platform admin, who reviews submissions, in a browser of their own.

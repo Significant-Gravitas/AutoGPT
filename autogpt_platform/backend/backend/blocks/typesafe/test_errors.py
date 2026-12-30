@@ -40,7 +40,8 @@ async def test_failed_calls_emit_transparency_and_no_judgment(block_type, monkey
     outputs = dict(
         [item async for item in block.run(inputs, credentials=TEST_CREDENTIALS)]
     )
-    expected = failure.model_dump(exclude={"answers"})
+    # The model the call ran on is the caller's to record; blocks don't output it.
+    expected = failure.model_dump(exclude={"answers", "model"})
     if block_type == JevFilterBlock:
         expected["item_index"] = 0
     assert outputs == expected

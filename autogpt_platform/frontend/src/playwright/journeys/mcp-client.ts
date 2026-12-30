@@ -56,14 +56,20 @@ export interface FakeMCPCall {
   protocol_version: string | null;
   status: number | null;
   outcome: string;
+  /** The size of the fake's answer. */
+  bytes: number;
 }
 
-/** A server of `era` no other test uses. */
+/** A server of `era` no other test uses; a `catalog` one lists 275 tools. */
 export function fakeMCPServer(
   era: Era,
-  { secure = false }: { secure?: boolean } = {},
+  {
+    secure = false,
+    catalog = false,
+  }: { secure?: boolean; catalog?: boolean } = {},
 ): FakeMCPServer {
-  const key = `journey-${randomBytes(6).toString("hex")}`;
+  const prefix = catalog ? "catalog" : "journey";
+  const key = `${prefix}-${randomBytes(6).toString("hex")}`;
   const root = FAKE_MCP_ROOTS[secure ? "https" : "http"];
   return { era, key, url: `${root}/mcp/${era}/${key}` };
 }

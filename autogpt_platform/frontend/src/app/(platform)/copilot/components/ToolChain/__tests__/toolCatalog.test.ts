@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { getCatalogLabel } from "../toolCatalog";
 
 describe("getCatalogLabel", () => {
@@ -21,6 +22,20 @@ describe("getCatalogLabel", () => {
       category: "web",
       text: 'Failed while searching the web for "copilot news"',
     });
+  });
+
+  it("says experts instead of team inside a company", () => {
+    expect(getCatalogLabel("list_team", {}, "running")?.text).toBe(
+      "Checking your team…",
+    );
+    openCompany();
+    onTestFinished(leaveCompany);
+    expect(getCatalogLabel("list_team", {}, "running")?.text).toBe(
+      "Checking your experts…",
+    );
+    expect(getCatalogLabel("list_team", {}, "done")?.text).toBe(
+      "Checked your experts",
+    );
   });
 
   it("omits the subject when input is not an object", () => {
@@ -178,6 +193,11 @@ describe("getCatalogLabel", () => {
     ],
     ["add_understanding", {}, "done", "Noted context"],
     ["enter_agent_building_mode", {}, "running", "Entering building mode…"],
+    ["create_agent", {}, "running", "Creating workflow…"],
+    ["create_agent", {}, "error", "Failed while creating workflow"],
+    ["edit_agent", {}, "running", "Editing workflow…"],
+    ["edit_agent", {}, "error", "Failed while editing workflow"],
+    ["move_agents_to_folder", {}, "running", "Moving workflows to folder…"],
   ])("labels agent tool %s", (tool, input, state, expected) => {
     expect(
       getCatalogLabel(tool, input, state as "running" | "done" | "error")?.text,
@@ -191,6 +211,9 @@ describe("getCatalogLabel", () => {
 
     expect(text.startsWith('Delegating subtask: "Investigate')).toBe(true);
     expect(text.endsWith('…"…')).toBe(true);
+    expect(
+      getCatalogLabel("run_sub_session", { prompt }, "running")?.fullText,
+    ).toContain(prompt);
   });
 
   it("reads ask_question subjects from the direct field or the array", () => {
@@ -213,6 +236,18 @@ describe("getCatalogLabel", () => {
 
     expect(getCatalogLabel("ask_question", {}, "done")?.text).toBe(
       "Asked you a question",
+    );
+  });
+
+  it("wraps an onboarding interview up without naming its first task", () => {
+    const input = { first_task: "Answer order emails in Gmail" };
+
+    expect(getCatalogLabel("end_interview", input, "running")).toEqual({
+      category: "team",
+      text: "Wrapping up…",
+    });
+    expect(getCatalogLabel("end_interview", input, "done")?.text).toBe(
+      "Wrapped up",
     );
   });
 

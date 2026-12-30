@@ -16,13 +16,18 @@ keep them worth reading live here:
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from prisma.enums import AlertCause, NotificationType
 from pydantic import BaseModel
 
-from backend.data.alerts import AlertConditionDTO, MaturedAlertPage
-from backend.data.notifications import AlertData, AlertPrimary, NotificationEventModel
+from backend.data.alerts import AlertConditionDTO, MaturedAlertPage, revisions_of
+from backend.data.notifications import (
+    AlertData,
+    AlertPrimary,
+    NotificationEventModel,
+    NotificationScope,
+)
 from backend.notifications.alert_causes import (
     SEVERITY,
     BaseCause,
@@ -55,7 +60,14 @@ def _db():
     return get_database_manager_async_client()
 
 
-async def raise_alert(user_id: str, cause_key: str, cause: BaseCause) -> None:
+async def raise_alert(
+    user_id: str,
+    cause_key: str,
+    cause: BaseCause,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    source_graph_execution_id: str | None = None,
+) -> None:
     """Record that the platform is blocked on this user for `cause_key`.
 
     Emitters call this instead of sending anything: whether it becomes an
@@ -67,6 +79,9 @@ async def raise_alert(user_id: str, cause_key: str, cause: BaseCause) -> None:
         cause=cause.cause,
         cause_key=cause_key,
         data=cause.model_dump(mode="json"),
+        organization_id=organization_id,
+        team_id=team_id,
+        source_graph_execution_id=source_graph_execution_id,
     )
 
 
@@ -92,13 +107,21 @@ async def matured_alert_user_ids(
 
 class BuiltAlert(BaseModel):
     """The email plus the conditions it covers, so the caller can mark them
-    sent only once the message is safely on the queue."""
+    sent only after the provider accepts the message."""
 
     data: AlertData
     condition_ids: list[str]
+    authorization_scopes: list[NotificationScope]
+    # Each condition's updatedAt when the email was built (`revisions_of`);
+    # None means finalize skips the revision compare.
+    revisions: dict[str, datetime] | None = None
 
 
-async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | None:
+async def build_alert_email(
+    user_id: str,
+    alerts_enabled: bool,
+    authorization_scopes: list[NotificationScope] | None = None,
+) -> BuiltAlert | None:
     """Assemble one coalesced Alert for a user, or defer everything into the
     Briefing when the cap is hit or alerts are switched off.
 
@@ -106,7 +129,7 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
     have already been marked deferred, so the Briefing will carry them, or
     resolved, when no longer current.
     """
-    pending = await _db().get_pending_alert_conditions(user_id)
+    pending = await _db().get_pending_alert_conditions(user_id, authorization_scopes)
     if not pending:
         return None
 
@@ -153,7 +176,18 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
         also=[c.also_item(base_url) for c in rest],
         also_label="Also waiting" if rest else None,
     )
-    return BuiltAlert(data=data, condition_ids=condition_ids)
+    scopes = {(condition.organization_id, condition.team_id) for condition in pending}
+    return BuiltAlert(
+        data=data,
+        condition_ids=condition_ids,
+        revisions=revisions_of(pending),
+        authorization_scopes=[
+            NotificationScope(organization_id=organization_id, team_id=team_id)
+            for organization_id, team_id in sorted(
+                scopes, key=lambda scope: tuple(part or "" for part in scope)
+            )
+        ],
+    )
 
 
 async def still_current(
@@ -243,22 +277,31 @@ async def _resolve_stale(condition: AlertConditionDTO) -> None:
         )
 
 
-async def mark_alert_sent(condition_ids: list[str]) -> None:
-    """Called once the email is on the queue. Marking earlier would lose the
-    conditions if the publish failed; marking later is the reason the same
-    cause can't re-alert for 24 hours."""
-    await _db().mark_alert_conditions_sent(condition_ids)
-
-
-def alert_event(user_id: str, data: AlertData) -> NotificationEventModel[AlertData]:
+def alert_event(
+    user_id: str,
+    data: AlertData,
+    authorization_scopes: list[NotificationScope],
+    event_id: str,
+) -> NotificationEventModel[AlertData]:
     return NotificationEventModel[AlertData](
-        user_id=user_id, type=NotificationType.ALERT, data=data
+        id=event_id,
+        user_id=user_id,
+        type=NotificationType.ALERT,
+        data=data,
+        authorization_scopes=authorization_scopes,
     )
 
 
 def _start_of_day() -> datetime:
     now = datetime.now(tz=timezone.utc)
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def alert_cap_day() -> date:
+    """The day an alert email counts toward `MAX_ALERT_EMAILS_PER_DAY` on, as
+    its claim at delivery keys it (`backend.notifications.dedupe`): the UTC
+    day `count_alerts_sent_since` counts the stamps from."""
+    return _start_of_day().date()
 
 
 def _timestamp_label() -> str:

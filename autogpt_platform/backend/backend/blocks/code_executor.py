@@ -8,12 +8,14 @@ from e2b_code_interpreter.constants import DEFAULT_TIMEOUT as RUN_CODE_TIMEOUT
 from pydantic import BaseModel, Field, JsonValue, SecretStr
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.code_executor_helpers import (
     ProgrammingLanguage,
     build_variable_injection,
@@ -26,6 +28,7 @@ from backend.data.model import (
     NodeExecutionStats,
     SchemaField,
 )
+from backend.integrations.credential_scope import acting_team_expert_id
 from backend.integrations.providers import ProviderName
 from backend.util.e2b_network import (
     EgressOwner,
@@ -186,7 +189,12 @@ class BaseE2BExecutorMixin:
                 # without waking it.
                 info = await AsyncSandbox.get_info(sandbox_id, api_key=api_key)
                 user_id = execution_context.user_id if execution_context else None
-                if not owned_by_user(info.metadata, user_id, kind="code"):
+                if not owned_by_user(
+                    info.metadata,
+                    user_id,
+                    kind="code",
+                    teams_expert=acting_team_expert_id(),
+                ):
                     raise PermissionError(
                         f"Sandbox {sandbox_id} does not belong to this user, "
                         "or is not a code sandbox"
@@ -303,6 +311,11 @@ class BaseE2BExecutorMixin:
 
 
 class ExecuteCodeBlock(Block, BaseE2BExecutorMixin):
+    # Goes back to a box only when it was made for the same expert.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     # TODO : Add support to upload and download files
     # NOTE: Currently, you can only customize the CPU and Memory
     #       by creating a pre customized sandbox template
@@ -502,6 +515,11 @@ class ExecuteCodeBlock(Block, BaseE2BExecutorMixin):
 
 
 class InstantiateCodeSandboxBlock(Block, BaseE2BExecutorMixin):
+    # Goes back to a box only when it was made for the same expert.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
             Literal[ProviderName.E2B], Literal["api_key"]
@@ -634,6 +652,11 @@ class InstantiateCodeSandboxBlock(Block, BaseE2BExecutorMixin):
 
 
 class ExecuteCodeStepBlock(Block, BaseE2BExecutorMixin):
+    # Goes back to a box only when it was made for the same expert.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
             Literal[ProviderName.E2B], Literal["api_key"]

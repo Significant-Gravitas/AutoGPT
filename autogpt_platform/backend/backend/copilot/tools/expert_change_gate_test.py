@@ -28,6 +28,7 @@ from backend.copilot.model import (
     ChatSession,
     ChatSessionMetadata,
 )
+from backend.copilot.tree import without_trees
 from backend.copilot.trial_cost_context import TrialCostContext
 
 from . import expert_handoff_proposal, update_soul
@@ -78,7 +79,7 @@ def gate():
         remember=AsyncMock(return_value=True),
     )
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.review_store.find_review", store.find_review),
         patch(f"{_GATE}.review_store.open_review", store.open_review),
         patch(f"{_GATE}.held.remember", store.remember),
@@ -331,7 +332,8 @@ async def test_the_held_confirm_fixture_is_what_an_approved_hold_delivers(gate):
         "input": call.args,
         "output": stub,
     }
-    result = {"content": row.content, "metadata": row.metadata}
+    # The metadata as the page gets it.
+    result = {"content": row.content, "metadata": without_trees(row.metadata)}
     _assert_fixture("heldConfirm.json", {"part": part, "result": result})
 
 

@@ -12,7 +12,7 @@ import pytest
 from backend.copilot.tools import skills
 from backend.copilot.tools.skill_updates_test import _active, _baseline, _package
 from backend.data import skill_versions as versions
-from backend.data.skill_learning_test import _cleanup, _create_user
+from backend.data.skill_learning_test import _cleanup, _create_user, _owner_key
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -23,9 +23,6 @@ async def test_a_cold_turn_that_updates_a_copy_announces_the_update_once(
     chat = str(uuid4())
     await _create_user(user)
     monkeypatch.setattr("backend.util.workspace.scan_content_safe", AsyncMock())
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     marketplace = MagicMock(
         get_active_versions=AsyncMock(return_value={}),
         get_version_packages=AsyncMock(return_value={}),
@@ -42,6 +39,7 @@ async def test_a_cold_turn_that_updates_a_copy_announces_the_update_once(
         )
 
     try:
+        owner = await _owner_key(user)
         await skills.store_user_skill(
             user,
             name=v1.slug,
@@ -56,14 +54,14 @@ async def test_a_cold_turn_that_updates_a_copy_announces_the_update_once(
         history.append(f"<available_skills>\n{index}\n</available_skills>\n\nhi")
         # Takes the install's own queued name and records v1 as seen.
         await turn()
-        installed = await versions.get_head(user, "personal", v1.slug)
+        installed = await versions.get_head(user, owner, v1.slug)
 
         marketplace.get_active_versions = AsyncMock(return_value={v2.slug: _active(v2)})
         marketplace.get_version_packages = AsyncMock(return_value={v2.version_id: v2})
         # The index cache has expired, so the next turn reads cold.
         await skills.invalidate_skills_index_cache(user)
         updating = await turn()
-        updated = await versions.get_head(user, "personal", v1.slug)
+        updated = await versions.get_head(user, owner, v1.slug)
         after = await turn()
     finally:
         await _cleanup(user)

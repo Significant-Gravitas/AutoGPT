@@ -231,3 +231,50 @@ it("mirrors only the PII-stripped error: no email, IP address, headers or breadc
     expect(mirrored).not.toContain(secret);
   }
 });
+
+it("gives PostHog the script URL and chunk ID of each frame, and Sentry its frames unchanged", async () => {
+  const script = `${window.location.origin}/_next/static/chunks/app/(platform)/library/page-1.js`;
+  const chunkIDs = globalThis as { _posthogChunkIds?: Record<string, string> };
+  chunkIDs._posthogChunkIds = {
+    [`Error\n    at ${script}:1:31`]: "chunk-page",
+  };
+  const error = new TypeError("Workflow failed to render");
+  error.stack = `TypeError: Workflow failed to render\n    at render (${script}:1:4200)\n    at commit (${script}:1:900)`;
+
+  Sentry.captureException(error);
+  await Sentry.flush(2000);
+  delete chunkIDs._posthogChunkIds;
+
+  expect(sent).toHaveLength(1);
+  const sentryFrames = sent[0].exception?.values?.[0].stacktrace?.frames;
+  expect(sentryFrames).toHaveLength(2);
+  for (const frame of sentryFrames ?? []) {
+    expect(frame).not.toHaveProperty("chunk_id");
+  }
+  const captures = vi
+    .mocked(posthog.capture)
+    .mock.calls.filter(([name]) => name === "$exception");
+  expect(captures).toHaveLength(1);
+  expect(captures[0][1]?.$exception_list).toEqual([
+    expect.objectContaining({
+      stacktrace: expect.objectContaining({
+        frames: [
+          expect.objectContaining({
+            filename: script,
+            chunk_id: "chunk-page",
+            function: "commit",
+            lineno: 1,
+            colno: 900,
+          }),
+          expect.objectContaining({
+            filename: script,
+            chunk_id: "chunk-page",
+            function: "render",
+            lineno: 1,
+            colno: 4200,
+          }),
+        ],
+      }),
+    }),
+  ]);
+});

@@ -118,6 +118,9 @@ async def test_an_hourly_routine_runs_daily_from_now_on(
             "Every Monday at 09:17",
         ]
 
+        scheduler.get_execution_schedules.return_value = [
+            _every_minute_follow_up(user_id, id="job-old", routine_id=routine.id)
+        ]
         changed = await set_cadence(user_id, routine.id, "17 9 * * *")
 
         assert changed.current == "Every day at 09:17"
@@ -149,6 +152,9 @@ async def test_a_routine_that_keeps_one_thread_keeps_it_at_its_new_cadence(
         await ExpertRoutine.prisma().update(
             where={"id": routine.id}, data={"sessionId": "thread-1"}
         )
+        scheduler.get_execution_schedules.return_value = [
+            _every_minute_follow_up(user_id, id="job-old", routine_id=routine.id)
+        ]
 
         await set_cadence(user_id, routine.id, "17 9 * * *")
 

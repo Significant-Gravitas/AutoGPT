@@ -1,11 +1,12 @@
 "use client";
 
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
 import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import Image from "next/image";
 import { useState } from "react";
 import { ShelfTile } from "../../Shelf/ShelfTile";
-import { formatCount } from "@/lib/pluralize";
+import { pluralize } from "@/lib/pluralize";
 
 interface Props {
   agent: StoreAgent;
@@ -34,7 +35,11 @@ export function WorkflowTile({ agent }: Props) {
         ) : null
       }
       title={agent.agent_name}
-      subtitle={runs === 0 ? "No runs" : formatCount(runs, "run")}
+      subtitle={
+        runs === 0
+          ? "No runs"
+          : `${formatMarketplaceCount(runs)} ${pluralize(runs, "run")}`
+      }
     />
   );
 }

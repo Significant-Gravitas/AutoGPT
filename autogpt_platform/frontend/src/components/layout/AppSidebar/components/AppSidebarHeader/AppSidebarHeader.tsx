@@ -31,7 +31,7 @@ export function AppSidebarHeader() {
           className={cn(
             "size-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-surface-active max-md:size-10",
             isCollapsed
-              ? "absolute inset-0 hidden group-focus-within:flex group-hover:flex"
+              ? "absolute inset-0 hidden group-focus-within:flex group-hover:flex group-data-[resizing=true]/sidebar-wrapper:!hidden"
               : "flex",
           )}
         >
@@ -53,35 +53,57 @@ export function AppSidebarHeader() {
   return (
     <SidebarHeader
       surface="muted"
-      className="sticky top-0 z-raised mb-1 flex shrink-0 animate-fade-in flex-row items-center justify-between group-data-[collapsible=icon]:flex-col"
+      className="sticky top-0 z-raised mb-1 flex shrink-0 animate-fade-in"
     >
-      <div
-        className={cn(
-          "relative flex items-center",
-          isCollapsed && "size-8 shrink-0",
-        )}
-      >
-        <Link
-          href="/home"
-          aria-label="AutoGPT"
-          className={cn(
-            "flex items-center",
-            isCollapsed &&
-              "size-8 items-center justify-center group-focus-within:hidden group-hover:hidden",
-          )}
-        >
-          {isCollapsed ? (
-            <AutoGPTLogo hideText viewBox="47 -1 42 42" className="size-7" />
-          ) : (
-            <AutoGPTLogo className="-mt-1 ml-2.5 h-7 w-auto max-md:mt-2 max-md:h-9" />
-          )}
-        </Link>
-        {isCollapsed ? toggleButton : null}
-      </div>
+      <div className="flex w-full flex-col">
+        <div className="flex w-full items-center justify-between">
+          <div
+            className={cn(
+              "relative flex items-center",
+              isCollapsed && "size-8 shrink-0",
+            )}
+          >
+            <Link
+              href="/home"
+              aria-label="AutoGPT"
+              className={cn(
+                "flex items-center",
+                isCollapsed &&
+                  "size-8 items-center justify-center group-focus-within:hidden group-hover:hidden group-data-[resizing=true]/sidebar-wrapper:!flex",
+              )}
+            >
+              {isCollapsed ? (
+                <AutoGPTLogo
+                  hideText
+                  viewBox="47 -1 42 42"
+                  className="size-7"
+                />
+              ) : (
+                <AutoGPTLogo className="-mt-1 ml-2.5 h-7 w-auto max-md:mt-2 max-md:h-9" />
+              )}
+            </Link>
+            {isCollapsed ? toggleButton : null}
+          </div>
 
-      <div className="flex shrink-0 items-center gap-1 group-data-[collapsible=icon]:flex-col">
-        <SidebarSearch />
-        {isCollapsed ? null : toggleButton}
+          {isCollapsed ? null : (
+            <div className="flex shrink-0 items-center gap-1 opacity-(--sidebar-label-opacity)">
+              <SidebarSearch />
+              {toggleButton}
+            </div>
+          )}
+        </div>
+
+        {/* The rail's search sits under the logo. Its row opens as the sidebar
+          settles, so the links below slide down instead of jumping. */}
+        <div className="grid grid-rows-[0fr] transition-[grid-template-rows] duration-slower ease-out group-data-[collapsible=icon]:grid-rows-[1fr] motion-reduce:transition-none">
+          <div className="overflow-hidden">
+            {isCollapsed ? (
+              <div className="pt-2">
+                <SidebarSearch />
+              </div>
+            ) : null}
+          </div>
+        </div>
       </div>
     </SidebarHeader>
   );
