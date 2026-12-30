@@ -1,7 +1,16 @@
+---
+description: Start a workflow when an Exa Search Monitor posts new results to its webhook.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Search Monitor Trigger
 <!-- MANUAL: file_description -->
 Blocks for starting a workflow when an Exa Search Monitor posts an event to its webhook.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Search Monitor Trigger
 

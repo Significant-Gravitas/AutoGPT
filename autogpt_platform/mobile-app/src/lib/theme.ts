@@ -24,7 +24,11 @@ const dark = {
   error: "#F87171",
   errorSurface: "#3A1616",
   success: "#4ADE80",
+  successSurface: "#13281B",
+  warning: "#FBBF24",
+  warningSurface: "#33270C",
   sky: "#38BDF8",
+  orange: "#FE8700",
   avatarBorder: "rgba(255,255,255,0.12)",
   avatarTintBase: "#17171B",
   // Laid over a page pushed aside by a drawer, in the page's own colour.
@@ -75,7 +79,11 @@ const light: Colors = {
   error: "#DC2626",
   errorSurface: "#FEF5F5",
   success: "#16A34A",
+  successSurface: "#E8F6ED",
+  warning: "#B45309",
+  warningSurface: "#FFFBEB",
   sky: "#0EA5E9",
+  orange: "#FE8700",
   avatarBorder: "rgba(20,20,30,0.10)",
   avatarTintBase: "#FFFFFF",
   pageWash: "rgba(254,254,254,0.55)",
@@ -134,7 +142,6 @@ export const shadows = {
 
 export const type = {
   title: { fontSize: 28, fontWeight: "600", lineHeight: 34 },
-  display: { fontSize: 44, fontWeight: "600", lineHeight: 50 },
   headline: { fontSize: 22, fontWeight: "600", lineHeight: 28 },
   heading: { fontSize: 18, fontWeight: "600", lineHeight: 24 },
   body: { fontSize: 16, fontWeight: "400", lineHeight: 23 },

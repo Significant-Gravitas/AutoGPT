@@ -1,5 +1,6 @@
 import base64
 import mimetypes
+import os
 import re
 import shutil
 import tempfile
@@ -7,19 +8,21 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote_to_bytes, urlparse
 
 from pydantic import BaseModel
 
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.cloud_storage import get_cloud_storage_handler
 from backend.util.filename import MAX_FILENAME_BYTES as MAX_FILENAME_BYTES
 from backend.util.filename import MAX_FILENAME_LENGTH as MAX_FILENAME_LENGTH
 from backend.util.filename import sanitize_filename as sanitize_filename
-from backend.util.request import Requests
+from backend.util.request import HTTPClientError, Requests, Response
 from backend.util.settings import Config
 from backend.util.type import MediaFileType
+from backend.util.url_redaction import redact_url, redact_urls_in_text
 from backend.util.virus_scanner import scan_content_safe
 
 MAX_FILE_SIZE_BYTES = Config().max_file_size_mb * 1024 * 1024
@@ -71,6 +74,12 @@ TEMP_DIR = Path(tempfile.gettempdir()).resolve()
 # The subfolder of the execution's folder that holds the files of the run in
 # progress; empty outside separate_exec_files.
 _run_folder: ContextVar[str] = ContextVar("exec_file_run_folder", default="")
+
+# The folders of the copies store_media_file made inside
+# remove_staged_copies_on_exit, to remove when it ends; None outside it.
+_staged_copy_folders: ContextVar[list[Path] | None] = ContextVar(
+    "exec_file_staged_copy_folders", default=None
+)
 
 
 def get_exec_file_path(graph_exec_id: str, path: str) -> str:
@@ -137,6 +146,35 @@ def separate_exec_files(graph_exec_id: str) -> Iterator[None]:
                 run_dir.parent.rmdir()
 
 
+@contextmanager
+def remove_staged_copies_on_exit() -> Iterator[None]:
+    """Remove the local copies ``store_media_file`` makes inside this block
+    once it ends, however it ends.
+
+    Each copy has a folder of its own, so that it never shares a path with
+    another file of the same name. Left until the run ends, a node that runs
+    once for each item of a list would keep a copy for every item, so the
+    executor runs each node inside this block.
+    """
+    folders: list[Path] = []
+    token = _staged_copy_folders.set(folders)
+    try:
+        yield
+    finally:
+        _staged_copy_folders.reset(token)
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _write_copy(path: Path, content: bytes) -> None:
+    """Write a copy ``store_media_file`` makes into the new folder *path* is
+    in, and leave the folder for ``remove_staged_copies_on_exit`` to remove."""
+    path.parent.mkdir()
+    if (folders := _staged_copy_folders.get()) is not None:
+        folders.append(path.parent)
+    path.write_bytes(content)
+
+
 async def _expert_workspace_scope(
     execution_context: "ExecutionContext",
 ) -> "WorkspaceScope | None":
@@ -148,7 +186,15 @@ async def _expert_workspace_scope(
     webhooks, presets) write their outputs at the workspace root, so they
     keep the owner's full workspace until they get a folder of their own.
     Runs without expert attribution keep it too.
+
+    An expert a team owns gets the files of the one chat its work was started
+    from, and none without one: the workspace is a member's.
     """
+    from backend.data.workspace_scope import WorkspaceScope
+
+    if acting_team_expert() is not None:
+        chat = _files_session_id(execution_context)
+        return WorkspaceScope(session_ids=[chat] if chat else [])
     if (
         not execution_context.expert_id
         or not execution_context.session_id
@@ -162,6 +208,11 @@ async def _expert_workspace_scope(
         execution_context.user_id, execution_context.expert_id
     )
     return scope.with_session(execution_context.session_id)
+
+
+def _files_session_id(execution_context: "ExecutionContext") -> str | None:
+    """The chat a step's files are in; None where they are the run's."""
+    return execution_context.session_id or execution_context.files_session_id
 
 
 async def store_media_file(
@@ -181,6 +232,9 @@ async def store_media_file(
     - URL: download and store locally
     - workspace:// reference: read from workspace, store locally
     - Local path: verify it exists in exec_file directory
+
+    A file stored locally keeps its own name, in a new folder of its own, so
+    it never shares a path with another file the run stores under that name.
 
     Return format options:
     - "for_local_processing": Returns local file path - use with ffmpeg, MoviePy, PIL, etc.
@@ -210,7 +264,15 @@ async def store_media_file(
         workspace_manager = WorkspaceManager(
             user_id,
             execution_context.workspace_id,
-            execution_context.session_id,
+            _files_session_id(execution_context),
+            organization_id=execution_context.organization_id,
+            team_id=execution_context.team_id,
+            execution_id=(
+                None
+                if _files_session_id(execution_context)
+                else execution_context.graph_exec_id
+            ),
+            access="execute",
             scope=await _expert_workspace_scope(execution_context),
         )
     # Build base path
@@ -257,6 +319,15 @@ async def store_media_file(
         """
         return str(absolute_path.relative_to(base))
 
+    def _new_copy_path(filename: str) -> Path:
+        """Where a new copy named *filename* goes: a new folder of the run's
+        folder, which no other copy uses. The name must stay in that folder."""
+        folder = base_path / uuid.uuid4().hex
+        try:
+            return _ensure_inside_base(folder / filename, folder)
+        except OSError as e:
+            raise ValueError(f"Invalid file path '{filename}': {e}") from e
+
     # Get cloud storage handler for checking cloud paths
     cloud_storage = await get_cloud_storage_handler()
 
@@ -289,10 +360,7 @@ async def store_media_file(
                 file_info.name if file_info else f"{uuid.uuid4()}.bin"
             )
 
-        try:
-            target_path = _ensure_inside_base(base_path / filename, base_path)
-        except OSError as e:
-            raise ValueError(f"Invalid file path '{filename}': {e}") from e
+        target_path = _new_copy_path(filename)
 
         # Check file size limit
         if len(workspace_content) > MAX_FILE_SIZE_BYTES:
@@ -302,10 +370,15 @@ async def store_media_file(
 
         # Virus scan the workspace content before writing locally
         await scan_content_safe(workspace_content, filename=filename)
-        target_path.write_bytes(workspace_content)
+        _write_copy(target_path, workspace_content)
 
     # Check if this is a cloud storage path
     elif cloud_storage.is_cloud_path(file):
+        if acting_team_expert() is not None:
+            raise ValueError(
+                "A team's expert works with the files of its chat only. Attach the "
+                "file to the chat instead."
+            )
         # Download from cloud storage and store locally
         cloud_content = await cloud_storage.retrieve_file(
             file, user_id=user_id, graph_exec_id=graph_exec_id
@@ -314,10 +387,7 @@ async def store_media_file(
         # Generate filename from cloud path
         _, path_part = cloud_storage.parse_cloud_path(file)
         filename = sanitize_filename(Path(path_part).name or f"{uuid.uuid4()}.bin")
-        try:
-            target_path = _ensure_inside_base(base_path / filename, base_path)
-        except OSError as e:
-            raise ValueError(f"Invalid file path '{filename}': {e}") from e
+        target_path = _new_copy_path(filename)
 
         # Check file size limit
         if len(cloud_content) > MAX_FILE_SIZE_BYTES:
@@ -327,40 +397,30 @@ async def store_media_file(
 
         # Virus scan the cloud content before writing locally
         await scan_content_safe(cloud_content, filename=filename)
-        target_path.write_bytes(cloud_content)
+        _write_copy(target_path, cloud_content)
 
     # Process file
     elif file.startswith("data:"):
         # Data URI
-        parsed_uri = parse_data_uri(file)
-        if parsed_uri is None:
+        decoded = decode_data_uri(file, max_bytes=MAX_FILE_SIZE_BYTES)
+        if decoded is None:
             raise ValueError(
-                "Invalid data URI format. Expected data:<mime>;base64,<data>"
+                "Invalid data URI format. Expected data:<mime>[;base64],<data>"
             )
-        mime_type, b64_content = parsed_uri
+        mime_type, content = decoded
 
-        # Generate filename and decode
+        # Generate filename
         extension = _extension_from_mime(mime_type)
         filename = f"{uuid.uuid4()}{extension}"
-        try:
-            target_path = _ensure_inside_base(base_path / filename, base_path)
-        except OSError as e:
-            raise ValueError(f"Invalid file path '{filename}': {e}") from e
-        content = base64.b64decode(b64_content)
-
-        # Check file size limit
-        if len(content) > MAX_FILE_SIZE_BYTES:
-            raise ValueError(
-                f"File too large: {len(content)} bytes > {MAX_FILE_SIZE_BYTES} bytes"
-            )
+        target_path = _new_copy_path(filename)
 
         # Virus scan the base64 content before writing
         await scan_content_safe(content, filename=filename)
-        target_path.write_bytes(content)
+        _write_copy(target_path, content)
 
     elif file.startswith(("http://", "https://")):
         # URL - download first to get Content-Type header
-        resp = await Requests().get(file)
+        resp = await _download(file)
 
         # Check file size limit
         if len(resp.content) > MAX_FILE_SIZE_BYTES:
@@ -379,22 +439,24 @@ async def store_media_file(
                 ext = _extension_from_mime(content_type)
                 filename = f"{filename}{ext}"
 
-        try:
-            target_path = _ensure_inside_base(base_path / filename, base_path)
-        except OSError as e:
-            raise ValueError(f"Invalid file path '{filename}': {e}") from e
+        target_path = _new_copy_path(filename)
 
         # Virus scan the downloaded content before writing
         await scan_content_safe(resp.content, filename=filename)
-        target_path.write_bytes(resp.content)
+        _write_copy(target_path, resp.content)
 
     else:
-        # Local path - sanitize the filename part to prevent long filename errors
-        sanitized_file = sanitize_filename(file)
+        # A local path relative to the run's folder, such as the
+        # "<folder>/name.mp4" a staging returns. Its folders are kept and only
+        # the file's name is sanitized, against long names; the containment
+        # check keeps the resolved path inside the run's folder.
+        local_path = PurePath(file)
+        filename = sanitize_filename(local_path.name)
+        relative_path = local_path.parent / filename
         try:
-            target_path = _ensure_inside_base(base_path / sanitized_file, base_path)
+            target_path = _ensure_inside_base(base_path / relative_path, base_path)
         except OSError as e:
-            raise ValueError(f"Invalid file path '{sanitized_file}': {e}") from e
+            raise ValueError(f"Invalid file path '{relative_path}': {e}") from e
         if not target_path.is_file():
             raise ValueError(f"Local file does not exist: {target_path}")
 
@@ -404,12 +466,13 @@ async def store_media_file(
             raise ValueError(
                 f"File too large: {len(local_content)} bytes > {MAX_FILE_SIZE_BYTES} bytes"
             )
-        await scan_content_safe(local_content, filename=sanitized_file)
+        await scan_content_safe(local_content, filename=filename)
 
     # Return based on requested format
     if return_format == "for_local_processing":
         # Use when processing files locally with tools like ffmpeg, MoviePy, PIL
-        # Returns: relative path in exec_file directory (e.g., "image.png")
+        # Returns: relative path in exec_file directory (e.g., "3f2a…/image.png"),
+        # for get_exec_file_path; its name is the file's own
         return MediaFileType(_strip_base_prefix(target_path, base_path))
 
     elif return_format == "for_external_api":
@@ -460,15 +523,36 @@ async def store_media_file(
         raise ValueError(f"Invalid return_format: {return_format}")
 
 
-def get_dir_size(path: Path) -> int:
-    """Get total size of directory."""
-    total = 0
+async def _download(url: str) -> Response:
+    """Fetch a media URL. One its site refuses (4xx) is a ``ValueError``, so a
+    block reports it as a bad input and not as an unknown error of ours."""
     try:
-        for entry in path.glob("**/*"):
-            if entry.is_file():
-                total += entry.stat().st_size
-    except Exception:
-        pass
+        return await Requests().get(url)
+    except HTTPClientError as e:
+        # Without what can be a credential: the login, the query and the
+        # fragment. The site's reason can repeat the query it was sent. Its body
+        # is left out too, as it is often a whole web page.
+        address = redact_url(url).partition("?")[0].partition("#")[0]
+        refusal = redact_urls_in_text(str(e).partition(", Body:")[0])
+        raise ValueError(
+            f"Could not download the file from {address}: {refusal}"
+        ) from e
+
+
+def get_dir_size(path: Path) -> int:
+    """Get total size of directory.
+
+    Nodes of a run remove their copies' folders while other nodes still run,
+    so a folder or a file can vanish while it is counted. ``os.walk`` skips a
+    folder it can no longer list, and a file whose size can no longer be read
+    is skipped too: the rest are still counted, and nothing is raised.
+    (``Path.glob`` raises on Python 3.11 when a folder vanishes mid-walk.)
+    """
+    total = 0
+    for folder, _, names in os.walk(path):
+        for name in names:
+            with suppress(OSError):
+                total += os.path.getsize(os.path.join(folder, name))
     return total
 
 
@@ -538,13 +622,83 @@ def parse_data_uri(value: str) -> tuple[str, str] | None:
     return match.group(1).strip().lower(), match.group(2).strip()
 
 
+_MEDIA_TYPE = re.compile(r"[\w!#$&^.+-]+/[\w!#$&^.+-]+")
+
+
+def _split_data_uri(value: str) -> tuple[str, bool, str] | None:
+    """The media type, whether the data is base64, and the data of a ``data:``
+    URI, or ``None`` if *value* isn't one.
+
+    Without ``;base64`` the header must name a media type or nothing: other
+    text can start with ``data:`` and hold a comma, as a YAML file may."""
+    if not value.startswith("data:"):
+        return None
+    header, sep, data = value.removeprefix("data:").partition(",")
+    if not sep:
+        return None
+    mime_type, *parameters = header.lower().split(";")
+    is_base64 = bool(parameters) and parameters[-1].strip() == "base64"
+    # Unstripped: "data: a/b, c" is text, with a space where a URI has none.
+    if not is_base64 and mime_type and not _MEDIA_TYPE.fullmatch(mime_type):
+        return None
+    return mime_type.strip() or "text/plain", is_base64, data
+
+
+def is_data_uri(value: str) -> bool:
+    """Whether *value* is itself the file it names, as `decode_data_uri` reads it."""
+    return _split_data_uri(value) is not None
+
+
+def decode_data_uri(
+    value: str, max_bytes: int | None = None
+) -> tuple[str, bytes] | None:
+    """Decode an RFC 2397 ``data:`` URI into ``(mime_type, content_bytes)``, or
+    ``None`` if *value* isn't one.
+
+    The data is percent-encoded, and base64 under that when ``;base64`` ends
+    the header; a URI that names no media type holds ``text/plain``.
+
+    Raises ValueError when the data isn't the base64 the header says it is, and
+    when it comes to more than *max_bytes*: before decoding, where its length
+    alone says so.
+    """
+    parts = _split_data_uri(value)
+    if parts is None:
+        return None
+    mime_type, is_base64, data = parts
+    if max_bytes is not None and _least_decoded_size(data, is_base64) > max_bytes:
+        raise ValueError(f"File too large: over {max_bytes} bytes")
+    content = unquote_to_bytes(data)
+    if is_base64:
+        content = base64.b64decode(content)
+    if max_bytes is not None and len(content) > max_bytes:
+        raise ValueError(f"File too large: {len(content)} bytes > {max_bytes} bytes")
+    return mime_type, content
+
+
+# What base64 may be broken into lines with, as it is or percent-encoded.
+_BASE64_BREAKS = ("\n", "\r", "\t", " ", "%0A", "%0a", "%0D", "%0d", "%09", "%20")
+
+
+def _least_decoded_size(data: str, is_base64: bool) -> int:
+    """The fewest bytes a ``data:`` URI's *data* can decode to, by counting its
+    characters. Never more than it does decode to, for well-formed data."""
+    # A "%" starts three characters for one byte, or stands for itself.
+    encoded = len(data) - 2 * data.count("%")
+    if not is_base64:
+        return encoded
+    encoded -= sum(data.count(each) for each in _BASE64_BREAKS)
+    # Four characters hold three bytes, and up to two of the last are padding.
+    return encoded // 4 * 3 - 2
+
+
 def get_mime_type(file: str) -> str:
     """
     Get the MIME type of a file, whether it's a data URI, URL, or local path.
     """
     if file.startswith("data:"):
-        parsed_uri = parse_data_uri(file)
-        return parsed_uri[0] if parsed_uri else "application/octet-stream"
+        parts = _split_data_uri(file)
+        return parts[0] if parts else "application/octet-stream"
 
     elif file.startswith(("http://", "https://")):
         parsed_url = urlparse(file)

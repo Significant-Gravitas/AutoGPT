@@ -19,9 +19,11 @@ export interface SessionDetail {
   expert_id: string | null;
   has_more_messages: boolean;
   oldest_sequence: number | null;
+  /** Set while the chat waits on the person to answer a question. */
+  metadata?: { pending_question?: unknown };
 }
 
-interface SessionList {
+export interface SessionList {
   sessions: SessionSummary[];
   total: number;
 }
@@ -99,15 +101,17 @@ export async function listSessions(options: ListSessionsOptions = {}) {
 
 interface GetSessionOptions {
   beforeSequence?: number;
+  /** How many of the newest messages to load. */
+  limit?: number;
 }
 
 export function getSession(
   sessionID: string,
-  { beforeSequence }: GetSessionOptions = {},
+  { beforeSequence, limit = 200 }: GetSessionOptions = {},
 ) {
   return apiRequest<SessionDetail>(
     `/api/chat/sessions/${encodeURIComponent(sessionID)}`,
-    { query: { limit: 200, before_sequence: beforeSequence } },
+    { query: { limit, before_sequence: beforeSequence } },
   );
 }
 
@@ -123,6 +127,28 @@ export function cancelSession(sessionID: string) {
     `/api/chat/sessions/${encodeURIComponent(sessionID)}/cancel`,
     { method: "POST" },
   );
+}
+
+function sessionPath(sessionID: string) {
+  return `/api/chat/sessions/${encodeURIComponent(sessionID)}`;
+}
+
+export function renameSession(sessionID: string, title: string) {
+  return apiRequest<{ status: string }>(`${sessionPath(sessionID)}/title`, {
+    method: "PATCH",
+    body: { title },
+  });
+}
+
+export function setSessionPinned(sessionID: string, isPinned: boolean) {
+  return apiRequest<{ status: string }>(`${sessionPath(sessionID)}/pinned`, {
+    method: "PATCH",
+    body: { is_pinned: isPinned },
+  });
+}
+
+export function deleteSession(sessionID: string) {
+  return apiRequest<void>(sessionPath(sessionID), { method: "DELETE" });
 }
 
 export async function getSuggestedPrompts() {

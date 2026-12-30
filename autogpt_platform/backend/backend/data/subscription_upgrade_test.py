@@ -84,12 +84,19 @@ async def test_quote_cannot_be_used_by_another_user_or_backdated(setup):
 
 async def test_expired_preview_never_reaches_stripe(setup, monkeypatch):
     preview = await billing.preview_subscription_upgrade("user-1", REQUEST)
-    monkeypatch.setattr(billing.time, "time", lambda: NOW + 901)
-    with pytest.raises(UpgradePreviewUnavailable, match="Review"):
+    # Live a second before the TTL, so the refusal below is the clock's alone.
+    monkeypatch.setattr(billing, "time", lambda: NOW + billing.PREVIEW_TTL - 1)
+    await billing.validate_subscription_upgrade_preview(
+        "user-1", REQUEST, preview.preview_id, preview.proration_date
+    )
+    stripe_calls = setup.preview.await_count
+
+    monkeypatch.setattr(billing, "time", lambda: NOW + billing.PREVIEW_TTL)
+    with pytest.raises(UpgradePreviewUnavailable, match="This review changed"):
         await billing.validate_subscription_upgrade_preview(
             "user-1", REQUEST, preview.preview_id, preview.proration_date
         )
-    assert setup.preview.await_count == 1
+    assert setup.preview.await_count == stripe_calls
 
 
 async def test_basil_inclusive_tax_and_account_credit_are_disclosed(setup):

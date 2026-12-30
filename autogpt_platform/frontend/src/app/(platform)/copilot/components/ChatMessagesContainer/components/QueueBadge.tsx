@@ -9,11 +9,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import * as Sentry from "@sentry/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
 import { CancelCircleIcon, HourglassIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useCopilotTenantScope } from "../../../CopilotTenantScopeContext";
 
 interface Props {
   sessionID: string | null;
@@ -24,8 +26,10 @@ const QUEUED_TOOLTIP =
 
 export function QueueBadge({ sessionID }: Props) {
   const queryClient = useQueryClient();
+  const scope = useCopilotTenantScope();
   const { mutate: cancelTask, isPending: isCancelling } =
     usePostV2CancelSessionTask({
+      request: getTenantRequestInit(scope.organizationId, scope.teamId),
       mutation: {
         onSuccess: () => {
           if (sessionID) {
@@ -67,7 +71,7 @@ export function QueueBadge({ sessionID }: Props) {
       <Tooltip>
         <TooltipTrigger asChild>
           <span
-            className="inline-flex items-center gap-1 rounded-full bg-accent-surface px-2 py-0.5 text-caption-sm leading-inherit font-medium text-accent-strong"
+            className="inline-flex items-center gap-1 rounded-pill bg-accent-surface px-2 py-0.5 text-caption-sm leading-inherit font-medium text-accent-strong"
             data-testid="queue-badge-queued"
           >
             <Icon icon={HourglassIcon} size={12} />
@@ -87,7 +91,7 @@ export function QueueBadge({ sessionID }: Props) {
               disabled={isCancelling}
               aria-label="Cancel queued task"
               data-testid="queue-cancel-button"
-              className="inline-flex h-4 w-4 items-center justify-center rounded-full text-foreground-tertiary transition-colors hover:text-error-foreground disabled:opacity-50"
+              className="inline-flex h-4 w-4 items-center justify-center rounded-pill text-foreground-tertiary transition-colors hover:text-error-foreground disabled:opacity-50"
             >
               <Icon icon={CancelCircleIcon} size={14} />
             </button>

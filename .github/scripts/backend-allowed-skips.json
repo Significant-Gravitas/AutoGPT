@@ -1,17 +1,5 @@
 {
   "common": [
-    "backend.api.features.orgs.regression_test.TestPR11RealtimeTenancy.test_subscribe_to_session_validates_org_membership",
-    "backend.api.features.orgs.regression_test.TestPR15MarketplaceOrg.test_slug_unique_per_org",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_all_agent_graphs_have_organization_id",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_all_executions_have_organization_id",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_all_store_listings_have_owning_org_id",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_get_execution_requires_org_membership",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_get_graph_requires_org_membership",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_list_api_keys_scoped_by_org_cutover",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_list_executions_scoped_by_team",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_list_graphs_excludes_other_org_graphs",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_list_graphs_returns_only_org_graphs",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_read_by_user_id_fallback_removed",
     "backend.blocks.airtable._api_test.test_create_and_update_field",
     "backend.blocks.airtable._api_test.test_create_update_table",
     "backend.blocks.airtable._api_test.test_invalid_field_type",
@@ -159,6 +147,7 @@
   },
   "secret_gated": {
     "OPENAI_API_KEY": [
+      "backend.api.features.schedules.expert_grants_test.test_the_platforms_own_key_needs_no_grant",
       "backend.copilot.tools.run_agent_test.test_run_agent_with_llm_credentials"
     ]
   }

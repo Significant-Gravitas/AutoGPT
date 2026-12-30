@@ -1,7 +1,16 @@
+---
+description: Search DataForB2B's B2B database for people or companies by describing them in plain English instead of building structured filters.
+layout:
+  description:
+    visible: false
+---
+
 # DataForB2B Reasoning
 <!-- MANUAL: file_description -->
 Natural-language, LLM-friendly search over DataForB2B's B2B database — describe the people or companies you're looking for in plain English instead of building structured filters by hand.
 <!-- END MANUAL -->
+
+[DataForB2B on AutoGPT](https://agpt.co/integrations/dataforb2b/)
 
 ## Smart Search
 

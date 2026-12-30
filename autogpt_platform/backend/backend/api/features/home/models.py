@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.copilot.briefing.models import RunHealth
 from backend.copilot.constants import AUTOPILOT_NAME, AUTOPILOT_ROLE
 
 
@@ -24,6 +25,19 @@ class HomeHeadline(BaseModel):
     object: str | None = None
 
 
+class HomeTeamExpertAction(BaseModel):
+    """What someone who manages a team's experts can do about the item right there."""
+
+    action: Literal["resume", "approve_more", "take_over"]
+    organization_id: str
+    team_id: str
+    expert_id: str
+    # The routine to take over.
+    routine_id: str | None = None
+    # Somebody wanted it paused, so resuming asks first.
+    paused_by_a_person: bool = False
+
+
 class HomeAttentionItem(BaseModel):
     id: str
     kind: Literal["approval", "setup", "paused", "credits", "question"]
@@ -38,13 +52,19 @@ class HomeAttentionItem(BaseModel):
     created_at: datetime | None = None
     preview: str | None = None
     review: PendingHumanReviewModel | None = None
+    # Taken instead of following `primary_action`, where the page can.
+    team_expert: HomeTeamExpertAction | None = None
     primary_action: HomeAction
     secondary_action: HomeAction | None = None
 
 
 class HomeBriefingOutcome(BaseModel):
     id: str
-    status: Literal["completed", "failed"]
+    # "completed_with_errors": the run completed although some of its steps
+    # failed, which a failed step doesn't stop (the Library's rule).
+    status: RunHealth
+    # The run's own count of steps that failed.
+    failed_step_count: int = 0
     title: str
     summary: str
     expert: HomeExpert | None = None
@@ -78,7 +98,10 @@ AUTOPILOT_BRIEFING_AUTHOR = HomeBriefingAuthor(
 class HomeBriefing(BaseModel):
     generated_at: datetime
     window_started_at: datetime
+    # Plain completions only: a run whose step failed counts in
+    # `completed_with_errors_count` instead.
     completed_count: int
+    completed_with_errors_count: int = 0
     failed_count: int
     routine_count: int
     outcomes: list[HomeBriefingOutcome]
@@ -198,7 +221,10 @@ class HomeRecentWorkGroup(BaseModel):
 
 class HomeRecentWork(BaseModel):
     window_started_at: datetime | None = None
+    # Counted apart, like the briefing's: a run whose step failed is not a
+    # plain completion.
     completed_count: int = 0
+    completed_with_errors_count: int = 0
     failed_count: int = 0
     groups: list[HomeRecentWorkGroup] = Field(default_factory=list)
     total_count: int = 0

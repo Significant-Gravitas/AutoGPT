@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
@@ -9,6 +9,8 @@ import {
 import type { APIKeyInfo } from "@/app/api/__generated__/models/aPIKeyInfo";
 import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
 import { APIKeyStatus } from "@/app/api/__generated__/models/aPIKeyStatus";
+import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
 import SettingsApiKeysPage from "../page";
 
@@ -29,6 +31,10 @@ function makeKey(overrides: Partial<APIKeyInfo> = {}): APIKeyInfo {
     ...overrides,
   };
 }
+
+afterEach(() => {
+  useOrgTeamStore.setState({ activeOrgID: null, activeTeamID: null });
+});
 
 describe("SettingsApiKeysPage - list rendering", () => {
   test("renders header title and Create Key button", async () => {
@@ -89,6 +95,22 @@ describe("SettingsApiKeysPage - list rendering", () => {
     expect(
       screen.getByRole("button", { name: /delete prod key/i }),
     ).toBeDefined();
+  });
+
+  test("says how long ago a key was last used", async () => {
+    server.use(
+      getGetV1ListUserApiKeysMockHandler([
+        makeKey({
+          id: "k1",
+          name: "Prod Key",
+          last_used_at: new Date(Date.now() - 2 * 60 * 60 * 1000),
+        }),
+      ]),
+    );
+
+    render(<SettingsApiKeysPage />);
+
+    expect(await screen.findByText("Used about 2 hours ago")).toBeDefined();
   });
 
   test("filters REVOKED keys out of the rendered list", async () => {
@@ -168,5 +190,28 @@ describe("SettingsApiKeysPage - list rendering", () => {
     expect(await screen.findByText("Alpha Key")).toBeDefined();
     expect(screen.getByText("Beta Key")).toBeDefined();
     expect(screen.getByText("Gamma Key")).toBeDefined();
+  });
+
+  test("lists the keys of the active organization and team", async () => {
+    useOrgTeamStore.setState({
+      activeOrgID: "org-team",
+      activeTeamID: "team-a",
+      isLoaded: true,
+    });
+    const sent: { org: string | null; team: string | null }[] = [];
+    server.use(
+      getGetV1ListUserApiKeysMockHandler((info) => {
+        sent.push({
+          org: info.request.headers.get(ORG_HEADER_NAME),
+          team: info.request.headers.get(TEAM_HEADER_NAME),
+        });
+        return [makeKey({ id: "t", name: "Team Key" })];
+      }),
+    );
+
+    render(<SettingsApiKeysPage />);
+
+    expect(await screen.findByText("Team Key")).toBeDefined();
+    expect(sent[0]).toEqual({ org: "org-team", team: "team-a" });
   });
 });

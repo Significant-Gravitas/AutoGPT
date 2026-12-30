@@ -1,3 +1,10 @@
+---
+description: Download videos from URLs, including YouTube, Vimeo, news sites and direct links.
+layout:
+  description:
+    visible: false
+---
+
 # Video Download
 <!-- MANUAL: file_description -->
 This block downloads videos from URLs, supporting a wide range of video platforms and direct links.

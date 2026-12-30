@@ -78,7 +78,7 @@ export function CredentialsSelect({
           value={selectedCredentials?.id ?? "__none__"}
           onChange={handleValueChange}
           disabled={readOnly}
-          className="absolute inset-0 z-10 cursor-pointer opacity-0"
+          className="absolute inset-0 z-raised cursor-pointer opacity-0"
           aria-label={`Select ${displayName} credential`}
         >
           {allowNone ? (
@@ -91,7 +91,11 @@ export function CredentialsSelect({
           {credentials.map((credential) => (
             <option key={credential.id} value={credential.id}>
               {getCredentialDisplayName(credential, displayName)} (
-              {getCredentialTypeLabel(credential.type as CredentialsType)})
+              {getCredentialTypeLabel(
+                credential.type as CredentialsType,
+                provider,
+              )}
+              )
             </option>
           ))}
         </select>

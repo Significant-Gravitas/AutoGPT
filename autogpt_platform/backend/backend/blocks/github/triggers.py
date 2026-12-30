@@ -12,6 +12,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
     BlockWebhookConfig,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import SchemaField
 from backend.integrations.providers import ProviderName
 
@@ -25,7 +26,6 @@ from ._auth import (
 logger = logging.getLogger(__name__)
 
 
-# --8<-- [start:GithubTriggerExample]
 class GitHubTriggerBase:
     class Input(BlockSchemaInput):
         credentials: GithubCredentialsInput = GithubCredentialsField("repo")
@@ -37,9 +37,7 @@ class GitHubTriggerBase:
             ),
             placeholder="{owner}/{repo}",
         )
-        # --8<-- [start:example-payload-field]
         payload: dict = SchemaField(hidden=True, default_factory=dict)
-        # --8<-- [end:example-payload-field]
 
     class Output(BlockSchemaOutput):
         payload: dict = SchemaField(
@@ -60,11 +58,12 @@ class GitHubTriggerBase:
 
 
 class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "pull_request.synchronize.json"
     )
 
-    # --8<-- [start:example-event-filter]
     class Input(GitHubTriggerBase.Input):
         class EventsFilter(BaseModel):
             """
@@ -96,7 +95,6 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
         events: EventsFilter = SchemaField(
             title="Events", description="The events to subscribe to"
         )
-        # --8<-- [end:example-event-filter]
 
     class Output(GitHubTriggerBase.Output):
         event: str = SchemaField(
@@ -123,7 +121,6 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
             categories={BlockCategory.DEVELOPER_TOOLS, BlockCategory.INPUT},
             input_schema=GithubPullRequestTriggerBlock.Input,
             output_schema=GithubPullRequestTriggerBlock.Output,
-            # --8<-- [start:example-webhook_config]
             webhook_config=BlockWebhookConfig(
                 provider=ProviderName.GITHUB,
                 webhook_type=GithubWebhookType.REPO,
@@ -131,7 +128,6 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
                 event_filter_input="events",
                 event_format="pull_request.{event}",
             ),
-            # --8<-- [end:example-webhook_config]
             test_input={
                 "repo": "Significant-Gravitas/AutoGPT",
                 "events": {"opened": True, "synchronize": True},
@@ -158,11 +154,10 @@ class GithubPullRequestTriggerBlock(GitHubTriggerBase, Block):
         yield "pull_request_url", input_data.payload["pull_request"]["html_url"]
 
 
-# --8<-- [end:GithubTriggerExample]
-
-
 class GithubStarTriggerBlock(GitHubTriggerBase, Block):
     """Trigger block for GitHub star events - useful for milestone celebrations."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "star.created.json"
@@ -247,6 +242,8 @@ class GithubStarTriggerBlock(GitHubTriggerBase, Block):
 
 class GithubReleaseTriggerBlock(GitHubTriggerBase, Block):
     """Trigger block for GitHub release events - ideal for announcing new versions."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "release.published.json"
@@ -343,6 +340,8 @@ class GithubReleaseTriggerBlock(GitHubTriggerBase, Block):
 
 class GithubIssuesTriggerBlock(GitHubTriggerBase, Block):
     """Trigger block for GitHub issues events - great for triage and notifications."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "issues.opened.json"
@@ -448,6 +447,8 @@ class GithubIssuesTriggerBlock(GitHubTriggerBase, Block):
 
 class GithubDiscussionTriggerBlock(GitHubTriggerBase, Block):
     """Trigger block for GitHub discussion events - perfect for community Q&A sync."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     EXAMPLE_PAYLOAD_FILE = (
         Path(__file__).parent / "example_payloads" / "discussion.created.json"

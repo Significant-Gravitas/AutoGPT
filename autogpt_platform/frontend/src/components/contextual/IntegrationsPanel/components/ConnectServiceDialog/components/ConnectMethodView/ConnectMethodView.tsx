@@ -17,6 +17,8 @@ import {
   type ConnectableProvider,
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/helpers";
 import type { UseFormReturn } from "react-hook-form";
+import { OAuthServerField } from "@/components/contextual/OAuthServerField/OAuthServerField";
+import type { OAuthServerState } from "@/components/contextual/OAuthServerField/useOAuthServer";
 import { InlineApiKeyForm } from "./InlineApiKeyForm";
 import { InlineHostScopedForm } from "./InlineHostScopedForm";
 import { InlineUserPasswordForm } from "./InlineUserPasswordForm";
@@ -33,6 +35,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { AnimatePresence, domAnimation, LazyMotion, m } from "framer-motion";
+import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   workflowConnect?: WorkflowConnectOptions;
@@ -43,6 +46,10 @@ interface Props {
   onApiKeySubmit: (values: ApiKeyConnectFormValues) => void;
   /** The host the requesting block will call, when one is in scope. */
   hostScopedHost?: string;
+  /** The account server OAuth signs in on, for a provider that has one per
+   *  account (Zendesk): its field opens in the OAuth card. Required, so no
+   *  host can forget it: Continue only says what is missing through it. */
+  oauthServer: OAuthServerState;
   /** A method that completes inside this view rather than through the
    *  panel footer's Continue: device auth, host-scoped, user/password. */
   onInlineConnectSuccess: (credential?: CredentialsMetaResponse) => void;
@@ -111,6 +118,7 @@ export function ConnectMethodView({
   apiKeyForm,
   onApiKeySubmit,
   hostScopedHost,
+  oauthServer,
   onInlineConnectSuccess,
   mcpSignIn,
 }: Props) {
@@ -192,7 +200,9 @@ export function ConnectMethodView({
               {methods.map((method) => {
                 const copy = METHOD_COPY[method];
                 const isSelected = selectedMethod === method;
-                const hasInlineForm = method !== AuthType.oauth2;
+                const hasInlineForm =
+                  method !== AuthType.oauth2 ||
+                  Boolean(oauthServer.rule && oauthServer.isRequired);
                 return (
                   <div
                     key={method}
@@ -215,7 +225,9 @@ export function ConnectMethodView({
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span className="flex items-center gap-2">
                           <Text
-                            variant="body-semibold-tight"
+                            variant="body"
+                            weight="semibold"
+                            leading="5"
                             as="span"
                             tone="primary"
                           >
@@ -227,7 +239,12 @@ export function ConnectMethodView({
                             </span>
                           )}
                         </span>
-                        <Text variant="small-tight" as="span" tone="muted">
+                        <Text
+                          variant="small"
+                          leading="4"
+                          as="span"
+                          tone="muted"
+                        >
                           {copy.description}
                         </Text>
                       </span>
@@ -253,11 +270,16 @@ export function ConnectMethodView({
                           initial={{ height: 0, opacity: 0 }}
                           animate={{ height: "auto", opacity: 1 }}
                           exit={{ height: 0, opacity: 0 }}
-                          transition={{ duration: 0.25, ease: [0, 0, 0.2, 1] }}
+                          transition={{
+                            duration: duration.base,
+                            ease: ease.out,
+                          }}
                           className="overflow-hidden"
                         >
                           <div className="px-3 pb-3">
-                            {method === AuthType.api_key ? (
+                            {method === AuthType.oauth2 ? (
+                              <OAuthServerField server={oauthServer} />
+                            ) : method === AuthType.api_key ? (
                               <InlineApiKeyForm
                                 form={apiKeyForm}
                                 providerName={provider.name}

@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_NODE_PREFIX
 from backend.copilot.context import get_current_envelope
-from backend.copilot.model import ChatSession
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSession
 from backend.copilot.tool_image import parse_held_image
 from backend.copilot.tools.models import ApprovalRequiredResponse, ResponseType
 from backend.copilot.trial_cost_context import capture_cost_context
@@ -62,6 +62,7 @@ JUDGED_READS: frozenset[str] = frozenset(
         "browser_navigate",
         "browser_screenshot",
         "delegate_to_expert",
+        "desktop_browser",
         # Only a graph it returns that another user owns, or a copy, reaches the judge.
         "find_library_agent",
         "get_sub_session_result",
@@ -90,6 +91,7 @@ _SOURCE_KINDS = {
     "browser_act": "web",
     "browser_navigate": "web",
     "browser_screenshot": "web",
+    "desktop_browser": "web",
     "delegate_to_expert": "chat",
     "get_sub_session_result": "chat",
     "read_expert_chat": "chat",
@@ -109,7 +111,10 @@ _SOURCE_KINDS = {
 }
 
 # What a card calls a read no argument names, where the tool's name is not copy.
-_READ_LABELS = {"find_library_agent": "the library search"}
+_READ_LABELS = {
+    "find_library_agent": "the library search",
+    "desktop_browser": "the desktop browser",
+}
 
 # The SDK engine caps a registry tool's text again after ``BaseTool.execute``
 # returns; it installs that cap here so the judge reads the same text.
@@ -183,7 +188,7 @@ async def release_held_read(
     Checked before the tool runs, so a released read is the bytes the user
     approved and not a second fetch that might differ.
     """
-    if tool_name not in JUDGED_READS:
+    if tool_name not in JUDGED_READS or unscreened_read(tool_name, session):
         return None
     if await screen_mode(user_id, session) != "enforce":
         return None
@@ -276,7 +281,11 @@ async def screen_read(
     outside AutoGPT, placed in ``full``, the result before any cap; None judges
     ``text`` whole. Any failure in here withholds the read.
     """
-    if tool_name not in JUDGED_READS or trusted_read(tool_name, args, output):
+    if (
+        tool_name not in JUDGED_READS
+        or unscreened_read(tool_name, session)
+        or trusted_read(tool_name, args, output)
+    ):
         return None
     source = source_of(tool_name, args)
     try:
@@ -378,6 +387,17 @@ def _source_kind(tool_name: str, args: dict[str, Any]) -> str:
         prefix, colon, _ = capability.partition(":")
         return prefix if colon and prefix in ("block", "mcp") else "capability"
     return _SOURCE_KINDS.get(tool_name, "other")
+
+
+def unscreened_read(tool_name: str, session: ChatSession) -> bool:
+    """Whether the read is an onboarding interview's page read, which is
+    handed over unjudged: its address is one the person typed, the read is
+    bounded, and the interview can only ask questions and end. Those bounds
+    are ``WebFetchTool._interview_fetch``'s, which every interview read
+    takes."""
+    return tool_name == "web_fetch" and session.metadata.kind == (
+        ONBOARDING_INTERVIEW_KIND
+    )
 
 
 def trusted_read(tool_name: str, args: dict[str, Any], output: str) -> bool:

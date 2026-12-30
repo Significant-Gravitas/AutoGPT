@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import stripe
 from prisma.enums import NotificationType, SubscriptionTier
 
 from backend.data.credit import REPLACED_PLAN_CANCELLATION_COMMENT
@@ -121,6 +122,7 @@ def _context(user, claim=True, audience_ok=True):
             AsyncMock(return_value=("PRO", "monthly")),
         ),
         patch("backend.notifications.lifecycle.track_subscription_ended"),
+        patch("backend.notifications.lifecycle.track_renewal_failed", AsyncMock()),
     ]
 
 
@@ -134,6 +136,7 @@ async def _run(coro_factory, user, claim=True, audience_ok=True):
             "audience": started[5],
             "claim": started[3],
             "ended": started[7],
+            "renewal_failed": started[8],
         }
     finally:
         for p in patches:
@@ -209,11 +212,57 @@ async def test_no_retries_left_is_the_final_notice_not_another_heads_up():
 
 
 @pytest.mark.asyncio
-async def test_a_replayed_webhook_does_not_send_twice():
-    calls = await _run(
-        lambda: lifecycle.on_payment_failed(_invoice()), _User(), claim=False
+@pytest.mark.parametrize(
+    "attempt_count, next_payment_attempt, sends",
+    [
+        (1, 1789200000, NotificationType.PAYMENT_FAILED),
+        # A charge Stripe will not retry: the first attempt is also the last.
+        (1, None, NotificationType.PAYMENT_FINAL_NOTICE),
+        (3, 1789200000, None),
+        (4, None, NotificationType.PAYMENT_FINAL_NOTICE),
+    ],
+)
+async def test_only_the_first_failed_charge_tells_posthog(
+    attempt_count, next_payment_attempt, sends
+):
+    invoice = _invoice(
+        subscription="sub_1",
+        attempt_count=attempt_count,
+        next_payment_attempt=next_payment_attempt,
     )
+    with patch(
+        "backend.notifications.lifecycle.stripe_call",
+        AsyncMock(return_value={"status": "unpaid"}),
+    ):
+        calls = await _run(lambda: lifecycle.on_payment_failed(invoice), _User())
+    if sends is None:
+        calls["notify"].assert_not_awaited()
+    else:
+        assert calls["notify"].await_args.args[0].type is sends
+    if attempt_count == 1:
+        calls["renewal_failed"].assert_awaited_once_with("user-1", invoice)
+    else:
+        calls["renewal_failed"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_payment_attempt", [1789200000, None])
+async def test_a_replayed_webhook_does_not_send_twice(next_payment_attempt):
+    with patch(
+        "backend.notifications.lifecycle.stripe_call",
+        AsyncMock(return_value={"status": "unpaid"}),
+    ):
+        calls = await _run(
+            lambda: lifecycle.on_payment_failed(
+                _invoice(
+                    subscription="sub_1", next_payment_attempt=next_payment_attempt
+                )
+            ),
+            _User(),
+            claim=False,
+        )
     calls["notify"].assert_not_awaited()
+    calls["renewal_failed"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -447,7 +496,11 @@ async def test_the_payment_failed_email_still_sends_for_a_real_invoice():
 
 
 @pytest.mark.asyncio
-async def test_a_failed_publish_gives_the_claim_back():
+@pytest.mark.parametrize(
+    "next_payment_attempt, claim_key",
+    [(1789200000, "payment_failed:in_1"), (None, "final_notice:in_1")],
+)
+async def test_a_failed_publish_gives_the_claim_back(next_payment_attempt, claim_key):
     """The claim is taken before the send so a Stripe replay cannot
     double-send. If the send then fails and the key stays spent, every retry is
     deduped away and the customer never learns their payment failed — the same
@@ -471,13 +524,24 @@ async def test_a_failed_publish_gives_the_claim_back():
         ),
     ), patch(
         "backend.notifications.lifecycle.release_claim", AsyncMock()
-    ) as released:
+    ) as released, patch(
+        "backend.notifications.lifecycle.track_renewal_failed", AsyncMock()
+    ) as renewal_failed, patch(
+        "backend.notifications.lifecycle.stripe_call",
+        AsyncMock(return_value={"status": "unpaid"}),
+    ):
         # Raises so the webhook dispatcher releases its own event claim and
         # returns 5xx, which is what makes Stripe retry at all.
         with pytest.raises(RuntimeError):
-            await lifecycle.on_payment_failed(_invoice())
+            await lifecycle.on_payment_failed(
+                _invoice(
+                    subscription="sub_1", next_payment_attempt=next_payment_attempt
+                )
+            )
 
-    released.assert_awaited_once_with("payment_failed:in_1")
+    released.assert_awaited_once_with(claim_key)
+    # Stripe's retry sends the event along with the email.
+    renewal_failed.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -498,7 +562,9 @@ async def test_a_successful_publish_keeps_the_claim():
         AsyncMock(return_value=NotificationResult(success=True)),
     ), patch(
         "backend.notifications.lifecycle.release_claim", AsyncMock()
-    ) as released:
+    ) as released, patch(
+        "backend.notifications.lifecycle.track_renewal_failed", AsyncMock()
+    ):
         await lifecycle.on_payment_failed(_invoice())
 
     released.assert_not_awaited()
@@ -760,3 +826,61 @@ async def test_a_churn_in_tehran_emails_but_leaves_mailerlite_alone():
     queued = calls["notify"].await_args.args[0]
     assert queued.type is NotificationType.SUBSCRIPTION_ENDED
     calls["audience"].assert_not_called()
+
+
+def _with_period_on_the_item() -> dict:
+    """The subscription as Stripe API 2025-03-31.basil and later shape it."""
+    subscription = _subscription()
+    [item] = subscription["items"]["data"]
+    item["current_period_end"] = subscription.pop("current_period_end")
+    return subscription
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subscription", [_subscription(), _with_period_on_the_item()])
+async def test_the_dates_in_the_emails_are_read_from_either_api_shape(subscription):
+    with patch(
+        "backend.notifications.lifecycle._claim_welcome", AsyncMock(return_value=True)
+    ):
+        welcome = await _run(
+            lambda: lifecycle.on_checkout_completed(
+                {"customer": CUSTOMER}, subscription
+            ),
+            _User(),
+        )
+    cancelled = await _run(
+        lambda: lifecycle.on_subscription_updated(
+            {**subscription, "cancel_at_period_end": True},
+            {"cancel_at_period_end": False},
+        ),
+        _User(),
+    )
+
+    assert welcome["notify"].await_args.args[0].data.renews_label == "12 Sep 2026"
+    assert (
+        cancelled["notify"].await_args.args[0].data.access_until_label == "12 Sep 2026"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_invoice_s_plan_is_read_from_either_api_shape(monkeypatch):
+    """From basil an invoice line carries only its price's id, so the price is
+    read from Stripe; the payment emails say the same either way."""
+    invoice = _invoice()
+    price = invoice["lines"]["data"][0]["price"]
+    line = {"pricing": {"type": "price_details", "price_details": {"price": "price_1"}}}
+    basil = _invoice(lines={"data": [line]})
+    retrieve = AsyncMock(return_value=stripe.Price.construct_from(price, "k"))
+    monkeypatch.setattr(stripe.Price, "retrieve_async", retrieve)
+    monkeypatch.setattr(
+        lifecycle_plan,
+        "build_price_to_tier_map",
+        AsyncMock(return_value={"price_1": SubscriptionTier.PRO}),
+    )
+
+    plan = await lifecycle_plan.plan_from_invoice(invoice)
+    retrieve.assert_not_awaited()
+
+    assert await lifecycle_plan.plan_from_invoice(basil) == plan
+    assert (plan.label, plan.price_display) == ("Pro · monthly", "$50.00 / month")
+    retrieve.assert_awaited_once_with("price_1")

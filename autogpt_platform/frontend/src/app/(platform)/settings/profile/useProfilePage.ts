@@ -18,6 +18,7 @@ import {
 } from "@/lib/direct-upload";
 import { ApiError, isLogoutInProgress } from "@/lib/autogpt-server-api/helpers";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { getActiveTenantScope } from "@/services/org-team/active-scope";
 
 import {
   isFormDirty,
@@ -163,7 +164,9 @@ export function useProfilePage() {
 
     setIsUploadingAvatar(true);
     try {
-      const url = (await uploadSubmissionMediaDirect(file)).trim();
+      const url = (
+        await uploadSubmissionMediaDirect(file, getActiveTenantScope())
+      ).trim();
       if (!url) return null;
       patchField("avatar_url", url);
       return url;

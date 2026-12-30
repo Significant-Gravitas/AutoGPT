@@ -5,17 +5,23 @@ ensuring multi-user isolation and preventing unauthorized operations.
 """
 
 import logging
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from typing import Any, cast
 
 from claude_agent_sdk.types import HookEvent, HookMatcher
 
+from backend.api.features.local_executor.organization import organization_rule
 from backend.copilot.ai_spans import ToolSpanTimer
 from backend.copilot.context import get_execution_context, is_allowed_local_path
-from backend.copilot.pending_messages import drain_and_format_for_injection
+from backend.copilot.model import ChatSession
+from backend.copilot.pending_messages import (
+    drain_and_format_for_injection,
+    peek_pending_count,
+)
 from backend.copilot.tools import deferred_name_message, is_deferred_name_slip
 from backend.copilot.tools.capability_gates import tool_refused_message
 
+from .after_compaction_handout import after_compaction_matcher
 from .governor import TurnGovernor
 from .tool_adapter import (
     BLOCKED_TOOLS,
@@ -26,6 +32,14 @@ from .tool_adapter import (
 from .tool_display import SDKToolDisplayBridge
 
 logger = logging.getLogger(__name__)
+
+# ``SessionStart`` is missing from the Python SDK's ``HookEvent`` literal, but
+# the CLI runs SDK callback hooks for it: with matcher ``compact`` it fires
+# right after the CLI compacts the conversation, and its
+# ``additionalContext`` is saved into the session (an ``attachment`` line that
+# ``strip_for_upload`` keeps), so later ``--resume`` turns still carry it.
+# ``after_compaction_cli_test.py`` drives the pinned CLI through compactions.
+_SESSION_START_EVENT = cast(HookEvent, "SessionStart")
 
 # The SDK CLI uses "Task" in older versions and "Agent" in v2.x+.
 # Shared across all sessions — used by security hooks for sub-agent detection.
@@ -60,6 +74,25 @@ def _sanitize(value: str, max_len: int = 200) -> str:
     return cleaned[:max_len]
 
 
+async def _takes_follow_ups(session: ChatSession) -> bool:
+    """Whether a message sent meanwhile joins this turn. One that works on the
+    person's computer takes none once the chat's organization doesn't allow
+    that, or can't be asked: the message waits for the next turn, which says so."""
+    if session.metadata.execution_target.kind != "local":
+        return True
+    try:
+        # Asked after every tool call, when nearly always nobody has written.
+        if not await peek_pending_count(session.session_id):
+            return False
+    except Exception:
+        logger.warning(
+            f"[SDK] Could not see whether a message waits in {session.session_id}",
+            exc_info=True,
+        )
+        return False
+    return (await organization_rule(session.organization_id)).computers == "on"
+
+
 def _deny(reason: str) -> dict[str, Any]:
     """Return a hook denial response."""
     return {
@@ -71,7 +104,7 @@ def _deny(reason: str) -> dict[str, Any]:
     }
 
 
-def _landing_refusal(governor: TurnGovernor | None) -> str | None:
+async def _landing_refusal(governor: TurnGovernor | None) -> str | None:
     """The governor's refusal for the next tool call, if it is landing the turn.
 
     A governor failure lets the call run: the CLI's own budget and turn limits
@@ -80,6 +113,7 @@ def _landing_refusal(governor: TurnGovernor | None) -> str | None:
     if governor is None:
         return None
     try:
+        await governor.keep_up()
         return governor.refusal()
     except Exception:
         logger.warning("[SDK] Turn governor could not decide a refusal", exc_info=True)
@@ -194,6 +228,7 @@ def create_security_hooks(
     builtin_tool_spans: bool = True,
     *,
     allowed_tools: Iterable[str],
+    context_after_compaction: Callable[[], Awaitable[list[str]]] | None = None,
 ) -> dict[HookEvent, list[HookMatcher]]:
     """Create the security hooks configuration for Claude Agent SDK.
 
@@ -202,6 +237,8 @@ def create_security_hooks(
     - PostToolUse: Log successful tool executions
     - PostToolUseFailure: Log and handle failed tool executions
     - PreCompact: Log context compaction events (SDK handles compaction automatically)
+    - SessionStart (``compact``): Re-send the context the compaction summary
+      dropped (``context_after_compaction``)
     - SubagentStart: Log sub-agent lifecycle start
     - SubagentStop: Log sub-agent lifecycle end
 
@@ -218,6 +255,9 @@ def create_security_hooks(
             built-in tools (``ChatConfig.posthog_builtin_tool_spans``).
         allowed_tools: The ``allowed_tools`` passed to ``ClaudeAgentOptions``;
             every other tool is denied.
+        context_after_compaction: Returns what to hand the model right after
+            the CLI compacts the conversation, as parts within the CLI's
+            hook-output cap; ``None`` registers no ``SessionStart`` hook.
 
     Returns:
         Hooks configuration dict for ClaudeAgentOptions
@@ -263,7 +303,7 @@ def create_security_hooks(
             tool_name = cast(str, input_data.get("tool_name", ""))
             tool_input = cast(dict[str, Any], input_data.get("tool_input", {}))
 
-            refusal = _landing_refusal(governor)
+            refusal = await _landing_refusal(governor)
             if governor is not None and refusal is not None:
                 logger.info(
                     "[SDK] Refusing %s: turn is landing (%s), user=%s",
@@ -403,7 +443,11 @@ def create_security_hooks(
             # ``sdk/service.py`` can append a matching user row to the UI.
             _, session = get_execution_context()
             followup = ""
-            if session is not None and session.session_id:
+            if (
+                session is not None
+                and session.session_id
+                and await _takes_follow_ups(session)
+            ):
                 followup = await drain_and_format_for_injection(
                     session.session_id,
                     log_prefix="[SDK][PostToolUse]",
@@ -511,7 +555,7 @@ def create_security_hooks(
             )
             return cast(SyncHookJSONOutput, {})
 
-        return {
+        hooks: dict[HookEvent, list[HookMatcher]] = {
             "PreToolUse": [HookMatcher(matcher="*", hooks=[pre_tool_use_hook])],
             "PostToolUse": [HookMatcher(matcher="*", hooks=[post_tool_use_hook])],
             "PostToolUseFailure": [
@@ -521,6 +565,11 @@ def create_security_hooks(
             "SubagentStart": [HookMatcher(matcher="*", hooks=[subagent_start_hook])],
             "SubagentStop": [HookMatcher(matcher="*", hooks=[subagent_stop_hook])],
         }
+        if context_after_compaction is not None:
+            hooks[_SESSION_START_EVENT] = [
+                after_compaction_matcher(context_after_compaction, user_id)
+            ]
+        return hooks
     except ImportError:
         # Fallback for when SDK isn't available - return empty hooks
         logger.warning("claude-agent-sdk not available, security hooks disabled")

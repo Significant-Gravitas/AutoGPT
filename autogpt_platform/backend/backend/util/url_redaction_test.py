@@ -98,6 +98,11 @@ from backend.util.url_redaction import (
         # A route that doesn't exist still carries the token.
         ("/api/invitations/i-1", f"/api/invitations/{REDACTED}"),
         ("/api/invitations/pending-1/x", f"/api/invitations/{REDACTED}/x"),
+        ("/api/invitations/by-id-1/x", f"/api/invitations/{REDACTED}/x"),
+        (
+            "/api/invitations/by-id/api/invitations/i-1/accept",
+            f"/api/invitations/by-id/api/invitations/{REDACTED}/accept",
+        ),
         # A path prefix in front of the app.
         (
             "/backend/api/invitations/i-1/accept",
@@ -147,6 +152,8 @@ from backend.util.url_redaction import (
         (f"/ws?token={REDACTED}", f"/ws?token={REDACTED}"),
         ("/api/orgs/o-1/invitations/i-1", "/api/orgs/o-1/invitations/i-1"),
         ("/api/invitations/pending", "/api/invitations/pending"),
+        ("/api/invitations/by-id/i-1/accept", "/api/invitations/by-id/i-1/accept"),
+        ("/api/invitations/by-id/i-1/decline", "/api/invitations/by-id/i-1/decline"),
         ("/api/integrations/github/webhooks", "/api/integrations/github/webhooks"),
         ("/api/library/agents/a-1", "/api/library/agents/a-1"),
     ],
@@ -564,6 +571,9 @@ def test_credential_header_filter(name: str, masked: bool) -> None:
         )
 
 
+# `_CREDENTIAL_NAME` also decides which headers `Requests` drops on a redirect
+# to another origin (`backend/util/request.py`). A change to it for masking
+# changes those too: run `request_redirect_credentials_test.py` with this file.
 @pytest.mark.parametrize(
     "name",
     [

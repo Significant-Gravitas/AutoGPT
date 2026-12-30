@@ -28,7 +28,9 @@ from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.copilot.response_model import StreamStart, StreamTurnPaused
 from backend.copilot.token_tracking import persist_and_record_usage
 from backend.copilot.turn_pause import TurnPause, pause_of
+from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
 from backend.util import posthog_client
+from backend.util.exceptions import DatabaseError
 
 _PROC = "backend.copilot.executor.processor"
 PAUSE = TurnPause(
@@ -37,6 +39,9 @@ PAUSE = TurnPause(
     checkpoint_saved=False,
     started=False,
 )
+
+
+pytestmark = pytest.mark.usefixtures("own_ledger_holds", "live_workspace_access")
 
 
 @pytest.fixture(autouse=True)
@@ -110,11 +115,61 @@ def _entry(**update) -> CoPilotExecutionEntry:
     return entry.model_copy(update=update)
 
 
-def _session(*messages: ChatMessage) -> ChatSession:
-    session = ChatSession.new("user-1", dry_run=False)
+def _session(
+    *messages: ChatMessage,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> ChatSession:
+    session = ChatSession.new(
+        "user-1", dry_run=False, organization_id=organization_id, team_id=team_id
+    )
     session.session_id = "sess-1"
     session.messages = list(messages)
     return session
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_saved_after_a_removal_is_refused_like_the_turns_writes():
+    """The member is removed while the allowance is read, after the turn's
+    first access check. The refusal's save acts for them in the chat's
+    scope, so the database manager refuses it, as it refuses the turn's
+    other writes: nothing is saved, and the turn still ends paused, live."""
+    turn = _Turn(_session(organization_id="org-1", team_id="team-1"))
+    removed = False
+    saved: list[ChatSession] = []
+    sent: list[dict[str, str]] = []
+
+    async def read_the_allowance(*_args):
+        nonlocal removed
+        removed = True
+        return PAUSE
+
+    async def database_manager_save(session: ChatSession, *_args, **_kwargs):
+        sent.append(acting_for_headers())
+        if sent[-1] and removed:
+            # As `upsert_chat_session` answers a batch refused in its call.
+            raise DatabaseError("Failed to persist chat session sess-1")
+        saved.append(session)
+        return session
+
+    turn.save.side_effect = database_manager_save
+    await turn.run(
+        _entry(organization_id="org-1", team_id="team-1"),
+        AsyncMock(side_effect=read_the_allowance),
+    )
+
+    scope = ActingFor(
+        user_id="user-1", organization_id="org-1", team_id="team-1", access="execute"
+    ).model_dump_json()
+    assert {
+        "sent": sent,
+        "saved": saved,
+        "ends paused, live": isinstance(turn.published()[-1], StreamTurnPaused),
+    } == {
+        "sent": [{ACTING_FOR_HEADER: scope}],
+        "saved": [],
+        "ends paused, live": True,
+    }
 
 
 @pytest.mark.asyncio
@@ -124,7 +179,8 @@ async def test_a_refused_turn_ends_paused_without_running():
 
     await turn.run(_entry(), refusal)
 
-    refusal.assert_awaited_once_with("user-1")
+    # Checked in the organization the chat runs in: here, none.
+    refusal.assert_awaited_once_with("user-1", None)
     turn.engine.assert_not_called()
     turn.stream.assert_not_called()
     paused = [c for c in turn.published() if isinstance(c, StreamTurnPaused)]
@@ -143,6 +199,7 @@ async def test_a_refused_turn_ends_paused_without_running():
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -173,6 +230,7 @@ async def test_an_unreadable_allowance_fails_the_turn_closed():
         error_code=RATE_LIMIT_UNAVAILABLE_CODE,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -299,6 +357,7 @@ async def test_a_block_turn_past_its_allowance_runs_on_credits_and_pays_its_cost
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="automation",
     )
 
 
@@ -307,7 +366,8 @@ async def test_an_organizations_block_turn_is_charged_to_the_organization(
     credits, windows
 ):
     credits.get_org_credits.return_value = 300
-    turn = _Turn(_session())
+    # The chat is the organization's, so its turn is queued there.
+    turn = _Turn(_session(organization_id="org-1", team_id="team-1"))
     turn.stream = MagicMock(return_value=_SpendingStream(cost_usd=0.1234))
 
     await turn.run(
@@ -389,6 +449,7 @@ async def test_an_unreadable_allowance_fails_a_block_turn_closed_too(credits):
         error_code=RATE_LIMIT_UNAVAILABLE_CODE,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="automation",
     )
 
 
@@ -408,6 +469,7 @@ async def test_an_unreadable_balance_fails_a_block_turn_closed(credits):
         error_code=RATE_LIMIT_UNAVAILABLE_CODE,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="automation",
     )
 
 

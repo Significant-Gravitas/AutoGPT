@@ -1,6 +1,6 @@
-"""Edge-case tests for Google Sheets block credential handling.
+"""Tests for Google Sheets block credential handling and row updates.
 
-These pin the contract for the systemic auto-credential None-guard in
+The credential tests pin the contract for the systemic auto-credential None-guard in
 ``Block._execute()``: any block with an auto-credential field (via
 ``GoogleDriveFileField`` etc.) that's called without resolved
 credentials must surface a clean, user-facing ``BlockExecutionError``
@@ -10,7 +10,10 @@ credentials must surface a clean, user-facing ``BlockExecutionError``
 
 import pytest
 
-from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.google.sheets import (
+    GoogleSheetsReadBlock,
+    GoogleSheetsUpdateRowBlock,
+)
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
 
@@ -64,7 +67,7 @@ async def test_sheets_read_upstream_chained_value_skips_guard(mocker):
     # Patch out the real Google Sheets client build so we don't hit the
     # network and can detect we reached the provider SDK.
     mocker.patch(
-        "backend.blocks.google.sheets.build",
+        "googleapiclient.discovery.build",
         side_effect=RuntimeError("api-boundary-reached"),
     )
 
@@ -106,7 +109,7 @@ async def test_sheets_read_upstream_chained_with_explicit_none_cred_id_skips_gua
     its truthiness — is what signals "trust the skip". A dict with
     ``_credentials_id: None`` must not preempt run()."""
     mocker.patch(
-        "backend.blocks.google.sheets.build",
+        "googleapiclient.discovery.build",
         side_effect=RuntimeError("api-boundary-reached"),
     )
 
@@ -128,3 +131,34 @@ async def test_sheets_read_upstream_chained_with_explicit_none_cred_id_skips_gua
     # The guard must not raise "Missing credentials" for this shape.
     # We expect to reach run() and hit the patched provider-SDK boundary.
     assert "Missing credentials" not in str(exc_info.value)
+
+
+def test_update_row_by_header_preserves_formula_in_other_column(mocker):
+    service = mocker.Mock()
+    spreadsheets = service.spreadsheets.return_value
+    spreadsheets.get.return_value.execute.return_value = {
+        "sheets": [{"properties": {"title": "Orders"}}]
+    }
+    cells = spreadsheets.values.return_value
+    cells.get.return_value.execute.side_effect = [
+        {"values": [["Amount", "Status"]]},
+        {"values": [["60", "Pending"]]},  # Sheets renders the Amount formula as "60".
+    ]
+
+    result = GoogleSheetsUpdateRowBlock()._update_row(
+        service,
+        spreadsheet_id="spreadsheet-id",
+        sheet_name="Orders",
+        row_index=2,
+        values=[],
+        dict_values={"Status": "Shipped"},
+    )
+
+    cells.update.assert_called_once_with(
+        spreadsheetId="spreadsheet-id",
+        range="Orders!A2",
+        valueInputOption="USER_ENTERED",
+        body={"values": [[None, "Shipped"]]},
+    )
+    cells.update.return_value.execute.assert_called_once_with()
+    assert result == {"success": True, "updatedCells": 1}

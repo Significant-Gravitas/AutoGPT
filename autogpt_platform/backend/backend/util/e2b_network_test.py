@@ -66,8 +66,12 @@ def _redis(values: dict[str, str] | None = None) -> MagicMock:
         for key in keys:
             store.pop(key, None)
 
+    async def _exists(key):
+        return int(key in store)
+
     r.get = AsyncMock(side_effect=_get)
     r.set = AsyncMock(side_effect=_set)
+    r.exists = AsyncMock(side_effect=_exists)
     r.delete = AsyncMock(side_effect=_delete)
     r.eval = AsyncMock(side_effect=_eval)
     r.store = store
@@ -88,9 +92,14 @@ def _sdk(box: MagicMock) -> MagicMock:
     return cls
 
 
+_EVER_PINNED = "e2b:egress:ever-pinned"
+
+
 def _configured(address: str | None):
     settings = MagicMock()
     settings.config.e2b_egress_proxy_address = address or ""
+    # Every box behind the address: the per-user rollout has its own tests.
+    settings.config.e2b_egress_proxy_per_user = False
     return patch(f"{_M}.Settings", return_value=settings)
 
 
@@ -109,6 +118,17 @@ class TestOff:
         assert redis.store == {}
 
     @pytest.mark.asyncio
+    async def test_a_caller_can_still_turn_internet_access_off(self):
+        box = _box()
+        cls = _sdk(box)
+        with _configured(None):
+            await create_sandbox(cls, _OWNER, template="t", allow_internet_access=False)
+        cls.create.assert_awaited_once_with(
+            template="t",
+            allow_internet_access=False,
+            metadata=tagged(None, _OWNER.user_id),
+        )
+
     async def test_create_and_connect_are_passed_through_untouched(self):
         box, cls, redis = _box(), None, _redis()
         cls = _sdk(box)
@@ -120,9 +140,13 @@ class TestOff:
                 await connect_sandbox(cls, "sb-1", _OWNER, api_key="k", timeout=9)
                 is box
             )
-        # Untouched but for the stamps the running-box limits count by.
+        # Untouched but for the stamps the running-box limits count by, and
+        # the internet access e2b 2.56 no longer asks for by default.
         cls.create.assert_awaited_once_with(
-            template="t", api_key="k", metadata=tagged(None, _OWNER.user_id)
+            template="t",
+            api_key="k",
+            allow_internet_access=True,
+            metadata=tagged(None, _OWNER.user_id),
         )
         cls.connect.assert_awaited_once_with("sb-1", api_key="k", timeout=9)
         box.update_network.assert_not_awaited()
@@ -176,9 +200,11 @@ class TestPinned:
         assert record == {
             "owner": "expert:exp-1",
             "user_id": "user-1",
+            "organization_id": None,
             "swaps": True,
             "providers": None,
             "sandbox_id": "sb-1",
+            "teams_expert": None,
             "secret_sha256": secret_digest("s3cr3t-256-bits"),
         }
         assert "s3cr3t-256-bits" not in json.dumps(redis.store)
@@ -478,8 +504,13 @@ class TestPinned:
             await create_sandbox(_sdk(box), _OWNER, template="t")
             assert redis.store
             await forget_sandbox("sb-1")
-            # Only the ceiling stays, for the box's next re-pin to keep.
-            assert set(redis.store) == {"e2b:egress:ceiling:sb-1"}
+            # Only the ceiling stays, for the box's next re-pin to keep, and
+            # the pin marker, for a reconnect that un-pins it.
+            assert set(redis.store) == {
+                "e2b:egress:ceiling:sb-1",
+                "e2b:egress:pinned:sb-1",
+                _EVER_PINNED,
+            }
             await forget_sandbox("sb-never-pinned")
 
     @pytest.mark.asyncio
@@ -492,7 +523,8 @@ class TestPinned:
             await create_sandbox(_sdk(box), _OWNER, template="t")
             await kill_sandbox(box)
         box.kill.assert_awaited_once()
-        assert redis.store == {}
+        # Only the deployment's note that it has pinned boxes.
+        assert set(redis.store) == {_EVER_PINNED}
 
     @pytest.mark.asyncio
     async def test_a_kill_that_fails_keeps_the_credential_of_a_box_still_running(self):
@@ -521,7 +553,11 @@ class TestPinned:
             await pause_sandbox(box)
         box.pause.assert_awaited_once()
         box.kill.assert_not_awaited()
-        assert set(redis.store) == {"e2b:egress:ceiling:sb-1"}
+        assert set(redis.store) == {
+            "e2b:egress:ceiling:sb-1",
+            "e2b:egress:pinned:sb-1",
+            _EVER_PINNED,
+        }
 
     @pytest.mark.asyncio
     async def test_a_box_that_will_not_pause_is_killed(self):
@@ -534,7 +570,7 @@ class TestPinned:
             await create_sandbox(_sdk(box), _OWNER, template="t")
             await pause_sandbox(box)
         box.kill.assert_awaited_once()
-        assert redis.store == {}
+        assert set(redis.store) == {_EVER_PINNED}
 
     @pytest.mark.asyncio
     async def test_a_revocation_that_fails_does_not_fail_the_kill_it_follows(self):
@@ -940,6 +976,7 @@ class TestProxyCA:
         lookup, trust = AsyncMock(return_value=envs), AsyncMock()
         with (
             _configured(_PROXY),
+            patch(f"{_M}.box_pinned", AsyncMock(return_value=True)),
             patch(f"{_M}.trusted_envs", lookup),
             patch(f"{_M}.trust_proxy_ca", trust),
         ):

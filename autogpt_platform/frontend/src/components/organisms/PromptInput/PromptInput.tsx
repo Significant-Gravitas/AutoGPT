@@ -35,7 +35,7 @@ import { cn } from "@/lib/utils";
 import { Children, useInsertionEffect, useLayoutEffect, useRef } from "react";
 import { ArrowUp02Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
-import { isKey } from "@/lib/keyboard";
+import { isSubmitKey } from "@/lib/keyboard";
 import { isTouchDevice } from "@/lib/platform";
 
 // ============================================================================
@@ -96,6 +96,9 @@ export type PromptInputTextareaProps = ComponentProps<
    *  the box's own line-height rather than a shared pixel constant, which
    *  cannot survive hosts that restyle the textarea. */
   onMultilineChange?: (isMultiline: boolean) => void;
+  /** Enter submits on a touch device too, and the on-screen keyboard's key
+   *  says Send. For a host whose messages are short answers. */
+  submitOnTouchEnter?: boolean;
 };
 
 /** True once the content needs a second line. Compared against this box's own
@@ -132,6 +135,7 @@ export function PromptInputTextarea({
   placeholder = "Type your message...",
   value,
   onMultilineChange,
+  submitOnTouchEnter = false,
   ...props
 }: PromptInputTextareaProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -245,11 +249,10 @@ export function PromptInputTextarea({
 
     if (e.defaultPrevented) return;
 
-    if (isKey(e, "Enter")) {
-      if (e.shiftKey) return;
+    if (isSubmitKey(e)) {
       // On touch-first devices (phones/tablets) Enter inserts a newline;
-      // users send with the submit button instead.
-      if (isTouchDevice()) return;
+      // users send with the submit button instead, unless the host asked.
+      if (isTouchDevice() && !submitOnTouchEnter) return;
       e.preventDefault();
 
       e.currentTarget.form?.requestSubmit();
@@ -269,6 +272,7 @@ export function PromptInputTextarea({
       onChange={handleChange}
       onKeyDown={handleKeyDown}
       placeholder={placeholder}
+      enterKeyHint={submitOnTouchEnter ? "send" : undefined}
       {...props}
     />
   );
@@ -381,7 +385,7 @@ export function PromptInputSubmit({
     <InputGroupButton
       aria-label={canStop ? "Stop" : "Submit"}
       className={cn(
-        "size-[2.625rem] rounded-full border-action bg-action text-action-foreground hover:border-action-hover hover:bg-action-hover disabled:border-border-base disabled:bg-surface-active disabled:text-action-foreground disabled:opacity-100",
+        "size-[2.625rem] rounded-pill border-action bg-action text-action-foreground hover:border-action-hover hover:bg-action-hover disabled:border-border-base disabled:bg-surface-active disabled:text-action-foreground disabled:opacity-100",
         className,
       )}
       disabled={isDisabled}

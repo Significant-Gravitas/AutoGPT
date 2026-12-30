@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 5 to 12 March 2026: drag-and-drop agent folders, an alert when a background chat finishes and collapsed reasoning steps."
+layout:
+  description:
+    visible: false
+---
+
 # Organize your agents, get notified, and enjoy a cleaner chat
 
 *March 5 – March 12, 2026*

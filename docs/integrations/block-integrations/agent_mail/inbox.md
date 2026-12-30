@@ -1,7 +1,16 @@
+---
+description: Create, get, list, update and delete AgentMail inboxes, each a programmable email account with its own address.
+layout:
+  description:
+    visible: false
+---
+
 # Agent Mail Inbox
 <!-- MANUAL: file_description -->
 Blocks for creating, retrieving, listing, updating, and deleting AgentMail inboxes. An Inbox is a fully programmable email account for AI agents — each inbox gets a unique email address and can send, receive, and manage emails via the AgentMail API.
 <!-- END MANUAL -->
+
+[AgentMail on AutoGPT](https://agpt.co/integrations/agentmail/)
 
 ## Agent Mail Create Inbox
 

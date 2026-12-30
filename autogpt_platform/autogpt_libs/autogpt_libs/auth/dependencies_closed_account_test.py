@@ -66,7 +66,8 @@ def _fresh_caches():
 @pytest.fixture
 def backend(mocker: MockerFixture):
     """Stub the deferred ``backend.*`` imports: a connected DB in which only
-    ``CLOSED`` has an AccountDeletionRequest row."""
+    ``CLOSED`` has an AccountDeletionRequest row, and each account's personal
+    org has its default team."""
     org_member = Mock(
         orgId="org-1",
         status="ACTIVE",
@@ -74,7 +75,14 @@ def backend(mocker: MockerFixture):
         isAdmin=False,
         isBillingManager=False,
     )
-    org_member.Org = Mock(deletedAt=None)
+    # A request in a personal org acts in its default team, read with the
+    # membership.
+    default_team = Mock(
+        id="team-1",
+        isDefault=True,
+        Members=[Mock(isAdmin=True, isBillingManager=False)],
+    )
+    org_member.Org = Mock(deletedAt=None, isPersonal=True, Teams=[default_team])
 
     db_mod = types.ModuleType("backend.data.db")
     mocker.patch.object(db_mod, "prisma", Mock(), create=True)

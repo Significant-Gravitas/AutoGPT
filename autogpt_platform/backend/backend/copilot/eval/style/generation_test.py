@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from openai.types.chat import ChatCompletion
 
+from backend.api.features.store.skill_catalog_checkout import catalog_overridden
 from backend.copilot.config import ChatConfig
 from backend.copilot.tools.models import ResponseType
 
@@ -24,7 +25,9 @@ from .models import Usage
 
 try:
     ROSTER = roster_experts()
-except Exception as exc:  # the catalog is a separate repo; no roster, no eval
+except Exception as exc:  # another catalog the environment names is unreadable
+    if not catalog_overridden():
+        raise
     pytest.skip(f"skills catalog roster unavailable: {exc}", allow_module_level=True)
 
 

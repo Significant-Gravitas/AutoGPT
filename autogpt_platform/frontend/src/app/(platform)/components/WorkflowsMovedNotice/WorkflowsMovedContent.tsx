@@ -54,7 +54,7 @@ function WorkflowsMovedActions({ onDismiss }: Pick<Props, "onDismiss">) {
       <div className="flex flex-col gap-2 sm:flex-row-reverse">
         <Button
           as="NextLink"
-          href="/team/autopilot?tab=workflows"
+          href="/experts/autopilot?tab=workflows"
           onClick={onDismiss}
           rightIcon={<Icon icon={ArrowRight02Icon} size={18} aria-hidden />}
         >
@@ -72,7 +72,7 @@ function WorkflowLocation() {
   return (
     <ol
       aria-label="Where to find your workflows"
-      className="mt-3 flex w-fit flex-wrap items-center gap-2 rounded-full border border-border-base/80 bg-surface-muted px-3 py-1 text-caption text-foreground-secondary"
+      className="mt-3 flex w-fit flex-wrap items-center gap-2 rounded-pill border border-border-base/80 bg-surface-muted px-3 py-1 text-caption text-foreground-secondary"
     >
       {["Team", "Otto", "Workflows"].map((label, index) => (
         <li key={label} className="flex items-center gap-2">

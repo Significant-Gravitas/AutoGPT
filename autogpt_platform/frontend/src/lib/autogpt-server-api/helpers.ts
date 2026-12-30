@@ -1,43 +1,15 @@
 import * as Sentry from "@sentry/nextjs";
+import { ApiError } from "@/lib/api-error";
 import {
   API_KEY_HEADER_NAME,
   IMPERSONATION_HEADER_NAME,
 } from "@/lib/constants";
+import { fetchRetryingDroppedConnection } from "@/lib/dropped-connection-retry";
 import { environment } from "@/services/environment";
 import { Key, storage } from "@/services/storage/local-storage";
 import { cache } from "react";
 
-import { GraphValidationErrorResponse } from "./types";
-
-export class ApiError<R = any> extends Error {
-  public status: number;
-  public response: R;
-
-  constructor(message: string, status: number, response: R) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.response = response;
-  }
-
-  /**
-   * Type guard to check if this error is a structured graph validation error
-   */
-  isGraphValidationError(): this is ApiError<GraphValidationErrorResponse> {
-    return (
-      this.response !== undefined &&
-      typeof this.response === "object" &&
-      this.response !== null &&
-      "detail" in this.response &&
-      typeof this.response.detail === "object" &&
-      this.response.detail !== null &&
-      "type" in this.response.detail &&
-      this.response.detail.type === "validation_error" &&
-      "node_errors" in this.response.detail &&
-      typeof this.response.detail.node_errors === "object"
-    );
-  }
-}
+export { ApiError };
 
 export const AUTH_TOKEN_UNAVAILABLE = "auth_token_unavailable";
 
@@ -200,11 +172,14 @@ export const getServerAuthToken = cache(async (): Promise<string | null> => {
     // (-> `pg`), so the SSR path keeps the HTTP hop. Bound it: an unbounded
     // self-request can occupy a worker waiting on a worker, and that deadlock
     // is what made the Copilot page hang forever instead of erroring.
-    const response = await fetch(`${baseURL}/api/auth/token`, {
-      headers: { cookie: cookieHeader },
-      cache: "no-store",
-      signal: AbortSignal.timeout(10_000),
-    });
+    const response = await fetchRetryingDroppedConnection(
+      `${baseURL}/api/auth/token`,
+      {
+        headers: { cookie: cookieHeader },
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
     // Better Auth's answer to a missing, expired or revoked session.
     if (response.status === 401) return null;
     // This self-request carries no client IP, so every user's SSR mint shares

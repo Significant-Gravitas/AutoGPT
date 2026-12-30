@@ -1,7 +1,16 @@
+---
+description: Find a person's phone number from their LinkedIn URL, email, or name and company domain, through Treg.
+layout:
+  description:
+    visible: false
+---
+
 # Treg Phone
 <!-- MANUAL: file_description -->
 Find phone numbers through [Treg](https://treg.to), which routes each lookup across many contact-data providers and bills per call. Needs a Treg API key from treg.to. Every paid call is billed by Treg from your team's prepaid balance at the provider's price, and the block reports the charge as `cost_usd`. Treg blocks run on your own Treg key, and the platform charges no credits for them.
 <!-- END MANUAL -->
+
+[Treg on AutoGPT](https://agpt.co/integrations/treg/)
 
 ## Treg Find Phone Number
 

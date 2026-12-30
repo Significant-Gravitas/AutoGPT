@@ -18,7 +18,15 @@ runs without a configured environment. A slug missing from
 renamed models that only the per-model ``/endpoints`` route lists, so
 missing slugs are probed there before being called unavailable.
 
-Exits 1 when any listed model's display rate differs from the live price.
+The live price a display rate should track is the model creator's own
+endpoint (Moonshot for Kimi, Z.AI for GLM, Google for Gemini) when
+OpenRouter lists one, otherwise the median endpoint across providers. The
+``/api/v1/models`` headline is one endpoint's price, often a single
+discounted or quantized provider, so it is only used offline
+(``--models-json``), when no endpoint list is fetched.
+
+Exits 1 when any model's display rate differs from the live price, or its
+endpoint list could not be fetched.
 """
 
 from __future__ import annotations
@@ -30,12 +38,26 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 # 100 credits/$ x 1.5 margin; mirrors block_cost_config._USD_PER_1M_DIVISOR.
 CREDITS_PER_USD = 150
 _MODELS_URL = "https://openrouter.ai/api/v1/models"
 _ENDPOINTS_URL = "https://openrouter.ai/api/v1/models/%s/endpoints"
+# Endpoint tag prefixes of a creator's own serving, where they differ from
+# the slug's creator prefix (``moonshotai/kimi-k3`` -> tag ``moonshotai``).
+_FIRST_PARTY_TAGS: dict[str, tuple[str, ...]] = {
+    "amazon": ("amazon-bedrock",),
+    "google": ("google-ai-studio", "google-vertex"),
+    "mistralai": ("mistral",),
+    "qwen": ("alibaba",),
+    "x-ai": ("xai",),
+}
+# Tag segments for a non-standard service tier of an endpoint, priced
+# above or below its standard rate (``google-ai-studio/flex``).
+_SERVICE_TIER_SEGMENTS = frozenset(
+    {"batch", "fast", "flex", "highspeed", "prime", "priority", "spot"}
+)
 _CATALOG_PATH = (
     Path(__file__).resolve().parents[1]
     / "backend"
@@ -80,11 +102,48 @@ def catalog_models(path: Path) -> list[dict[str, Any]]:
     return out
 
 
-def _probe_endpoints(slug: str) -> tuple[str, dict[str, Any] | None]:
-    """Classify a slug that /api/v1/models does not list.
+def _price(endpoint: dict[str, Any]) -> tuple[float, float]:
+    pricing = endpoint.get("pricing") or {}
+    return float(pricing.get("prompt") or 0), float(pricing.get("completion") or 0)
 
-    ``REMOVED`` (404), ``ALIASED`` (renamed but still served — its pricing is
-    returned), or ``NO_ENDPOINTS`` (known but nothing serving it).
+
+def reference_endpoint(
+    slug: str, endpoints: list[dict[str, Any]]
+) -> tuple[str, dict[str, Any]] | None:
+    """The endpoint whose price a display rate should track, and why.
+
+    Returns ``("first-party", endpoint)`` when the model's creator serves
+    it on OpenRouter, else ``("median of N", endpoint)``: the middle
+    endpoint by price (the lower one of an even count). Endpoints on a
+    priced service tier (flex, priority, fast...) and ones OpenRouter
+    marks as down (negative ``status``) are left out while others remain.
+    """
+    usable = [e for e in endpoints if (e.get("status") or 0) >= 0] or endpoints
+    standard = [
+        e
+        for e in usable
+        if not _SERVICE_TIER_SEGMENTS & set((e.get("tag") or "").split("/")[1:])
+    ] or usable
+    if not standard:
+        return None
+    creator = slug.split("/", 1)[0]
+    own_tags = (creator, *_FIRST_PARTY_TAGS.get(creator, ()))
+    first_party = [
+        e for e in standard if (e.get("tag") or "").split("/", 1)[0] in own_tags
+    ]
+    pool = first_party or standard
+    ranked = sorted(pool, key=_price)
+    chosen = ranked[(len(ranked) - 1) // 2]
+    basis = "first-party" if first_party else f"median of {len(ranked)}"
+    return basis, chosen
+
+
+def _fetch_endpoints(slug: str) -> tuple[str, dict[str, Any] | None]:
+    """Fetch a slug's endpoint list from OpenRouter.
+
+    Returns ``("OK", data)``, or ``("REMOVED", None)`` on 404,
+    ``("NO_ENDPOINTS", data)`` when nothing serves it, or
+    ``("PROBE_ERROR", None)``.
     """
     try:
         with urllib.request.urlopen(_ENDPOINTS_URL % slug, timeout=60) as resp:
@@ -93,28 +152,37 @@ def _probe_endpoints(slug: str) -> tuple[str, dict[str, Any] | None]:
         return ("REMOVED" if exc.code == 404 else "PROBE_ERROR"), None
     except (urllib.error.URLError, KeyError, ValueError):
         return "PROBE_ERROR", None
-    endpoints = data.get("endpoints") or []
-    if not endpoints:
-        return "NO_ENDPOINTS", None
-    cheapest = min(endpoints, key=lambda e: float(e["pricing"]["prompt"]))
-    return "ALIASED", {"pricing": cheapest["pricing"], "alias_of": data.get("id")}
+    if not data.get("endpoints"):
+        return "NO_ENDPOINTS", data
+    return "OK", data
+
+
+def fetch_live_models() -> list[dict[str, Any]]:
+    with urllib.request.urlopen(_MODELS_URL, timeout=60) as resp:
+        return json.load(resp)["data"]
 
 
 def compare(
-    catalog_path: Path, models_json: Path | None = None
+    catalog_path: Path,
+    live_models: list[dict[str, Any]],
+    fetch_endpoints: (
+        Callable[[str], tuple[str, dict[str, Any] | None]] | None
+    ) = _fetch_endpoints,
 ) -> list[dict[str, Any]]:
-    if models_json is not None:
-        live_raw = json.loads(models_json.read_text(encoding="utf-8"))["data"]
-    else:
-        with urllib.request.urlopen(_MODELS_URL, timeout=60) as resp:
-            live_raw = json.load(resp)["data"]
-    live = {m["id"]: m for m in live_raw}
+    """One row per ``open_router`` catalog model with its live reference.
+
+    Each slug's endpoint list comes from ``fetch_endpoints`` and its price
+    from :func:`reference_endpoint`. With ``fetch_endpoints=None`` (a saved
+    ``/api/v1/models`` response, offline) the headline price stands in.
+    """
+    live = {m["id"]: m for m in live_models}
 
     rows: list[dict[str, Any]] = []
     for model in catalog_models(catalog_path):
         row = dict(
             model,
             status="",
+            basis=None,
             alias_of=None,
             cat_input_usd=None,
             cat_output_usd=None,
@@ -127,23 +195,32 @@ def compare(
             row["cat_input_usd"] = model["input_credits_per_1m"] / CREDITS_PER_USD
             row["cat_output_usd"] = model["output_credits_per_1m"] / CREDITS_PER_USD
 
-        api = live.get(model["slug"])
+        listed = live.get(model["slug"])
+        pricing: dict[str, Any] | None = None
         aliased = False
-        if api is None and models_json is None:
-            status, alias = _probe_endpoints(model["slug"])
-            row["status"] = status
-            if alias is not None:
-                row["alias_of"] = alias["alias_of"]
-                api = alias
-                aliased = True
-        if api is None:
+        if fetch_endpoints is None:
+            if listed is not None:
+                pricing = listed.get("pricing", {})
+                row["basis"] = "headline"
+        else:
+            probe, data = fetch_endpoints(model["slug"])
+            if probe == "OK" and data is not None:
+                ref = reference_endpoint(model["slug"], data["endpoints"])
+                if ref is not None:
+                    row["basis"], endpoint = ref
+                    pricing = endpoint.get("pricing", {})
+                if listed is None:
+                    aliased = True
+                    row["alias_of"] = data.get("id")
+            else:
+                row["status"] = probe
+        if pricing is None:
             row["status"] = row["status"] or "UNAVAILABLE"
             rows.append(row)
             continue
 
-        pricing = api.get("pricing", {})
-        row["api_input_usd"] = float(pricing.get("prompt", 0)) * 1e6
-        row["api_output_usd"] = float(pricing.get("completion", 0)) * 1e6
+        row["api_input_usd"] = float(pricing.get("prompt") or 0) * 1e6
+        row["api_output_usd"] = float(pricing.get("completion") or 0) * 1e6
         row["want_input_credits"] = round(row["api_input_usd"] * CREDITS_PER_USD, 4)
         row["want_output_credits"] = round(row["api_output_usd"] * CREDITS_PER_USD, 4)
         if model["input_credits_per_1m"] is None:
@@ -169,20 +246,30 @@ def main() -> int:
     parser.add_argument(
         "--models-json",
         type=Path,
-        help="use a saved /api/v1/models response instead of fetching",
+        help="use a saved /api/v1/models response and its headline prices "
+        "instead of fetching",
     )
     parser.add_argument("--json", dest="json_out", type=Path)
     args = parser.parse_args()
 
-    rows = compare(args.catalog, args.models_json)
+    if args.models_json is not None:
+        live_models = json.loads(args.models_json.read_text(encoding="utf-8"))["data"]
+        rows = compare(args.catalog, live_models, fetch_endpoints=None)
+        print(
+            "Offline: comparing against /api/v1/models headline prices, not the "
+            "first-party or median endpoint the catalog rates track.\n",
+            file=sys.stderr,
+        )
+    else:
+        rows = compare(args.catalog, fetch_live_models())
     rows.sort(key=lambda r: (r["status"], r["slug"]))
 
     width = max(len(r["slug"]) for r in rows) + 1
     print(
-        f"{'slug':<{width}} {'status':<13} {'catalog $in/$out':>22} "
-        f"{'live $in/$out':>22}  credits in/out (want)"
+        f"{'slug':<{width}} {'status':<13} {'basis':<14} "
+        f"{'catalog $in/$out':>22} {'live $in/$out':>22}  credits in/out (want)"
     )
-    print("-" * (width + 94))
+    print("-" * (width + 109))
     for row in rows:
         want = (
             "-"
@@ -190,7 +277,7 @@ def main() -> int:
             else f"{row['want_input_credits']:g} / {row['want_output_credits']:g}"
         )
         print(
-            f"{row['slug']:<{width}} {row['status']:<13} "
+            f"{row['slug']:<{width}} {row['status']:<13} {row['basis'] or '-':<14} "
             f"{_fmt(row['cat_input_usd'], row['cat_output_usd']):>22} "
             f"{_fmt(row['api_input_usd'], row['api_output_usd']):>22}  {want}"
         )
@@ -206,13 +293,18 @@ def main() -> int:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
 
     drifted = [r for r in rows if r["status"].startswith("DRIFT")]
+    failed = [r for r in rows if r["status"] == "PROBE_ERROR"]
     if drifted:
         print(
             f"\n{len(drifted)} model(s) drifted from OpenRouter's live price.",
             file=sys.stderr,
         )
-        return 1
-    return 0
+    if failed:
+        print(
+            f"\n{len(failed)} model(s) could not be checked (endpoint fetch failed).",
+            file=sys.stderr,
+        )
+    return 1 if drifted or failed else 0
 
 
 if __name__ == "__main__":

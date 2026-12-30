@@ -1,12 +1,13 @@
 "use client";
 
-import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
-import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
-import { useEffect } from "react";
-
-const EXECUTOR_POLL_INTERVAL_MS = 3_000;
-const NO_MACHINES: ExecutorMachine[] = [];
+import { useCopilotTenantScope } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
+import { useConnectedComputers } from "@/app/(platform)/copilot/hooks/useConnectedComputers";
+import {
+  MAX_CHAT_FOLDERS,
+  useCopilotUIStore,
+} from "@/app/(platform)/copilot/store";
+import { useEffect, useState } from "react";
 
 function localTargetForMachine(machine: ExecutorMachine) {
   return {
@@ -23,15 +24,14 @@ function localTargetForMachine(machine: ExecutorMachine) {
 function invalidateDirectorySelection(message: string) {
   const state = useCopilotUIStore.getState();
   const target = state.newChatExecutionTarget;
-  if (
-    target.kind === "local" &&
-    (target.browseID || target.directoryRef || target.displayPath)
-  ) {
+  if (target.kind !== "local") return;
+  if (target.browseID || target.directoryRef || target.displayPath) {
     state.setNewChatExecutionTarget({
       ...target,
       browseID: null,
       directoryRef: null,
       displayPath: null,
+      extraFolders: undefined,
     });
   }
   state.setExecutionTargetError(message);
@@ -50,67 +50,66 @@ export function useExecutionTargetPicker() {
   );
   const error = useCopilotUIStore((state) => state.executionTargetError);
   const setError = useCopilotUIStore((state) => state.setExecutionTargetError);
+  const [isMenuOpen, setMenuOpen] = useState(false);
+  const [isSetupOpen, setSetupOpen] = useState(false);
+  const isLocal = target.kind === "local";
+  // The menu, the folder dialog or the setup steps. A choice that goes stale
+  // while nobody looks is caught when the menu next opens, or when the chat is
+  // created.
+  const isLooking = isMenuOpen || isSetupOpen || (isLocal && isOpen);
+  const computers = useConnectedComputers({ isLooking });
+  const { machines, refusal, hasChecked } = computers;
+  const { organizationId } = useCopilotTenantScope();
 
-  const machinesQuery = useGetExperimentalListLocalExecutors({
-    query: {
-      // Asked for only while the folder dialog is open. A choice that goes
-      // stale after it closes is caught when the chat is created.
-      enabled: target.kind === "local" && isOpen,
-      refetchInterval: EXECUTOR_POLL_INTERVAL_MS,
-      staleTime: 2_000,
+  useEffect(
+    function forgetWhatWasSaidInAnotherOrganization() {
+      return () => setError(null);
     },
-  });
-
-  const machines =
-    machinesQuery.data?.status === 200
-      ? machinesQuery.data.data.executors
-      : NO_MACHINES;
+    [organizationId, setError],
+  );
 
   useEffect(
     function reconcileSelectedMachine() {
-      if (target.kind !== "local" || !machinesQuery.isSuccess) return;
+      if (target.kind !== "local" || !hasChecked) return;
+      // A computer chosen while the organization still allowed it.
+      if (refusal) {
+        setTarget({ kind: "cloud" });
+        setError(refusal);
+        setOpen(false);
+        return;
+      }
+      if (!target.machineID) return;
 
-      if (machines.length === 0) {
-        if (target.machineID || target.connectionID || target.directoryRef) {
+      const connectedMachine = machines.find(
+        (machine) => machine.machine_id === target.machineID,
+      );
+      // Gone: the chat stays on that computer, which can come back, rather
+      // than moving to another one the person did not choose.
+      if (!connectedMachine) {
+        if (target.connectionID || target.directoryRef) {
           setTarget({
-            kind: "local",
-            machineID: null,
-            machineLabel: null,
+            ...target,
             connectionID: null,
             browseID: null,
             directoryRef: null,
             displayPath: null,
+            extraFolders: undefined,
           });
           setError(
-            `${target.machineLabel ?? "The selected computer"} is offline. Reconnect it before starting this chat.`,
+            `${target.machineLabel ?? "The chosen computer"} is offline. Reconnect it, or choose another computer under Run on.`,
           );
         }
         return;
       }
 
-      if (!target.machineID) {
-        setTarget(localTargetForMachine(machines[0]));
-        return;
-      }
-
-      const connectedMachine = machines.find(
-        (machine) => machine.machine_id === target.machineID,
-      );
-      if (!connectedMachine) {
-        const replacement = machines[0];
-        setTarget(localTargetForMachine(replacement));
-        setError(
-          `${target.machineLabel ?? "The selected computer"} is offline. Choose a folder on ${replacement.display_name} instead.`,
-        );
-        return;
-      }
-
       if (connectedMachine.connection_id !== target.connectionID) {
         setTarget(localTargetForMachine(connectedMachine));
-        setError("Your Local PC reconnected. Choose the folder again.");
+        setError(
+          `${connectedMachine.display_name} reconnected. Choose the folder again.`,
+        );
       }
     },
-    [machines, machinesQuery.isSuccess, setError, setTarget, target],
+    [machines, refusal, hasChecked, setError, setOpen, setTarget, target],
   );
 
   function selectCloud() {
@@ -119,32 +118,19 @@ export function useExecutionTargetPicker() {
     setOpen(false);
   }
 
-  function selectLocal() {
-    setError(null);
-    if (target.kind !== "local") {
-      const firstMachine = machines[0];
-      setTarget(
-        firstMachine
-          ? localTargetForMachine(firstMachine)
-          : {
-              kind: "local",
-              machineID: null,
-              machineLabel: null,
-              connectionID: null,
-              browseID: null,
-              directoryRef: null,
-              displayPath: null,
-            },
-      );
-    }
-    setOpen(true);
-  }
-
+  // A chat on a computer needs a folder on it, so choosing one goes straight
+  // on to its folders. Choosing the computer already in use keeps its folder.
   function selectMachine(machineID: string) {
     const machine = machines.find((item) => item.machine_id === machineID);
     if (!machine) return;
-    setTarget(localTargetForMachine(machine));
+    const isSame =
+      target.kind === "local" &&
+      target.machineID === machine.machine_id &&
+      target.connectionID === machine.connection_id;
+    if (isSame && target.directoryRef) return;
+    if (!isSame) setTarget(localTargetForMachine(machine));
     setError(null);
+    setOpen(true);
   }
 
   function selectDirectory(
@@ -153,6 +139,14 @@ export function useExecutionTargetPicker() {
     directoryRef: string,
     displayPath: string,
   ) {
+    // Folders already picked on this computer stay, unless one is the folder
+    // just chosen as the first.
+    const keptExtras =
+      target.kind === "local" && target.machineID === machine.machine_id
+        ? (target.extraFolders ?? []).filter(
+            (folder) => folder.displayPath !== displayPath,
+          )
+        : [];
     setTarget({
       kind: "local",
       machineID: machine.machine_id,
@@ -161,26 +155,74 @@ export function useExecutionTargetPicker() {
       browseID,
       directoryRef,
       displayPath,
+      extraFolders: keptExtras.length ? keptExtras : undefined,
     });
     setError(null);
     setOpen(false);
+  }
+
+  // Another folder for the new chat, up to the most a chat can use. The
+  // same folder twice is kept once.
+  function addExtraFolder(
+    machine: ExecutorMachine,
+    browseID: string,
+    directoryRef: string,
+    displayPath: string,
+  ) {
+    if (target.kind !== "local" || target.machineID !== machine.machine_id) {
+      return;
+    }
+    const extras = target.extraFolders ?? [];
+    const taken = [target.displayPath, ...extras.map((f) => f.displayPath)];
+    if (taken.includes(displayPath)) {
+      setError("That folder is already part of this chat.");
+      setOpen(false);
+      return;
+    }
+    if (extras.length + 1 >= MAX_CHAT_FOLDERS) {
+      setError(`A chat can use up to ${MAX_CHAT_FOLDERS} folders.`);
+      setOpen(false);
+      return;
+    }
+    setTarget({
+      ...target,
+      extraFolders: [...extras, { browseID, directoryRef, displayPath }],
+    });
+    setError(null);
+    setOpen(false);
+  }
+
+  function removeExtraFolder(directoryRef: string) {
+    if (target.kind !== "local") return;
+    setTarget({
+      ...target,
+      extraFolders: (target.extraFolders ?? []).filter(
+        (folder) => folder.directoryRef !== directoryRef,
+      ),
+    });
   }
 
   return {
     target,
     isOpen,
     setOpen,
+    isMenuOpen,
+    setMenuOpen,
+    isSetupOpen,
+    setSetupOpen,
     error,
-    setError,
     invalidateDirectorySelection,
     machines,
-    isLoadingMachines: machinesQuery.isLoading,
-    isRefreshingMachines: machinesQuery.isFetching,
-    isMachinesError: machinesQuery.isError,
-    retryMachines: machinesQuery.refetch,
+    refusal,
+    hasCheckedMachines: hasChecked,
+    isLoadingMachines: computers.isLoading,
+    isRefreshingMachines: computers.isRefreshing,
+    isMachinesError: computers.isError,
+    retryMachines: computers.retry,
     selectCloud,
-    selectLocal,
     selectMachine,
     selectDirectory,
+    addExtraFolder,
+    removeExtraFolder,
   };
 }

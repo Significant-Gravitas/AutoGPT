@@ -1,6 +1,7 @@
 import { expect, Locator, Page, Response } from "@playwright/test";
 import { getSeededTestUser } from "../credentials/accounts";
 import { getSelectors } from "../utils/selectors";
+import { hidesWithin, waitForFirst } from "../utils/waits";
 import { BasePage } from "./base.page";
 
 export interface Agent {
@@ -628,7 +629,25 @@ async function waitForRunDialog(page: Page): Promise<Locator> {
   return runDialog;
 }
 
-async function dismissRunSafetyPopup(page: Page): Promise<void> {
+// The page of a run other than the one open before Start Task: a run already
+// selected when the dialog opened must not pass for the run it starts.
+function isOnNewRunDetail(page: Page, previousRunID: string | null): boolean {
+  const currentUrl = new URL(page.url());
+  const runID = currentUrl.searchParams.get("activeItem");
+  return (
+    currentUrl.searchParams.get("activeTab") === "runs" &&
+    Boolean(runID) &&
+    runID !== previousRunID
+  );
+}
+
+// Start Task holds the run behind this popup the first time a workflow with
+// safety checks on runs; otherwise the run starts and its page opens. Wait
+// for whichever comes first.
+async function dismissRunSafetyPopup(
+  page: Page,
+  previousRunID: string | null,
+): Promise<void> {
   const safetyPopup = page
     .locator("[data-dialog-content]")
     .filter({
@@ -636,9 +655,17 @@ async function dismissRunSafetyPopup(page: Page): Promise<void> {
     })
     .last();
 
-  if (!(await safetyPopup.isVisible({ timeout: 2000 }).catch(() => false))) {
-    return;
-  }
+  const first = await waitForFirst(
+    {
+      run: () => isOnNewRunDetail(page, previousRunID),
+      popup: () => safetyPopup.isVisible(),
+    },
+    {
+      timeout: 15000,
+      message: "Start Task should open the run or the safety popup",
+    },
+  );
+  if (first === "run") return;
 
   await safetyPopup.getByRole("button", { name: /^Got it$/i }).click();
   await expect(safetyPopup).toBeHidden({ timeout: 10000 });
@@ -654,24 +681,16 @@ async function clickStartOrSimulateTask(
   // exactly the regression these tests exist to catch.
   await expect(startBtn).toBeVisible({ timeout: 10000 });
   await expect(startBtn).toBeEnabled({ timeout: 10000 });
+  const previousRunID = new URL(page.url()).searchParams.get("activeItem");
   await startBtn.click();
-  await dismissRunSafetyPopup(page);
+  await dismissRunSafetyPopup(page, previousRunID);
 
   await expect
-    .poll(
-      () => {
-        const currentUrl = new URL(page.url());
-        return (
-          currentUrl.searchParams.get("activeTab") === "runs" &&
-          currentUrl.searchParams.get("activeItem") !== null
-        );
-      },
-      {
-        timeout: 15000,
-        message:
-          "Start Task click did not navigate to a run detail (?activeTab=runs&activeItem=...)",
-      },
-    )
+    .poll(() => isOnNewRunDetail(page, previousRunID), {
+      timeout: 15000,
+      message:
+        "Start Task click did not open a new run's page (?activeTab=runs&activeItem=<a new id>)",
+    })
     .toBe(true);
 }
 
@@ -751,35 +770,43 @@ export async function waitForAgentPageLoad(
   // Transient "Something went wrong — All connection attempts failed" error
   // boundary appears when the library agent page loads before the backend
   // has indexed a newly-cloned agent (race between marketplace "Add to
-  // Library" and backend availability). Click "Try Again" and re-settle.
-  const errorHeading = page.getByText("Something went wrong", {
-    exact: false,
-  });
-  let errorResolved = false;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!(await errorHeading.isVisible({ timeout: 300 }).catch(() => false))) {
-      errorResolved = true;
-      break;
+  // Library" and backend availability). It shows once the page's fetch
+  // fails, so wait for it or the workflow, and retry it up to 3 times. The
+  // error wins a tie: the sidebar's New workflow task button stays up beside
+  // a failed page's error card.
+  const errorHeading = page
+    .getByText("Something went wrong", { exact: false })
+    .first();
+  for (let retries = 0; ; retries += 1) {
+    const shown = await waitForFirst(
+      {
+        error: () => errorHeading.isVisible(),
+        workflow: async () =>
+          (await getVisibleAgentDetailSurface(page)) !== "pending",
+      },
+      {
+        timeout: 30000,
+        message: "the Library agent page should show the workflow or an error",
+      },
+    );
+    if (shown === "workflow") break;
+    if (retries === 3) {
+      throw new Error(
+        "Library agent page remained on the connection-failure screen after 3 retries",
+      );
     }
+    // The error card draws its Try Again button along with its heading.
     const tryAgain = page.getByRole("button", { name: "Try Again" });
-    if (await tryAgain.isVisible({ timeout: 500 }).catch(() => false)) {
+    if (await tryAgain.isVisible().catch(() => false)) {
       await tryAgain.click();
     } else {
       await page.reload();
     }
     await page.waitForLoadState("domcontentloaded");
-  }
-
-  if (!errorResolved) {
-    errorResolved = !(await errorHeading
-      .isVisible({ timeout: 300 })
-      .catch(() => false));
-  }
-
-  if (!errorResolved) {
-    throw new Error(
-      "Library agent page remained on the connection-failure screen after 3 retries",
-    );
+    // The card keeps its heading up while Try Again's request is in flight,
+    // so the next check would count that same retry again. Let it settle
+    // first: the card gone, or still up after 10 s (it failed again).
+    await hidesWithin(errorHeading, 10000);
   }
 
   await waitForAgentDetailShell(page, agentName);
@@ -1005,29 +1032,6 @@ export async function waitForRunToComplete(
 
 export function getActiveItemId(page: Page): string | null {
   return new URL(page.url()).searchParams.get("activeItem");
-}
-
-export async function dismissFeedbackDialog(page: Page): Promise<void> {
-  const feedbackDialog = page.getByRole("dialog", {
-    name: "We'd love your feedback",
-  });
-  // Dialog is genuinely optional — it only appears on some run completions.
-  // Give it a realistic window to animate in; 500ms races the dialog
-  // transition and causes later clicks to land on it instead of the button
-  // behind it.
-  if (!(await feedbackDialog.isVisible({ timeout: 3000 }).catch(() => false))) {
-    return;
-  }
-
-  const cancelButton = feedbackDialog.getByRole("button", { name: "Cancel" });
-  if (await cancelButton.isVisible()) {
-    await cancelButton.click();
-    await expect(feedbackDialog).toBeHidden({ timeout: 15000 });
-    return;
-  }
-
-  await feedbackDialog.getByRole("button", { name: "Close" }).click();
-  await expect(feedbackDialog).toBeHidden({ timeout: 15000 });
 }
 
 export async function importAgentFromFile(
@@ -1296,14 +1300,15 @@ const RUN_STATUS_WORDS = [
 
 export async function getRunStatus(page: Page): Promise<string> {
   // 1. Detect React error boundary first — fast loud failure if the page
-  //    crashed mid-run, instead of polling until timeout.
+  //    crashed mid-run, instead of polling until timeout. This reads the
+  //    page as it is now; callers that wait for a status poll it.
   const errorBoundary = page.getByText(
     /Something went wrong|We had the following error|Application error/i,
   );
   if (
     await errorBoundary
       .first()
-      .isVisible({ timeout: 200 })
+      .isVisible()
       .catch(() => false)
   ) {
     return "error";

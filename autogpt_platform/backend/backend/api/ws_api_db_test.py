@@ -16,6 +16,7 @@ from prisma.enums import AccountDeletionSource
 from backend.api.conn_manager import graph_exec_channel_key
 from backend.api.model import WSMethod
 from backend.data.account_deletion import GRACE_PERIOD
+from backend.data.org_migration import personal_org_tenancy
 from backend.data.user import is_user_banned as _read_cached_ban
 from backend.util.clients import get_database_manager_async_client
 from backend.util.test import SpinTestServer
@@ -119,11 +120,27 @@ async def _seed_execution() -> tuple[str, str, str]:
     await prisma.models.User.prisma().create(
         data={"id": user_id, "email": f"ws-probe-{user_id}@example.com"}
     )
+    # Their own run, in their personal organization's default team: a socket
+    # streams a run only from where its owner still works.
+    organization_id, team_id = await personal_org_tenancy(user_id)
     await prisma.models.AgentGraph.prisma().create(
-        data={"id": graph_id, "version": 1, "name": "ws-probe", "userId": user_id}
+        data={
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "id": graph_id,
+            "version": 1,
+            "name": "ws-probe",
+            "userId": user_id,
+        }
     )
     execution = await prisma.models.AgentGraphExecution.prisma().create(
-        data={"agentGraphId": graph_id, "agentGraphVersion": 1, "userId": user_id}
+        data={
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "userId": user_id,
+        }
     )
     return user_id, graph_id, execution.id
 

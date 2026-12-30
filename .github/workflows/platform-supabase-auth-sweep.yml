@@ -4,7 +4,10 @@ name: AutoGPT Platform - Supabase Auth Sweep
 # bulk copy happens in Prisma migration
 # 20260716120000_copy_supabase_users_to_better_auth during the normal deploy;
 # run this once AFTER the frontend has switched to Better Auth to catch users
-# who signed up via GoTrue in between.
+# who signed up, or reset their password, via GoTrue in between. Passwords
+# are copied and synced only when cutover_at is given (when the frontend
+# switched to Better Auth, ISO timestamp with a zone); without it the sweep
+# copies identities and OAuth accounts only.
 
 on:
   workflow_dispatch:
@@ -16,6 +19,10 @@ on:
         options:
           - develop
           - production
+      cutover_at:
+        description: "Actual Better Auth cutover timestamp in ISO format with a time zone. Leave empty to skip password reconciliation."
+        type: string
+        required: false
 
 permissions:
   contents: "read"
@@ -53,3 +60,4 @@ jobs:
         run: npx tsx scripts/migrate-supabase-auth.ts
         env:
           DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
+          SUPABASE_AUTH_CUTOVER_AT: ${{ github.event.inputs.cutover_at }}

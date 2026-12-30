@@ -218,6 +218,36 @@ class TestSonnet5_5Rates:
         assert cost == expected_cost
 
 
+class TestClaude5_6Rates:
+    """A missing entry would bill Opus/Sonnet 5.6 at the Opus 4.1 fallback."""
+
+    @pytest.mark.parametrize(
+        ("model", "in_out", "cache_5m", "cache_1h"),
+        [("claude-opus-5-6", 24.0, 5.2, 8.2), ("claude-sonnet-5-6", 12.0, 2.6, 4.1)],
+    )
+    def test_billed_at_published_rates_without_fallback(
+        self, caplog, model: str, in_out: float, cache_5m: float, cache_1h: float
+    ):
+        assert get_max_output_tokens(model) == 128000
+        assert (
+            compute_anthropic_cost_usd(
+                model=model, prompt_tokens=1_000_000, completion_tokens=1_000_000
+            )
+            == in_out
+        )
+        for cache_ttl, expected in (("5m", cache_5m), ("1h", cache_1h)):
+            cost = compute_anthropic_cost_usd(
+                model=model,
+                prompt_tokens=2_000_000,
+                completion_tokens=0,
+                cache_read_tokens=1_000_000,
+                cache_creation_tokens=1_000_000,
+                cache_ttl=cache_ttl,
+            )
+            assert cost == pytest.approx(expected)
+        assert "falling back" not in caplog.text
+
+
 class TestOpus5Rates:
     """Opus 5 direct-mode costs must use published rates, not the 3x fallback."""
 
@@ -256,20 +286,22 @@ class TestHaiku5_5Rates:
     def test_haiku_5_5_billed_at_published_rates_without_fallback(self, caplog):
         cost = compute_anthropic_cost_usd(
             model="claude-haiku-5-5",
-            prompt_tokens=1_000_000,
-            completion_tokens=1_000_000,
+            prompt_tokens=100_000,
+            completion_tokens=100_000,
         )
-        assert cost == pytest.approx(0.6)
+        assert cost == pytest.approx(0.06)
         assert "falling back" not in caplog.text
 
-    @pytest.mark.parametrize("cache_ttl, expected_cost", [("5m", 0.135), ("1h", 0.21)])
+    @pytest.mark.parametrize(
+        "cache_ttl, expected_cost", [("5m", 0.00675), ("1h", 0.0105)]
+    )
     def test_haiku_5_5_cache_rates(self, cache_ttl, expected_cost):
         cost = compute_anthropic_cost_usd(
             model="claude-haiku-5-5",
-            prompt_tokens=2_000_000,
+            prompt_tokens=100_000,
             completion_tokens=0,
-            cache_read_tokens=1_000_000,
-            cache_creation_tokens=1_000_000,
+            cache_read_tokens=50_000,
+            cache_creation_tokens=50_000,
             cache_ttl=cache_ttl,
         )
         assert cost == pytest.approx(expected_cost)

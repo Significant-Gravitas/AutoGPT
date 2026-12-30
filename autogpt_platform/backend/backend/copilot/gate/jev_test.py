@@ -90,6 +90,8 @@ async def test_a_jev_timeout_falls_through_to_the_llm():
     async def hang(*_args, **_kwargs):
         await asyncio.Event().wait()
 
+    timed_out = ("copilot_gate_first_stage_total", {"outcome": "timeout"})
+    before = REGISTRY.get_sample_value(*timed_out) or 0.0
     with patch.object(jev.config, "gate_jev_timeout_s", 0.01):
         judgement, llm, _ = await _supervise(
             AsyncMock(side_effect=hang), "allow\nreason: lists files"
@@ -98,6 +100,7 @@ async def test_a_jev_timeout_falls_through_to_the_llm():
     assert judgement.allowed
     assert judgement.decided_by == "llm"
     llm.assert_awaited_once()
+    assert REGISTRY.get_sample_value(*timed_out) == before + 1
 
 
 async def test_an_unreadable_jev_answer_falls_through_to_the_llm():
@@ -322,6 +325,13 @@ def _asks() -> float:
         REGISTRY.get_sample_value("copilot_gate_first_stage_total", {"outcome": "ask"})
         or 0.0
     )
+
+
+def test_every_rubric_question_has_a_reason_code():
+    # A question without a code would raise in supervise() the first time Jev
+    # flagged it.
+    assert set(jev.QUESTION_CODES) == set(jev.RUBRIC_QUESTIONS)
+    assert set(jev.JUDGED_QUESTION_CODES) == set(jev.JUDGED_RUBRIC_QUESTIONS)
 
 
 def _jev(name: str) -> AsyncMock:

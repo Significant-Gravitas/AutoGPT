@@ -1,7 +1,7 @@
 "use client";
 
 import { useStableCallback } from "@/hooks/useStableCallback";
-import { useGrantExpertCredentials } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useGrantExpertCredentials } from "@/services/experts/scoped-mutations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -146,8 +146,18 @@ export function ConnectorRow({ row }: Props) {
       ).flatMap((saved) => grantableAmong(row, [saved]) ?? []);
   // The selected credential itself must still fit: that another account
   // does is no reason to keep this one and call it Connected.
-  const selectedStillFits = pickable.some(
-    (credential) => credential.id === row.selected?.id,
+  const pickableIds = new Set(pickable.map(({ id }) => id));
+  const selectedStillFits = !!row.selected && pickableIds.has(row.selected.id);
+  const invalidTargets = row.selectedTargets?.filter(
+    ({ credentialId }) => !pickableIds.has(credentialId),
+  );
+  // The first account can still fit while a later one loses access.
+  const invalidTargetsKey = JSON.stringify(
+    invalidTargets?.map(({ requestId, field, credentialId }) => [
+      requestId,
+      field,
+      credentialId,
+    ]),
   );
 
   const syncSelection = useStableCallback(() => {
@@ -198,11 +208,25 @@ export function ConnectorRow({ row }: Props) {
     // "still loading" sentinel, where every lookup misses — clearing then
     // would drop a good selection on every mount. A refused credential never
     // fits, which is what turns a row holding one back into a Reconnect.
-    if (allProviders && row.selected && !selectedStillFits) {
+    if (allProviders && invalidTargets?.length) {
+      for (const target of invalidTargets) target.clear();
+      return;
+    }
+    if (
+      allProviders &&
+      !row.selectedTargets &&
+      row.selected &&
+      !selectedStillFits
+    ) {
       row.select(undefined);
       return;
     }
-    if (row.selected) return;
+    if (row.selected) {
+      // A late card can report a different account was refused. As with
+      // initial selection, leave that card for the user to reconnect.
+      if (selectedStillFits && !hasRefusedAccount) row.fillMissing?.();
+      return;
+    }
     // The account just signed in with wins over the others that also fit.
     // It is picked once the provider list has it, so it is judged on the
     // scopes the backend stored rather than on what the sign-in reported.
@@ -225,13 +249,18 @@ export function ConnectorRow({ row }: Props) {
     });
   });
   // row.select is rebuilt each render by the card, so only these decide.
+  const canFillMissing = !!row.fillMissing;
   const rejectedKey = rejectedIds.join();
   const renewedKey = renewedIds.join();
   useEffect(() => {
     syncSelection();
   }, [
+    syncSelection,
     savedCredential?.id,
     row.selected,
+    canFillMissing,
+    selectedStillFits,
+    invalidTargetsKey,
     allProviders,
     awaitingNewAccount,
     pendingCredentialId,
@@ -316,7 +345,9 @@ export function ConnectorRow({ row }: Props) {
 
       <div className="flex min-w-32 flex-1 flex-col gap-1">
         <Text
-          variant="body-medium-tight"
+          variant="body"
+          weight="medium"
+          leading="5"
           as="span"
           tone="primary"
           className="truncate"
@@ -329,7 +360,8 @@ export function ConnectorRow({ row }: Props) {
           </span>
         ) : expertGrant && !isSatisfied ? (
           <Text
-            variant="small-tight"
+            variant="small"
+            leading="4"
             as="span"
             tone="muted"
             className="truncate"
@@ -341,7 +373,8 @@ export function ConnectorRow({ row }: Props) {
         ) : (
           row.description && (
             <Text
-              variant="small-tight"
+              variant="small"
+              leading="4"
               as="span"
               tone="muted"
               className="truncate"
@@ -352,7 +385,8 @@ export function ConnectorRow({ row }: Props) {
         )}
         {isSatisfied && row.selected?.title && (
           <Text
-            variant="small-tight"
+            variant="small"
+            leading="4"
             as="span"
             tone="muted"
             className="break-words"

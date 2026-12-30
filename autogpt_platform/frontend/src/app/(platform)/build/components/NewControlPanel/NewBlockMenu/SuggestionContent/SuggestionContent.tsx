@@ -3,6 +3,7 @@ import { IntegrationChip } from "../IntegrationChip";
 import { Block } from "../Block";
 import { useSuggestionContent } from "./useSuggestionContent";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { blockMenuContainerStyle } from "../style";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
 import { useShallow } from "zustand/react/shallow";
@@ -49,7 +50,7 @@ export const SuggestionContent = () => {
         {/* Recent searches */}
         {hasRecentSearches && (
           <div className="space-y-2.5 px-4">
-            <Text variant="body-medium" tone="emphasis">
+            <Text variant="body" weight="medium" tone="emphasis">
               Recent searches
             </Text>
             <HorizontalScroll
@@ -84,7 +85,7 @@ export const SuggestionContent = () => {
 
         {/* Integrations */}
         <div className="space-y-2.5 px-4">
-          <Text variant="body-medium" tone="emphasis">
+          <Text variant="body" weight="medium" tone="emphasis">
             Integrations
           </Text>
           <div className="grid grid-cols-3 grid-rows-2 gap-2">
@@ -92,7 +93,7 @@ export const SuggestionContent = () => {
               ? suggestions.providers.map((provider, index) => (
                   <IntegrationChip
                     key={`integration-${index}`}
-                    icon_url={`/integrations/${provider}.png`}
+                    icon_url={integrationIconSrc(provider) ?? undefined}
                     name={provider}
                     onClick={() => {
                       setDefaultState(DefaultStateType.INTEGRATIONS);
@@ -112,7 +113,7 @@ export const SuggestionContent = () => {
 
         {/* Top blocks */}
         <div className="space-y-2.5 px-4">
-          <Text variant="body-medium" tone="emphasis">
+          <Text variant="body" weight="medium" tone="emphasis">
             Top blocks
           </Text>
           <div className="space-y-2">

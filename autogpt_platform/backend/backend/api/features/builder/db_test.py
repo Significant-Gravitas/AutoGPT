@@ -8,11 +8,13 @@ real ~400-block registry; one test exercises the real index builder.
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 import backend.api.features.builder.db as db
+from backend.api.features.builder.model import SearchEntry
+from backend.api.features.builder.routes import sanitize_query
 from backend.blocks._base import BlockInfo, BlockType
 from backend.util.text import split_camelcase
 
@@ -323,6 +325,8 @@ async def test_build_cached_search_results_merges_all_branches(mocker):
         "youtube",
         ("blocks", "integrations", "marketplace_agents", "my_agents"),
         (),
+        None,
+        None,
     )
 
     # Items are merged and ordered by descending score (170 > 100 > 80).
@@ -338,8 +342,10 @@ async def test_build_cached_search_results_merges_all_branches(mocker):
         "my_agents": 3,
     }
     # Each branch is awaited exactly once with the expected arguments.
-    mock_library.assert_awaited_once_with("user-1", "youtube", "youtube", None)
-    mock_marketplace.assert_awaited_once_with([], "youtube", "youtube")
+    mock_library.assert_awaited_once_with("user-1", "youtube", "youtube", None, None)
+    # The user travels with it, so a query too long for the search engine is
+    # reported against whoever searched.
+    mock_marketplace.assert_awaited_once_with([], "youtube", "youtube", "user-1")
 
 
 def test_search_blocks_routes_query_vs_listing(mocker):
@@ -373,3 +379,132 @@ def test_block_searchable_text_includes_field_descriptions():
         ),
     )
     assert db._block_searchable_text(block) == "my block keyword: a searchable keyword"
+
+
+@pytest.mark.asyncio
+async def test_update_search_requires_exact_owner_and_org(mocker) -> None:
+    """An id from another user or workspace never updates that row; the caller
+    gets an entry of their own in this workspace instead."""
+    client = MagicMock(
+        update_many=AsyncMock(return_value=0),
+        create=AsyncMock(return_value=MagicMock(id="new-search")),
+    )
+    mocker.patch("prisma.models.BuilderSearchHistory.prisma", return_value=client)
+
+    returned = await db.update_search(
+        "user-1",
+        SearchEntry(search_query="agents", search_id="foreign-search"),
+        organization_id="org-1",
+        team_id_restriction="team-1",
+    )
+
+    assert returned == "new-search"
+    created = client.create.await_args.kwargs["data"]
+    assert (created["userId"], created["organizationId"], created["teamId"]) == (
+        "user-1",
+        "org-1",
+        "team-1",
+    )
+    client.update_many.assert_awaited_once_with(
+        where={
+            "id": "foreign-search",
+            "userId": "user-1",
+            "organizationId": "org-1",
+            "teamId": "team-1",
+        },
+        data={
+            "searchQuery": "agents",
+            "filter": [],
+            "byCreator": [],
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_recent_searches_org_home_uses_only_active_teams(mocker) -> None:
+    client = MagicMock(find_many=AsyncMock(return_value=[]))
+    mocker.patch("prisma.models.BuilderSearchHistory.prisma", return_value=client)
+    mocker.patch.object(
+        db,
+        "get_user_team_ids",
+        AsyncMock(return_value=["team-active"]),
+    )
+
+    await db.get_recent_searches("user-1", organization_id="org-1")
+
+    client.find_many.assert_awaited_once_with(
+        where={
+            "userId": "user-1",
+            "organizationId": "org-1",
+            "OR": [
+                {"teamId": None},
+                {"teamId": {"in": ["team-active"]}},
+            ],
+        },
+        order={"updatedAt": "desc"},
+        take=5,
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_recent_searches_explicit_team_is_exact(mocker) -> None:
+    client = MagicMock(find_many=AsyncMock(return_value=[]))
+    mocker.patch("prisma.models.BuilderSearchHistory.prisma", return_value=client)
+
+    await db.get_recent_searches(
+        "user-1",
+        organization_id="org-1",
+        team_id_restriction="team-1",
+    )
+
+    assert client.find_many.await_args.kwargs["where"] == {
+        "userId": "user-1",
+        "organizationId": "org-1",
+        "teamId": "team-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_builder_library_search_escapes_underscore_exactly_once(mocker):
+    """The route no longer pre-escapes, and the library DB layer escapes once,
+    so `send_email` is a literal `send\\_email` LIKE pattern (#15660)."""
+    mocker.patch("prisma.models.AgentGraph.prisma").return_value.find_many = AsyncMock(
+        return_value=[]
+    )
+    find_many = AsyncMock(return_value=[])
+    library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library_agent.return_value.find_many = find_many
+    library_agent.return_value.count = AsyncMock(return_value=0)
+    mocker.patch(
+        "backend.api.features.library.db._fetch_execution_counts",
+        new=AsyncMock(return_value={}),
+    )
+    mocker.patch(
+        "backend.api.features.library.db._fetch_schedule_info",
+        new=AsyncMock(return_value={}),
+    )
+
+    query = sanitize_query("  send_email  ")
+    assert query == "send_email"
+    await db._search_library("user-1", query, query.lower())
+
+    where = find_many.call_args.kwargs["where"]
+    assert {"name": {"contains": r"send\_email", "mode": "insensitive"}} in where["OR"]
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (None, None),
+        ("  send_email ", "send_email"),
+        ("it's 50% [x]", "it's 50% [x]"),
+        ("a" * 150, "a" * 100),
+    ],
+)
+def test_builder_sanitize_query_only_trims_and_caps(raw, expected):
+    assert sanitize_query(raw) == expected
+
+
+def test_builder_sanitize_query_rejects_nul():
+    with pytest.raises(ValueError):
+        sanitize_query("a\x00b")

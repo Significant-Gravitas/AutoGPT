@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+import redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import MovedError
 
@@ -88,6 +89,126 @@ async def test_an_unconfirmed_subscribe_gives_up_at_the_open_timeout(
     client.aclose.assert_awaited_once()
 
 
+class _DropsACancel:
+    """A read as Python 3.11's ``asyncio.wait_for`` performs it when a cancel
+    lands as the read completes: the result comes back and the cancel is
+    dropped (CPython gh-86296). It drops the first cancel only, so a test
+    that fails can still stop what it started."""
+
+    def __init__(self) -> None:
+        self.reading = asyncio.Event()
+        self.dropped = False
+
+    async def read(self, timeout: float | None) -> None:
+        self.reading.set()
+        try:
+            await asyncio.sleep(timeout or 0)
+        except asyncio.CancelledError:
+            if self.dropped:
+                raise
+            self.dropped = True
+        return None
+
+
+async def _ends_once_cancelled(task: asyncio.Task) -> bool:
+    """Whether *task* ends within a deadline of being cancelled, stopping it
+    either way so nothing outlives the test."""
+    task.cancel()
+    done, _ = await asyncio.wait({task}, timeout=5)
+    if not done:
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+    return bool(done)
+
+
+async def _is_set_soon(event: asyncio.Event) -> bool:
+    """Whether *event* is set within a deadline. The wait is a task of its
+    own under ``asyncio.wait``, as the file's other bounds are, and ends
+    with this however this ends."""
+    waiting = asyncio.create_task(event.wait())
+    try:
+        await asyncio.wait({waiting}, timeout=5)
+    finally:
+        waiting.cancel()
+        await asyncio.wait({waiting})
+    return event.is_set()
+
+
+async def test_a_read_that_drops_a_cancel_still_ends_the_stream(confirmed_shard):
+    """The stream never ends on its own, so a cancel its task lost would
+    leave it reading forever, and whoever waits for it waiting too. It
+    honours the cancel at its next turn instead."""
+    pubsub, _, _ = confirmed_shard
+    drops = _DropsACancel()
+    pubsub.parse_response = lambda block, timeout: drops.read(timeout)
+
+    async with await ShardedSubscription.open("chan") as subscription:
+
+        async def read_on() -> None:
+            async for _ in subscription.messages():
+                pass
+
+        reading = asyncio.create_task(read_on())
+        read = await _is_set_soon(drops.reading)
+
+        assert await _ends_once_cancelled(reading), "the stream read on"
+    assert read, "the stream never read"
+    assert drops.dropped and reading.cancelled()
+
+
+async def test_a_reader_whose_timeout_was_handled_reads_on(confirmed_shard):
+    """Only a cancel nobody answered ends the stream. A reader's own timeout
+    takes back the cancel it sent once it is handled, so the reader can
+    read the stream again and get what arrives."""
+    pubsub, _, _ = confirmed_shard
+    inbox: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def parse_response(block: bool, timeout: float) -> Any:
+        return await inbox.get()
+
+    async def handle_message(response: Any) -> Any:
+        return {"type": response[0], "channel": response[1], "data": response[2]}
+
+    pubsub.parse_response = parse_response
+    pubsub.handle_message = handle_message
+    async with await ShardedSubscription.open("chan") as subscription:
+        async with aclosing(subscription.messages()) as messages:
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await anext(messages)
+        inbox.put_nowait(["smessage", "chan", "after the timeout"])
+        async with aclosing(subscription.messages()) as messages:
+            async with asyncio.timeout(5):
+                message = await anext(messages)
+    assert message == {
+        "type": "smessage",
+        "channel": "chan",
+        "data": "after the timeout",
+    }
+
+
+async def test_an_open_whose_read_drops_its_timeout_still_gives_up(
+    fake_shard, monkeypatch: pytest.MonkeyPatch
+):
+    """The open waits for Redis to confirm under ``OPEN_TIMEOUT_S``. A read
+    that dropped the timeout's cancel would leave it waiting for a
+    confirmation that never comes; it gives up all the same."""
+    monkeypatch.setattr(sharded_pubsub, "OPEN_TIMEOUT_S", 0.05)
+    pubsub, client, _ = fake_shard
+    drops = _DropsACancel()
+    pubsub.get_message = drops.read
+
+    opening = asyncio.create_task(ShardedSubscription.open("chan"))
+    done, _ = await asyncio.wait({opening}, timeout=5)
+
+    if not done:
+        await _ends_once_cancelled(opening)
+    assert done, "the open never gave up"
+    assert drops.dropped
+    assert isinstance(opening.exception(), EventStreamLostError)
+    client.aclose.assert_awaited_once()
+
+
 async def test_closing_never_raises(confirmed_shard):
     pubsub, client, _ = confirmed_shard
     subscription = await ShardedSubscription.open("chan")
@@ -98,6 +219,128 @@ async def test_closing_never_raises(confirmed_shard):
 
     pubsub.aclose.assert_awaited_once()
     client.aclose.assert_awaited_once()
+
+
+class _CloseThatWaits:
+    """A pub/sub connection's close that waits until ``release`` is set, as
+    redis-py's does to hand its connection back while another task holds
+    the client pool's lock."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def close(self) -> None:
+        self.started.set()
+        await self.release.wait()
+
+
+async def test_a_cancel_during_the_close_still_closes_the_client(confirmed_shard):
+    """Cut short there, the close would never reach the client, whose pool
+    keeps the connection. The close goes on, and the caller's cancel waits
+    for it to end."""
+    pubsub, client, _ = confirmed_shard
+    subscription = await ShardedSubscription.open("chan")
+    slow = _CloseThatWaits()
+    pubsub.aclose.side_effect = slow.close
+    closing = asyncio.create_task(subscription.aclose())
+    try:
+        assert await _is_set_soon(slow.started)
+        closing.cancel()
+        done, _ = await asyncio.wait({closing}, timeout=0.2)
+        assert not done, "the cancel went on with the close still running"
+        slow.release.set()
+        done, _ = await asyncio.wait({closing}, timeout=5)
+        assert done and closing.cancelled()
+        client.aclose.assert_awaited_once()
+        assert subscription.closed
+    finally:
+        slow.release.set()
+        await _ends_once_cancelled(closing)
+
+
+async def test_a_close_that_outlasts_a_cancels_wait_still_ends(
+    confirmed_shard, monkeypatch: pytest.MonkeyPatch
+):
+    """A cancelled caller waits for the close only ``_CLOSE_WAIT_S``, so a
+    close that hangs can't hold a shutdown's cancel. The close goes on, kept
+    referenced though nothing waits for it, and closing again waits for that
+    same close."""
+    monkeypatch.setattr(sharded_pubsub, "_CLOSE_WAIT_S", 0.05)
+    pubsub, client, _ = confirmed_shard
+    subscription = await ShardedSubscription.open("chan")
+    slow = _CloseThatWaits()
+    pubsub.aclose.side_effect = slow.close
+    closing = asyncio.create_task(subscription.aclose())
+    try:
+        assert await _is_set_soon(slow.started)
+        closing.cancel()
+        done, _ = await asyncio.wait({closing}, timeout=5)
+        assert done and closing.cancelled(), "the cancel waited for the close"
+        assert not subscription.closed
+        client.aclose.assert_not_awaited()
+        # A task that nothing references can be garbage-collected before it
+        # ends, and the connection with it left open.
+        assert subscription._closing in sharded_pubsub._CLOSING
+
+        slow.release.set()
+        async with asyncio.timeout(5):
+            await subscription.aclose()
+        assert subscription.closed
+        assert subscription._closing not in sharded_pubsub._CLOSING
+        pubsub.aclose.assert_awaited_once()
+        client.aclose.assert_awaited_once()
+    finally:
+        slow.release.set()
+        await _ends_once_cancelled(closing)
+
+
+async def test_a_cancel_while_a_failed_open_closes_still_closes_the_client(
+    fake_shard,
+):
+    """A failed open closes what it opened the same way: a cancel landing
+    in that close doesn't skip the client, and waits for it."""
+    pubsub, client, _ = fake_shard
+    pubsub.ssubscribe.side_effect = RedisConnectionError("shard gone")
+    slow = _CloseThatWaits()
+    pubsub.aclose.side_effect = slow.close
+    opening = asyncio.create_task(ShardedSubscription.open("chan"))
+    try:
+        assert await _is_set_soon(slow.started)
+        opening.cancel()
+        done, _ = await asyncio.wait({opening}, timeout=0.2)
+        assert not done, "the cancel went on with the close still running"
+        slow.release.set()
+        done, _ = await asyncio.wait({opening}, timeout=5)
+        assert done and opening.cancelled()
+        client.aclose.assert_awaited_once()
+    finally:
+        slow.release.set()
+        await _ends_once_cancelled(opening)
+
+
+async def test_a_close_whose_own_task_is_cancelled_still_closes_the_client(
+    confirmed_shard,
+):
+    """The event loop shutting down cancels every task, the close's own
+    too. The client, whose pool holds the connection, is closed all the
+    same."""
+    pubsub, client, _ = confirmed_shard
+    subscription = await ShardedSubscription.open("chan")
+    slow = _CloseThatWaits()
+    pubsub.aclose.side_effect = slow.close
+    waiting = asyncio.create_task(subscription.aclose())
+    try:
+        assert await _is_set_soon(slow.started)
+        own_task = subscription._closing
+        assert own_task is not None
+        own_task.cancel()
+        done, _ = await asyncio.wait({own_task}, timeout=5)
+        assert done and own_task.cancelled()
+        client.aclose.assert_awaited_once()
+    finally:
+        slow.release.set()
+        await _ends_once_cancelled(waiting)
 
 
 def test_a_quiet_stream_is_pinged_and_lost_only_when_the_ping_goes_unanswered():
@@ -293,6 +536,50 @@ async def test_a_reconnect_to_a_silent_shard_ends_the_stream():
                         async for _ in subscription.messages():
                             pass
     finally:
+        await redis_client.disconnect_async()
+
+
+@pytest.mark.skipif(_shard_count() < 1, reason="needs a Redis cluster")
+async def test_a_cancel_while_the_close_waits_on_the_pool_frees_the_connection():
+    """redis-py's pub/sub close drops the socket, then waits for the client
+    pool's lock to hand the connection back. A cancel landing in that wait
+    must not leave the connection held by the pool: the close finishes, and
+    the caller's cancel comes after."""
+    channel = f"{{close-test-{uuid4()}}}/a"
+    subscription: ShardedSubscription | None = None
+    closing: asyncio.Task[None] | None = None
+    try:
+        subscription = await ShardedSubscription.open(channel)
+        pool = subscription._client.connection_pool
+        lock = getattr(pool, "_lock", None)
+        if not (hasattr(lock, "_waiters") and hasattr(pool, "_in_use_connections")):
+            pytest.fail(
+                "This test holds redis-py's ConnectionPool._lock and reads "
+                "_lock._waiters and _in_use_connections, verified on redis-py "
+                f"8.1.0; redis-py {redis.__version__} changed them, so the "
+                "test needs updating"
+            )
+        # Another task's turn on the pool, which the close then waits out.
+        await pool._lock.acquire()
+        try:
+            closing = asyncio.create_task(subscription.aclose())
+            async with asyncio.timeout(5):
+                while not pool._lock._waiters:
+                    await asyncio.sleep(0.01)
+            closing.cancel()
+            done, _ = await asyncio.wait({closing}, timeout=0.2)
+            assert not done, "the cancel went on with the connection held"
+        finally:
+            pool._lock.release()
+        done, _ = await asyncio.wait({closing}, timeout=5)
+        assert done and closing.cancelled()
+        assert subscription.closed
+        assert not pool._in_use_connections
+    finally:
+        if closing is not None:
+            await _ends_once_cancelled(closing)
+        if subscription is not None:
+            await subscription.aclose()
         await redis_client.disconnect_async()
 
 
