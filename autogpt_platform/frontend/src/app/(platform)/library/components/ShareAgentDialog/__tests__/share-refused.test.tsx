@@ -1,10 +1,13 @@
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   day,
@@ -186,6 +189,39 @@ describe("a member the server lets neither share nor see who has it", () => {
   });
 });
 
+describe("a person refused after the box had loaded", () => {
+  it.each([
+    ["while the box stays open", false],
+    ["on opening the box again", true],
+  ])(
+    "doesn't see who has it when a refresh after the refusal only fails, %s",
+    async (_when, opensAgain) => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      acme.grants = [grant("sales")];
+      const view = openBox(WORKFLOW, queryClient);
+      await rowOf("Sales");
+
+      acme.listing = { failsWith: 403 };
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByRole("heading", { name: /can share this$/ });
+
+      acme.listing = { failsWith: 500 };
+      if (opensAgain) {
+        view.unmount();
+        openBox(WORKFLOW, queryClient);
+      } else {
+        await act(() => queryClient.invalidateQueries());
+      }
+      expect(
+        await screen.findByText("We couldn't load who has this."),
+      ).toBeDefined();
+      offersNoSharing();
+    },
+  );
+});
+
 describe("an owner or admin outside the workflow's team", () => {
   beforeEach(() => {
     seedPerson("nadia");
@@ -236,6 +272,11 @@ describe("an owner or admin outside the workflow's team", () => {
       await screen.findByRole("region", { name: "Add a team" }),
     ).toBeDefined();
     expect(hasJoined).toBe(true);
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().teams.map(({ id }) => id)).toContain(
+        "platform",
+      ),
+    );
   });
 
   it("keeps the way to join when joining fails", async () => {

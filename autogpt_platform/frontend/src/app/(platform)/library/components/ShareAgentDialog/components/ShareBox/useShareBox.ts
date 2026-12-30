@@ -29,6 +29,7 @@ import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeTeam } from "@/services/org-team/normalize";
 import { useQueryClient } from "@tanstack/react-query";
 
+import { useForgetWhenRefused } from "../../../../hooks/useForgetWhenRefused";
 import { describeOwner, shareView } from "../../helpers";
 import { currentVersion } from "../../keptVersion";
 
@@ -75,8 +76,19 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
   // The server lets only the people who may share a workflow see its shares,
   // so a refusal there means this person can't share it either.
   const grantsError: unknown = grantsQuery.error;
-  const refusal =
-    grantsError instanceof ApiError ? grantsError.status : undefined;
+  const isNotFound =
+    grantsError instanceof ApiError && grantsError.status === 404;
+  const isNotAllowed = useForgetWhenRefused(grantsQuery);
+  // Without the history a workflow's own team would be offered as a new one,
+  // so the box waits for it, except from the server's own "no".
+  const versionsError: unknown = versionsQuery.error;
+  const isHistoryMissing =
+    versionsQuery.isError &&
+    !versionsQuery.data &&
+    !(
+      versionsError instanceof ApiError &&
+      (versionsError.status === 403 || versionsError.status === 404)
+    );
   const isLoading =
     grantsQuery.isLoading ||
     teamsQuery.isLoading ||
@@ -121,13 +133,16 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
 
   return {
     view: shareView({
-      isNotAllowed: refusal === 403,
+      isNotAllowed,
       // The organization has no such workflow, and the entry says it was made
       // by somebody else.
-      isMarketplaces: refusal === 404 && !agent.can_access_graph,
+      isMarketplaces: isNotFound && !agent.can_access_graph,
       isEveryones: ownerType === OwnerType.ORG,
       isLoading,
-      isError: (!listing && grantsQuery.isError) || !teamsQuery.data,
+      isError:
+        (!listing && grantsQuery.isError) ||
+        (!teamsQuery.data && teamsQuery.isError) ||
+        isHistoryMissing,
       listing,
     }),
     grants,
@@ -135,10 +150,14 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
     members,
     versions,
     owner,
-    isRetrying: grantsQuery.isFetching || teamsQuery.isFetching,
+    isRetrying:
+      grantsQuery.isFetching ||
+      teamsQuery.isFetching ||
+      versionsQuery.isFetching,
     retry: () => {
       void grantsQuery.refetch();
       void teamsQuery.refetch();
+      if (isHistoryMissing) void versionsQuery.refetch();
     },
     refresh,
     refreshTeams,

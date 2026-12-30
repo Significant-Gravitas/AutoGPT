@@ -169,7 +169,7 @@ describe("what the menu offers", () => {
   });
 
   it("leaves out what it keeps when the workflow's history isn't known", async () => {
-    acme.versions = { failsWith: 500 };
+    acme.versions = { failsWith: 404 };
     openBox();
     await openTerms("Sales");
 

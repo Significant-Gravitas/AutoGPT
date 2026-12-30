@@ -12,12 +12,13 @@ type Terms = Pick<
  *  is today", "as it was on Dec 11"; `since` is that day alone, "Dec 11". The
  *  server lists only a workflow's newest 50 versions, so the current one can
  *  be missing after a return to an old one, and so can the one the team has:
- *  then no day is named. */
+ *  then no day is named. One newer than the list, saved since it was read, is
+ *  unknown until the list is read again. */
 export type Kept =
   | { kind: "every-change"; words: string }
   | { kind: "today"; words: string }
   | { kind: "older"; words: string; since: string | null }
-  /** The workflow's history isn't known. */
+  /** The workflow's history isn't known, or not yet read that far. */
   | { kind: "unknown"; words: null };
 
 export function describeKept(
@@ -29,7 +30,14 @@ export function describeKept(
     return { kind: "every-change", words: "gets every change" };
   if (versions.length === 0) return { kind: "unknown", words: null };
   const kept = versions.find((v) => v.version === terms.agent_graph_version);
-  if (!kept) return { kind: "older", words: "as it was earlier", since: null };
+  if (!kept) {
+    const isOlder = versions.every(
+      (v) => (v.version ?? 0) > terms.agent_graph_version,
+    );
+    return isOlder
+      ? { kind: "older", words: "as it was earlier", since: null }
+      : { kind: "unknown", words: null };
+  }
   if (kept.is_active) return { kind: "today", words: "as it is today" };
   const day = formatDayInSentence(dayToName(terms, kept, versions), now);
   if (day === "today")
