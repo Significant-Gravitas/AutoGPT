@@ -18,7 +18,7 @@ export function OverviewTab({ expert, team, canManage }: Props) {
   const line = useOverviewLine({ expert, team, canManage });
 
   return (
-    <div className="flex max-w-prose flex-col gap-2">
+    <div className="flex max-w-4xl flex-col gap-2">
       {expert.bio ? <OwnWords text={getBioLead(expert.bio)} /> : null}
       {line ? (
         <Text variant="small" tone="muted">
