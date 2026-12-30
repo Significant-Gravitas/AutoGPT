@@ -26,6 +26,7 @@ from backend.copilot.company_context import COMPANY_CONTEXT_TAG, company_context
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
+from backend.copilot.tasks.gating import tasks_may_be_on
 from backend.data.acting_for import acting_for, closing_out
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -259,6 +260,12 @@ MATCHED_SKILLS_TAG = "matched_skills"
 # turn's model input only, never persisted. Server-injected only.
 SEEN_CAPABILITIES_TAG = "seen_capabilities"
 
+# Tag name for the chat's open task record (``backend.copilot.tasks.context``),
+# prepended to every turn's model input while tasks are on for the user, never
+# persisted. Described in ``prompting.TASK_NOTES`` rather than here, so the
+# system prompt is unchanged while tasks are off. Server-injected only.
+EXPERT_TASK_TAG = "expert_task"
+
 # Tag name for a skill the user ran as a slash command (``/fix-issue 123``).
 # The engines prepend the skill's instructions, with the arguments filled in,
 # to that user message and persist them, so the skill stays in context for
@@ -371,6 +378,7 @@ SERVER_INJECTED_BLOCK_TAGS: tuple[str, ...] = (
     SKILL_INVOCATION_TAG,
     MATCHED_SKILLS_TAG,
     SEEN_CAPABILITIES_TAG,
+    EXPERT_TASK_TAG,
     VOICE_TURN_TAG,
     SANDBOX_STATUS_TAG,
     INTERVIEW_STATE_TAG,
@@ -1444,6 +1452,9 @@ async def _update_title_async(
     persistence and cost recording are run as independent best-effort
     steps — a failure in one does not cancel the other, so a flaky
     Prisma call on cost recording never costs us the generated title.
+    Where tasks may be on, a saved title then names the chat's first task
+    (``tasks.titles.chat_title_landed``, which asks the user's switch first
+    and never raises).
 
     For a signed-in user, the model call runs while their access to the
     chat's workspace is checked once a second, and stops when it ends. The
@@ -1477,13 +1488,16 @@ async def _update_title_async(
         if call.finished:
             await _record_title_cost(call.response, user_id, session_id)
         return
+    saved = False
     try:
         with acting_for(*scope, "execute"):
             # Not the write's own check again: the title's write matches the
             # chat and its owner only, so this keeps a title out of a chat
             # moved to another scope while the title was made.
             await require_exact_chat_session_scope(session_id, *scope)
-            await update_session_title(session_id, user_id, title, only_if_empty=True)
+            saved = await update_session_title(
+                session_id, user_id, title, only_if_empty=True
+            )
         logger.debug("Generated title for session %s", session_id)
     except LiveResourceAccessRevoked:
         logger.info(
@@ -1494,6 +1508,12 @@ async def _update_title_async(
     except Exception as e:
         logger.warning("Failed to persist session title for %s: %s", session_id, e)
     await _record_title_cost(response, user_id, session_id)
+
+    if saved is True and tasks_may_be_on():
+        # Lazy import: every task module imports this one.
+        from backend.copilot.tasks.titles import chat_title_landed
+
+        await chat_title_landed(session_id, user_id, title)
 
 
 class _TitleCall:

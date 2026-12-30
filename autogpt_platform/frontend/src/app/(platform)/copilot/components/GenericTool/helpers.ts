@@ -1,4 +1,10 @@
 import type { ToolUIPart } from "ai";
+import {
+  type SubWorkKind,
+  subWorkLine,
+  subWorkPhase,
+  subWorkTitle,
+} from "./subWorkWords";
 
 /* ------------------------------------------------------------------ */
 /*  Sub-agent tool name constants                                      */
@@ -50,6 +56,21 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   setup_agent_webhook_trigger: "Workflow trigger setup",
   move_agents_to_folder: "Folder move",
 };
+
+/** A part of the task: one that starts it, or one that reads its result. */
+export function subWorkKind(toolName: string): SubWorkKind | null {
+  switch (toolName) {
+    case "run_sub_session":
+    case TOOL_AGENT:
+    case TOOL_TASK:
+      return "start";
+    case "get_sub_session_result":
+    case TOOL_TASK_OUTPUT:
+      return "result";
+    default:
+      return null;
+  }
+}
 
 export function formatToolName(name: string): string {
   const override = TOOL_DISPLAY_NAMES[name];
@@ -271,11 +292,19 @@ function _isDeepWebSearch(part: ToolUIPart): boolean {
 export function getAnimationText(
   part: ToolUIPart,
   category: ToolCategory,
-  // The inline line is cut to 60 characters; pass Infinity for the whole text
-  // (the hover shows it).
-  summaryLimit = 60,
+  {
+    tasksOn = false,
+    // The inline line is cut to 60 characters; pass Infinity for the whole
+    // text (the hover shows it).
+    summaryLimit = 60,
+  }: { tasksOn?: boolean; summaryLimit?: number } = {},
 ): string {
   const toolName = extractToolName(part);
+  const subWork = tasksOn ? subWorkKind(toolName) : null;
+  if (subWork) {
+    const phase = subWorkPhase(subWork, part.state, part.output);
+    return subWorkLine(subWork, phase, subWorkTitle(part.input));
+  }
   const summary = getInputSummary(toolName, part.input);
   const shortSummary = summary ? truncate(summary, summaryLimit) : null;
 

@@ -30,8 +30,9 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sharing.redaction import _redact_secret_keys
 from backend.data.db_accessors import review_db
 
+from .card_fields import card_keys
 from .check_words import CUT_SHORT, CardWords
-from .classifier import DecidedBy, Judgement
+from .classifier import DecidedBy, Doubt, Judgement
 from .headline import Headline, headline_for
 from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible
 from .references import Reference, listed_ids, resolve_references
@@ -92,8 +93,13 @@ class GateReviewPayload(BaseModel):
     """What the approval card, Home and the channels render: never the raw call."""
 
     tool: str
+    # Every argument, redacted and clipped: a lost held call is rebuilt from them.
     arguments: dict[str, Any]
     clipped: list[str] = []
+    # The arguments the card shows, in order (``card_fields``); None on a row
+    # written before the allowlist, and on a block's or a server's card,
+    # whose input is all shown.
+    shown: list[str] | None = None
     fields: list[FieldLabel] = []
     # What the call's ids name, as they were when it was held.
     references: list[Reference] = []
@@ -107,6 +113,10 @@ class GateReviewPayload(BaseModel):
     reason_kind: ReasonKind = "mode"
     # Which supervisor stage decided a ``supervisor`` card.
     decided_by: DecidedBy | None = None
+    # Whether Jev's ask on a ``supervisor`` card doubts the scope or the risk,
+    # which words its reason (``supervisor_words``); None on the LLM's own
+    # verdict and on a row written before.
+    doubt: Doubt | None = None
     # The judge that asks, where one does, and its code for why: for the events.
     judge: Literal["own", "tuned"] | None = None
     reason_code: str = ""
@@ -181,17 +191,21 @@ def review_payload(
         block_input = args.get("input")
         args = block_input if isinstance(block_input, dict) else {}
     redacted = _redact_secret_keys(args)
-    shown = _clip_all(redacted, _MAX_ARG_CHARS)
-    clipped = [key for key in shown if shown[key] is not redacted[key]]
+    stored = _clip_all(redacted, _MAX_ARG_CHARS)
+    clipped = [key for key in stored if stored[key] is not redacted[key]]
+    headline = headline_of(tool_name, args, subject, references)
+    kind = subject.key.partition(":")[0] if subject is not None else None
+    shown = card_keys(tool_name, stored, kind, references or [], headline)
     words = _judges_words(judgement, reason)
     offered = (
         _rules_offered(tool_name, subject, spend, reason_kind) if offer_rules else []
     )
     return GateReviewPayload(
         tool=tool_name,
-        arguments=shown,
+        arguments=stored,
         clipped=clipped,
-        fields=_field_labels(tool_name, shown),
+        shown=shown,
+        fields=_field_labels(tool_name, stored, shown),
         references=references or [],
         reference_totals={
             key: len(listed_ids(args.get(key)))
@@ -204,6 +218,7 @@ def review_payload(
         reason=words.reason,
         reason_kind=reason_kind,
         decided_by=judgement.decided_by if judgement else None,
+        doubt=judgement.doubt if judgement else None,
         judge=_judge_of(judgement),
         reason_code=judgement.code if judgement else "",
         check_note=words.note,
@@ -212,7 +227,7 @@ def review_payload(
             *([CUT_SHORT] if clipped and judgement and judgement.tuned else []),
         ],
         chat_rules_allowed=offered,
-        headline=headline_of(tool_name, args, subject, references),
+        headline=headline,
         spend=spend,
         # By the rule "allow", so only where the card offers it.
         approve_covers_chat=(
@@ -484,8 +499,12 @@ def _payload_subject(
     )
 
 
-def _field_labels(tool_name: str, shown: dict[str, Any]) -> list[FieldLabel]:
-    """Labels, formats and order from the tool's own input schema, required first."""
+def _field_labels(
+    tool_name: str, stored: dict[str, Any], shown: list[str] | None
+) -> list[FieldLabel]:
+    """Labels and formats from the tool's own input schema, for the arguments
+    the card shows in their order; for every argument, required first, when
+    it shows them all."""
     from backend.copilot.tools import get_tool  # imports the gate
 
     tool = get_tool(tool_name)
@@ -493,7 +512,9 @@ def _field_labels(tool_name: str, shown: dict[str, Any]) -> list[FieldLabel]:
     props = schema.get("properties") or {}
     required = [k for k in schema.get("required") or [] if k in props]
     order = required + [k for k in props if k not in required]
-    order += [k for k in shown if k not in order]
+    order += [k for k in stored if k not in order]
+    if shown is not None:
+        order = shown
     return [
         FieldLabel(
             key=key,
@@ -501,7 +522,7 @@ def _field_labels(tool_name: str, shown: dict[str, Any]) -> list[FieldLabel]:
             format=(props.get(key) or {}).get("format"),
         )
         for key in order
-        if key in shown
+        if key in stored
     ]
 
 

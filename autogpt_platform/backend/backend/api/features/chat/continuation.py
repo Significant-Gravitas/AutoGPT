@@ -9,6 +9,7 @@ one turn per chat at a time.
 """
 
 import logging
+from typing import Literal
 
 from autogpt_libs import auth
 from fastapi import APIRouter, HTTPException, Security
@@ -27,7 +28,7 @@ from backend.copilot.chats.admission import (
 )
 from backend.copilot.chats.sessions import get_writable_chat
 from backend.copilot.config import CopilotLLMModel
-from backend.copilot.continuation import KEEP_GOING_NOTE
+from backend.copilot.continuation import KEEP_GOING_NOTE, TRY_AGAIN_NOTE
 from backend.copilot.executor.utils import schedule_chat_turn
 from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import ChatSessionInfo
@@ -49,6 +50,11 @@ class ContinueSessionRequest(BaseModel):
     model: CopilotLLMModel | None = Field(
         default=None,
         description="Model tier the continuation runs on, as for a message.",
+    )
+    reason: Literal["keep_going", "try_again"] = Field(
+        default="keep_going",
+        description="keep_going picks a paused task up from its checkpoint; "
+        "try_again picks a stuck task up from the step that did not work.",
     )
 
 
@@ -80,6 +86,7 @@ async def continue_session(
     """Continue the chat's task from the checkpoint it paused at."""
     session = await get_writable_chat(session_id, user_id)
     model = request.model if request is not None else None
+    reason = request.reason if request is not None else "keep_going"
     await enforce_model_entitlement(model, session, user_id)
     org_id = session.organization_id or ctx.org_id
     await _admit(session, user_id, org_id)
@@ -91,7 +98,7 @@ async def continue_session(
         turn_id = await schedule_chat_turn(
             session_id=session_id,
             user_id=user_id,
-            message=KEEP_GOING_NOTE,
+            message=TRY_AGAIN_NOTE if reason == "try_again" else KEEP_GOING_NOTE,
             require_fresh_slot=True,
             dedupe_content=False,
             is_user_message=False,

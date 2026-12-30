@@ -11,11 +11,7 @@ import {
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { cn } from "@/lib/utils";
 import type { AutopilotMode } from "../../../../autopilotModeStore";
-import {
-  AUTOPILOT_MODE_OPTIONS,
-  getModeOption,
-  unsupervisedChatDescription,
-} from "./helpers";
+import { getModeOption, unsupervisedChatDescription } from "./helpers";
 import { UnsupervisedConfirmDialog } from "./UnsupervisedConfirmDialog";
 import { useAutopilotModeSelector } from "./useAutopilotModeSelector";
 
@@ -32,6 +28,7 @@ export function AutopilotModeSelector({
 }: Props) {
   const {
     mode,
+    options,
     isDefault,
     selectMode,
     isConfirmOpen,
@@ -70,7 +67,7 @@ export function AutopilotModeSelector({
             Approvals in this chat
           </DropdownMenuLabel>
           <DropdownMenuRadioGroup value={mode} onValueChange={selectMode}>
-            {AUTOPILOT_MODE_OPTIONS.map((option) => (
+            {options.map((option) => (
               <DropdownMenuRadioItem
                 key={option.value}
                 value={option.value}

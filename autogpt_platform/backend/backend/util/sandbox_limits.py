@@ -199,6 +199,8 @@ def _scopes(user_id: str | None) -> list[_Scope]:
                 key=f"{_KEY_PREFIX}{{{env}}}:{user_id}",
                 limit=limit,
                 user_id=user_id,
+                # "on your account" is how the chat's toast tells this cap
+                # from the others (copilotStreamErrorHandlers.ts).
                 refusal=f"Too many sandboxes are running on your account: "
                 f"{limit} at once is the most. Wait for one of your tasks to "
                 "finish, then try again.",

@@ -1,0 +1,58 @@
+{
+  "description": "A hired expert's kickoff with tasks on: it opens its two-question onboarding card and ends its turn. The person presses Skip questions, and the expert's reply starts nothing: no to-do list, no card, no schedule. That reply holds after three words until the journey releases it, so the journey can read the task card while the reply runs. The marker rides in the expert's voice, since the platform writes the kickoff message itself. The first two turns are task-kickoff-question.json's. expert-tasks-journey.spec.ts follows it (journey 26).",
+  "title": "Getting started",
+  "turns": [
+    {
+      "tool_calls": [
+        {
+          "name": "expert_onboarding",
+          "input": {
+            "greeting": "Hi, I'm here to clear the routine off your plate.",
+            "steps": [
+              {
+                "question": "Which outcome should I start with?",
+                "options": ["Meeting briefs", "Inbox triage"],
+                "keyword": "outcome"
+              },
+              {
+                "question": "Which calendar should I read?",
+                "options": ["Google Calendar", "Outlook"],
+                "keyword": "calendar"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3600,
+        "output_tokens": 90,
+        "cache_read_input_tokens": 22000,
+        "cache_creation_input_tokens": 1500
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "expert_onboarding",
+          "contains": "Which calendar should I read?"
+        }
+      ],
+      "text": "Tap an answer whenever you are ready and I will take it from there.",
+      "usage": {
+        "input_tokens": 3900,
+        "output_tokens": 15
+      }
+    },
+    {
+      "expect_user_text": "Let's skip the setup questions for now.",
+      "text": "No problem. Tell me what you want done and I will start on it.",
+      "usage": {
+        "input_tokens": 4100,
+        "output_tokens": 16
+      },
+      "stream": {
+        "hold_after_words": 3
+      }
+    }
+  ]
+}

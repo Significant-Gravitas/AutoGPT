@@ -1,0 +1,22 @@
+{
+  "description": "A question the reply answers in full: no to-do list, nothing to wait on, so the chat stays a chat. The request carries the tasks prompt and tools (tasks are on). expert-tasks-journey.spec.ts follows it (journey 1).",
+  "title": "Two and two",
+  "turns": [
+    {
+      "expect_tools_offered": [
+        "TodoWrite",
+        "handoff_to_expert",
+        "list_team_tasks",
+        "offer_next_step"
+      ],
+      "expect_system_text": "### Tasks",
+      "text": "Two and two make four.",
+      "usage": {
+        "input_tokens": 2400,
+        "output_tokens": 9,
+        "cache_read_input_tokens": 20000,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

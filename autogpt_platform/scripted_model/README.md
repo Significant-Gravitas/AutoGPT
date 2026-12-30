@@ -42,6 +42,7 @@ script to know what to expect.
 {
   "description": "What the journey checks.",
   "title": "Answer to side calls, e.g. the chat's title",
+  "compaction_summary": "Optional: what a compaction's summary says",
   "turns": [
     {
       "text": "Let me check your library first.",
@@ -121,8 +122,33 @@ script to know what to expect.
   user's own words, leaving out the blocks the platform adds (as the marker
   is). No match fails the turn.
 - **Checks** are logged, and a journey asserts on them through the journal:
-  `expect_tool_results` against the tool results the platform sends back,
-  `expect_user_text` against what the user said since the last answer.
+  - `expect_tool_results` against the tool results the platform sends back;
+  - `expect_user_text` and `expect_user_text_absent`: text that must be, or
+    must not be, in what the user said since the last answer, tagged blocks
+    the platform adds included (`"<expert_task>"`);
+  - `expect_tools_offered` and `expect_tools_not_offered`: lists of tools,
+    named as in `tool_calls`, the request must offer or must not offer
+    (`["offer_next_step"]`);
+  - `expect_system_text` and `expect_system_text_absent`: text that must be,
+    or must not be, in the system prompt (`"### Tasks"`).
+
+  A failed check says what the request held instead: the tools it offered,
+  or the text around what should not be there. A turn of a flag-on journey
+  checks the flag's tools and prompt are there; a flag-off journey checks
+  they are not.
+- **Compaction:** once a reply reports more context than the command-line
+  agent allows (`usage.cache_read_input_tokens`; the stack compacts at half of
+  200,000 tokens), the agent compacts before its next request. That request
+  offers the turn's tools and appends "Your task is to create a detailed
+  summary of the conversation so far" to the last user message. It gets
+  `<analysis>Compacted for the journey.</analysis>` and a `<summary>` holding
+  the script's `compaction_summary` (or a default) and then the run's marker,
+  not a turn. The agent keeps the summary's words in place of the
+  conversation, so the request after it still finds the script, and the next
+  turn answers it. The journal has it as `kind: "compaction"`, with its usage
+  and cost and no turn number. The agent needs earlier exchanges in the chat
+  to compact: with one it gives up (`too_few_groups`) and carries on, three
+  are enough.
 - **Streaming:** text goes out `chunk_words` words at a time, `delay_ms`
   apart.
 - **Holding a reply open:** with `"hold_after_words": n` in `stream`, the
@@ -136,7 +162,8 @@ script to know what to expect.
 
 A request the script can't answer fails the turn with a 400 that says why:
 no marker, an unknown script, a turn past the script's end (an extra tool
-round or retry), or a tool the platform didn't offer. A journey fails loudly
+round or retry), a tool the platform didn't offer, or a compaction with no
+marker to carry. A journey fails loudly
 instead of waiting on a reply that never comes. A request that offers no tools
 is a side call and gets the script's `title`.
 
@@ -168,8 +195,9 @@ check that the platform recorded exactly what the provider billed.
 `?script=<name>`) lists a scripted run's chat requests: dialect, model, which
 turn answered it, tool results (the first 2,000 characters of each, and its
 whole length as `chars`), expectation checks, usage, cost, and whether
-the whole reply reached the platform (`completed`). Refused scripted turns are
-there with their reason. Unfiltered reads also include memory side calls and
+the whole reply reached the platform (`completed`). Each entry's `kind` is
+`turn`, `side_call`, `compaction`, `error` or `unexpected`. Refused scripted
+turns are there with their reason. Unfiltered reads also include memory side calls and
 unexpected requests; memory calls deliberately have no script or nonce, usage,
 or billed cost. The container log has one line per request.
 
@@ -355,11 +383,24 @@ may hold, so a journeys stack never sends real analytics.
 | Platform call | What the fake does |
 | --- | --- |
 | `capture` (`POST /batch/`, gzipped or not) | keeps each event, in the order received; a batch without the project key gets PostHog's 401 |
-| A flag read (`POST /flags/?v=2`) | no flag is defined, so every read falls back to its default, as with PostHog off; a `FORCE_FLAG_<NAME>` value still wins before the read |
+| A flag read (`POST /flags/?v=2`) | answers, in PostHog's v2 shape, the flags a journey set for the `distinct_id` the read names (the backend's user id), only those in its `flag_keys_to_evaluate`; a flag nobody set is left out, so its read falls back to its default, as with PostHog off; a `FORCE_FLAG_<NAME>` value still wins before the read |
 
 With the key set and no `POSTHOG_SECRET_KEY`, each backend flag read is one
-such request instead of none, and `/api/feature-flags` says `configured`; the
-values are the same as with PostHog off.
+such request instead of none, and `/api/feature-flags` says `configured`; an
+account nobody set flags for reads them as with PostHog off.
+
+**Flags for one account** (`setAccountFlags` in
+`frontend/src/playwright/journeys/fake-posthog.ts` wraps it; the journeys
+README's "Tasks" section says when to call it):
+
+- `PUT /__posthog__/flags?distinct_id=<id>` with a JSON object
+  `{flag_key: value}` sets the person's flags, replacing what was set before.
+  A value is `true` or `false`, a variant key such as `"enforce"` (served
+  enabled, with that variant), or a JSON object or array, served as the
+  flag's payload. Anything else, or no `distinct_id`, gets a 400.
+- `GET /__posthog__/flags?distinct_id=<id>`: the person's flags as set.
+
+Set flags live in memory for the stack's lifetime.
 
 **The inbox** (`frontend/src/playwright/journeys/fake-posthog.ts` wraps it):
 

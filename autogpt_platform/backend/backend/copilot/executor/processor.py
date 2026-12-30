@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Callable, cast
 
 from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
@@ -87,6 +88,9 @@ from backend.copilot.session_permissions import (
     resolve_session_permissions,
 )
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
+from backend.copilot.tasks import whose
+from backend.copilot.tasks.early import EarlyTaskStart
+from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tools.agent_browser import (
     browser_daemon_may_run,
     close_browser_daemon,
@@ -121,6 +125,7 @@ from backend.integrations.oauth.microsoft_services import (
     is_microsoft_365_copilot_credential,
 )
 from backend.notifications.push.live_activity_feed import LiveActivityFeed
+from backend.util.background import spawn_background_task
 from backend.util.decorator import error_logged
 from backend.util.exceptions import (
     ExpertNotFoundError,
@@ -578,6 +583,90 @@ async def _refuse_turn(
             scheduled_watch.observe(chunk)
 
 
+def _keeps_tasks(entry: CoPilotExecutionEntry, session: "ChatSession | None") -> bool:
+    """Whether the turn's tasks are kept (early start and keeper): never for a
+    run of a team expert's routine, else as ``whose.keeps_tasks`` says. With
+    the session not loaded yet, only the entry is known."""
+    if entry.scheduled is not None and entry.scheduled.team_expert_id is not None:
+        return False
+    return session is None or whose.keeps_tasks(session, entry.user_id)
+
+
+def _own_row_id(entry: CoPilotExecutionEntry, session: "ChatSession") -> str | None:
+    """The saved user row *entry*'s turn answers, when the chat holds it as
+    the turn starts: the route saves it, and so do a turn that waited in the
+    queue and a held call's wake, with no author as dev saves them. Among the
+    chat's newest user rows that no one else sent (``whose.sender``), the one
+    whose text is the turn's message; None when the engine has yet to save
+    it."""
+    if not entry.is_user_message or not entry.message:
+        return None
+    for row in reversed(session.messages):
+        if row.role != "user":
+            return None
+        if whose.sender(row) not in (None, entry.user_id):
+            continue
+        if row.content == entry.message:
+            return row.id
+    return None
+
+
+async def _keep_tasks_after(
+    entry: CoPilotExecutionEntry,
+    log: CoPilotLogMetadata,
+    *,
+    started_at: datetime,
+    ended_at: datetime,
+    own_row_id: str | None,
+    outcome: str,
+    error_message: str | None,
+    error_code: str | None,
+    paused: bool,
+) -> None:
+    """Hand the task keeper how the turn ended, to run once the turn has left
+    this executor (``after_turn``), or at once on its own when the executor
+    has already let it go: a Stop whose cleanup outlived the worker's grace.
+    Either way it never runs inside the turn's cleanup. Never raises: the
+    keeper never fails a turn, and an anonymous turn has no tasks to keep."""
+    if not entry.user_id:
+        return
+    # A run of a routine or follow-up; a turn put off to a budget reset is
+    # the chat's own.
+    run = (
+        entry.scheduled
+        if entry.scheduled and entry.scheduled.purpose == "followup"
+        else None
+    )
+    try:
+        turn_end = TurnEnd.model_validate(
+            {
+                "user_id": entry.user_id,
+                "session_id": entry.session_id,
+                "turn_id": entry.turn_id,
+                "started_at": started_at,
+                "ended_at": ended_at,
+                "own_row_id": own_row_id,
+                "outcome": outcome,
+                "error_message": error_message,
+                "error_code": error_code,
+                "paused": paused,
+                "scheduled": entry.scheduled is not None,
+                "routine_id": run.routine_id if run else None,
+                "schedule_id": run.schedule_id if run else None,
+                "team_expert_id": (
+                    entry.scheduled.team_expert_id if entry.scheduled else None
+                ),
+            }
+        )
+        if not after_turn.defer(entry.turn_id, lambda: keep_tasks_after_turn(turn_end)):
+            spawn_background_task(
+                keep_tasks_after_turn(turn_end),
+                name=f"task-keeper-{entry.turn_id[:8]}",
+            )
+    except Exception as keeper_err:
+        log.error(f"Task keeper was not handed the turn: {keeper_err}")
+
+
 def _track_paused_part(
     user_id: str | None,
     chunk: StreamTurnPaused,
@@ -963,6 +1052,11 @@ class CoPilotProcessor:
         cost_context_stack = AsyncExitStack()
         scheduled_watch = ScheduledTurnWatch.for_entry(entry)
         credit_turn: CreditBilledTurn | None = None
+        # For the task keeper: when the turn began, and whether it paused.
+        started_at = datetime.now(UTC)
+        paused = False
+        keeps_tasks = _keeps_tasks(entry, None)
+        own_row_id: str | None = None
         stopped_reply: StoppedReply | None = None
 
         try:
@@ -1024,6 +1118,8 @@ class CoPilotProcessor:
             )
             if session is None:
                 raise RuntimeError("copilot_session_not_found")
+            keeps_tasks = _keeps_tasks(entry, session)
+            own_row_id = _own_row_id(entry, session) if keeps_tasks else None
             # Known once the session is: a workflow's AutoPilot block opens an
             # automation chat, and a turn there was not typed by anyone.
             origin = turn_origin(entry, session.metadata.origin)
@@ -1164,6 +1260,8 @@ class CoPilotProcessor:
                     return
                 if pause is not None and credit_turn is None:
                     log.info(f"Turn not started: the {pause.reason} limit is used up")
+                    # The task keeper reads the chat's task as paused, too.
+                    paused = True
                     await _refuse_turn(entry, session, pause, scheduled_watch, surface)
                     if (entry.message_metadata or {}).get("background_task_id"):
                         # The finally block persists this as the subtask's failure.
@@ -1369,6 +1467,11 @@ class CoPilotProcessor:
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
+            # Before the engine adds anything: a task can start during the
+            # reply, off the turn's path (None with tasks off for everyone).
+            early_task = (
+                EarlyTaskStart.for_turn(entry, session) if keeps_tasks else None
+            )
             raw_stream = stream_fn(
                 session_id=entry.session_id,
                 message=entry.message or None,
@@ -1428,9 +1531,12 @@ class CoPilotProcessor:
                     except StopAsyncIteration:
                         break
                     turn.observe(chunk)
+                    if early_task is not None:
+                        early_task.observe(chunk)
                     if activity_feed is not None:
                         activity_feed.observe(chunk)
                     if isinstance(chunk, StreamTurnPaused):
+                        paused = True
                         _track_paused_part(entry.user_id, chunk, surface, paused_on)
                     if cancel.is_set():
                         log.info("Cancel requested, breaking stream")
@@ -1476,6 +1582,10 @@ class CoPilotProcessor:
                 log.error(f"Turn failed: {error_msg}")
             raise
         finally:
+            # The turn's rows are all saved by now; later ones are the next
+            # turn's, which can start before this cleanup ends (a Stop's
+            # cleanup that outlives the worker's grace), so its end is now.
+            ended_at = datetime.now(UTC)
             # Work has ended; its deadline must not interrupt outcome/usage persistence.
             if deadline is not None and not deadline.expired():
                 deadline.reschedule(None)
@@ -1531,6 +1641,22 @@ class CoPilotProcessor:
                 except Exception as mark_err:
                     log.error(f"Failed to mark session completed: {mark_err}")
                 finally:
+                    # After the turn is marked done, and run once it has left
+                    # this executor: the keeper never holds or fails the turn.
+                    if keeps_tasks:
+                        await deferred.finish(
+                            _keep_tasks_after(
+                                entry,
+                                log,
+                                started_at=started_at,
+                                ended_at=ended_at,
+                                own_row_id=own_row_id,
+                                outcome=turn.outcome,
+                                error_message=error_msg,
+                                error_code=error_code,
+                                paused=paused,
+                            )
+                        )
                     try:
                         # After the turn is marked done, so the owner never
                         # waits on it: counts the run toward its schedule's

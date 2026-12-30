@@ -142,6 +142,7 @@ from backend.copilot.prompting import (
     get_expert_oversight_supplement,
     get_graphiti_supplement,
     get_provider_ceiling_supplement,
+    get_task_supplement,
     get_team_building_supplement,
 )
 from backend.copilot.provider_failure import classify as classify_provider_failure
@@ -186,6 +187,9 @@ from backend.copilot.skill_invocation import (
     inject_skill_invocation,
 )
 from backend.copilot.stream_checkpoint import turn_checkpoint
+from backend.copilot.tasks.context import build_task_block
+from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.whose import keeps_tasks
 from backend.copilot.thinking_stripper import ThinkingStripper as _ThinkingStripper
 from backend.copilot.token_tracking import (
     _extract_cache_creation_tokens,
@@ -2145,11 +2149,15 @@ async def stream_chat_completion_baseline(
         )
         return
 
+    # Off (and the prompt and tools as they were) unless tasks are on: only
+    # for the chat's creator's own turns, and never with a team's expert.
+    tasks_on = keeps_tasks(session, user_id) and await tasks_enabled(user_id)
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        tasks_on=tasks_on,
     )
 
     # Drop orphan tool_use + trailing stop-marker rows left by a previous
@@ -2467,6 +2475,7 @@ async def stream_chat_completion_baseline(
         chat_platform_supplement = get_chat_platform_supplement(
             session.metadata.source_platform
         )
+        task_supplement = get_task_supplement(tasks_on, otto=session.expert_id is None)
         # Append the builder-session block (graph id+name + full building guide)
         # AFTER the shared supplements so the system prompt is byte-identical
         # across turns of the same builder session — Claude's prompt cache keeps
@@ -2486,6 +2495,7 @@ async def stream_chat_completion_baseline(
             + get_onboarding_interview_supplement(session.metadata.kind)
             + graphiti_supplement
             + auto_mode_supplement
+            + task_supplement
             + builder_session_suffix
             + expert_session_suffix
             + await multiplayer_supplement(session, user_id)
@@ -2760,6 +2770,11 @@ async def stream_chat_completion_baseline(
     )
     if e2b_sandbox is not None:
         budget_status += await build_sandbox_replaced_notice(session_id)
+    # The chat's open task, every turn while tasks are on ("" otherwise), so a
+    # compaction never costs the Expert its place. Same rule as the budget.
+    # None reads nothing: tasks are off for this turn (another person's
+    # turn in the chat, or a team expert's chat).
+    budget_status += await build_task_block(user_id if tasks_on else None, session_id)
     if budget_status:
         for msg in reversed(openai_messages):
             if msg["role"] == "user":
@@ -2967,7 +2982,9 @@ async def stream_chat_completion_baseline(
     disabled_tool_groups: list[ToolGroup] = []
     if not graphiti_enabled:
         disabled_tool_groups.append("graphiti")
-    disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
+    disabled_tool_groups.extend(
+        session_expert_groups_disabled(user_id, session, tasks_enabled=tasks_on)
+    )
     # A hire's kickoff turn is a server-sent control message, so nothing on
     # it was asked for: narrow it to the onboarding card and nothing else.
     # Otherwise hide what the origin gate would refuse anyway. The onboarding

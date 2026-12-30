@@ -61,6 +61,7 @@ import { useReplyTiming } from "./useReplyTiming";
 import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
+import { useTaskEmailLanding } from "./useTaskEmailLanding";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -200,6 +201,7 @@ function useCopilotPageSession() {
     sessionIsMultiplayer,
     isInterviewSession,
     isRoutineRun,
+    isTeamExpertChat,
     mayBeRoutineRun,
   } = useChatSession({
     dryRun: isDryRun,
@@ -356,6 +358,7 @@ function useCopilotPageSession() {
     sessionIsMultiplayer,
     isInterviewSession,
     isRoutineRun,
+    isTeamExpertChat,
     mayBeRoutineRun,
     chatLlmAuthProvider,
     expertIdentity,
@@ -423,6 +426,7 @@ function useCopilotPageChat(
     sessionIsMultiplayer,
     isInterviewSession,
     isRoutineRun,
+    isTeamExpertChat,
     mayBeRoutineRun,
     chatLlmAuthProvider,
     expertIdentity,
@@ -817,6 +821,7 @@ function useCopilotPageChat(
     isPrefillLocked:
       isExpertSendLocked || (!isTeamContextReady && !createTeamsFailed),
   });
+  useTaskEmailLanding();
 
   const { isKickoffStarting } = useExpertKickoff({
     organizationId: pageOrganizationId,
@@ -906,6 +911,7 @@ function useCopilotPageChat(
     sessionIsMultiplayer,
     isInterviewSession,
     isRoutineRun,
+    isTeamExpertChat,
     mayBeRoutineRun,
     chatLlmAuthProvider,
     sessionLlmCredentialId,

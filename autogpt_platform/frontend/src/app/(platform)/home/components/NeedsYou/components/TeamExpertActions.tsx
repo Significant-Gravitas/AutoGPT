@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import { useState } from "react";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
@@ -12,10 +13,12 @@ import { TakeOverDialog } from "./TakeOverDialog";
 interface Props {
   item: HomeAttentionItem;
   action: HomeTeamExpertAction;
+  /** The list read again once it is seen to; Home's dashboard if none. */
+  refreshKey?: QueryKey;
 }
 
-export function TeamExpertActions({ item, action }: Props) {
-  const { act, isPending } = useTeamExpertAction(item);
+export function TeamExpertActions({ item, action, refreshKey }: Props) {
+  const { act, isPending } = useTeamExpertAction(item, refreshKey);
   const [isAsking, setIsAsking] = useState(false);
   const label = TEAM_EXPERT_LABELS[action.action].ask;
   const expertName = item.expert?.name ?? "The expert";

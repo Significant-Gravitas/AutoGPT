@@ -1,0 +1,15 @@
+{
+  "description": "Another short answer, worded apart from small-answer.json's: the chat drops an assistant reply whose text equals an earlier one as a replay (stripReplayPrefix), so two short answers in one chat must differ. expert-tasks-journey.spec.ts follows it (journey 8).",
+  "title": "The client update",
+  "turns": [
+    {
+      "text": "Understood.",
+      "usage": {
+        "input_tokens": 300,
+        "output_tokens": 3,
+        "cache_read_input_tokens": 25300,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

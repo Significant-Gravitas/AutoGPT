@@ -22,10 +22,12 @@ from backend.copilot.tools import (
     expert_tool_disabled_groups,
     get_available_tools,
     get_tool,
+    session_expert_groups_disabled,
 )
 
 from .expert_delegation import CALLER_NAME_LIMIT
 from .get_sub_session_result import _in_caller_scope
+from .handoff_rules import OTTO_HANDOFF_SENDER
 from .handoff_to_expert import HandoffToExpertTool
 from .models import ErrorResponse, SubSessionStatusResponse
 
@@ -117,6 +119,20 @@ def roster(monkeypatch):
 
 
 @pytest.fixture
+def tasks_off(monkeypatch):
+    read = AsyncMock(return_value=False)
+    monkeypatch.setattr("backend.copilot.tools.handoff_to_expert.tasks_enabled", read)
+    return read
+
+
+@pytest.fixture
+def tasks_on(monkeypatch):
+    read = AsyncMock(return_value=True)
+    monkeypatch.setattr("backend.copilot.tools.handoff_to_expert.tasks_enabled", read)
+    return read
+
+
+@pytest.fixture
 def mock_turn(monkeypatch):
     turn = AsyncMock(return_value=("running", SessionResult()))
     monkeypatch.setattr(
@@ -195,7 +211,7 @@ class TestGuards:
 
     @pytest.mark.asyncio
     async def test_plain_autopilot_session_cannot_hand_off(
-        self, roster, mock_turn, mock_sessions
+        self, roster, mock_turn, mock_sessions, tasks_off
     ):
         """A caller with no expert identity has nothing to transfer FROM.
 
@@ -218,6 +234,48 @@ class TestGuards:
         assert "Only an expert can hand a task over" in r.message
         mock_turn.assert_not_awaited()
         assert mock_sessions == []
+        tasks_off.assert_awaited_once_with("alice")
+
+    @pytest.mark.asyncio
+    async def test_with_tasks_on_otto_hands_the_work_to_an_expert(
+        self, roster, mock_turn, mock_sessions, tasks_on
+    ):
+        """Tasks on: Otto gives the work to an Expert so it runs in their
+        chat. The receiving chat is marked handed over (by Otto), so its
+        questions still reach Home and Otto cannot poll it."""
+        r = await HandoffToExpertTool()._execute(
+            user_id="alice",
+            session=_session(expert_id=None),
+            expert_id="expert-b",
+            prompt="Write the weekly report",
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert r.status == "transferred"
+        [inner] = mock_sessions
+        assert inner.expert_id == "expert-b"
+        assert inner.metadata.delegated_by_expert_id is None
+        assert inner.metadata.delegated_by_session_id == "s1"
+        assert inner.metadata.handed_off_from_expert_id == OTTO_HANDOFF_SENDER
+        assert "Task handed to you by Otto" in mock_turn.await_args.kwargs["message"]
+        sub = _session(session_id=inner.session_id, expert_id="expert-b")
+        sub.metadata.delegated_by_session_id = "s1"
+        sub.metadata.handed_off_from_expert_id = OTTO_HANDOFF_SENDER
+        assert await _in_caller_scope("alice", sub, _session(expert_id=None)) is False
+
+    @pytest.mark.asyncio
+    async def test_an_expert_hands_off_without_asking_whether_tasks_are_on(
+        self, roster, mock_turn, mock_sessions, tasks_off
+    ):
+        r = await HandoffToExpertTool()._execute(
+            user_id="alice",
+            session=_session(expert_id="expert-a"),
+            expert_id="expert-b",
+            prompt="Yours now",
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        tasks_off.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_handoff_to_self_rejected(self, roster, mock_turn, mock_sessions):
@@ -810,16 +868,32 @@ class TestFailedTransfer:
 
 class TestGating:
     def test_handoff_is_hidden_in_autopilot_sessions(self) -> None:
-        assert TOOL_GROUPS["handoff_to_expert"] == "experts"
+        assert TOOL_GROUPS["handoff_to_expert"] == "handoff"
         names = {t["function"]["name"] for t in get_available_tools()}
         # What survives the filter, NOT what it hid — naming this `hidden`
         # invites "fixing" the assertion below into its own inverse.
         remaining = {
             t["function"]["name"]
-            for t in get_available_tools(disabled_groups=["experts"])
+            for t in get_available_tools(
+                disabled_groups=expert_tool_disabled_groups(
+                    experts_enabled=True, expert_id=None
+                )
+            )
         }
         assert "handoff_to_expert" in names
         assert "handoff_to_expert" not in remaining
+
+    def test_with_tasks_on_otto_sees_handoff_and_still_not_soul_edits(self) -> None:
+        remaining = {
+            t["function"]["name"]
+            for t in get_available_tools(
+                disabled_groups=expert_tool_disabled_groups(
+                    experts_enabled=True, expert_id=None, tasks_enabled=True
+                )
+            )
+        }
+        assert "handoff_to_expert" in remaining
+        assert "update_expert_soul" not in remaining
 
     def test_team_changes_are_hidden_in_expert_sessions(self) -> None:
         remaining = {
@@ -869,7 +943,8 @@ class TestExpertToolGate:
     session role. Anonymous turns never reach the flag (engines pass
     experts_enabled=False for user_id=None)."""
 
-    def test_flag_off_disables_every_team_group(self) -> None:
+    @pytest.mark.parametrize("tasks_enabled", [False, True])
+    def test_flag_off_disables_every_team_group(self, tasks_enabled) -> None:
         expected = [
             "experts",
             "expert_admin",
@@ -877,26 +952,73 @@ class TestExpertToolGate:
             "expert_resources",
             "routines",
             "routine_run",
+            "handoff",
+            "tasks",
+            "team_tasks",
         ]
-        assert (
-            expert_tool_disabled_groups(experts_enabled=False, expert_id=None)
-            == expected
-        )
-        assert (
-            expert_tool_disabled_groups(experts_enabled=False, expert_id="expert-a")
-            == expected
-        )
+        for expert_id in (None, "expert-a"):
+            assert (
+                expert_tool_disabled_groups(
+                    experts_enabled=False,
+                    expert_id=expert_id,
+                    tasks_enabled=tasks_enabled,
+                )
+                == expected
+            )
 
     def test_plain_session_loses_expert_session_tools(self) -> None:
         assert expert_tool_disabled_groups(experts_enabled=True, expert_id=None) == [
             "experts",
+            "handoff",
             "routine_run",
+            "tasks",
+            "team_tasks",
         ]
 
-    def test_expert_session_loses_staffing_tools(self) -> None:
+    def test_with_tasks_on_a_plain_session_may_hand_off(self) -> None:
         assert expert_tool_disabled_groups(
-            experts_enabled=True, expert_id="expert-a"
-        ) == ["expert_admin", "routine_run"]
+            experts_enabled=True, expert_id=None, tasks_enabled=True
+        ) == ["experts", "routine_run"]
+
+    @pytest.mark.parametrize(
+        "tasks_enabled, expected",
+        [
+            (False, ["expert_admin", "routine_run", "tasks", "team_tasks"]),
+            (True, ["expert_admin", "routine_run", "team_tasks"]),
+        ],
+    )
+    def test_expert_session_loses_staffing_tools(self, tasks_enabled, expected) -> None:
+        assert (
+            expert_tool_disabled_groups(
+                experts_enabled=True, expert_id="expert-a", tasks_enabled=tasks_enabled
+            )
+            == expected
+        )
+
+    @pytest.mark.parametrize("tasks_enabled", [False, True])
+    def test_a_session_passes_the_task_switch_through(self, tasks_enabled) -> None:
+        session = _session(expert_id=None)
+        assert session_expert_groups_disabled(
+            "alice", session, tasks_enabled=tasks_enabled
+        ) == expert_tool_disabled_groups(
+            experts_enabled=True, expert_id=None, tasks_enabled=tasks_enabled
+        )
+
+    @pytest.mark.parametrize("tasks_enabled", [False, True])
+    @pytest.mark.parametrize("routine_run", [False, True])
+    def test_a_team_experts_chat_never_hands_off_or_keeps_tasks(
+        self, tasks_enabled, routine_run
+    ) -> None:
+        session = _session(expert_id="team-expert")
+        session.metadata.team_expert = True
+        session.metadata.team_routine_id = "routine-1" if routine_run else None
+
+        groups = session_expert_groups_disabled(
+            "alice", session, tasks_enabled=tasks_enabled
+        )
+
+        assert {"handoff", "tasks", "team_tasks"} <= set(groups)
+        assert ("routine_run" in groups) is not routine_run
 
 
 class TestExecuteToolEnforcesDisabledGroups:
@@ -928,7 +1050,7 @@ class TestExecuteToolEnforcesDisabledGroups:
                 user_id="alice",
                 session=session,
                 tool_call_id="call-1",
-                disabled_groups=["experts"],
+                disabled_groups=["handoff"],
                 disabled_tools=(),
             )
 

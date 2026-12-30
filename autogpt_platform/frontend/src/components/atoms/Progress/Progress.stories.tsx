@@ -80,6 +80,30 @@ export const Sizes: Story = {
   },
 };
 
+export const SeparatorTrack: Story = {
+  render: function SeparatorTrackStory() {
+    return (
+      <div className="flex w-32 flex-col items-end gap-1.5">
+        <Progress
+          value={2}
+          max={5}
+          track="separator"
+          className="h-1"
+          aria-hidden
+        />
+      </div>
+    );
+  },
+  parameters: {
+    docs: {
+      description: {
+        story:
+          "A quiet 4px meter in a list row: the separator grey under the action fill.",
+      },
+    },
+  },
+};
+
 export const Live: Story = {
   render: function LiveStory() {
     const [value, setValue] = useState<number>(0);

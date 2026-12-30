@@ -57,8 +57,14 @@ export const mockNextjsModules = () => {
 
   vi.mock("next/link", () => ({
     __esModule: true,
-    default: ({ children, href, ...props }: any) => (
-      <a href={href} {...props}>
+    // `scroll` is Next's, not the anchor's: kept as `data-scroll`, so a test
+    // can see a link that skips Next's own scroll on arrival.
+    default: ({ children, href, scroll, ...props }: any) => (
+      <a
+        href={href}
+        data-scroll={scroll === undefined ? undefined : String(scroll)}
+        {...props}
+      >
         {children}
       </a>
     ),

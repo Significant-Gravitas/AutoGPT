@@ -18,6 +18,8 @@ from backend.copilot.pending_messages import (
     drain_and_format_for_injection,
     peek_pending_count,
 )
+from backend.copilot.tasks.todo_note import todo_list_note
+from backend.copilot.tasks.whose import keeps_tasks
 from backend.copilot.tools import deferred_name_message, is_deferred_name_slip
 from backend.copilot.tools.capability_gates import tool_refused_message
 
@@ -452,13 +454,25 @@ def create_security_hooks(
                     session.session_id,
                     log_prefix="[SDK][PostToolUse]",
                 )
-            if followup:
+            # With tasks on, a step the CLI's TodoWrite named with a short
+            # form such as PM is pointed out in the same turn
+            # (``tasks/todo_note.py``); "" otherwise, so nothing changes. Only
+            # in a turn that keeps tasks: the creator's own, not a team's chat.
+            note = ""
+            if (
+                tool_name == "TodoWrite"
+                and session is not None
+                and keeps_tasks(session, user_id)
+            ):
+                note = await todo_list_note(user_id, input_data.get("tool_input"))
+            context_text = "\n\n".join(part for part in (followup, note) if part)
+            if context_text:
                 return cast(
                     SyncHookJSONOutput,
                     {
                         "hookSpecificOutput": {
                             "hookEventName": "PostToolUse",
-                            "additionalContext": followup,
+                            "additionalContext": context_text,
                         }
                     },
                 )

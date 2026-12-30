@@ -1,4 +1,5 @@
 import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import type { QueryKey } from "@tanstack/react-query";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { Button } from "@/components/atoms/Button/Button";
 import { TeamExpertActions } from "./TeamExpertActions";
@@ -10,6 +11,9 @@ interface Props {
   onApprove: () => void;
   onDecline: () => void;
   onDeclineBlur: () => void;
+  approveVariant?: "primary" | "secondary";
+  /** The list a team expert's row reads again once seen to. */
+  refreshKey?: QueryKey;
 }
 
 export function AttentionRowActions({
@@ -19,9 +23,17 @@ export function AttentionRowActions({
   onApprove,
   onDecline,
   onDeclineBlur,
+  approveVariant = "primary",
+  refreshKey,
 }: Props) {
   if (item.team_expert)
-    return <TeamExpertActions item={item} action={item.team_expert} />;
+    return (
+      <TeamExpertActions
+        item={item}
+        action={item.team_expert}
+        refreshKey={refreshKey}
+      />
+    );
 
   const primaryAction = (
     <Button
@@ -42,7 +54,7 @@ export function AttentionRowActions({
     <>
       {primaryAction}
       <Button
-        variant="primary"
+        variant={approveVariant}
         size="icon-sm"
         shape="soft"
         leadingIcon={Tick02Icon}

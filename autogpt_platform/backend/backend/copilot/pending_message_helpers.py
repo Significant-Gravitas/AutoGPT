@@ -310,8 +310,9 @@ async def queue_user_message(
     enforces it; internal block callers skip it).
 
     ``metadata`` lands on the user row the message is persisted as. It is
-    for internal senders only (a session messaging another session); the
-    HTTP path never passes it.
+    for internal senders only (a session messaging another session, or a
+    pick the person made on Home, marked ``home_answer``); the HTTP path
+    never passes it.
 
     ``own_turn_only`` goes with ``require_turn_in_flight``: the running turn
     must run as ``user_id``, or ``RedisHashNotTheSenders`` is raised. Alone it

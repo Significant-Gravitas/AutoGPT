@@ -29,7 +29,7 @@ async def test_a_held_delete_names_the_folder_in_the_stored_card(
         review_id, test_user_id, session, "delete_folder", args, "needs you"
     )
 
-    assert headline is not None and headline.text == f"Delete library folder “{name}”"
+    assert headline is not None and headline.text == f"Delete a library folder “{name}”"
     row = await PendingHumanReview.prisma().find_unique(where={"nodeExecId": review_id})
     assert row is not None
     stored = review_store.GateReviewPayload.model_validate(row.payload)

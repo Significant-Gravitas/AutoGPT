@@ -97,6 +97,35 @@ test.each([
   },
 );
 
+// The chat names who the answer went to: its own Expert with tasks on, or no
+// one while that Expert's name loads.
+const DECLINED =
+  "Nothing ran: the user declined this action. Do not retry it or reach the same effect another way.";
+const EXPIRED =
+  "Nothing ran: the approval expired an hour after it was given. Propose the call again if it is still needed.";
+
+test.each([
+  ["approved", "Max", heldConfirm.result.content, "Result sent to Max."],
+  ["rejected", "Max", DECLINED, "Declined; nothing was sent to Max."],
+  ["expired", "Max", EXPIRED, "Expired; nothing was sent to Max."],
+  [
+    "closed",
+    "Max",
+    "Nothing ran: this card is no longer open.",
+    "Closed; nothing ran.",
+  ],
+  ["approved", null, heldConfirm.result.content, "Result sent."],
+  ["rejected", null, DECLINED, "Declined; nothing was sent."],
+  ["expired", null, EXPIRED, "Expired; nothing was sent."],
+])(
+  "an answer %s in a chat whose answerer is %s says who it went to",
+  (outcome, answerer, body, clause) => {
+    expect(answeredLabel(answeredHire(outcome, body), 1, answerer)).toBe(
+      `Approval answered: Confirm the team change. ${clause}`,
+    );
+  },
+);
+
 test("a Soul edit is put to the user on its own card, whose Approve the gate takes", async () => {
   const user = userEvent.setup();
   const { onSend } = renderTurn([

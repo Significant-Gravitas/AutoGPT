@@ -1,0 +1,57 @@
+{
+  "description": "In a chat in Ask first, the expert plans two steps and asks to make a library folder named in the message: making a folder is a platform change, so the call parks an approval card and the task waits on the person. The person's next message carries its own script (task-approval-aside.json), which answers it and the wake after the approval. expert-tasks-journey.spec.ts follows it (journeys 4 and 15).",
+  "title": "A folder for the journey",
+  "turns": [
+    {
+      "expect_tools_offered": ["TodoWrite", "run_capability"],
+      "text": "I will make the folder once you say yes.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Make the folder",
+                "status": "in_progress",
+                "activeForm": "Making the folder"
+              },
+              {
+                "content": "Tell you it is ready",
+                "status": "pending",
+                "activeForm": "Telling you it is ready"
+              }
+            ]
+          }
+        },
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:create_folder",
+            "input": {
+              "name": {
+                "$from_user_text": {
+                  "pattern": "named \"([^\"]+)\""
+                }
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3300,
+        "output_tokens": 70,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "I need your OK to make the folder.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 25200,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

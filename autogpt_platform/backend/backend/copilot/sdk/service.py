@@ -219,7 +219,11 @@ from ..prompting import (
     get_expert_oversight_supplement,
     get_team_building_supplement,
     get_sdk_supplement,
+    get_task_supplement,
 )
+from ..tasks.context import build_task_block
+from ..tasks.gating import tasks_enabled
+from ..tasks.whose import keeps_tasks
 from ..response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -2033,6 +2037,8 @@ async def _apply_building_mode_restart(
     message_id: str,
     log_prefix: str,
     provider_supplement: str = "",
+    task_supplement: str = "",
+    tasks_on: bool = False,
 ) -> StreamStatus:
     """Reconfigure *state* to relaunch the attempt with the guide in the
     system prompt, returning the status event to yield.
@@ -2066,6 +2072,7 @@ async def _apply_building_mode_restart(
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        tasks_on=tasks_on,
     )
     # Same supplement order as the main assembly. The delegation and
     # chat-reading tools stay registered across a restart (registration happens
@@ -2084,6 +2091,7 @@ async def _apply_building_mode_restart(
         + get_onboarding_interview_supplement(session.metadata.kind)
         + graphiti_supplement
         + auto_mode_supplement
+        + task_supplement
         + building_suffix
         + expert_session_suffix
     )
@@ -5870,11 +5878,15 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         )
         return
 
+    # Off (and the prompt and tools as they were) unless tasks are on: only
+    # for the chat's creator's own turns, and never with a team's expert.
+    tasks_on = keeps_tasks(session, user_id) and await tasks_enabled(user_id)
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        tasks_on=tasks_on,
     )
     expert_identity_validated = True
 
@@ -6399,6 +6411,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         chat_platform_supplement = get_chat_platform_supplement(
             session.metadata.source_platform
         )
+        task_supplement = get_task_supplement(tasks_on, otto=session.expert_id is None)
         # Append the builder-session block (graph id+name + full building
         # guide) AFTER the shared supplements so the system prompt is
         # byte-identical across turns of the same builder session — Claude's
@@ -6429,6 +6442,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             + get_onboarding_interview_supplement(session.metadata.kind)
             + graphiti_supplement
             + auto_mode_supplement
+            + task_supplement
             + builder_session_suffix
             + expert_session_suffix
             + await multiplayer_supplement(session, user_id)
@@ -6495,7 +6509,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         disabled_tool_groups: list[ToolGroup] = []
         if not graphiti_enabled:
             disabled_tool_groups.append("graphiti")
-        disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
+        disabled_tool_groups.extend(
+            session_expert_groups_disabled(user_id, session, tasks_enabled=tasks_on)
+        )
 
         # Hide both permission-denied tools AND group-disabled tools at
         # registration. ``allowed_tools`` filtering alone routes group-
@@ -7109,6 +7125,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Same rule: true of this turn only, so never in ``current_message``.
         if use_e2b and not is_local_pc:
             budget_status += await build_sandbox_replaced_notice(session_id)
+        # The chat's open task, every turn while tasks are on ("" otherwise),
+        # so a compaction never costs the Expert its place. Same rule.
+        # None reads nothing: tasks are off for this turn (another person's
+        # turn in the chat, or a team expert's chat).
+        budget_status += await build_task_block(
+            user_id if tasks_on else None, session_id
+        )
 
         matched_skills_notice = (
             await build_matched_skills_notice(
@@ -7541,6 +7564,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     team_building_supplement=team_building_supplement,
                     graphiti_supplement=graphiti_supplement,
                     auto_mode_supplement=auto_mode_supplement,
+                    task_supplement=task_supplement,
+                    tasks_on=tasks_on,
                     use_e2b=use_e2b,
                     session_id=session_id,
                     message_id=message_id,

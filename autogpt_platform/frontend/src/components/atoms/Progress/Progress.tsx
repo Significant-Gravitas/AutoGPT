@@ -14,10 +14,14 @@ export interface ProgressProps extends React.HTMLAttributes<HTMLDivElement> {
   value?: number;
   max?: number;
   tone?: keyof typeof TONES;
-  /** `subtle`: a lighter track, for a slim meter beside a label. */
-  track?: "subtle";
+  /** `subtle`: a lighter track, for a slim meter beside a label;
+   *  `separator`: the hairline grey, for a quiet meter in a list row. */
+  track?: "subtle" | "separator";
   /** Rounds the fill's leading end too, not only the track's. */
   roundedFill?: boolean;
+  /** `still` stops the fill sliding to a new value for someone who asked
+   *  for reduced motion; `slide` (the default) always slides. */
+  motion?: "slide" | "still";
 }
 
 const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
@@ -29,6 +33,7 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
       tone,
       track,
       roundedFill = false,
+      motion = "slide",
       ...props
     },
     ref,
@@ -42,7 +47,9 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
         className={cn(
           "relative h-2 w-full overflow-hidden rounded-pill bg-surface-active",
           track === "subtle" && "bg-surface-hover",
+          track === "separator" && "bg-separator",
           roundedFill && "[&>div]:rounded-pill",
+          motion === "still" && "[&>div]:motion-reduce:transition-none",
           tone && TONES[tone],
           className,
         )}

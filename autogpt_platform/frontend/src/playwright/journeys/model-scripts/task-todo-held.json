@@ -1,0 +1,92 @@
+{
+  "description": "Told to go on, the expert ticks the first step, then holds its next reply open after three words until the journey releases it (it leaves for Home meanwhile), then ticks the rest and sums up. No next step. expert-tasks-journey.spec.ts follows it (journeys 7 and 15).",
+  "title": "The weekly report",
+  "turns": [
+    {
+      "expect_user_text": "<expert_task>",
+      "text": "Carrying on with the report.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Gather the numbers",
+                "status": "completed",
+                "activeForm": "Gathering the numbers"
+              },
+              {
+                "content": "Write the report",
+                "status": "in_progress",
+                "activeForm": "Writing the report"
+              },
+              {
+                "content": "Check the totals",
+                "status": "pending",
+                "activeForm": "Checking the totals"
+              }
+            ]
+          }
+        },
+        {
+          "name": "write_workspace_file",
+          "input": {
+            "filename": "report.md",
+            "content": "# Weekly report\n\nAll numbers gathered and checked.\n"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 900,
+        "output_tokens": 80,
+        "cache_read_input_tokens": 25400,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "Nearly there: the report is written and every total is checked now.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Gather the numbers",
+                "status": "completed",
+                "activeForm": "Gathering the numbers"
+              },
+              {
+                "content": "Write the report",
+                "status": "completed",
+                "activeForm": "Writing the report"
+              },
+              {
+                "content": "Check the totals",
+                "status": "completed",
+                "activeForm": "Checking the totals"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 700,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 26200,
+        "cache_creation_input_tokens": 0
+      },
+      "stream": {
+        "hold_after_words": 3
+      }
+    },
+    {
+      "text": "The weekly report is in report.md, with every total checked.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 27500,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

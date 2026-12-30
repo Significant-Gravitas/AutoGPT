@@ -1,0 +1,15 @@
+{
+  "description": "One short answer to a short message, for a journey that needs earlier exchanges in a chat (the command-line agent compacts only a chat with some). expert-tasks-journey.spec.ts follows it (journey 8).",
+  "title": "The client update",
+  "turns": [
+    {
+      "text": "Noted.",
+      "usage": {
+        "input_tokens": 300,
+        "output_tokens": 3,
+        "cache_read_input_tokens": 25200,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

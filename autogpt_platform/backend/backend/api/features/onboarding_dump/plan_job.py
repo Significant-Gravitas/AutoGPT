@@ -16,6 +16,10 @@ team in place, which still read as a plan, just unranked and Otto-owned.
 For an interview that closed on a first task the person agreed to, the
 greeting writes that task as its first prompt, and the plan keeps it first,
 as the task to start with, whatever Jev scores it.
+
+Once the plan lands, each idea's ask and what the customer will get are
+written in the background, only with tasks on (``idea_asks``); the job never
+waits on them.
 """
 
 import logging
@@ -25,7 +29,13 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from backend.api.features.onboarding_dump import db, plan, plan_owners, role_tasks
+from backend.api.features.onboarding_dump import (
+    db,
+    idea_asks,
+    plan,
+    plan_owners,
+    role_tasks,
+)
 from backend.api.features.onboarding_dump.models import (
     ExpertRecommendations,
     RecommendedExpert,
@@ -106,14 +116,16 @@ async def _store(
                 detected_tools,
             )
         ranked, capped = plan_owners.cap_team(ranked, team.experts)
+        rows = _rows(ranked, order)
         if await db.replace_plan(
             user_id,
             recording_id,
             dump.updatedAt,
-            _rows(ranked, order),
+            rows,
             team.model_copy(update={"experts": capped}).model_dump(mode="json"),
         ):
             _log(user_id, source, ranked, judgement)
+            idea_asks.write_soon(user_id, recording_id, rows)
             return
     logger.warning(f"Brain dump plan: gave up after {_WRITE_ATTEMPTS} lost writes")
 

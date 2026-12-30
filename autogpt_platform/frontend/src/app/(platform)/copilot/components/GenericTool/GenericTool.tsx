@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useContext } from "react";
 import { ToolUIPart } from "ai";
 import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
@@ -11,6 +11,7 @@ import {
   ContentMessage,
 } from "../ToolAccordion/AccordionContent";
 import { OrbitLoader } from "../OrbitLoader/OrbitLoader";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import {
   isBlankOutput,
   isEmptyResult,
@@ -30,6 +31,7 @@ import {
   truncate,
   truncateForHover,
 } from "./helpers";
+import { getSubWorkAccordionData } from "./subWorkAccordion";
 import {
   AlertDiamondIcon,
   CheckListIcon,
@@ -804,15 +806,19 @@ function getAccordionData(
 /* ------------------------------------------------------------------ */
 
 export function GenericTool({ part }: Props) {
+  const { tasksOn } = useContext(ChatCopyContext);
   const toolName = extractToolName(part);
   const category = getToolCategory(toolName);
   const isStreaming =
     part.state === "input-streaming" || part.state === "input-available";
   const isError = part.state === "output-error";
-  const text = getAnimationText(part, category);
+  const text = getAnimationText(part, category, { tasksOn });
   // The line is cut to 60 characters; the hover shows the rest. Only when it
   // was actually cut, so a short line doesn't repeat itself in a tooltip.
-  const fullText = getAnimationText(part, category, Infinity);
+  const fullText = getAnimationText(part, category, {
+    tasksOn,
+    summaryLimit: Infinity,
+  });
   const isCut = fullText !== text;
 
   const output = parseOutput(part.output);
@@ -833,7 +839,8 @@ export function GenericTool({ part }: Props) {
   const showAccordion =
     category !== "compaction" && (hasOutput || hasError || hasTodoInput);
   const accordionData = showAccordion
-    ? getAccordionData(category, toolName, part.input, output ?? {})
+    ? ((tasksOn ? getSubWorkAccordionData(part, output ?? {}) : null) ??
+      getAccordionData(category, toolName, part.input, output ?? {}))
     : null;
 
   return (

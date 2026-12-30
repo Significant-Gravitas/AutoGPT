@@ -8,6 +8,8 @@ import { ReviewStatus } from "@/app/api/__generated__/models/reviewStatus";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { chatAnswerSurface } from "../../taskEmailLanding";
 import type { HeldReceipt } from "@/app/(platform)/home/components/NeedsYou/useHeldReview";
 import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContext";
 import { useHeldAnswersStore } from "./heldAnswersStore";
@@ -29,6 +31,11 @@ export interface Receipt extends HeldReceipt {
 interface Args {
   items: ApprovalItem[];
   answered?: PendingHumanReviewModel[];
+  // Cards that moved into a task card: gone from here, not answered.
+  movedAway?: ReadonlySet<string>;
+  // Until the chat's task list answers, nothing shows and nothing counts as
+  // gone: a card may be on its way into a task card, or still be the chat's.
+  waiting?: boolean;
   // Whether the chat's turn starts now; false while other cards still wait.
   onAnswered: (turnFollows: boolean) => void;
   onContinued?: () => void;
@@ -41,11 +48,14 @@ const FADE_MS = duration.base * 1000;
 export function useApprovalQueue({
   items,
   answered,
+  movedAway,
+  waiting = false,
   onAnswered,
   onContinued,
 }: Args) {
   const outcomes = useContext(HeldOutcomesContext);
   const { processReviews } = useProcessReviews();
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   // Every card in the box is the same chat's, so its scope is the chat's.
   const chatScope = items[0]?.scope;
   const { mutateAsync: continueChat, isPending: isContinuing } =
@@ -96,12 +106,16 @@ export function useApprovalQueue({
     ]);
   }, [answered]);
 
-  // A card that leaves the poll without an answer from here was answered on Home or another tab.
+  // A card that leaves the poll without an answer from here was answered on
+  // Home or another tab; one that moved into a task card was not answered.
   useEffect(() => {
+    if (waiting) return;
     const current = new Set(items.map((item) => item.reviewId));
     const gone = [...seen.current.values()].filter(
       (item) =>
-        !current.has(item.reviewId) && !answeredHere.current.has(item.reviewId),
+        !current.has(item.reviewId) &&
+        !answeredHere.current.has(item.reviewId) &&
+        !movedAway?.has(item.reviewId),
     );
     // A card new to the poll waits, whatever became of one before it: the gate
     // deletes a decided card, so the same call asked again gets its old id back.
@@ -120,7 +134,7 @@ export function useApprovalQueue({
     }
     asked.forEach((reviewId) => answeredHere.current.delete(reviewId));
     seen.current = new Map(items.map((item) => [item.reviewId, item]));
-  }, [items]);
+  }, [items, movedAway, waiting]);
 
   async function answer(
     batch: ApprovalItem[],
@@ -139,12 +153,16 @@ export function useApprovalQueue({
     ids.forEach((id) => answeredHere.current.add(id));
     let ok = false;
     let turnFollows = true;
+    // Where it was given, for the task events: tasks on only.
+    const surface = tasksOn
+      ? chatAnswerSurface(batch[0]?.scope.session_id)
+      : undefined;
     try {
       const res = await processReviews(
         batch.map((item) => reviewAnswer(item, approved, rule, scope)),
         batch.map((item) => item.scope),
         // This box can continue, so an answer here waits for the chat's others.
-        { waitForOtherCards: true },
+        { waitForOtherCards: true, surface },
       );
       ok = isAccepted(res);
       turnFollows = isTurnStarting(res);
@@ -206,6 +224,7 @@ export function useApprovalQueue({
   // Once every card is answered and off the server's list, the box leaves; a
   // card still listed would come back if its receipt went with it.
   const settled =
+    !waiting &&
     !reviewing &&
     pending.length === 0 &&
     shown.length > 0 &&

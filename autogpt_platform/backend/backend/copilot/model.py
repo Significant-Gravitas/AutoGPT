@@ -209,8 +209,9 @@ PublicExecutionTargetMetadata = Annotated[
 PENDING_QUESTION_MAX_LENGTH = 2_000
 
 
-class PendingQuestion(BaseModel):
-    """The last unanswered question a session asked the user."""
+class PublicPendingQuestion(BaseModel):
+    """The last unanswered question a session asked the user, as the chat
+    session response sends it."""
 
     text: str
     asked_at: datetime
@@ -219,6 +220,24 @@ class PendingQuestion(BaseModel):
     @classmethod
     def _cut_text(cls, text: str) -> str:
         return text[:PENDING_QUESTION_MAX_LENGTH]
+
+    @classmethod
+    def of(cls, question: "PublicPendingQuestion | None") -> Self | None:
+        """*question* with only what the chat session response sends."""
+        if question is None:
+            return None
+        return cls(text=question.text, asked_at=question.asked_at)
+
+
+class PendingQuestion(PublicPendingQuestion):
+    """The last unanswered question a session asked the user. The choices
+    stay server-side: the tasks API reads them for Home."""
+
+    options: list[str] = Field(default_factory=list)
+    """The choices the question offered, when it was one question with
+    choices; empty otherwise. Home offers them as buttons."""
+    allow_multiple: bool = False
+    """Several of ``options`` may be picked."""
 
 
 class ChatSessionMetadata(BaseModel):
@@ -288,6 +307,11 @@ class ChatSessionMetadata(BaseModel):
     # is asked for every turn (``integrations.expert_connections``).
     team_expert: bool = False
 
+    # Opened by a turn that kept no tasks (``tasks.whose``): another participant's,
+    # or one in a team's chat or a routine run. The work it was given keeps none
+    # either. Set by the server where the chat is made, never changed.
+    keeps_no_tasks: bool = False
+
     # The routine of a team's expert that this chat is one run of. Set by the server
     # where the chat is made. It takes no person's message, not of whoever is
     # responsible for the routine either (``chats/sessions.py``), and no turn but the
@@ -330,6 +354,7 @@ class ChatSessionMetadata(BaseModel):
     # Set by ``handoff_to_expert`` alongside the delegation fields: a handoff
     # transfers ownership rather than borrowing a teammate, so the receiving
     # expert can tell "this is now mine" from "report back to whoever asked".
+    # ``"otto"`` (``OTTO_HANDOFF_SENDER``) when Otto handed it over.
     handed_off_from_expert_id: str | None = None
 
     # What this session is for, set by the session itself so a teammate can
@@ -426,7 +451,7 @@ class PublicChatSessionMetadata(BaseModel):
     delegated_by_session_id: str | None = None
     handed_off_from_expert_id: str | None = None
     purpose: str | None = None
-    pending_question: PendingQuestion | None = None
+    pending_question: PublicPendingQuestion | None = None
     # The interview step reads it to tell an open interview from one that
     # closed or handed off.
     onboarding_interview_stage: str | None = None
@@ -468,7 +493,7 @@ class PublicChatSessionMetadata(BaseModel):
             delegated_by_session_id=metadata.delegated_by_session_id,
             handed_off_from_expert_id=metadata.handed_off_from_expert_id,
             purpose=metadata.purpose,
-            pending_question=metadata.pending_question,
+            pending_question=PublicPendingQuestion.of(metadata.pending_question),
             onboarding_interview_stage=metadata.onboarding_interview_stage,
             onboarding_interview_ending=metadata.onboarding_interview_ending,
             onboarding_interview_first_task=metadata.onboarding_interview_first_task,
@@ -2070,6 +2095,7 @@ async def create_chat_session(
     for_workflow: bool = False,
     team_routine_id: str | None = None,
     team_routine_connection_ids: Sequence[str] = (),
+    keeps_no_tasks: bool = False,
 ) -> ChatSession:
     """Create a new chat session and persist it.
 
@@ -2107,6 +2133,8 @@ async def create_chat_session(
             not drop it and the expert is not read a second time.
         for_workflow: Whether a workflow opened it, itself or through a chat it
             opened. A tool that opens a chat for its own passes its chat's on.
+        keeps_no_tasks: Whether the turn that opens it kept no tasks, so the
+            work it hands over keeps none either (``tasks.whose.keeps_tasks``).
 
     Returns:
         The session as the database stores it, which a resend of the write,
@@ -2164,6 +2192,7 @@ async def create_chat_session(
         for_workflow=for_workflow,
     )
     session.metadata.team_expert = team_expert is not None
+    session.metadata.keeps_no_tasks = keeps_no_tasks
     if team_routine_id is not None:
         if team_expert is None or origin != "automation":
             raise ValueError("Only a team's expert, unattended, runs a team's routine")

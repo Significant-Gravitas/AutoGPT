@@ -6,9 +6,11 @@ import {
   PuzzleIcon,
 } from "@hugeicons/core-free-icons";
 import Image from "next/image";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { getBlockDisplayName } from "../../helpers/toolDisplay";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
+import { unnamedStepName } from "./cardWords";
 import { CARD, HALF, RESULT_GRID } from "./ResultCards";
 import {
   inline,
@@ -56,6 +58,7 @@ export function CardProviderIcon({
 const BLOCK_ICON = <Icon icon={PuzzleIcon} size={15} tone="secondary" />;
 
 export function BlockListCard({ blocks }: BlockListCardProps) {
+  const { tasksOn } = useContext(ChatCopyContext);
   return (
     <div className={RESULT_GRID}>
       {blocks.map((block, i) => {
@@ -83,7 +86,8 @@ export function BlockListCard({ blocks }: BlockListCardProps) {
                 tone="emphasis"
                 className="truncate"
               >
-                {getBlockDisplayName(block.name, block) ?? "Block"}
+                {getBlockDisplayName(block.name, block) ??
+                  unnamedStepName(tasksOn)}
               </Text>
               {str(block, "description") && (
                 <Text
@@ -109,7 +113,9 @@ export function BlockListCard({ blocks }: BlockListCardProps) {
 }
 
 export function BlockOutputCard({ output }: BlockOutputCardProps) {
-  const name = getBlockDisplayName(undefined, output) ?? "Block";
+  const { tasksOn } = useContext(ChatCopyContext);
+  const name =
+    getBlockDisplayName(undefined, output) ?? unnamedStepName(tasksOn);
   const ok = output.success !== false;
   const entries = Object.entries(
     output.outputs && typeof output.outputs === "object"

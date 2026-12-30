@@ -8,6 +8,7 @@ import {
   WrenchIcon,
 } from "@hugeicons/core-free-icons";
 import Link from "next/link";
+import { useContext } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
@@ -18,6 +19,8 @@ import { asObject, inline, resultItemKey, str } from "./resultHelpers";
 import { SubSessionLive, useSubSessionEffectiveStatus } from "./SubSessionLive";
 import { useCardExpertTitle } from "./useCardExpertTitle";
 import { BackgroundSubtaskStop } from "./BackgroundSubtaskStop";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
+import { openSubWorkLabel, stepCountLabel, subWorkCardName } from "./cardWords";
 import { Text } from "@/components/atoms/Text/Text";
 
 function agentHref(
@@ -176,6 +179,7 @@ export function AgentSavedCard({ output }: OutputCardProps) {
 }
 
 export function AgentPreviewCard({ output }: OutputCardProps) {
+  const { tasksOn } = useContext(ChatCopyContext);
   const name = str(output, "agent_name", "name") ?? "Workflow preview";
   const count =
     typeof output.node_count === "number" ? output.node_count : null;
@@ -202,7 +206,7 @@ export function AgentPreviewCard({ output }: OutputCardProps) {
       </div>
       {count !== null && (
         <span className="shrink-0 rounded-pill bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
-          {count} block{count === 1 ? "" : "s"}
+          {stepCountLabel(count, tasksOn)}
         </span>
       )}
     </div>
@@ -211,12 +215,17 @@ export function AgentPreviewCard({ output }: OutputCardProps) {
 
 interface SubSessionCardProps extends OutputCardProps {
   minimal?: boolean;
+  /** A teammate's run (delegated or handed off), not Otto's own part of
+   *  the task, so a missing name still reads "Expert". */
+  teammate?: boolean;
 }
 
 export function SubSessionCard({
   output,
   minimal = false,
+  teammate = false,
 }: SubSessionCardProps) {
+  const { tasksOn } = useContext(ChatCopyContext);
   const frozenStatus = str(output, "status");
   const response = str(output, "response");
   const link = str(output, "sub_autopilot_session_link");
@@ -234,7 +243,7 @@ export function SubSessionCard({
   const roleLabel = useCardExpertTitle(expert);
   const name =
     (expert && str(expert, "name")) ??
-    (background ? "Background subtask" : "Expert");
+    subWorkCardName(background, tasksOn, teammate);
   return (
     <div className={cn(CARD, "w-full rounded-2xl p-2.5")}>
       <div className="flex items-center gap-2.5">
@@ -266,7 +275,7 @@ export function SubSessionCard({
           ["running", "queued", "unknown"].includes(status ?? "") && (
             <BackgroundSubtaskStop sessionId={subSessionId} />
           )}
-        {link && <CardLink href={link} label="Open sub-session" />}
+        {link && <CardLink href={link} label={openSubWorkLabel(tasksOn)} />}
       </div>
       {!minimal && response && (
         <p className="mt-1.5 line-clamp-2 pl-9 text-caption text-foreground-tertiary">

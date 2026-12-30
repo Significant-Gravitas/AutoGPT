@@ -26,6 +26,7 @@ interface Props {
   avatarSize: number | null;
   onOpen: () => void;
   onDecide: (approved: boolean) => void;
+  approveVariant?: "primary" | "secondary";
 }
 
 export function HeldCallRow({
@@ -36,6 +37,7 @@ export function HeldCallRow({
   avatarSize,
   onOpen,
   onDecide,
+  approveVariant = "primary",
 }: Props) {
   const [confirmReject, setConfirmReject] = useState(false);
   const read = isHeldRead(approval);
@@ -136,7 +138,7 @@ export function HeldCallRow({
         ) : null}
         {isInformed(approval) ? (
           <Button
-            variant="primary"
+            variant={approveVariant}
             size="icon-sm"
             shape="soft"
             leadingIcon={Tick02Icon}

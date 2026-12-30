@@ -333,6 +333,40 @@ test.each([
   },
 );
 
+// A scope doubt is the Expert's own question; a risk keeps "safe" (attention.py `_gate_reason`).
+test.each([
+  [
+    "scope",
+    "I found 12 more studios that fit. Want me to include them?",
+    "I found 12 more studios that fit. Want me to include them?",
+  ],
+  [
+    "risk",
+    "This sends the list to your Slack.",
+    "Not sure this is safe. This sends the list to your Slack.",
+  ],
+  [null, "It sends mail.", "Not sure this is safe: It sends mail."],
+])(
+  "a supervisor's %s doubt shows on its row as Home's backend wrote it",
+  async (doubt, reason, description) => {
+    const review = heldReview({
+      id: `doubt-${doubt}`,
+      tool: "send_email",
+      reason,
+      reasonKind: "supervisor",
+      extra: doubt ? { doubt } : {},
+    });
+    mockDashboard([
+      { ...makeApproval(0), id: `approval-${doubt}`, description, review },
+    ]);
+
+    render(<HomeRecap />);
+
+    expect(await screen.findByText(description)).toBeDefined();
+    if (doubt === "scope") expect(screen.queryByText(/safe/)).toBeNull();
+  },
+);
+
 // Home's backend names the expert whose chat raised a block review
 // (attention.py `_waiting_on`); the row shows that line as written.
 test("a block review an expert raised in chat names the expert, not Otto", async () => {

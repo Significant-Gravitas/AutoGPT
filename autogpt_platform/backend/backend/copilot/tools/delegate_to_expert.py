@@ -36,7 +36,11 @@ from typing import Any
 from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
-from backend.copilot.context import get_current_envelope, get_current_permissions
+from backend.copilot.context import (
+    get_current_envelope,
+    get_current_permissions,
+    get_current_turn_id,
+)
 from backend.copilot.expert_reach import reaches_expert, still_reaches
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
@@ -51,9 +55,13 @@ from backend.copilot.sdk.session_waiter import (
     TurnNotDispatched,
     run_copilot_turn_via_queue,
 )
+from backend.copilot.tasks.early import start_given_work_soon
+from backend.copilot.tasks.gating import tasks_may_be_on
+from backend.copilot.tasks.whose import handed_over_task_keeping, keeps_tasks
 from backend.copilot.tree import TREE_KEY, SpawnRequest
 from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
+from backend.util.background import spawn_background_task
 
 from .base import BaseTool
 from .delegated_answer import SavedAnswer, answer_after_waiting, files_of_the_task
@@ -337,6 +345,13 @@ async def run_delegated_turn(
     drops a thread this call opened when its turn never reached it
     (``TurnNotDispatched`` is re-raised after). ``first_task`` marks the
     expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
+
+    With tasks on, the work sent to a thread this call opened is that
+    Expert's task from the moment it is sent (``_start_the_threads_task``).
+    That start is spawned before the send and may finish first; when the send
+    then raises ``TurnNotDispatched``, the thread is deleted and its task goes
+    with it, only because ``ExpertTask.Session`` cascades
+    (``delegate_to_expert_db_test``).
     """
     task_id = task_id or str(uuid.uuid4())
     started_at = time.monotonic()
@@ -357,6 +372,10 @@ async def run_delegated_turn(
             }
         except Exception as e:
             raise TurnNotDispatched(f"The task could not be prepared: {e}") from e
+        # Once the work is ready to send: a thread whose work never reached
+        # it is dropped, and must leave no task behind.
+        if opened_here:
+            _start_the_threads_task(user_id, session, inner_session_id, prompt)
         outcome, result = await run_copilot_turn_via_queue(
             session_id=inner_session_id,
             user_id=user_id,
@@ -497,6 +516,36 @@ def _of_target(
     )
 
 
+def _start_the_threads_task(
+    user_id: str, session: ChatSession, thread_id: str, prompt: str
+) -> None:
+    """Start the task of the work sent to a new thread, in that thread, with a
+    pointer in *session*'s chat: off the turn's path, never awaited, with a
+    time limit of its own (``early.start_given_work_soon``), so the start can
+    neither hold nor fail the delegation. Only where tasks may be on for
+    anyone; the start reads the account's flag before any task. A thread
+    opened before is left to start its own: only it knows which row is the
+    new work, and a refused send must leave no task behind. Never for a turn
+    that keeps no tasks (``whose.keeps_tasks``): one sent by someone other
+    than *session*'s creator, or in a team expert's chat."""
+    if not keeps_tasks(session, user_id):
+        return
+    if not tasks_may_be_on():
+        return
+    start = start_given_work_soon(
+        user_id,
+        from_session_id=session.session_id,
+        child_session_id=thread_id,
+        prompt=prompt,
+        turn_id=get_current_turn_id(),
+    )
+    try:
+        spawn_background_task(start, name=f"given-work-{thread_id[:8]}")
+    except Exception:
+        start.close()
+        logger.warning("Could not start the delegated work's task", exc_info=True)
+
+
 async def _spawn_note() -> str:
     """The tree's state for the result, or nothing: it is read after the task
     is queued, so failing here must not report that task as failed."""
@@ -570,7 +619,9 @@ async def _resolve_session(
 async def open_delegation_thread(
     user_id: str, session: ChatSession, target: Expert
 ) -> str:
-    """Open a fresh thread for *target*, delegated from *session*."""
+    """Open a fresh thread for *target*, delegated from *session*. A turn
+    that keeps no tasks opens one that keeps none: it is *user_id*'s, so its
+    own turns would otherwise start one (``whose.keeps_tasks``)."""
     new_session = await create_chat_session(
         user_id,
         dry_run=session.dry_run,
@@ -586,6 +637,7 @@ async def open_delegation_thread(
         # Decided here, from the expert row already in hand, so the
         # thread cannot pick up a looser default written in between.
         inherited_autopilot_mode=child_autopilot_mode(session, target.autopilot_mode),
+        **handed_over_task_keeping(session, user_id),
     )
     return new_session.session_id
 

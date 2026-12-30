@@ -6,12 +6,26 @@ import {
   goneElsewhere,
   previewText,
   queueItems,
+  reasonLine,
   receiptText,
   reviewAnswer,
   ruleOptions,
   seededReceipts,
   toApprovalItem,
 } from "../helpers";
+
+interface SupervisorLine {
+  reason: string;
+  doubt: string | null;
+  decided_by: string | null;
+  line: string;
+}
+
+// The web's copy, written by the server's own test (gate/supervisor_words_test.py),
+// read by relative path as expertPalette.test.ts reads the web's catalog.
+const supervisorLines = jest.requireActual<SupervisorLine[]>(
+  "../../../../../../../frontend/src/app/(platform)/copilot/components/ApprovalQueue/__tests__/supervisorLines.json",
+);
 
 function review(id: string, payload: unknown, extra: Partial<PendingReview> = {}): PendingReview {
   return {
@@ -144,7 +158,7 @@ test("a request asked again under the same review id is a new card", () => {
   expect(goneElsewhere([first], [again], new Set()).map((item) => item.key)).toEqual([first.key]);
 });
 
-test("counts the ids the server did not name, and shows an unnamed one as its id", () => {
+test("counts the ids the server did not name, and never shows an id as itself", () => {
   const item = toApprovalItem(
     review("a", {
       tool: "move_agents_to_folder",
@@ -159,10 +173,70 @@ test("counts the ids the server did not name, and shows an unnamed one as its id
       reference_totals: { agent_ids: 6 },
     }),
   );
-  expect(fieldRows(item)[0].value).toBe("Leads, w2, Digest +3 more");
-  expect(fieldRows(item, { full: true })[0].value).toBe(
-    "Leads, w2, Digest, Invoices, Triage, w6",
+  expect(fieldRows(item)[0].value).toBe("Leads, Digest, Invoices +3 more");
+  expect(fieldRows(item, { full: true })[0].value).toBe("Leads, Digest, Invoices, Triage +2 more");
+});
+
+test("shows only the inputs the server lists for the tool, in its order", () => {
+  const item = toApprovalItem(
+    review("a", {
+      tool: "run_sub_session",
+      arguments: {
+        prompt: "Use block:abc to find studios",
+        title: "Find studios",
+        summary: "Looks for studios near you.",
+        timeout: 280,
+        folder_id: "f1",
+      },
+      shown: ["summary", "folder_id", "title"],
+      fields: [{ key: "summary", label: "What it does" }],
+    }),
   );
+  expect(fieldRows(item).map((row) => [row.label, row.value])).toEqual([
+    ["What it does", "Looks for studios near you."],
+    ["Title", "Find studios"],
+  ]);
+});
+
+test("a request stored before the server listed its inputs shows every input", () => {
+  const item = toApprovalItem(review("a", email));
+  expect(item.shown).toBeNull();
+  expect(fieldRows(item).map((row) => row.key)).toEqual(["subject", "body"]);
+});
+
+test.each(supervisorLines)(
+  "words the supervisor's reason as the web and the server do: $line",
+  ({ reason, doubt, decided_by, line }) => {
+    const item = toApprovalItem(
+      review("a", { ...email, reason_kind: "supervisor", reason, doubt, decided_by }),
+    );
+    expect(reasonLine(item)).toBe(line);
+  },
+);
+
+test("a schedule shows only in words, and is left out when it has none", () => {
+  const item = toApprovalItem(
+    review("a", {
+      tool: "schedule_routine",
+      arguments: { title: "Digest", cron: "0 8 * * 1", delay_seconds: "soon" },
+      fields: [
+        { key: "cron", label: "Schedule", format: "cron" },
+        { key: "delay_seconds", label: "Starts in", format: "seconds" },
+      ],
+      shown: ["title", "cron", "delay_seconds"],
+    }),
+  );
+  const rows = Object.fromEntries(fieldRows(item).map((row) => [row.key, row.value]));
+  expect(Object.keys(rows)).toEqual(["title", "cron"]);
+  expect(rows.cron).toMatch(/^Every Monday at 8:00/);
+  const custom = toApprovalItem(
+    review("a", {
+      tool: "schedule_routine",
+      arguments: { cron: "*/5 * * * *" },
+      fields: [{ key: "cron", label: "Schedule", format: "cron" }],
+    }),
+  );
+  expect(fieldRows(custom)[0].value).toBe("On a custom schedule");
 });
 
 test("the full request lists every value; the card cuts a long list short", () => {

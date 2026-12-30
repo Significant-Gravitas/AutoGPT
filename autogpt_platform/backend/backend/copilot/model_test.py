@@ -190,6 +190,34 @@ def test_a_session_saved_before_folders_existed_has_none() -> None:
     assert ChatSessionMetadata().local_folders == []
 
 
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"text": "Which list?", "asked_at": "2026-12-03T09:30:00+00:00"},
+        {
+            "text": "Which headline?",
+            "asked_at": "2026-12-03T09:30:00+00:00",
+            "options": ["Order deadlines", "A short thank-you"],
+            "allow_multiple": False,
+        },
+    ],
+    ids=["stored-before-choices", "with-choices"],
+)
+def test_the_session_response_keeps_the_question_as_it_always_was(stored):
+    """The choices a question offered are read by the tasks API alone; the
+    chat session response sends the question as before, choices or not."""
+    metadata = ChatSessionMetadata.model_validate({"pending_question": stored})
+
+    public = PublicChatSessionMetadata.from_internal(
+        metadata, for_creator=True
+    ).model_dump(mode="json")
+
+    assert public["pending_question"] == {
+        "text": stored["text"],
+        "asked_at": "2026-12-03T09:30:00Z",
+    }
+
+
 def test_public_session_metadata_carries_the_interview_stage() -> None:
     metadata = ChatSessionMetadata(
         kind=ONBOARDING_INTERVIEW_KIND,

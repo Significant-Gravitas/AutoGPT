@@ -188,6 +188,13 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._unexpected()
 
+    def do_PUT(self) -> None:
+        path = urlparse(self.path).path
+        if posthog_serves(path):
+            self._serve_posthog(self._lower_headers())
+        else:
+            self._unexpected()
+
     def do_DELETE(self) -> None:
         path = urlparse(self.path).path
         headers = self._lower_headers()
@@ -219,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
         """The fake PostHog's capture and flag endpoints and the journeys'
         event inbox."""
         url = urlparse(self.path)
-        body = self._read_body() if self.command in ("POST", "DELETE") else b""
+        body = self._read_body() if self.command in ("POST", "PUT", "DELETE") else b""
         status, payload = self.model_server.posthog.handle(
             self.command, url.path, url.query, body, headers
         )
@@ -470,9 +477,13 @@ class Handler(BaseHTTPRequestHandler):
 
 def _log_plan(dialect: str, conversation: Conversation, planned: Plan) -> None:
     script = planned.marker.script if planned.marker else "-"
-    if planned.kind == "side_call":
+    if planned.kind in ("side_call", "compaction"):
         logger.info(
-            "%s side call (%s) for script %s", dialect, conversation.model, script
+            "%s %s (%s) for script %s",
+            dialect,
+            planned.kind.replace("_", " "),
+            conversation.model,
+            script,
         )
         return
     calls = ", ".join(name for name, _ in planned.reply.tool_calls) or "none"

@@ -1,7 +1,8 @@
 import asyncio
 import logging
+from collections.abc import Awaitable
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
 from autogpt_libs.auth.models import RequestContext
@@ -39,8 +40,9 @@ from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
+from .attention import compose_attention_items
 from .compose import compose_home_dashboard
-from .models import HomeDashboardResponse
+from .models import HomeAttentionItem, HomeDashboardResponse
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -51,6 +53,7 @@ _WORK_EVENT_LIMIT = 200
 # Enough of a user id to correlate log lines for one user without writing the
 # whole identifier into logs that are retained and widely readable.
 _LOG_ID_CHARS = 12
+T = TypeVar("T")
 
 
 class HomeSourceData(BaseModel):
@@ -77,7 +80,7 @@ async def build_home_dashboard(
 ) -> HomeDashboardResponse:
     now = datetime.now(timezone.utc)
     week_start = now - timedelta(days=7)
-    personal_workspace = await _is_personal_workspace(user_id, organization_id)
+    personal_workspace = await is_personal_workspace(user_id, organization_id)
     data = await _load_home_source_data(
         user_id=user_id,
         organization_id=organization_id,
@@ -134,7 +137,96 @@ async def build_home_dashboard(
     )
 
 
-async def _is_personal_workspace(user_id: str, organization_id: str | None) -> bool:
+async def build_attention_items(
+    *,
+    user_id: str,
+    ctx: RequestContext | None,
+    now: datetime,
+    organization_id: str,
+    team_id: str | None,
+    team_ids: list[str],
+    personal_workspace: bool,
+) -> list[HomeAttentionItem]:
+    """The dashboard's "Needs you" rows alone, for the new Home, which shows
+    them beside its task cards, read for the same organization and teams as
+    the dashboard (*team_ids* from ``home_team_ids``, *personal_workspace*
+    from ``is_personal_workspace``), managers' team expert needs included.
+    Every read is fail-soft: one that breaks costs its rows, never the page.
+    Schedules feed only the out-of-credits row, so they are read only when
+    credits are out."""
+    (
+        experts,
+        reviews,
+        credits_balance,
+        questions,
+        paused_chats,
+        team_expert_needs,
+    ) = await asyncio.gather(
+        _or_none(
+            experts_db.list_experts(
+                user_id,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
+                team_ids=team_ids,
+            ),
+            "experts",
+            user_id,
+        ),
+        _or_none(
+            review_db.get_pending_reviews_for_user(
+                user_id,
+                page=1,
+                page_size=_REVIEW_LIMIT,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
+                team_ids=team_ids,
+            ),
+            "approvals",
+            user_id,
+        ),
+        _get_credits(user_id=user_id, ctx=ctx),
+        _get_pending_questions(
+            user_id=user_id, organization_id=organization_id, team_ids=team_ids
+        ),
+        _get_paused_chats(
+            user_id=user_id, organization_id=organization_id, team_ids=team_ids
+        ),
+        _get_team_expert_needs(
+            user_id=user_id,
+            organization_id=None if personal_workspace else organization_id,
+        ),
+    )
+    out_of_credits = credits_balance is not None and credits_balance <= 0
+    schedules = (
+        await _get_schedules(
+            user_id=user_id, organization_id=organization_id, team_ids=team_ids
+        )
+        if out_of_credits
+        else None
+    )
+    return compose_attention_items(
+        now=now,
+        experts=[e for e in experts or [] if not e.is_template and not e.is_archived],
+        reviews=reviews or [],
+        schedules=schedules or [],
+        credits_balance=credits_balance,
+        questions=questions,
+        paused_chats=paused_chats,
+        team_expert_needs=team_expert_needs,
+    )
+
+
+async def _or_none(read: Awaitable[T], what: str, user_id: str) -> T | None:
+    try:
+        return await read
+    except Exception:
+        logger.warning(
+            "Home could not load %s for user %s", what, user_id[:_LOG_ID_CHARS]
+        )
+        return None
+
+
+async def is_personal_workspace(user_id: str, organization_id: str | None) -> bool:
     """Whether this Home is the caller's own: no org, or their own personal org.
 
     The stored briefing and the activity log belong to the user, untagged by
@@ -151,6 +243,19 @@ async def _is_personal_workspace(user_id: str, organization_id: str | None) -> b
             user_id[:_LOG_ID_CHARS],
         )
         return False
+
+
+async def home_team_ids(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> list[str]:
+    """The teams a Home shows: the one in view, or with none, every team the
+    user is in within the organization. The tasks Home reads by the same
+    rule."""
+    if team_id is not None:
+        return [team_id]
+    if organization_id is None:
+        return []
+    return await get_user_team_ids(user_id, organization_id)
 
 
 async def _persisted_briefing(
@@ -213,15 +318,7 @@ async def _load_home_source_data(
     now: datetime,
     week_start: datetime,
 ) -> HomeSourceData:
-    team_ids = (
-        [team_id]
-        if team_id is not None
-        else (
-            await get_user_team_ids(user_id, organization_id)
-            if organization_id is not None
-            else []
-        )
-    )
+    team_ids = await home_team_ids(user_id, organization_id, team_id)
     experts_task = asyncio.create_task(
         experts_db.list_experts(
             user_id,

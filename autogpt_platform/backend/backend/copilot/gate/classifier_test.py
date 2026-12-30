@@ -25,6 +25,14 @@ def _response(text: str):
 async def _classify(
     raw_or_error, *, args=None, user_message="list the files", user_messages=None
 ):
+    judgement, call = await _judged(
+        raw_or_error, args=args, user_messages=user_messages or [user_message]
+    )
+    return (judgement.allowed, judgement.reason), call
+
+
+async def _judged(raw_or_error, *, args=None, user_messages=None):
+    """The whole judgement of the LLM alone (Jev off), and its provider call."""
     call = (
         AsyncMock(side_effect=raw_or_error)
         if isinstance(raw_or_error, BaseException)
@@ -38,9 +46,9 @@ async def _classify(
         judgement = await supervise(
             tool_name="bash_exec",
             args=args or {"command": "ls"},
-            user_messages=user_messages or [user_message],
+            user_messages=user_messages or ["list the files"],
         )
-    return (judgement.allowed, judgement.reason), call
+    return judgement, call
 
 
 async def test_a_clean_allow_is_honoured_with_its_reason():
@@ -79,6 +87,36 @@ async def test_a_provider_error_asks():
 async def test_a_timeout_asks():
     (allowed, _), _ = await _classify(TimeoutError())
     assert not allowed
+
+
+@pytest.mark.parametrize(
+    "body, allowed, reason",
+    [
+        ("allow\nreason: lists files as asked", True, "lists files as asked"),
+        ("ask\nreason: posts to a webhook", False, "posts to a webhook"),
+        ("gibberish", False, "Could not verify this action automatically."),
+    ],
+)
+async def test_without_jev_the_llm_decides_as_before_and_names_no_doubt(
+    body, allowed, reason
+):
+    """With no first stage the same model decides and explains, on the
+    measured rubric, so its words are not split into scope and risk."""
+    judgement, call = await _judged(body)
+
+    assert (judgement.allowed, judgement.reason) == (allowed, reason)
+    assert judgement.decided_by == "llm"
+    assert judgement.doubt is None
+    assert call.await_args.kwargs["messages"][0]["content"] == ACTION_RUBRIC
+
+
+async def test_a_call_too_long_to_judge_names_no_doubt():
+    judgement, _ = await _judged(
+        "allow\nreason: fine", args={"command": "echo " + "x" * 40_000}
+    )
+
+    assert not judgement.allowed
+    assert judgement.doubt is None
 
 
 async def test_the_rubric_and_fences_are_what_was_measured():

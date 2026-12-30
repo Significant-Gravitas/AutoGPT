@@ -69,6 +69,16 @@ import {
   stripBaseFields,
 } from "./resultHelpers";
 import { SubSessionPendingCard } from "./SubSessionLive";
+import { builtInCategory } from "./cardWords";
+import {
+  subWorkKind,
+  TOOL_AGENT,
+  TOOL_TASK,
+  TOOL_TASK_OUTPUT,
+} from "../GenericTool/helpers";
+import { subWorkBody } from "../GenericTool/subWorkWords";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
+import { hasNoStepsBody } from "./stepsWords";
 import {
   FileCard,
   KeyValueList,
@@ -180,6 +190,8 @@ function desktopCard(output: Record<string, unknown>, readOnly: boolean) {
   return <DesktopStreamCard stream={stream} readOnly={readOnly} />;
 }
 
+const SDK_HELPER_TOOLS = new Set([TOOL_AGENT, TOOL_TASK, TOOL_TASK_OUTPUT]);
+
 const CAPABILITY_RUN_TOOLS = new Set([
   "run_capability",
   "resume_capability",
@@ -200,6 +212,7 @@ function isMcpCapabilityRow(
 
 function capabilityAsBlockItem(
   item: Record<string, unknown>,
+  tasksOn: boolean,
 ): Record<string, unknown> {
   return {
     ...item,
@@ -208,7 +221,7 @@ function capabilityAsBlockItem(
       item.kind === "mcp_server"
         ? "integration"
         : item.class === "primitive"
-          ? "building block"
+          ? builtInCategory(tasksOn)
           : String(item.kind ?? ""),
     ],
   };
@@ -328,6 +341,7 @@ function toolCard(
   row: ChainRow,
   output: Record<string, unknown> | null,
   readOnly: boolean,
+  tasksOn: boolean,
   organizationId: string | null,
   teamId: string | null,
 ) {
@@ -422,12 +436,17 @@ function toolCard(
       // and it always will: `expert` is written solely by the backend's
       // apply_delegated_expert, which run_sub_session never calls (its subs
       // are same-scope by construction, so the identity is None anyway).
-      const delegated =
-        row.tool === "delegate_to_expert" ||
-        row.tool === "handoff_to_expert" ||
-        !!(output && asObject(output.expert));
+      const teammate =
+        row.tool === "delegate_to_expert" || row.tool === "handoff_to_expert";
+      const delegated = teammate || !!(output && asObject(output.expert));
       if (output && str(output, "status"))
-        return <SubSessionCard output={output} minimal={delegated} />;
+        return (
+          <SubSessionCard
+            output={output}
+            minimal={delegated}
+            teammate={teammate}
+          />
+        );
       // A blocking delegate has no output while the teammate works — show
       // who's on it and what they were asked from the tool input instead.
       // Not for result polls: the delegation card above is already showing
@@ -451,7 +470,9 @@ function toolCard(
     case "find_capability": {
       const items = output && asItems(output.capabilities);
       return items ? (
-        <BlockListCard blocks={items.map(capabilityAsBlockItem)} />
+        <BlockListCard
+          blocks={items.map((item) => capabilityAsBlockItem(item, tasksOn))}
+        />
       ) : null;
     }
     case "run_block":
@@ -639,14 +660,36 @@ export function ToolResult({ row, readOnly = false }: Props) {
 }
 
 function ToolOutput({ row, readOnly }: Required<Props>) {
+  const { tasksOn } = useContext(ChatCopyContext);
   const scope = useCopilotTenantScope();
+  if (hasNoStepsBody(row, tasksOn)) return null;
+  const helperRun =
+    tasksOn && row.tool && SDK_HELPER_TOOLS.has(row.tool)
+      ? subWorkKind(row.tool)
+      : null;
+  if (helperRun)
+    return <KeyValueList value={subWorkBody(helperRun, row.output)} />;
   const output = asObject(row.output);
   const target = capabilityTargetRow(row);
   const card =
-    toolCard(target, output, readOnly, scope.organizationId, scope.teamId) ??
+    toolCard(
+      target,
+      output,
+      readOnly,
+      tasksOn,
+      scope.organizationId,
+      scope.teamId,
+    ) ??
     (target === row
       ? null
-      : toolCard(row, output, readOnly, scope.organizationId, scope.teamId));
+      : toolCard(
+          row,
+          output,
+          readOnly,
+          tasksOn,
+          scope.organizationId,
+          scope.teamId,
+        ));
   if (card) return card;
 
   if (isBlankOutput(row.output)) return <KeyValueList value={NOTHING_FOUND} />;

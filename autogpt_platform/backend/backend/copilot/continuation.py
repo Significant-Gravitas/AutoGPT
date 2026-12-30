@@ -1,4 +1,5 @@
-"""Picking a paused task back up: now ("Keep going") or when the budget resets.
+"""Picking a paused task back up: now ("Keep going") or when the budget resets,
+and a stuck task's "Try again", which starts from the step that did not work.
 
 Both run as a turn whose message is a system note rather than a user message:
 the chat shows what happened in grey, and the model gets the same instruction
@@ -19,10 +20,15 @@ RESUMED_AT_RESET_NOTE = (
     "from the checkpoint above."
 )
 
+TRY_AGAIN_NOTE = (
+    f"{COPILOT_SYSTEM_PREFIX} Try again: pick the task up from the step that "
+    "didn't work."
+)
+
 
 # Rows that start a turn rather than end one: not markers, so an error or
 # a pause after one still gets its own row.
-KICKOFF_NOTES = frozenset({KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE})
+KICKOFF_NOTES = frozenset({KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE, TRY_AGAIN_NOTE})
 
 
 def as_model_prompt(message: str) -> str:

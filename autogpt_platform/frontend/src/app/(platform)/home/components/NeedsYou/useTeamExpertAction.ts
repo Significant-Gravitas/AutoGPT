@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
   approveTeamExpertSpending,
@@ -20,8 +20,13 @@ export const TEAM_EXPERT_LABELS: Record<
   take_over: { ask: "Take it over", done: "It's yours now" },
 };
 
-/** What someone who manages a team's experts does about one of the items. */
-export function useTeamExpertAction(item: HomeAttentionItem) {
+/** What someone who manages a team's experts does about one of the items.
+ *  Then the list the item came from is read again (dev's Home dashboard,
+ *  or the tasks feed with tasks on). */
+export function useTeamExpertAction(
+  item: HomeAttentionItem,
+  refreshKey: QueryKey = getGetHomeDashboardQueryKey(),
+) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [isPending, setIsPending] = useState(false);
@@ -49,9 +54,7 @@ export function useTeamExpertAction(item: HomeAttentionItem) {
     } finally {
       setIsPending(false);
       // Also after a failure: someone else may have seen to it. Nothing here waits.
-      void queryClient.invalidateQueries({
-        queryKey: getGetHomeDashboardQueryKey(),
-      });
+      void queryClient.invalidateQueries({ queryKey: refreshKey });
     }
   }
 

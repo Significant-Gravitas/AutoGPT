@@ -14,7 +14,9 @@ import {
   useAppSidebarToggle,
 } from "@/components/layout/AppSidebar/components/AppSidebarTrigger/AppSidebarTrigger";
 import { cn } from "@/lib/utils";
+import { useContext } from "react";
 import type { ExpertIdentity } from "../../../useExpertMap";
+import { ChatCopyContext } from "../ChatCopyContext";
 import { ExpertAvatar } from "./ExpertAvatar/ExpertAvatar";
 
 // Otto's product-facing title when a session carries no expert identity.
@@ -60,12 +62,16 @@ export function ThreadHeader({
   const roleLabel = getExpertTitle(jobTitle, role);
   const hasSidebar = Boolean(useAppSidebarToggle());
   const hasSidebarButton = floatingControls === "newLayout" && hasSidebar;
+  // With tasks on, a jump lands a card where the chat's first message sits,
+  // so the chip sits a little higher and clears that room.
+  const { tasksOn } = useContext(ChatCopyContext);
 
   return (
     <div data-testid="expert-thread-header" className="relative z-sticky h-0">
       <div
         className={cn(
           "pointer-events-none absolute inset-x-0 top-3 flex justify-start px-4",
+          tasksOn && "top-2",
           floatingControls && floatingControlsClassName[floatingControls],
         )}
       >

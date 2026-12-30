@@ -1,0 +1,110 @@
+{
+  "description": "Told to go on, the expert finishes the product brief. Its task notes (the <expert_task> block) must tell it that a step name uses the short form PM, so it writes the steps out in full as it ticks them, and saves brief.md. It offers a plain next step, then tries to put a 19-word question in its place; a next step's question must be under 15 words, so the tool refuses that one and the card keeps the plain question. expert-tasks-journey.spec.ts follows it (journey 31).",
+  "title": "The product brief",
+  "turns": [
+    {
+      "expect_user_text": "uses PM",
+      "text": "Carrying on with the brief.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Read the product manager's notes",
+                "status": "completed",
+                "activeForm": "Reading the product manager's notes"
+              },
+              {
+                "content": "Draft the product brief",
+                "status": "completed",
+                "activeForm": "Drafting the product brief"
+              }
+            ]
+          }
+        },
+        {
+          "name": "write_workspace_file",
+          "input": {
+            "filename": "brief.md",
+            "content": "# Product brief\n\nWho it is for, what it does and what comes first.\n"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 900,
+        "output_tokens": 80,
+        "cache_read_input_tokens": 25400,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "write_workspace_file",
+          "contains": "brief.md"
+        }
+      ],
+      "expect_tools_offered": ["offer_next_step"],
+      "text": "Both steps are done.",
+      "tool_calls": [
+        {
+          "name": "offer_next_step",
+          "input": {
+            "ask": "Want me to turn the brief into a one-page summary?",
+            "button": "Yes, write the summary",
+            "title": "A one-page summary of the brief",
+            "prompt": "Turn the product brief into a one-page summary."
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 26200,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "offer_next_step",
+          "contains": "Offered"
+        }
+      ],
+      "text": "Or a wider look first.",
+      "tool_calls": [
+        {
+          "name": "offer_next_step",
+          "input": {
+            "ask": "Want me to run a review-mining pass across the top three tools to see what real users complain about?",
+            "button": "Yes, run it",
+            "title": "What users of the top three tools complain about",
+            "prompt": "Read reviews of the top three tools and list what real users complain about."
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 26900,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "offer_next_step",
+          "contains": "under 15 words"
+        }
+      ],
+      "text": "The product brief is in brief.md.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 15,
+        "cache_read_input_tokens": 27500,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

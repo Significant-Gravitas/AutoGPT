@@ -2,7 +2,7 @@
 
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { DEFAULT_AUTOPILOT_MODE } from "@/app/(platform)/copilot/autopilotModeStore";
-import { AUTOPILOT_MODE_OPTIONS } from "@/app/(platform)/copilot/components/ChatInput/components/AutopilotModeSelector/helpers";
+import { modeOptions } from "@/app/(platform)/copilot/components/ChatInput/components/AutopilotModeSelector/helpers";
 import { UnsupervisedConfirmDialog } from "@/app/(platform)/copilot/components/ChatInput/components/AutopilotModeSelector/UnsupervisedConfirmDialog";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -21,6 +21,7 @@ export function ExpertModeSection({ expert }: Props) {
 }
 
 function ExpertModeOptions({ expert }: Props) {
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   const {
     mode,
     isPending,
@@ -48,7 +49,7 @@ function ExpertModeOptions({ expert }: Props) {
         <legend className="sr-only">
           Approval mode for new chats with {expert.name}
         </legend>
-        {AUTOPILOT_MODE_OPTIONS.map((option) => {
+        {modeOptions(tasksOn).map((option) => {
           const isSelected = option.value === mode;
           return (
             <label

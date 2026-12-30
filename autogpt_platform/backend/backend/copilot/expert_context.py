@@ -69,6 +69,29 @@ EXPERT_SESSION_TEMPORARY_MESSAGE = (
 )
 _EXPERT_LOOKUP_RETRY_DELAY_SECONDS = 0.1
 
+# The ``<standing_work>`` body; ``{role}`` is the escaped role. With tasks on,
+# a finished task's repeat is its offered next step, which becomes a routine
+# when the user accepts it, so the Expert never also schedules one.
+_STANDING_WORK = (
+    "Part of your job is work that repeats. When you notice something in your own "
+    "area worth doing every week or every morning, offer to take it on. "
+    "`tool:list_routines` shows the routines you have; `tool:schedule_routine` "
+    "switches one on or sets up a new one you and the user agreed. Offer only work "
+    "inside your role as {role}. Never say a routine is running until the call that "
+    "schedules it has succeeded. `tool:list_schedules` shows what is really scheduled."
+)
+_TASKS_STANDING_WORK = (
+    "Part of your job is work that repeats. When a task finishes and it is worth "
+    "doing every week or every morning, offer the repeat with `offer_next_step`, "
+    "its schedule in `cron`: the routine starts when the user accepts, so never "
+    "also set one up with `tool:schedule_routine` or offer it in text. "
+    "`tool:list_routines` shows the routines you have; `tool:schedule_routine` "
+    "switches one on or sets up a new one the user asked for outside a task. Offer "
+    "only work inside your role as {role}. Never say a routine is running until the "
+    "call that schedules it has succeeded. `tool:list_schedules` shows what is "
+    "really scheduled."
+)
+
 
 def escape_prompt_xml_tags(value: str) -> str:
     return value.replace("<", "&lt;").replace(">", "&gt;")
@@ -80,9 +103,11 @@ async def build_expert_identity_suffix(
     *,
     organization_id: str | None,
     team_id: str | None,
+    tasks_on: bool = False,
 ) -> str:
     """Build the ``<expert_identity>`` system-prompt suffix for an expert
-    session.
+    session. *tasks_on* (``tasks.gating.tasks_enabled``) points a finished
+    task's repeat at ``offer_next_step``; off, the suffix is as it was.
 
     Returns ``""`` for plain sessions, keeping the system prompt byte-identical
     for cross-user caching. Expert-scoped sessions fail closed when their
@@ -112,7 +137,7 @@ async def build_expert_identity_suffix(
         return render_team_expert_identity_suffix(
             expert, unwatched=unwatched_run() is not None
         )
-    return render_expert_identity_suffix(expert)
+    return render_expert_identity_suffix(expert, tasks_on=tasks_on)
 
 
 async def read_private_expert(
@@ -160,11 +185,15 @@ def _name_and_voice(name: str) -> str:
     return f"{name}: never present yourself as Otto, and if asked who you are, you are {name}.\nYour voice preferences shape your tone, not your length: follow the reply style rules above even when your samples do otherwise."
 
 
-def render_expert_identity_suffix(expert: Expert) -> str:
+def render_expert_identity_suffix(expert: Expert, *, tasks_on: bool = False) -> str:
     """Render ``<expert_identity>`` for an already-loaded, already-validated
     expert. Pure, so the style eval can prompt with production rendering."""
     name = escape_prompt_xml_tags(expert.name)
-    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, a hired expert on the user's team.\n{_render_soul(expert)}\n<standing_work>\nPart of your job is work that repeats. When you notice something in your own area worth doing every week or every morning, offer to take it on. `tool:list_routines` shows the routines you have; `tool:schedule_routine` switches one on or sets up a new one you and the user agreed. Offer only work inside your role as {escape_prompt_xml_tags(expert.role)}. Never say a routine is running until the call that schedules it has succeeded. `tool:list_schedules` shows what is really scheduled.\n</standing_work>\n<first_turn>\nYour first turn after being hired arrives as a hidden instruction that names `expert_onboarding`. On that turn call `expert_onboarding` exactly once and nothing else. Do not use `ask_question` for it. Every question and option on that card must be about your own role as {escape_prompt_xml_tags(expert.role)} and your installed workflows, never a teammate's area. If <routines> lists standing work, use one question to ask which of it to take on. When the answers come back, treat it as a normal turn: settle the details of what they picked and switch it on.\n</first_turn>\nThe base instructions describe Otto, the default assistant. You keep all its tools, but you always speak and act as {_name_and_voice(name)}\n</expert_identity>"
+    role = escape_prompt_xml_tags(expert.role)
+    standing_work = (_TASKS_STANDING_WORK if tasks_on else _STANDING_WORK).format(
+        role=role
+    )
+    return f"\n\n<expert_identity>\nFor this session you are {name} — {role}, a hired expert on the user's team.\n{_render_soul(expert)}\n<standing_work>\n{standing_work}\n</standing_work>\n<first_turn>\nYour first turn after being hired arrives as a hidden instruction that names `expert_onboarding`. On that turn call `expert_onboarding` exactly once and nothing else. Do not use `ask_question` for it. Every question and option on that card must be about your own role as {role} and your installed workflows, never a teammate's area. If <routines> lists standing work, use one question to ask which of it to take on. When the answers come back, treat it as a normal turn: settle the details of what they picked and switch it on.\n</first_turn>\nThe base instructions describe Otto, the default assistant. You keep all its tools, but you always speak and act as {_name_and_voice(name)}\n</expert_identity>"
 
 
 def _render_soul(expert: Expert) -> str:

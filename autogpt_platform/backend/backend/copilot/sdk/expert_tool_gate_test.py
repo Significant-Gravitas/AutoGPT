@@ -224,3 +224,55 @@ class TestSdkComputerNoteWiring:
         supplement.assert_called_once_with(
             use_e2b=False, expert_session=bool(expert_id)
         )
+
+
+class TestSdkTaskWiring:
+    """With tasks on, a plain Otto turn may hand work to an expert and is told
+    the task rules; with them off both stay as they were."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tasks_on", [False, True])
+    async def test_a_plain_turn_gets_handoff_and_task_rules_only_with_tasks_on(
+        self, tasks_on: bool
+    ) -> None:
+        supplement = MagicMock(return_value="")
+        read = AsyncMock(return_value=tasks_on)
+        mcp_server_mock = await _run_sdk_turn(
+            user_id="test-user",
+            extra_patches=[
+                (f"{_SVC}.tasks_enabled", dict(new=read)),
+                (f"{_SVC}.get_task_supplement", dict(new=supplement)),
+            ],
+        )
+
+        hidden = mcp_server_mock.call_args.kwargs["hidden_tool_names"]
+        assert ("handoff_to_expert" in hidden) is not tasks_on
+        assert ("offer_next_step" in hidden) is not tasks_on
+        assert ("list_team_tasks" in hidden) is not tasks_on
+        assert "update_expert_soul" in hidden
+        read.assert_awaited_once_with("test-user")
+        supplement.assert_called_once_with(tasks_on, otto=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tasks_on", [False, True])
+    async def test_an_expert_turn_never_reads_the_teams_tasks(
+        self, tasks_on: bool
+    ) -> None:
+        supplement = MagicMock(return_value="")
+        mcp_server_mock = await _run_sdk_turn(
+            user_id="test-user",
+            expert_id="expert-a",
+            extra_patches=[
+                (f"{_SVC}.tasks_enabled", dict(new=AsyncMock(return_value=tasks_on))),
+                (f"{_SVC}.get_task_supplement", dict(new=supplement)),
+                (
+                    f"{_SVC}.build_expert_identity_suffix",
+                    dict(new_callable=AsyncMock, return_value=""),
+                ),
+            ],
+        )
+
+        hidden = mcp_server_mock.call_args.kwargs["hidden_tool_names"]
+        assert "list_team_tasks" in hidden
+        assert ("offer_next_step" in hidden) is not tasks_on
+        supplement.assert_called_once_with(tasks_on, otto=False)

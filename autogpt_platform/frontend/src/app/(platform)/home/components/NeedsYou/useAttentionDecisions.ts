@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
@@ -6,7 +6,14 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 
-export function useAttentionDecisions() {
+interface Args {
+  /** The query that serves the rows; Home's dashboard by default. */
+  refreshKey?: QueryKey;
+}
+
+export function useAttentionDecisions({
+  refreshKey = getGetHomeDashboardQueryKey(),
+}: Args = {}) {
   const queryClient = useQueryClient();
   const { processReviews } = useProcessReviews();
   const { toast } = useToast();
@@ -44,9 +51,7 @@ export function useAttentionDecisions() {
         action: approved ? "approve" : "decline",
       });
       toast({ title: approved ? "Approved" : "Declined" });
-      await queryClient.invalidateQueries({
-        queryKey: getGetHomeDashboardQueryKey(),
-      });
+      await queryClient.invalidateQueries({ queryKey: refreshKey });
     } catch (error) {
       toast({
         title: approved ? "Could not approve" : "Could not decline",

@@ -4,8 +4,10 @@ import { isLocalStack } from "./journey-user";
 /**
  * The journeys stack's PostHog is a fake in the scripted_model service
  * (autogpt_platform/scripted_model/README.md, "Fake PostHog"). Every event the
- * backend sends lands in its inbox, in the order received; these read it. The
- * browser's PostHog never goes there (analytics-capture.ts reads that).
+ * backend sends lands in its inbox, in the order received; these read it. It
+ * also answers the backend's flag reads with the flags a journey set for the
+ * account (`setAccountFlags`). The browser's PostHog never goes there
+ * (analytics-capture.ts reads that).
  */
 const FAKE_POSTHOG_URL =
   process.env.PLAYWRIGHT_FAKE_POSTHOG_URL ?? "http://localhost:4010";
@@ -40,6 +42,34 @@ export async function requireFakePostHog() {
       `the fake PostHog isn't answering at ${FAKE_POSTHOG_URL}. Start the ` +
         "stack with docker-compose.journeys.yml (see " +
         "src/playwright/journeys/README.md).",
+    );
+  }
+}
+
+/**
+ * Sets the flags the fake PostHog serves the backend for this account alone,
+ * replacing any set before: `true` or `false`, a variant key, or a JSON
+ * payload. Every other account reads every flag as with PostHog off.
+ */
+export async function setAccountFlags(
+  distinctID: string,
+  flags: Record<string, unknown>,
+) {
+  const response = await fetch(flagsURL(distinctID), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(flags),
+    signal: AbortSignal.timeout(FAKE_READ_TIMEOUT_MS),
+  }).catch((error: unknown) => {
+    throw new Error(
+      `the fake PostHog isn't answering at ${FAKE_POSTHOG_URL} (${String(error)}). ` +
+        "Start the stack with docker-compose.journeys.yml.",
+    );
+  });
+  if (!response.ok) {
+    throw new Error(
+      `setting the fake PostHog's flags for ${distinctID}: HTTP ` +
+        `${response.status} ${await response.text()}`,
     );
   }
 }
@@ -164,6 +194,10 @@ export async function expectLastMarketingConsent(
     if (Date.now() >= holdsUntil) return;
     await new Promise((resolve) => setTimeout(resolve, ABSENCE_READ_EVERY_MS));
   }
+}
+
+function flagsURL(distinctID: string) {
+  return `${FAKE_POSTHOG_URL}/__posthog__/flags?${new URLSearchParams({ distinct_id: distinctID })}`;
 }
 
 function inboxURL(distinctID: string) {

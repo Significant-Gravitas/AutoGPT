@@ -115,9 +115,13 @@ class CardWords(BaseModel):
 
 
 def refusal_message(
-    reason: str, review_id: str | None, stopped: Stopped | None = None
+    reason: str,
+    review_id: str | None,
+    stopped: Stopped | None = None,
+    result_call_id: str | None = None,
 ) -> str:
-    """What the assistant reads in place of a result."""
+    """What the assistant reads in place of a result. *result_call_id* is the
+    identical call whose waiting card answers this one: the result names it."""
     if stopped is not None:
         return (
             "Nothing ran, and the user has not been asked. "
@@ -128,10 +132,16 @@ def refusal_message(
             f"Nothing ran. {reason} Tell the user what you wanted to do and why, "
             "then stop. Do not retry or reach the same effect another way."
         )
+    names = (
+        f"naming call {result_call_id}, the identical call that opened the "
+        "card; nothing else arrives for this one"
+        if result_call_id
+        else "naming this call"
+    )
     return (
         f"Held for the user's approval (review {review_id}); nothing has run "
         f"yet. {reason} If they approve, the result arrives later as a "
-        "<held_call_result> naming this call. Carry on with whatever does not "
+        f"<held_call_result> {names}. Carry on with whatever does not "
         "depend on it. Do not retry it or reach the same effect another way."
     )
 

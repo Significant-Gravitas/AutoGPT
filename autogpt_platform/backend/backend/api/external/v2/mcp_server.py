@@ -132,6 +132,8 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "request_credential_grant": "no API-key permission for expert teams yet",
     "list_routines": "no API-key permission for expert teams yet",
     "schedule_routine": "no API-key permission for expert teams yet",
+    "offer_next_step": "a card under an expert's reply in a chat session",
+    "list_team_tasks": "no API-key permission for expert teams yet",
     "read_last_result": "only in a run of a team expert's routine",
     # Copilot-internal knowledge stores (feature-flagged / prompt-facing)
     "memory_store": "copilot Graphiti memory",

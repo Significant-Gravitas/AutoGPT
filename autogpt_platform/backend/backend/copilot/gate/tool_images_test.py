@@ -88,7 +88,7 @@ async def test_approved_action_keeps_image_with_non_json_metadata(monkeypatch, i
         reviewed_at=datetime.now(UTC),
     )
 
-    outcome, output = await held._run("user-1", session, call, row, tool)
+    outcome, output, _worked = await held._run("user-1", session, call, row, tool)
 
     assert outcome == "approved"
     released = HeldImage.model_validate_json(output)

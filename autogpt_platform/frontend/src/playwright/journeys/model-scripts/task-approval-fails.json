@@ -1,0 +1,76 @@
+{
+  "description": "In a chat in Ask first, the expert asks to delete the library folder whose id is in the message. The journey deletes the folder itself before approving, so the approved call fails: the task is Stuck with a way to try again, never Done. The last turn answers the person's try again. expert-tasks-journey.spec.ts follows it (journey 6).",
+  "title": "Clearing out a folder",
+  "turns": [
+    {
+      "expect_tools_offered": ["TodoWrite", "run_capability"],
+      "text": "I will delete the folder once you say yes.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Delete the folder",
+                "status": "in_progress",
+                "activeForm": "Deleting the folder"
+              },
+              {
+                "content": "Tell you it is gone",
+                "status": "pending",
+                "activeForm": "Telling you it is gone"
+              }
+            ]
+          }
+        },
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:delete_folder",
+            "input": {
+              "folder_id": {
+                "$from_user_text": {
+                  "pattern": "folder ([0-9a-f-]{36})"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3300,
+        "output_tokens": 70,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "I need your OK to delete the folder.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 25200,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_user_text": "Answers came in for the task",
+      "text": "Deleting the folder did not work: it is not there any more.",
+      "usage": {
+        "input_tokens": 700,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 25800,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "I tried again: the folder is already gone, so there is nothing left to delete.",
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 26300,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

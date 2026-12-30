@@ -147,6 +147,18 @@ def test_list_workspace_files_stays_eager_because_the_model_calls_it_by_name():
     assert "list_workspace_files" in shown
 
 
+@pytest.mark.parametrize("name", ["offer_next_step", "list_team_tasks"])
+def test_the_task_tools_are_eager_and_never_searched(name):
+    """The task notes name both, so with tasks on they are in the tool list;
+    with tasks off nothing declares them. A search never needs to find them,
+    and an entry would only push out what a search is for."""
+    entries = build_entries(
+        TOOL_REGISTRY, TOOL_GROUPS, include_blocks=False, include_catalog=False
+    )
+    assert name in EAGER_CORE
+    assert f"tool:{name}" not in {entry.id for entry in entries}
+
+
 def test_prompt_names_only_registry_tools():
     for legacy in (
         "find_block",

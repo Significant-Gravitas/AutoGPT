@@ -329,6 +329,45 @@ class MaturedAlertPage(BaseModel):
     exhausted: bool
 
 
+async def refresh_alert_condition_data(
+    user_id: str, cause_key: str, data: dict
+) -> bool:
+    """Replace a live condition's payload and nothing else: its status, send
+    time and dedupe stay as they are, so this never makes it alert again.
+    A payload that has not changed is not written, so the revision an email
+    was built from (``revisions_of``) stays current and nothing is reported
+    twice. False when the user has no live condition with that key."""
+    try:
+        condition = await AlertCondition.prisma().find_unique(
+            where={"userId_causeKey": {"userId": user_id, "causeKey": cause_key}}
+        )
+        if condition is None:
+            return False
+        payload = SafeJson(data)
+        async with alert_condition_mutation_barriers([condition.id]):
+            current = await AlertCondition.prisma().find_unique(
+                where={"id": condition.id}
+            )
+            if current is None or current.status not in LIVE_STATUSES:
+                return False
+            if current.data == payload.data:
+                return True
+            updated = await AlertCondition.prisma().update_many(
+                where={
+                    "id": condition.id,
+                    "userId": user_id,
+                    "causeKey": cause_key,
+                    "status": {"in": LIVE_STATUSES},
+                },
+                data={"data": payload},
+            )
+            return updated > 0
+    except Exception as e:
+        raise DatabaseError(
+            f"Failed to refresh alert condition {cause_key} for user {user_id}: {e}"
+        ) from e
+
+
 async def get_users_with_matured_alerts(
     matured_before: datetime, after_user_id: str | None = None, limit: int = 1000
 ) -> MaturedAlertPage:

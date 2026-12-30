@@ -10,6 +10,7 @@ import { domAnimation, LazyMotion, m } from "framer-motion";
 import { useContext, useId } from "react";
 import { useExpertMap } from "../../useExpertMap";
 import { AnsweredQuestions } from "../AnsweredQuestions/AnsweredQuestions";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { MorphingTextAnimation } from "../MorphingTextAnimation/MorphingTextAnimation";
 import { AnsweredQuestionsContext } from "../QuestionDock/AnsweredQuestionsContext";
 import { OnboardingChoices } from "./components/OnboardingChoices/OnboardingChoices";
@@ -68,6 +69,7 @@ interface FormProps {
 
 function OnboardingForm({ callId, onboarding, isLive }: FormProps) {
   const { expertsById } = useExpertMap();
+  const { tasksOn } = useContext(ChatCopyContext);
   // What the user's reply in the chat said, as opposed to the form's answers.
   const sentAnswers = useContext(AnsweredQuestionsContext).get(callId);
   const sectionId = useId();
@@ -129,10 +131,12 @@ function OnboardingForm({ callId, onboarding, isLive }: FormProps) {
   const shown = Math.min(current + 1, total);
 
   return (
-    // Focusable so a click anywhere on the card brings its keys along.
+    // Focusable so a click anywhere on the card brings its keys along. With
+    // tasks on, the open card is where a jump to its task lands.
     <div
       tabIndex={-1}
       onKeyDown={handleKeyDown}
+      data-chat-ask={tasksOn ? "" : undefined}
       className="w-full max-w-xl overflow-hidden rounded-lg border border-border-base bg-surface shadow-popover-raised outline-none"
     >
       <div

@@ -20,6 +20,7 @@ import { MessageFootersContext } from "../../MessageFootersContext";
 import { ChainMessageParts } from "../ChainMessageParts";
 import { MessageAttachments } from "../MessageAttachments";
 import { MessagePartRenderer } from "../MessagePartRenderer";
+import { SenderNote } from "../SenderNote/SenderNote";
 import { SentFromBadge } from "../SentFromBadge";
 import { UserMessageClamp } from "../UserMessageClamp";
 import { AssistantRowActions } from "./components/AssistantRowActions";
@@ -81,6 +82,9 @@ interface Props {
   sessionSentFrom: SentFrom | null;
   sessionID?: string | null;
   readOnly: boolean;
+  /** Tasks on: a message another chat sent shows as its sender's note, not
+   *  as the person's bubble. */
+  notesFromSender?: boolean;
   compact: boolean;
   filePattern?: RegExp;
   /** Defaults to the workspace download in the chat's saved scope. */
@@ -116,6 +120,7 @@ export const MessageRow = memo(function MessageRow({
   sessionSentFrom,
   sessionID,
   readOnly,
+  notesFromSender = false,
   compact,
   filePattern,
   fileUrlBuilder,
@@ -178,6 +183,50 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
+  const userParts =
+    message.role === "user" &&
+    renderableParts.map((part, i) => (
+      <MessagePartRenderer
+        key={`${renderKey}-${i}`}
+        part={part}
+        messageID={renderKey}
+        partIndex={i}
+        fileUrlBuilder={scopedFileUrlBuilder}
+        readOnly={readOnly}
+        compactionPhase={compactionPhase}
+        liveCompactionCallId={liveCompactionCallId}
+        liveCompactionStats={liveCompactionStats}
+        isCurrentlyStreaming={isCurrentlyStreaming}
+      />
+    ));
+  const noteFrom = notesFromSender && message.role === "user" ? sentFrom : null;
+  const attachments = (fileParts.length > 0 || folderParts.length > 0) && (
+    <MessageAttachments
+      files={fileParts}
+      folders={folderParts}
+      isUser={message.role === "user" && !noteFrom}
+      filePattern={filePattern}
+      fileUrlBuilder={scopedFileUrlBuilder}
+      organizationId={organizationId}
+      teamId={teamId}
+      readOnly={readOnly}
+    />
+  );
+
+  if (noteFrom) {
+    return (
+      <SenderNote
+        messageID={message.id}
+        sentFrom={noteFrom}
+        compact={compact}
+        copyText={showsFooters && textParts.length > 0 ? copyText : ""}
+        attachments={attachments}
+      >
+        {userParts}
+      </SenderNote>
+    );
+  }
+
   const isAssistant = message.role === "assistant";
   const feedbackTarget = getFeedbackCardTarget({
     isLastAssistant,
@@ -228,20 +277,7 @@ export const MessageRow = memo(function MessageRow({
           <UserMessageClamp
             trailing={sentFrom ? <SentFromBadge sentFrom={sentFrom} /> : null}
           >
-            {renderableParts.map((part, i) => (
-              <MessagePartRenderer
-                key={`${renderKey}-${i}`}
-                part={part}
-                messageID={renderKey}
-                partIndex={i}
-                fileUrlBuilder={scopedFileUrlBuilder}
-                readOnly={readOnly}
-                compactionPhase={compactionPhase}
-                liveCompactionCallId={liveCompactionCallId}
-                liveCompactionStats={liveCompactionStats}
-                isCurrentlyStreaming={isCurrentlyStreaming}
-              />
-            ))}
+            {userParts}
           </UserMessageClamp>
         )}
         {showsFooters && isLastInTurn && !isCurrentlyStreaming && (
@@ -267,18 +303,7 @@ export const MessageRow = memo(function MessageRow({
           sessionID={sessionID}
         />
       )}
-      {(fileParts.length > 0 || folderParts.length > 0) && (
-        <MessageAttachments
-          files={fileParts}
-          folders={folderParts}
-          isUser={message.role === "user"}
-          filePattern={filePattern}
-          fileUrlBuilder={scopedFileUrlBuilder}
-          organizationId={organizationId}
-          teamId={teamId}
-          readOnly={readOnly}
-        />
-      )}
+      {attachments}
       {showActions && (
         <AssistantRowActions
           message={message}

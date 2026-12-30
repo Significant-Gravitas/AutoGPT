@@ -13,7 +13,7 @@ from prisma.enums import BriefingFrequency
 
 from backend.api.features.user.routes import _preference_with_choice
 from backend.data.notifications import NotificationPreference, NotificationPreferenceDTO
-from backend.data.user import _preference_from_user
+from backend.data.user import preference_from_user
 
 RESERVED_EMAIL = "test-1@autogpt.test"
 
@@ -27,7 +27,7 @@ def test_preference_from_user_accepts_reserved_domain():
         notifyOnStoreVerdict=True,
         maxEmailsPerDay=3,
     )
-    preference = _preference_from_user(user)
+    preference = preference_from_user(user)
     assert preference.email == RESERVED_EMAIL
     assert preference.user_id == "u1"
 

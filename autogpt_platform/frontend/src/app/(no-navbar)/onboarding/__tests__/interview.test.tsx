@@ -13,11 +13,13 @@ import {
   getGetV2GetPendingMessagesMockHandler200,
   getGetV2GetSessionMockHandler200,
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getListChatTasksMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 import type { SessionDetailResponse } from "@/app/api/__generated__/models/sessionDetailResponse";
 import { getGetExperimentsGetExperimentAssignmentMockHandler } from "@/app/api/__generated__/endpoints/experiments/experiments.msw";
 import { Experiment } from "@/app/api/__generated__/models/experiment";
 import { FrontendFlag } from "@/app/api/__generated__/models/frontendFlag";
+import { taskView } from "@/app/(platform)/copilot/components/ChatTasks/__tests__/fixtures";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
@@ -522,6 +524,21 @@ afterEach(() => {
   useAuthStore.setState({ user: null, hasLoadedUser: false });
 });
 
+/** A task as the server would list it for the interview's chat, were it
+ *  ever read there. */
+function interviewTask() {
+  return taskView({
+    id: "task-interview",
+    title: "What does your team do?",
+    status: "NEEDS_YOU",
+    live_status: "NEEDS_YOU",
+    origin: "WAITING",
+    session_id: SESSION_ID,
+    start_message_id: null,
+    start_sequence: null,
+  });
+}
+
 const GOODBYE = "Thanks! Your team starts on the order emails first.";
 const NEXT_QUESTION = "Nice. Where does your week go?";
 
@@ -549,6 +566,45 @@ describe("onboarding interview", () => {
 
     expect(await screen.findByText(NEXT_QUESTION)).toBeDefined();
     expect(streamBodies.join()).toContain("I run a bakery with five staff.");
+  });
+
+  it("with tasks on, reads no tasks and draws no task card in the interview", async () => {
+    flags = {
+      [FrontendFlag.ONBOARDING_INTERVIEW]: true,
+      [FrontendFlag.EXPERT_TASKS]: true,
+    };
+    const taskReads: string[] = [];
+    server.use(
+      getListChatTasksMockHandler((info) => {
+        taskReads.push(new URL(info.request.url).pathname);
+        return {
+          tasks: [interviewTask()],
+          pointers: [],
+          email_reachable: true,
+        };
+      }),
+    );
+    serverInterview = {
+      messages: [KICKOFF_ROW],
+      stage: null,
+      activeTurn: "turn-greeting",
+    };
+    startsWith({
+      session_id: SESSION_ID,
+      turn_id: "turn-greeting",
+      stage: null,
+    });
+    server.use(...interviewHandlers());
+
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    await sendAnswer("I run a bakery with five staff.");
+    expect(await screen.findByText(NEXT_QUESTION)).toBeDefined();
+
+    expect(taskReads).toEqual([]);
+    expect(screen.queryByTestId("expert-task-card")).toBeNull();
+    expect(screen.queryByTestId("task-ask-pointer")).toBeNull();
   });
 
   it("lets the copilot page know the session is an interview before reading it", async () => {

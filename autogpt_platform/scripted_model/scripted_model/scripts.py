@@ -38,6 +38,10 @@ answered: a review approved in a later message, say.
 ``{"$from_user_text": {"pattern": "<regex>"}}`` reads the value from what the
 user said instead, as a model reads a URL out of the user's message: the
 first group of the pattern's last match in the user's own words.
+
+The agent's request to compact the conversation gets a summary rather than a
+turn: ``compaction_summary``, or a default, then the run's marker, so the
+request after it still finds its script (``planner.py``).
 """
 
 import json
@@ -123,6 +127,15 @@ class Turn:
     # After this many words the reply waits until the journey releases its run
     # (holds.py); None streams the reply straight through.
     hold_after_words: int | None = None
+    # Tools the request must offer, and must not, by the names scripts use.
+    expect_tools_offered: tuple[str, ...] = ()
+    expect_tools_not_offered: tuple[str, ...] = ()
+    # Text the system prompt must hold, and must not.
+    expect_system_text: str | None = None
+    expect_system_text_absent: str | None = None
+    # Text the user's newest message must not hold, e.g. a block the platform
+    # adds only with a flag on.
+    expect_user_text_absent: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,12 +143,20 @@ class Script:
     name: str
     title: str
     turns: tuple[Turn, ...]
+    # What a compaction's summary says before the run's marker; None for the
+    # default.
+    compaction_summary: str | None = None
 
 
 @dataclass(frozen=True)
 class Marker:
     script: str
     nonce: str | None
+
+    def text(self) -> str:
+        """The marker as a journey writes it in a message."""
+        nonce = f"#{self.nonce}" if self.nonce else ""
+        return f"[[script:{self.script}{nonce}]]"
 
 
 def find_marker(text: str) -> Marker | None:
@@ -199,16 +220,21 @@ def load_script(scripts_dir: Path, name: str) -> Script:
 
 
 def parse_script(name: str, raw: Any) -> Script:
+    where = f"script {name!r}"
     data = _object(
-        raw, f"script {name!r}", required={"turns"}, optional={"title", "description"}
+        raw,
+        where,
+        required={"turns"},
+        optional={"title", "description", "compaction_summary"},
     )
     turns = data["turns"]
     if not isinstance(turns, list) or not turns:
-        raise ScriptError(f"script {name!r}: 'turns' must be a non-empty list")
+        raise ScriptError(f"{where}: 'turns' must be a non-empty list")
     return Script(
         name=name,
         title=str(data.get("title") or DEFAULT_TITLE),
-        turns=tuple(_turn(f"script {name!r} turn {i}", t) for i, t in enumerate(turns)),
+        turns=tuple(_turn(f"{where} turn {i}", t) for i, t in enumerate(turns)),
+        compaction_summary=_text_or_none(where, data, "compaction_summary"),
     )
 
 
@@ -222,6 +248,11 @@ def _turn(where: str, raw: Any) -> Turn:
             "tool_calls",
             "expect_tool_results",
             "expect_user_text",
+            "expect_user_text_absent",
+            "expect_tools_offered",
+            "expect_tools_not_offered",
+            "expect_system_text",
+            "expect_system_text_absent",
             "stream",
         },
     )
@@ -256,7 +287,38 @@ def _turn(where: str, raw: Any) -> Turn:
         chunk_words=chunk_words,
         delay_ms=_count(stream.get("delay_ms", 15), f"{where} delay_ms"),
         hold_after_words=_hold_after_words(where, stream, text, chunk_words),
+        expect_tools_offered=_tool_names(where, data, "expect_tools_offered"),
+        expect_tools_not_offered=_tool_names(where, data, "expect_tools_not_offered"),
+        expect_system_text=_text_or_none(where, data, "expect_system_text"),
+        expect_system_text_absent=_text_or_none(
+            where, data, "expect_system_text_absent"
+        ),
+        expect_user_text_absent=_text_or_none(where, data, "expect_user_text_absent"),
     )
+
+
+def _tool_names(where: str, data: dict[str, Any], key: str) -> tuple[str, ...]:
+    """A check's tool names: a non-empty list of names, or nothing."""
+    if key not in data:
+        return ()
+    names = data[key]
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(isinstance(n, str) and n.strip() for n in names)
+    ):
+        raise ScriptError(f"{where}: {key!r} must be a non-empty list of tool names")
+    return tuple(names)
+
+
+def _text_or_none(where: str, data: dict[str, Any], key: str) -> str | None:
+    """Text a script gives under *key*, which must say something, or None."""
+    if key not in data:
+        return None
+    value = data[key]
+    if not isinstance(value, str) or not value.strip():
+        raise ScriptError(f"{where}: {key!r} must be non-empty text")
+    return value
 
 
 def _hold_after_words(

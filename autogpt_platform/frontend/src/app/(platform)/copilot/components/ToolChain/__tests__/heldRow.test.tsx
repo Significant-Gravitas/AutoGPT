@@ -315,7 +315,7 @@ const HELD_BASH: MessagePart = {
     tool_name: "bash_exec",
     reason: "Ask First is on.",
     review_id: "copilot-node-gate-bash_exec:sh1",
-    ask: "Run a command in the sandbox",
+    ask: "Run a command",
   },
 } as MessagePart;
 
@@ -339,6 +339,7 @@ function resultRow(
           arguments: card.arguments,
           fields: card.fields,
           clipped: card.clipped,
+          shown: card.shown,
         },
       },
       parts: [
@@ -392,7 +393,7 @@ test("an approved command's row opens to the command it was approved to run, as 
       }),
     });
   expect(isShown(command())).toBe(false);
-  openRow(/Run a command in the sandbox/);
+  openRow(/Run a command/);
   expect(isShown(command())).toBe(true);
 });
 
@@ -598,8 +599,9 @@ test("a settled held row drops the original fullText so the hover matches", () =
   expect(settled.text.startsWith("Didn't")).toBe(true);
 });
 
-test("a settled call's row words its arguments as its card does", () => {
-  // Built by the backend's review_payload; its time limit is a "seconds" field.
+test("a settled call's row shows what its card showed, never a setting", () => {
+  // Built by the backend's review_payload: the card shows the command only,
+  // never its time limit.
   const { review } = realCards().find(
     (card) => card.story === "Sandbox Command",
   )!;
@@ -614,7 +616,7 @@ test("a settled call's row words its arguments as its card does", () => {
       tool_name: "bash_exec",
       reason: "Ask First is on.",
       review_id: review.node_exec_id,
-      ask: "Run a command in the sandbox",
+      ask: "Run a command",
     },
   } as MessagePart;
   heldRowView(
@@ -627,9 +629,10 @@ test("a settled call's row words its arguments as its card does", () => {
       "Nothing ran",
     ),
   );
-  openRow(/Didn't run a command in the sandbox/);
-  expect(isShown(screen.getByText("Time limit"))).toBe(true);
-  expect(isShown(screen.getByText("1 minute"))).toBe(true);
+  openRow(/Didn't run a command/);
+  expect(isShown(screen.getByText("Command"))).toBe(true);
+  expect(screen.queryByText(/Time limit|Timeout/)).toBeNull();
+  expect(screen.queryByText(/^(60|1 minute)$/)).toBeNull();
 });
 
 function refused(output: Record<string, unknown>): MessagePart {

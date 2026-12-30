@@ -36,6 +36,7 @@ export function applyHeldOutcome(
   row: ChainRow,
   outcomes: ReadonlyMap<string, HeldOutcome>,
   answers: Readonly<Record<string, HeldAnswer>> = {},
+  tasksOn = false,
 ): ChainRow {
   const data = asObject(row.output);
   if (!row.tool || data?.type !== "approval_required") return row;
@@ -82,7 +83,7 @@ export function applyHeldOutcome(
     return settle(row, didnt, outcome.outcome, reviewId, read, outcome.card);
   }
   const result = asObject(outcome.output);
-  const label = getCatalogLabel(tool, row.input, "done");
+  const label = getCatalogLabel(tool, row.input, "done", {}, tasksOn);
   const done = label?.text ?? ask;
   const doneInFull = label?.fullText && { fullText: label.fullText };
   // It ran and failed: the normal error row, still marked as approved.
@@ -148,7 +149,7 @@ function stoppedCommand(row: ChainRow): HeldCard | undefined {
   const command = str(asObject(input) ?? {}, "command");
   if (tool !== "bash_exec" || !command) return undefined;
   const fields = [{ key: "command", label: "Command", format: null }];
-  return { args: { command }, fields, clipped: [] };
+  return { args: { command }, fields, clipped: [], shown: ["command"] };
 }
 
 // The row's own line says the call ran and shows its raw input, so the hover

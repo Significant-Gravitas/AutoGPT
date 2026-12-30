@@ -62,6 +62,14 @@ def _personal_org(mocker: pytest_mock.MockerFixture):
 
 
 @pytest.fixture
+def answers(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    """The answer writes, without a database: each returns the row it wrote,
+    in the order the test gives (by node_exec_id). The transaction they run in
+    is the test's own (``_mock_transaction``)."""
+    return mocker.patch("backend.data.human_review._answer_if_waiting", new=AsyncMock())
+
+
+@pytest.fixture
 def sample_db_review():
     """Create a sample database review object"""
     mock_review = Mock()
@@ -387,6 +395,7 @@ async def test_get_pending_reviews_for_execution(
 async def test_process_all_reviews_for_execution_success(
     mocker: pytest_mock.MockFixture,
     sample_db_review,
+    answers: AsyncMock,
 ):
     """Test successful processing of reviews for an execution"""
     # Mock finding reviews
@@ -415,7 +424,7 @@ async def test_process_all_reviews_for_execution_success(
     updated_review.createdAt = datetime.datetime.now(datetime.timezone.utc)
     updated_review.updatedAt = datetime.datetime.now(datetime.timezone.utc)
     updated_review.reviewedAt = datetime.datetime.now(datetime.timezone.utc)
-    mock_prisma.return_value.update = AsyncMock(return_value=updated_review)
+    answers.return_value = updated_review
     mock_prisma.return_value.count = AsyncMock(return_value=0)
     tx = _mock_transaction(mocker)
 
@@ -441,6 +450,8 @@ async def test_process_all_reviews_for_execution_success(
     assert "test_node_123" in result
     assert result["test_node_123"].status == ReviewStatus.APPROVED
     assert result["test_node_123"].node_id == "test_node_def_789"
+    [call] = answers.await_args_list
+    assert call.args[:3] == (tx, "test-user-123", "test_node_123")
     assert result.should_resume is True
     tx.execute_raw.assert_awaited_once_with(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -507,6 +518,7 @@ async def test_process_all_reviews_edit_permission_error(
 async def test_process_all_reviews_mixed_approval_rejection(
     mocker: pytest_mock.MockFixture,
     sample_db_review,
+    answers: AsyncMock,
 ):
     """Test processing mixed approval and rejection decisions"""
     # Create second review for rejection
@@ -580,9 +592,7 @@ async def test_process_all_reviews_mixed_approval_rejection(
     rejected_review.updatedAt = datetime.datetime.now(datetime.timezone.utc)
     rejected_review.reviewedAt = datetime.datetime.now(datetime.timezone.utc)
 
-    mock_find_many.return_value.update = AsyncMock(
-        side_effect=[approved_review, rejected_review]
-    )
+    answers.side_effect = [approved_review, rejected_review]
     mock_find_many.return_value.count = AsyncMock(return_value=0)
     _mock_transaction(mocker)
 
@@ -622,6 +632,7 @@ async def test_process_all_reviews_mixed_approval_rejection(
 @pytest.mark.asyncio(loop_scope="function")
 async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
     mocker: pytest_mock.MockFixture,
+    answers: AsyncMock,
 ):
     def row(node_exec_id, graph_exec_id, graph_id, session_id):
         r = Mock()
@@ -656,13 +667,13 @@ async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
     async def find_many(*, where):
         return [by_id[node_exec_id] for node_exec_id in where["nodeExecId"]["in"]]
 
-    async def update(*, where, data):
-        return by_id[where["nodeExecId"]]
+    async def answer(_tx, _user_id, node_exec_id, *_args, **_kwargs):
+        return by_id[node_exec_id]
 
     mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
     mock_prisma.return_value.find_many = AsyncMock(side_effect=find_many)
-    mock_prisma.return_value.update = AsyncMock(side_effect=update)
     mock_prisma.return_value.count = AsyncMock(return_value=0)
+    answers.side_effect = answer
     _mock_transaction(mocker)
     mocker.patch(
         "backend.data.human_review.AgentNodeExecution.prisma"

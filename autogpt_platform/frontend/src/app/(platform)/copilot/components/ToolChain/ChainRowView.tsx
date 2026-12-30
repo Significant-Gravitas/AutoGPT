@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
@@ -16,7 +16,9 @@ import { HeldTag } from "./HeldCallRowParts";
 import { HoverFullText } from "./HoverFullText";
 import { heldShowsOwnCall } from "./heldRow";
 import { hidesOutputFromReplay } from "./replayPrivacy";
+import { hasNoStepsBody } from "./stepsWords";
 import { getCatalogLabel } from "./toolCatalog";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { ToolResult } from "./ToolResult";
 import { ToolStatusBadge } from "./ToolStatusBadge";
 
@@ -86,10 +88,11 @@ function isLiveSubSessionRow(row: ChainRow): boolean {
 
 /** Whether the row has a card to open. A row without one has no toggle, so
  *  nothing can close it. */
-export function rowHasContent(row: ChainRow): boolean {
+export function rowHasContent(row: ChainRow, tasksOn = false): boolean {
   if (row.category === "reasoning") return !!row.reasoningText;
   return (
     !row.supersededSubSession &&
+    !hasNoStepsBody(row, tasksOn) &&
     ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
       isLiveSubSessionRow(row) ||
       !!row.held?.card ||
@@ -107,6 +110,7 @@ export function ChainRowView({
   const [open, setOpen] = useState(row.requiresAction === true || userOpened);
   const isReasoning = row.category === "reasoning";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
+  const { tasksOn } = useContext(ChatCopyContext);
 
   // What the row needs from the user is only known once the output lands, so
   // a live row mounts closed and flips here — the user can still collapse it.
@@ -152,11 +156,11 @@ export function ChainRowView({
     );
   const liveReasoning =
     isReasoning && row.state === "running" && !!row.reasoningText;
-  const hasContent = rowHasContent(row);
+  const hasContent = rowHasContent(row, tasksOn);
   const showContent = liveReasoning || (open && hasContent);
   const runningLabel =
     stillWorking && row.tool
-      ? getCatalogLabel(row.tool, row.input, "running")
+      ? getCatalogLabel(row.tool, row.input, "running", {}, tasksOn)
       : null;
   const label = stillWorking ? (runningLabel?.text ?? row.text) : row.text;
   const hoverText = stillWorking

@@ -6,6 +6,7 @@ import {
   Settings02Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
+import type { QueryKey } from "@tanstack/react-query";
 import { useState } from "react";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -19,6 +20,10 @@ interface Props {
   item: HomeAttentionItem;
   isProcessing: boolean;
   onDecision: (item: HomeAttentionItem, approved: boolean) => void;
+  /** Secondary where another button holds the screen's primary. */
+  approveVariant?: "primary" | "secondary";
+  /** The list a team expert's row reads again once seen to. */
+  refreshKey?: QueryKey;
 }
 
 const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
@@ -29,7 +34,13 @@ const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
   question: MessageQuestionIcon,
 };
 
-export function AttentionRow({ item, isProcessing, onDecision }: Props) {
+export function AttentionRow({
+  item,
+  isProcessing,
+  onDecision,
+  approveVariant,
+  refreshKey,
+}: Props) {
   const [confirmDecline, setConfirmDecline] = useState(false);
   const reason = attentionReason(item.review);
 
@@ -101,6 +112,8 @@ export function AttentionRow({ item, isProcessing, onDecision }: Props) {
           onApprove={() => onDecision(item, true)}
           onDecline={handleDecline}
           onDeclineBlur={() => setConfirmDecline(false)}
+          approveVariant={approveVariant}
+          refreshKey={refreshKey}
         />
       </div>
       <span className="sr-only" aria-live="polite">

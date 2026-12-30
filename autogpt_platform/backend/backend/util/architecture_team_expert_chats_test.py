@@ -23,11 +23,13 @@ _BY_ID = {"get_chat_session", "get_chat_session_metadata"}
 # What a turn can reach with an id the model gives it.
 _TURNS_REACH = ("api/external/", "blocks/", "copilot/tools/")
 
-_LOOKS = {"team_expert", "chat_in_reach", "reaches_chat"}
+_LOOKS = {"team_expert", "chat_in_reach", "reaches_chat", "keeps_tasks"}
 # Looks at the mark and leaves these chats out, by itself or by the rule in
-# `copilot/expert_reach.py`.
+# `copilot/expert_reach.py` or, for tasks, `copilot/tasks/whose.py`.
 _LEAVES_THEM_OUT = {
     "copilot/dream/fetch.py",
+    "copilot/tasks/keeper.py",
+    "copilot/tasks/starter.py",
     "copilot/tools/expert_chats.py",
     "copilot/tools/find_session.py",
     "copilot/tools/get_sub_session_result.py",
@@ -75,6 +77,10 @@ _NEEDS_NO_LOOK = {
     "copilot/tools/expert_proposal.py",
     # A test recording.
     "copilot/stream_drift/recording.py",
+    # Read the chat a task of the person's own is in, and no task is kept in a
+    # chat with a team's expert (`copilot/tasks/whose.py`).
+    "copilot/tasks/opening.py",
+    "copilot/tasks/plain_titles.py",
     # The readers themselves (`copilot/db.py` only defines them).
     "copilot/model.py",
     "data/db_manager.py",

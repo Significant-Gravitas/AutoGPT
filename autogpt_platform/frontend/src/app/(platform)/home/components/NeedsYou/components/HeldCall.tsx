@@ -14,6 +14,8 @@ interface Props {
   avatarSize?: number | null;
   onOpen: () => void;
   onDecide: (approved: boolean) => void;
+  /** Secondary where another button holds the screen's primary. */
+  approveVariant?: "primary" | "secondary";
 }
 
 // One held AutoPilot call on the list: its row, or its receipt once decided.
@@ -25,6 +27,7 @@ export function HeldCall({
   avatarSize = 40,
   onOpen,
   onDecide,
+  approveVariant,
 }: Props) {
   const approval = toApprovalItem(item.review!);
   if (receipt) return <HeldReceiptRow approval={approval} receipt={receipt} />;
@@ -37,6 +40,7 @@ export function HeldCall({
       avatarSize={avatarSize}
       onOpen={onOpen}
       onDecide={onDecide}
+      approveVariant={approveVariant}
     />
   );
 }

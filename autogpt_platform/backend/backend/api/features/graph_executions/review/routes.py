@@ -411,6 +411,7 @@ async def process_review_action(
         organization_id=scope.organization_id,
         team_id=scope.team_id,
         wait_for_other_cards=request.wait_for_other_cards,
+        surface=request.surface,
     )
 
     error_message = None

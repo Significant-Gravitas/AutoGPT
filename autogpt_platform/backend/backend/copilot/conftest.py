@@ -28,6 +28,27 @@ def _no_bans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _tasks_off(mocker):
+    """Tasks are off in every turn unless a test says so. Without this each
+    turn asks for the user's stored test arm through a DatabaseManager these
+    tests don't run, and waits out the read's time limit. The switch itself is
+    tested in ``tasks/gating_test.py``."""
+    for module in (
+        "backend.copilot.sdk.service",
+        "backend.copilot.baseline.service",
+        "backend.copilot.tools.handoff_to_expert",
+        "backend.copilot.tasks.keeper",
+        "backend.copilot.tasks.wake_line",
+        "backend.copilot.tasks.context",
+        "backend.copilot.tools.offer_next_step",
+        "backend.copilot.tools.list_team_tasks",
+    ):
+        mocker.patch(
+            f"{module}.tasks_enabled", new=mocker.AsyncMock(return_value=False)
+        )
+
+
+@pytest.fixture(autouse=True)
 def _no_teams_experts(mocker):
     """No expert is a team's, for the same reason: whose it is would be asked of
     a DatabaseManager these tests don't run. A team's experts are tested on a

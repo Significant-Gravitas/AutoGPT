@@ -495,6 +495,7 @@ class _Cards:
         *,
         user_id: str,
         review_decisions: dict[str, tuple[ReviewStatus, Any, str | None]],
+        answered_elsewhere: set[str] | None = None,
     ) -> ProcessedReviews:
         for review_id, (status, _, _) in review_decisions.items():
             self.rows[review_id].status = status

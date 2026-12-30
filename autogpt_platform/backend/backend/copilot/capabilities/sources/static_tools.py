@@ -79,6 +79,11 @@ EAGER_CORE: frozenset[str] = frozenset(
         # tool row instead of its card.
         "request_work_check",
         "flag_mistake",
+        # The task notes name both, and a deferred tool named directly is
+        # refused. Declared only while tasks are on, so eager costs nothing
+        # while they are off.
+        "offer_next_step",
+        "list_team_tasks",
     }
 )
 
@@ -89,8 +94,11 @@ RETIRED_TOOLS: frozenset[str] = frozenset(
 )
 
 # No entry either: only one kind of chat has it and is told of it by name, so in every
-# other chat it would only push out what a search is for.
-UNSEARCHED_TOOLS: frozenset[str] = frozenset({"read_last_result"})
+# other chat it would only push out what a search is for. The task tools are
+# eager while tasks are on and declared nowhere while they are off.
+UNSEARCHED_TOOLS: frozenset[str] = frozenset(
+    {"read_last_result", "offer_next_step", "list_team_tasks"}
+)
 
 
 def tool_entries(

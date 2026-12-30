@@ -42,9 +42,11 @@ x-scripted-model-env: &scripted-model-env
   POSTMARK_SERVER_API_TOKEN: "fake-postmark-accepts-any-token" # pragma: allowlist secret
   # PostHog is a fake in the scripted model too, which keeps every event the
   # backend sends for the journeys to read (its "Fake PostHog" section). It
-  # answers flag reads with no flags, so a flag reads as with PostHog off. The
-  # key is a placeholder; both also replace real ones a local backend/.env may
-  # hold, so a journeys stack never sends real analytics.
+  # answers an account's flag reads with the flags a journey set for that
+  # account (tasks, and the approval cards auto mode parks), and every other
+  # account's as with PostHog off. The key is a placeholder; both also
+  # replace real ones a local backend/.env may hold, so a journeys stack never
+  # sends real analytics.
   POSTHOG_API_KEY: "phc_journeys_fake_posthog" # pragma: allowlist secret
   POSTHOG_HOST: http://scripted_model:4010
   # The fake MCP server (scripted_model/README.md) is on this network, at an
@@ -55,6 +57,16 @@ x-scripted-model-env: &scripted-model-env
   # Journeys provoke failures on purpose; keep them out of Sentry even when a
   # local .env carries a real DSN.
   SENTRY_DSN: ""
+  # The task keeper runs on saved facts alone: no Jev call and no side call
+  # to the scripted model after each turn.
+  CHAT_TASK_KEEPER_JEV_ENABLED: "false"
+  CHAT_TASK_KEEPER_LLM_ENABLED: "false"
+  # Otto's task email goes out a few seconds after a task needs the person or
+  # finishes, rather than after ten quiet minutes, so a journey can wait for it.
+  TASK_EMAIL_CHECK_INTERVAL_SECS: "5"
+  TASK_EMAIL_QUIET_SECS: "0"
+  TASK_EMAIL_MAX_WAIT_SECS: "0"
+  TASK_EMAIL_ACTIVE_SECS: "0"
 
 services:
   scripted_model:

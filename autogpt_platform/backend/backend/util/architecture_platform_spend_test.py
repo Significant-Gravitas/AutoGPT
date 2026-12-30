@@ -48,6 +48,11 @@ _PLATFORM_KEY_MODEL_CALLS = {
         "budget bounds their turns across every interview they hold; each "
         "call is on the platform cost log"
     ),
+    "api/features/onboarding_dump/idea_asks.py ask_model": (
+        "one aux call per plan the plan job stores, only with tasks on, to "
+        "word its ideas; onboarding's, before any plan, so the platform pays "
+        "it as for the greeting, and it is on the platform cost log"
+    ),
     "api/features/onboarding_dump/intro.py generate_intro": _OUTSIDE_TURNS,
     "api/features/onboarding_dump/intro.py generate_role_tools_prompts": (
         "a skipped take's plan from its role and inbox-detected tools: one call "
@@ -65,6 +70,7 @@ _PLATFORM_KEY_MODEL_CALLS = {
     "copilot/dream/orchestrator.py _run_phase": _DREAM_BUDGET,
     "copilot/eval/style/scorer.py judge_context": "an evaluation tool run by hand",
     "copilot/learning/reviewer.py _review_context": _DREAM_BUDGET,
+    "copilot/tasks/level3.py _ask_model": _CHECKS_ALLOWANCE,
     "copilot/tools/consult_teammate.py _complete": _CHECKS_ALLOWANCE,
     "copilot/tools/web_search.py WebSearchTool._execute": _CHECKS_ALLOWANCE,
     "data/tally.py extract_business_understanding": _OUTSIDE_TURNS,

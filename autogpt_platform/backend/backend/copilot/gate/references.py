@@ -14,6 +14,7 @@ from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.library.model import LibraryAgent, LibraryFolder
 from backend.copilot.context import get_workspace_manager
 from backend.copilot.model import ChatSession, get_chat_session_metadata
+from backend.copilot.tasks.cadence import cron_words
 from backend.data.db_accessors import (
     experts_db,
     library_db,
@@ -609,7 +610,9 @@ def _fact(item: str | Fact | None) -> Fact | None:
 
 
 def _cron(cron: str) -> Fact:
-    return Fact(text=f"Runs {cron}", cron=cron)
+    # The card words the cron itself; this text is what a line with no room
+    # for that reads, and never the cron.
+    return Fact(text=f"Runs {cron_words(cron) or 'on a schedule'}", cron=cron)
 
 
 def _when(label: str, at: datetime) -> Fact:

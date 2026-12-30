@@ -26,6 +26,15 @@ def compose_setting(name: str) -> str:
     return match.group(1)
 
 
+def compose_json_setting(name: str):
+    """A setting docker-compose.journeys.yml gives as single-quoted JSON."""
+    text = JOURNEYS_COMPOSE.read_text(encoding="utf-8")
+    match = re.search(rf"^\s+{name}: '([^']*)'$", text, re.MULTILINE)
+    if match is None:
+        raise AssertionError(f"{name} is not set in docker-compose.journeys.yml")
+    return json.loads(match.group(1))
+
+
 class HostedJourneysEnvTests(unittest.TestCase):
     def test_flags_become_backend_overrides(self):
         lines = hosted_env_lines(
@@ -118,6 +127,29 @@ class HostedJourneysEnvTests(unittest.TestCase):
             compose_setting("FAKE_STRIPE_WEBHOOK_URL"),
             "http://rest_server:8006/api/credits/stripe_webhook",
         )
+
+    def test_journeys_turn_flags_on_for_their_own_accounts_through_the_fake_posthog(
+        self,
+    ):
+        """A journey sets its own account's flags in the fake PostHog the
+        stack points the backend at; no test-only switch in the backend's flag
+        reads stands in for it."""
+        self.assertEqual(compose_setting("POSTHOG_HOST"), "http://scripted_model:4010")
+        text = JOURNEYS_COMPOSE.read_text(encoding="utf-8")
+        self.assertNotIn("TEST_ACCOUNT_FLAGS", text)
+
+    def test_the_task_email_goes_out_within_seconds(self):
+        self.assertEqual(compose_setting("TASK_EMAIL_CHECK_INTERVAL_SECS"), "5")
+        for name in (
+            "TASK_EMAIL_QUIET_SECS",
+            "TASK_EMAIL_MAX_WAIT_SECS",
+            "TASK_EMAIL_ACTIVE_SECS",
+        ):
+            self.assertEqual(compose_setting(name), "0", name)
+
+    def test_the_task_keeper_runs_on_saved_facts_alone(self):
+        self.assertEqual(compose_setting("CHAT_TASK_KEEPER_JEV_ENABLED"), "false")
+        self.assertEqual(compose_setting("CHAT_TASK_KEEPER_LLM_ENABLED"), "false")
 
 
 if __name__ == "__main__":

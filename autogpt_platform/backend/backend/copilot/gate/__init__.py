@@ -138,6 +138,8 @@ class Decision(BaseModel):
     decided: bool = False
     # The tuned judge sent it back with no card, and why.
     stopped: Stopped | None = None
+    # An identical call's card already waits: its late result names that call.
+    result_call_id: str | None = None
 
 
 class Ruling(BaseModel):
@@ -316,11 +318,8 @@ async def check_action(
     if review is not None and review.status == ReviewStatus.WAITING:
         # The first call's card and stored call stand; re-storing would
         # re-point the late result at the retry's tool call id.
-        return Decision(
-            allowed=False,
-            reason=_ALREADY_HELD,
-            review_id=review_id,
-            headline=review_store.card_headline(review),
+        return await _already_held(
+            user_id, session_id, review_id, review_store.card_headline(review)
         )
     if await approved_on_card(tool_name, args, user_id, session_id):
         return Decision(allowed=True, approved=True, decided=True)
@@ -797,17 +796,31 @@ async def _park(
         card = await review_store.find_review(
             call.review_id, user_id, session.session_id
         )
-        return Decision(
-            allowed=False,
-            reason=_ALREADY_HELD,
-            review_id=call.review_id,
-            headline=review_store.card_headline(card) if card else None,
+        return await _already_held(
+            user_id,
+            session.session_id,
+            call.review_id,
+            review_store.card_headline(card) if card else None,
         )
     return Decision(
         allowed=False,
         reason=ruling.reason,
         review_id=call.review_id,
         headline=headline,
+    )
+
+
+async def _already_held(
+    user_id: str, session_id: str, review_id: str, headline: Headline | None
+) -> Decision:
+    """An identical call's card waits under the id: its result will name that
+    call, not this one."""
+    return Decision(
+        allowed=False,
+        reason=_ALREADY_HELD,
+        review_id=review_id,
+        headline=headline,
+        result_call_id=await held.card_call_id(user_id, session_id, review_id),
     )
 
 

@@ -2,6 +2,7 @@ import { getCopilotAuthHeaders, type CopilotTenantScope } from "./helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useReadEveryRender } from "@/hooks/useReadEveryRender";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { getGetV2GetCopilotUsageQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useQueryClient } from "@tanstack/react-query";
 import type { UIMessage } from "ai";
@@ -104,6 +105,7 @@ export function useCopilotRuntimeStream({
 }: Args) {
   const queryClient = useQueryClient();
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
   const [platformLimitFailure, setPlatformLimitFailure] =
     useState<ProviderFailure | null>(null);
@@ -193,6 +195,7 @@ export function useCopilotRuntimeStream({
       // A kickoff is no one's message to hand back; it keeps its old path.
       onConflict: kickoffExpertId ? undefined : restoreUnsentSend,
       isUserStoppingRef,
+      tasksOn,
     });
     if (!kickoffExpertId) return;
     if (userId && kickoffAttemptToken) {
@@ -219,6 +222,7 @@ export function useCopilotRuntimeStream({
             countAnswerTowardStarToast({ messages: messagesRef.current });
           }
         },
+        tasksOn,
       },
       async () => {
         const read = await refetchSession();

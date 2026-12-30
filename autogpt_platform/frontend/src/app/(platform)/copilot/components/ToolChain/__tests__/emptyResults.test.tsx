@@ -202,6 +202,16 @@ const REAL_EMPTY_ANSWERS: [string, Record<string, unknown>, string][] = [
     "Checked your team – no one yet",
   ],
   [
+    "list_team_tasks",
+    {
+      type: "team_tasks",
+      message:
+        "No tasks yet: nobody on the team has open or recently finished work.",
+      tasks: [],
+    },
+    "Checked the team's tasks – none yet",
+  ],
+  [
     "list_workspace_files",
     {
       type: "workspace_file_list",

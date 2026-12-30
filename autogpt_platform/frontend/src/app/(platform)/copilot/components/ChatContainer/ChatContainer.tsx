@@ -30,6 +30,7 @@ import { ScheduledSendChip } from "../SendAtReset/ScheduledSendChip";
 import { SESSION_COMPOSER_ID, sessionDraftKey } from "../SendAtReset/helpers";
 import { useComposerBudget } from "./useComposerBudget";
 import type { UsageSnapshot } from "@/services/usageExperience/useUsageExperience";
+import { TaskChip } from "../ChatTasks/components/TaskChip/TaskChip";
 import { TaskProgressBar } from "../TaskProgressBar/TaskProgressBar";
 import { getLatestTaskList } from "../TaskProgressBar/helpers";
 import { ContextPanelToggle } from "../ContextPanel/ContextPanelToggle";
@@ -173,6 +174,9 @@ export interface ChatContainerProps {
   isLocalSession?: boolean;
   /** The chat is a run of a team expert's routine, which nobody writes in. */
   isRoutineRun?: boolean;
+  /** The chat is with a team's Expert, whose work is the team's: it shows
+   *  no task of the person's, as with tasks off. */
+  isTeamExpertChat?: boolean;
 }
 
 const NO_OP_SEND = () => undefined;
@@ -235,8 +239,12 @@ export const ChatContainer = ({
   floatingControls,
   isLocalSession = false,
   isRoutineRun = false,
+  isTeamExpertChat = false,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
+  // With tasks on, the task card is the chat's one progress surface: the
+  // bar gives way to a chip naming the task, whatever the bar's flag says.
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true && !isTeamExpertChat;
   useAutoOpenArtifacts({
     sessionId,
     messages,
@@ -626,6 +634,7 @@ export const ChatContainer = ({
                     expertIdentity={expertIdentity}
                     isResolvingExpertIdentity={isResolvingExpertIdentity}
                     floatingControls={floatingControls}
+                    isTeamExpertChat={isTeamExpertChat}
                   />
                   {isRoutineRun || archivedExpertIdentity ? (
                     <>
@@ -673,10 +682,16 @@ export const ChatContainer = ({
                           teamId={sessionTeamId}
                         />
                       )}
+                      {tasksOn ? (
+                        <TaskChip
+                          sessionId={sessionId}
+                          withTab={hasComposerTab}
+                        />
+                      ) : null}
                       {hasComposerTab && (
                         <ComposerPanelTab expert={chatExpert} />
                       )}
-                      {isTaskBarEnabled && (
+                      {!tasksOn && isTaskBarEnabled && (
                         <div className="relative z-raised">
                           <TaskProgressBar
                             todos={getLatestTaskList(messages)}

@@ -196,6 +196,13 @@ class Flag(str, Enum):
     # sees the entry, and ``control`` keeps today's list.
     CHAT_CONNECTION_UPSELL = "chat-connection-upsell"
 
+    # Tasks and the new Home (``copilot/tasks``): the task record, the keeper
+    # that runs after each turn, the task card and the Home feed. A ROLLOUT
+    # control, off by default; off leaves chat and Home exactly as before.
+    # Read it through ``copilot.tasks.gating.tasks_enabled``, which also
+    # counts the ``expert-tasks-test`` arm "on".
+    EXPERT_TASKS = "expert-tasks"
+
     # Shows roster experts the catalog ships as `status: draft`, so the team
     # can hire and try one before it launches. Default off; target it at staff.
     EXPERT_DRAFTS = "expert-drafts"
@@ -392,6 +399,13 @@ def evaluate_flags_in_memory(flag_keys: list[str], key: str) -> dict[str, Any]:
     }
 
 
+def flags_configured() -> bool:
+    """Whether PostHog has the key a flag read needs. Without it no flag is
+    on for anyone and nobody is in a test group; only an environment
+    override turns a flag on."""
+    return posthog.is_configured()
+
+
 def defined_flag_keys() -> frozenset[str] | None:
     """Every flag PostHog has a definition of, or None if it cannot tell yet.
 
@@ -586,6 +600,12 @@ def _force_all_flags_enabled() -> bool:
         )
         _force_all_logged = True
     return True
+
+
+def is_forced_on(flag_key: Flag) -> bool:
+    """Whether the environment forces *flag_key* on for everyone
+    (``FORCE_FLAG_<NAME>=true`` or the local ``FORCE_ALL_FLAGS``)."""
+    return _env_flag_override(flag_key) is True
 
 
 def _env_flag_override(flag_key: Flag | str) -> bool | None:
