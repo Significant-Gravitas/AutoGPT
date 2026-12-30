@@ -324,7 +324,7 @@ describe("Home's bar for an invitation", () => {
     );
     first.unmount();
 
-    waiting = [{ ...ACME, expires_at: new Date("2027-01-04T12:00:00Z") }];
+    waiting = [{ ...ACME, expires_at: new Date("2027-01-05T17:00:00Z") }];
     openHome();
     expect(
       await screen.findByText(
