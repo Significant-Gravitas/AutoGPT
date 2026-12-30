@@ -59,7 +59,7 @@ export function SplitButton({
   return (
     <div
       data-slot="split-button"
-      className={cn("inline-flex items-stretch", className)}
+      className={cn("inline-flex items-stretch *:first:grow", className)}
     >
       <Button
         variant={variant}
@@ -74,10 +74,7 @@ export function SplitButton({
         aria-label={primaryAriaLabel}
         withTooltip={false}
         // oxlint-disable-next-line design-system/no-restyle -- a split button joins its halves: the primary gives up its right corners and border to the menu trigger
-        className={cn(
-          "min-w-0 flex-1 rounded-r-none border-r-0",
-          buttonClassName,
-        )}
+        className={cn("min-w-0 rounded-r-none border-r-0", buttonClassName)}
       >
         {primaryLabel}
       </Button>

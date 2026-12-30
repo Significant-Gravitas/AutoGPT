@@ -500,8 +500,7 @@ describe("AddToLibraryButton", () => {
     await userEvent.click(addButton);
     await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
     const addedToast = toastMocks.toast.mock.calls.find(
-      ([options]) =>
-        options.title === "Workflow Test Agent added to your library.",
+      ([options]) => options.title === "Added to Design",
     )?.[0];
     expect(addedToast).toBeDefined();
     render(addedToast!.description);

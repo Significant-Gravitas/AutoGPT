@@ -170,7 +170,7 @@ async function openInTeam() {
 }
 
 function picker() {
-  return screen.queryByRole("combobox", { name: "Team" });
+  return screen.queryByRole("button", { name: /^Save to/ });
 }
 
 async function create() {
