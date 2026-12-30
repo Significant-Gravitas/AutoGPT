@@ -185,6 +185,21 @@ async def test_chat_email_names_the_expert_from_the_turn(postmark):
         assert "turn off its schedule" in body
 
 
+def _workflow_context(
+    *,
+    expert_id: str | None = CHECK.expert.id,
+    organization_id: str | None = CHECK.organization_id,
+    team_id: str | None = CHECK.team_id,
+) -> ExecutionContext:
+    return ExecutionContext(
+        user_id=OWNER,
+        graph_id="workflow",
+        expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+
+
 async def _run_email_block(context: ExecutionContext):
     block = SendEmailToMeBlock()
     async with asyncio.timeout(30):
@@ -211,16 +226,9 @@ async def test_workflow_with_an_unusable_expert_name(postmark, name):
     check = CHECK.model_copy(
         update={"expert": CHECK.expert.model_copy(update={"name": name})}
     )
-    context = ExecutionContext(
-        user_id=OWNER,
-        graph_id="workflow",
-        expert_id=check.expert.id,
-        organization_id=check.organization_id,
-        team_id=check.team_id,
-    )
     with sharing_expert_checks():
         remember_expert_check(OWNER, check.expert.id, check)
-        await _run_email_block(context)
+        await _run_email_block(_workflow_context())
     sent = _sent(postmark)
     for body in (sent["HtmlBody"], sent["TextBody"]):
         assert "FROM YOUR WORKFLOW" in body
@@ -252,9 +260,7 @@ async def test_workflow_email_uses_only_its_own_expert(
         lookup.side_effect = RuntimeError("Database manager unavailable")
     db = SimpleNamespace(check_private_expert=lookup)
     monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
-    context = ExecutionContext(
-        user_id=OWNER,
-        graph_id="workflow",
+    context = _workflow_context(
         expert_id=expert_id,
         organization_id=organization_id,
         team_id=team_id,
@@ -273,25 +279,29 @@ async def test_workflow_email_uses_only_its_own_expert(
         lookup.assert_not_awaited()
 
 
-async def test_a_cancel_dropped_by_the_expert_lookup_still_stops_the_email(
-    postmark, monkeypatch
-):
+@pytest.mark.parametrize("operation", ["expert_lookup", "fetch_images"])
+async def test_a_dropped_cancel_still_stops_the_email(postmark, monkeypatch, operation):
     rpc = DroppedCancel()
 
-    async def lookup(*_):
-        await rpc.call()
-        return CHECK
+    if operation == "fetch_images":
+        # This call runs on the task that sends the email.
+        async def images(*_):
+            await rpc.call()
+            return []
 
-    db = SimpleNamespace(check_private_expert=lookup)
-    monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
-    monkeypatch.setattr(email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 60)
-    context = ExecutionContext(
-        user_id=OWNER,
-        graph_id="workflow",
-        expert_id=CHECK.expert.id,
-        organization_id=CHECK.organization_id,
-        team_id=CHECK.team_id,
-    )
+        monkeypatch.setattr(email_me, "fetch_images", images)
+        context = _workflow_context(expert_id=None)
+    else:
+
+        async def lookup(*_):
+            await rpc.call()
+            return CHECK
+
+        db = SimpleNamespace(check_private_expert=lookup)
+        monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+        monkeypatch.setattr(email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 60)
+        context = _workflow_context()
+
     task = asyncio.create_task(_run_email_block(context))
     try:
         await asyncio.wait_for(rpc.in_flight.wait(), 10)
@@ -316,7 +326,6 @@ async def test_a_stalled_lookup_cannot_delay_the_email_or_an_image_error(
         try:
             await rpc.call()
             await release.wait()
-            return CHECK
         finally:
             stopped.set()
 
@@ -332,14 +341,7 @@ async def test_a_stalled_lookup_cannot_delay_the_email_or_an_image_error(
     monkeypatch.setattr(
         email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 60 if image_error else 0.01
     )
-    context = ExecutionContext(
-        user_id=OWNER,
-        graph_id="workflow",
-        expert_id=CHECK.expert.id,
-        organization_id=CHECK.organization_id,
-        team_id=CHECK.team_id,
-    )
-    task = asyncio.create_task(_run_email_block(context))
+    task = asyncio.create_task(_run_email_block(_workflow_context()))
     try:
         await asyncio.wait([task], timeout=10)
         assert rpc.dropped

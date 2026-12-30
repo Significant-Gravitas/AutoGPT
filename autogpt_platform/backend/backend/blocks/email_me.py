@@ -34,6 +34,7 @@ from backend.util.exceptions import (
 
 logger = logging.getLogger(__name__)
 _SENDER_LOOKUP_TIMEOUT_SECONDS = 2
+_SENDER_LOOKUP_CANCEL_GRACE_SECONDS = 1
 
 
 class SendEmailToMeBlock(Block):
@@ -142,8 +143,12 @@ class SendEmailToMeBlock(Block):
 
 
 async def _sender_name(user_id: str, context: ExecutionContext) -> str | None:
-    """Prefer the verified expert's name, then the workflow or chat label.
-    None lets the renderer use its default when the run has no known source.
+    """Use the verified expert's name first. Otherwise a workflow takes
+    precedence over chat, where an expert chat gets "your expert" and an
+    ordinary chat gets Otto. With no source the renderer defaults to AutoGPT.
+
+    Check the name length here too so an invalid name falls back before
+    the notification service can reject the whole message.
     """
     fallback = None
     if context.graph_id and not is_copilot_synthetic_id(context.graph_id):
@@ -192,4 +197,7 @@ async def _lookup_expert(user_id: str, expert_id: str) -> CheckedExpert | None:
         if not task.done():
             task.cancel()
             # Give cleanup a turn, then stop a call that lost its first cancel.
-            task.get_loop().call_later(1, task.cancel)
+            retry = task.get_loop().call_later(
+                _SENDER_LOOKUP_CANCEL_GRACE_SECONDS, task.cancel
+            )
+            task.add_done_callback(lambda _: retry.cancel())
