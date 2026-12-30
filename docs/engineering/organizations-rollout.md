@@ -277,6 +277,15 @@ connection; once the plan has ended, everything.
 
 The plan's note is staff's, so nobody in the organization sees it.
 
+Its charges (`GET /api/credits/transactions`) are the ones the reader's role
+covers (`backend/data/spend_view.py`). They can be narrowed to a team
+(`team_id`, or `in_no_team` for the organization's own), to a person
+(`initiated_by_user_id`) and from a first day (`from`). A filter only leaves
+charges out of that list: a team or person the reader may not see gives an empty
+one, as one that doesn't exist does. A run counts whole, by its last entry, so
+its cost isn't cut at the first day, while `GET /api/orgs/{org_id}/spend` counts
+each entry by its own time.
+
 ### Where the plan lives
 
 `OrganizationSubscription`: `planTier`, `status`, and the `seats`, `endsAt` and
@@ -296,6 +305,10 @@ and converting a personal organization, drop the cached copy at once.
   expired invitation takes a seat again, since expiring gave its seat back.
 - Only the owner makes someone an admin or billing manager, or takes that away,
   on a member or on an invitation. Admins still invite and remove plain members.
+- The owner, admins and billing managers list who is invited, expired
+  invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting, sending an
+  invitation again and taking it back stay with the owner and admins, and the
+  list never carries an invitation's link or token.
 - One invitation to an address is pending at a time; creating another is
   refused. The exception: the owner's invitation of a plain member revokes a
   pending one that makes the same address an admin or billing manager, and takes

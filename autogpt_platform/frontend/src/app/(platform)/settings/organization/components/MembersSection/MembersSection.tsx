@@ -1,6 +1,7 @@
 "use client";
 
 import { UserAdd01Icon } from "@hugeicons/core-free-icons";
+import { useId } from "react";
 
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
@@ -49,8 +50,10 @@ export function MembersSection({
   const removal = useOpened<OrgMemberResponse>();
   const openedMember = members.find((member) => member.user_id === panel.item);
   const { plan } = list;
+  const lineID = useId();
+  const doesPlanAllow = canTakeInvitations(plan);
   // Who is invited already decides what an address gets, so it comes first.
-  const canInviteNow = canTakeInvitations(plan) && list.hasInvitations;
+  const canInviteNow = doesPlanAllow && list.hasInvitations;
   const isAlone =
     members.length === 1 &&
     list.invitedCount === 0 &&
@@ -67,7 +70,7 @@ export function MembersSection({
             {list.isPlanLoading ? (
               <Skeleton className="h-4 w-56" />
             ) : (
-              <Text variant="small" as="div" tone="secondary">
+              <Text id={lineID} variant="small" as="div" tone="secondary">
                 <MembersLine
                   plan={plan}
                   orgName={org.name}
@@ -85,6 +88,7 @@ export function MembersSection({
               size="small"
               leadingIcon={UserAdd01Icon}
               disabled={!canInviteNow}
+              aria-describedby={doesPlanAllow ? undefined : lineID}
               onClick={() => inviting.open(true)}
             >
               Invite

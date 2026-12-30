@@ -93,7 +93,11 @@ async function goToTab(name: "General" | "Members" | "Teams" | "Spend") {
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
 
+const ADDRESS = window.location.href;
+
 afterEach(() => {
+  // Clicking a tab writes it into the address.
+  window.history.replaceState(null, "", ADDRESS);
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
 });
 
