@@ -878,6 +878,18 @@ test.each([
   },
 );
 
+test("on a phone in an open chat, which has no chip, the menu has the invitation and its dot", async () => {
+  Object.assign(page, { pathname: "/home", search: "sessionId=chat-1" });
+  iAmInvited(BRIGHTBOOKS);
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu({ isPhone: true });
+
+  expect(await screen.findByTestId("invitation-row")).toBeDefined();
+  expect(
+    screen.getByRole("button", { name: /An invitation is waiting/ }),
+  ).toBeDefined();
+});
+
 test("invitations that couldn't be read leave the button and the menu as they are", async () => {
   server.use(
     http.get("*/api/invitations/pending", () =>
