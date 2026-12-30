@@ -53,7 +53,10 @@ export function planFacts(terms: WaitingPlanTerms, hasCredits: boolean) {
     facts.push({ name: "Last day", value: formatPlanDay(terms.ends_at) });
   }
   if (hasCredits && terms.credits > 0) {
-    facts.push({ name: "Credits", value: formatCredits(terms.credits) });
+    facts.push({
+      name: "Credits",
+      value: `${formatCredits(terms.credits)}, included`,
+    });
   }
   return facts;
 }

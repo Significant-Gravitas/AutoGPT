@@ -1,30 +1,23 @@
 "use client";
 
 import { Button } from "@/components/atoms/Button/Button";
-import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { useCanDeleteAccount } from "@/components/organisms/DeleteAccountFlow/useCanDeleteAccount";
 import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
 import { SubscriptionPlans } from "@/components/organisms/SubscriptionPlans/SubscriptionPlans";
 import { TrialCardContent } from "@/components/organisms/TrialCard/TrialCard";
 import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/PaymentRecoveryCard";
-import { cn } from "@/lib/utils";
 import { usePaymentRecovery } from "@/services/usageExperience/usePaymentRecovery";
-import { Logout03Icon } from "@hugeicons/core-free-icons";
 import { SwitchTierDialog } from "../settings/billing/components/SubscriptionTab/YourPlanCard/SwitchTierDialog";
 import { CoveringOrgNotice } from "./components/CoveringOrgNotice/CoveringOrgNotice";
-import { DeleteAccountButton } from "./components/DeleteAccountButton/DeleteAccountButton";
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
+import { PaywallAccountActions } from "./components/PaywallAccountActions";
+import { PaywallInvitations } from "./components/PaywallInvitations";
+import { PaywallTeamPlanHeading } from "./components/PaywallTeamPlanHeading";
 import { PaywallPlanChoices } from "./components/PaywallPlanChoices";
 import { PaywallHeader } from "./components/PaywallHeader";
 import { usePaywallModal } from "./usePaywallModal";
 import { useWaitingTeamPlan } from "./useWaitingTeamPlan";
-
-function getTitle(paymentFailed: boolean, hasTeamPlan: boolean) {
-  if (paymentFailed) return "Your plan";
-  return hasTeamPlan ? "Your team plan is ready" : "Choose your plan";
-}
 
 function getMaxWidth(hasTrialOffer: boolean, hasTeamPlan: boolean) {
   if (hasTeamPlan) return "576px";
@@ -53,7 +46,6 @@ export function PaywallModal() {
     trialOffer,
     pausedWorkflowSchedules,
   } = usePaywallModal();
-  const canDeleteAccount = useCanDeleteAccount();
   // The gate only opens this modal for accounts without a plan.
   const recovery = usePaymentRecovery("NO_TIER");
   const waitingTeamPlan = useWaitingTeamPlan();
@@ -62,7 +54,15 @@ export function PaywallModal() {
   return (
     <Dialog
       variant="compact"
-      title={getTitle(recovery.paymentFailed, !!teamPlan)}
+      // With a team plan the content brings its own heading.
+      title={
+        teamPlan
+          ? undefined
+          : recovery.paymentFailed
+            ? "Your plan"
+            : "Choose your plan"
+      }
+      screenReaderTitle="Your team plan is ready"
       styling={{
         maxWidth: getMaxWidth(
           !!trialOffer && !recovery.paymentFailed,
@@ -78,23 +78,11 @@ export function PaywallModal() {
     >
       <Dialog.Content>
         <div className="relative flex w-full flex-col items-center gap-4 px-2 py-2">
-          <div
-            className={cn(
-              "flex w-full justify-start",
-              canDeleteAccount && "flex-wrap gap-1",
-            )}
-          >
-            <Button
-              variant="ghost"
-              tone="quiet"
-              size="small"
-              onClick={handleLogout}
-              leftIcon={<Icon icon={Logout03Icon} size={16} />}
-            >
-              Log out
-            </Button>
-            {canDeleteAccount ? <DeleteAccountButton /> : null}
-          </div>
+          {teamPlan ? null : (
+            <div className="flex w-full flex-wrap justify-start gap-1">
+              <PaywallAccountActions onLogOut={handleLogout} />
+            </div>
+          )}
           {recovery.paymentFailed ? (
             <>
               <PaymentRecoveryCard
@@ -105,6 +93,8 @@ export function PaywallModal() {
             </>
           ) : teamPlan ? (
             <>
+              <PaywallTeamPlanHeading />
+              <PaywallInvitations hasTeamPlan />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
               <TeamPlanForm plan={teamPlan} />
             </>
@@ -112,6 +102,7 @@ export function PaywallModal() {
             <>
               <PaywallHeader />
               <CoveringOrgNotice />
+              <PaywallInvitations hasTeamPlan={false} />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
 
               <div className="relative mt-2 w-full">
@@ -181,8 +172,13 @@ export function PaywallModal() {
           )}
         </div>
         <Button variant="ghost" className="mt-3 w-full" onClick={handleClose}>
-          Back to billing
+          {teamPlan ? "See personal plans" : "Back to billing"}
         </Button>
+        {teamPlan ? (
+          <div className="mt-2 flex w-full flex-wrap justify-center gap-1">
+            <PaywallAccountActions onLogOut={handleLogout} />
+          </div>
+        ) : null}
       </Dialog.Content>
       {pendingTier && pendingTierLabel ? (
         <SwitchTierDialog

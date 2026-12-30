@@ -1,28 +1,39 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import type { FieldErrors } from "react-hook-form";
 
-import { getGetV2GetPersonalOrganizationContextQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import {
+  getGetV2GetPersonalOrganizationContextQueryKey,
+  type getV2GetPersonalOrganizationContextResponse,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 
-import { creationError } from "./helpers";
+import { creationError, type NewOrganizationValues } from "./helpers";
 
 /**
  * Where the plan is on the page itself: read again, the page shows what became
- * of it, so what is left to say is that nothing was created.
+ * of it. Why nothing was created stands under the name, also when that is
+ * another one now, or in a message once the form is gone with its plan.
  */
 export function useTeamPlanRefusal() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const [errors, setErrors] = useState<FieldErrors<NewOrganizationValues>>();
 
   async function handlePlanRefused(_name: string, error: unknown) {
-    toast({
-      title: "Failed to create organization",
-      description: creationError(error),
-      variant: "destructive",
-    });
-    await queryClient.invalidateQueries({
-      queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
-    });
+    const queryKey = getGetV2GetPersonalOrganizationContextQueryKey();
+    await queryClient.invalidateQueries({ queryKey });
+    const answer =
+      queryClient.getQueryData<getV2GetPersonalOrganizationContextResponse>(
+        queryKey,
+      );
+    if (okData(answer)?.team_plan_waiting === false) {
+      toast({ title: creationError(error), variant: "destructive" });
+      return;
+    }
+    setErrors({ name: { type: "server", message: creationError(error) } });
   }
 
-  return { handlePlanRefused };
+  return { errors, handlePlanRefused };
 }

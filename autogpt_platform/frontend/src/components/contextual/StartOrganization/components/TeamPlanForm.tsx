@@ -5,6 +5,7 @@ import { createLabel, type WaitingPlan } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
 import { useTeamPlanRefusal } from "../useTeamPlanRefusal";
 import { OrganizationFields } from "./OrganizationFields";
+import { PinnedFoot } from "./PinnedFoot";
 import { PlanFacts } from "./PlanFacts";
 
 interface Props {
@@ -16,17 +17,22 @@ interface Props {
  * which show it as long as the plan waits.
  */
 export function TeamPlanForm({ plan }: Props) {
+  const refusal = useTeamPlanRefusal();
   // A plan for another name is another form.
-  return <Form key={plan.name} plan={plan} />;
+  return <Form key={plan.name} plan={plan} refusal={refusal} />;
 }
 
-function Form({ plan }: Props) {
-  const { handlePlanRefused } = useTeamPlanRefusal();
+interface FormProps extends Props {
+  refusal: ReturnType<typeof useTeamPlanRefusal>;
+}
+
+function Form({ plan, refusal }: FormProps) {
   const organization = useNewOrganization({
     lockedName: plan.name,
     about: plan.about,
     isForPlan: true,
-    onPlanRefused: handlePlanRefused,
+    errors: refusal.errors,
+    onPlanRefused: refusal.handlePlanRefused,
   });
   const { isCreating, lockedName, name } = organization;
 
@@ -38,16 +44,18 @@ function Form({ plan }: Props) {
     >
       <PlanFacts terms={plan.terms} isLoading={false} hasCredits />
       <OrganizationFields organization={organization} />
-      <div className="flex flex-col gap-3">
-        <Button type="submit" className="w-full" loading={isCreating}>
-          {createLabel(lockedName ?? name)}
-        </Button>
-        {lockedName ? null : (
-          <Text variant="small" tone="muted" className="text-center">
-            You can rename it later.
-          </Text>
-        )}
-      </div>
+      <PinnedFoot>
+        <div className="py-3">
+          <Button type="submit" className="w-full" loading={isCreating}>
+            {createLabel(lockedName ?? name)}
+          </Button>
+        </div>
+      </PinnedFoot>
+      {lockedName ? null : (
+        <Text variant="small" tone="muted" className="-mt-5 text-center">
+          You can rename it later.
+        </Text>
+      )}
     </form>
   );
 }

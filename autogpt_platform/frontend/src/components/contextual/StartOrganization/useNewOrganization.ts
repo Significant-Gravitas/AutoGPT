@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { type FieldErrors, useForm, useWatch } from "react-hook-form";
 
 import { usePostV2CreateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -24,6 +24,8 @@ interface Args {
   about: string | null;
   /** It is created only together with the team plan that waits. */
   isForPlan: boolean;
+  /** Why the last try was refused, when the page around the form keeps it. */
+  errors?: FieldErrors<NewOrganizationValues>;
   /** No plan can start with it, so nothing was created. */
   onPlanRefused: (name: string, error: unknown) => Promise<void>;
   onBusyChange?: (isBusy: boolean) => void;
@@ -34,6 +36,7 @@ export function useNewOrganization({
   lockedName,
   about: latestAbout,
   isForPlan,
+  errors,
   onPlanRefused,
   onBusyChange,
 }: Args) {
@@ -44,6 +47,7 @@ export function useNewOrganization({
   const [about] = useState(latestAbout);
   const form = useForm<NewOrganizationValues>({
     resolver: zodResolver(newOrganizationSchema),
+    errors,
     defaultValues: { name: lockedName ?? "", about: about ?? "" },
     reValidateMode: "onChange",
   });
