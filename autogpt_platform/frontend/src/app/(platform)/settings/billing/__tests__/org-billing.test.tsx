@@ -34,6 +34,22 @@ vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useBillingStatus: () => ({ isBillingEnabled: true, isResolved: true }),
 }));
 
+// The balance is asked for three more times before it counts as unreadable:
+// here without the seconds between.
+vi.mock("@/services/org-team/org-wallet", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/org-team/org-wallet")>();
+  return {
+    ...actual,
+    getOrgWalletQueryOptions: (
+      ...args: Parameters<typeof actual.getOrgWalletQueryOptions>
+    ) => {
+      const { request, query } = actual.getOrgWalletQueryOptions(...args);
+      return { request, query: { ...query, retryDelay: 0 } };
+    },
+  };
+});
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(TODAY);
@@ -222,7 +238,7 @@ describe("An organization's plan, for those who look after it", () => {
     number,
     OrgSpend,
     Partial<OrgPlanResponse>,
-    string,
+    string | null,
   ][] = [
     [
       "it is all gone",
@@ -230,6 +246,14 @@ describe("An organization's plan, for those who look after it", () => {
       SPEND,
       {},
       "Workflow runs are stopped until AutoGPT adds more",
+    ],
+    ["the plan is over and none are left", 0, SPEND, ENDED, null],
+    [
+      "the plan was canceled and none are left",
+      0,
+      SPEND,
+      { state: "canceled", ends_at: null, full_access_until: null },
+      null,
     ],
     [
       "nothing was used",
@@ -265,9 +289,11 @@ describe("An organization's plan, for those who look after it", () => {
           http.get("*/api/credits", () => HttpResponse.json({ credits })),
         ],
       });
-      await waitFor(async () =>
-        expect((await fact("Credits left"))[1]).toBe(line),
-      );
+      await waitFor(async () => {
+        const [amount, said = null] = await fact("Credits left");
+        expect(amount).toMatch(/^\$/);
+        expect(said).toBe(line);
+      });
     },
   );
 
@@ -294,20 +320,18 @@ describe("An organization's plan, for those who look after it", () => {
     openOrgBilling({
       viewer: NICHOLAS,
       plan: planOf(ENDED),
-      search: "?tab=you",
       handlers: [
-        http.get("*/api/credits", () => {
-          balanceReads += 1;
-          return HttpResponse.json({ credits: 0 });
-        }),
+        http.get("*/api/credits", () => HttpResponse.json({ credits: 0 })),
       ],
     });
-    const button = await screen.findByRole("button", {
-      name: "Email AutoGPT to renew",
-    });
-    await waitFor(() => expect(balanceReads).toBeGreaterThan(0));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    await userEvent.setup().click(button);
+    await waitFor(async () =>
+      expect(await fact("Credits left")).toEqual(["$0.00"]),
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Your use" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Email AutoGPT to renew" }),
+    );
 
     expect(
       await screen.findByRole("radio", { name: "More time" }),
@@ -374,11 +398,7 @@ describe("An organization's plan, for those who look after it", () => {
     });
 
     const card = await planCard();
-    const retry = await card.findByRole(
-      "button",
-      { name: "Try again" },
-      { timeout: 15_000 },
-    );
+    const retry = await card.findByRole("button", { name: "Try again" });
     expect(card.getByText("Couldn't load")).toBeDefined();
     expect(card.getByText("1 of 15 free")).toBeDefined();
 
@@ -387,7 +407,7 @@ describe("An organization's plan, for those who look after it", () => {
     );
     await userEvent.setup().click(retry);
     expect(await card.findByText("$50.00")).toBeDefined();
-  }, 20_000);
+  });
 
   it("offers a retry when the plan can't be read, beside the charges", async () => {
     openOrgBilling({

@@ -157,7 +157,7 @@ describe("The charges of an organization, by who reads them", () => {
       "Lead enrichmentSam Okafor · Growth · Today, 4:42 PMToday, 4:42 PM$0.71",
       "Company goals trackerNicholas Reed (you) · Company-wide · Yesterday, 3:05 PMYesterday, 3:05 PM$1.50",
       "Private workflowFormer member · A deleted team · Mon, 3:05 PMMon, 3:05 PM$0.71",
-      "A step run by handNot started by a person · Growth · Dec 1, 3:05 PMDec 1, 3:05 PM$0.71",
+      "A step run by handGrowth · Dec 1, 3:05 PMDec 1, 3:05 PM$0.71",
       "Credits grantedAutoGPT · Nov 18, 4:05 PMNov 18, 4:05 PM+$2,500.00",
     ]);
   });
@@ -333,13 +333,30 @@ describe("The charges of an organization, by who reads them", () => {
     const receipt = within(
       screen.getByRole("region", { name: "Run 0 credit receipt" }),
     );
-    await user.click(
-      receipt.getByRole("button", { name: /Parent run|receipt/ }),
-    );
+    await user.click(receipt.getByRole("button", { name: /^Parent run/ }));
 
     expect(
       await screen.findByRole("region", { name: "Parent run credit receipt" }),
     ).toBeDefined();
+  });
+
+  it("gives credits that were granted a receipt without a note about a run", async () => {
+    const { handler } = chargesOf("org", [granted]);
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), handlers: [handler] });
+
+    const card = await charges("Latest charges");
+    await userEvent
+      .setup()
+      .click(await card.findByRole("button", { name: /^Credits granted/ }));
+
+    const receipt = within(
+      await screen.findByRole("region", {
+        name: "Credits granted credit receipt",
+      }),
+    );
+    expect(receipt.getByText("Last activity")).toBeDefined();
+    expect(receipt.queryByText(/open the run/)).toBeNull();
+    expect(receipt.queryByText(/unavailable|Not in your library/)).toBeNull();
   });
 
   it("shows a run whose charges came to nothing as nothing", async () => {

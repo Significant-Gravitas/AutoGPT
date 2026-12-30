@@ -4,6 +4,7 @@ import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
 import { daysToLastDay, plural, roughSpan } from "../../../../org-dates";
 import type { CreditsPace } from "../../../../useCreditsPace";
+import { DELETED_TEAM } from "../../../../org-places";
 import { displayName } from "../../../PlanContact/owner-message";
 
 const TOO_EARLY_DAYS = 7;
@@ -17,10 +18,13 @@ interface BalanceArgs {
 }
 
 export function balanceLine({ balanceCents, pace, plan, now }: BalanceArgs) {
+  // A plan that is over is what stops the runs, whatever is left.
+  if (plan.state === "canceled") return null;
+  if (plan.state === "ended")
+    return balanceCents > 0 ? "Not spent while it's ended" : null;
   if (balanceCents <= 0)
     return "Workflow runs are stopped until AutoGPT adds more";
-  if (plan.state === "ended") return "Not spent while it's ended";
-  if (plan.state === "canceled" || pace.centsPerDay === null) return null;
+  if (pace.centsPerDay === null) return null;
   if (pace.centsPerDay <= 0) return "Nothing used in the last 30 days";
   if (pace.ageInDays < TOO_EARLY_DAYS)
     return "Too early to say how long they last";
@@ -41,7 +45,7 @@ export function mostUsedLine({ teams, total_spent: total }: OrgSpend) {
   if (total <= 0 || teams.length === 0) return "Nothing yet";
   const [top] = teams;
   if (!top.team_id) return null;
-  const name = top.team_name ?? "A deleted team";
+  const name = top.team_name ?? DELETED_TEAM;
   return teams.length === 1 ? `All in ${name}` : `${name} used the most`;
 }
 
