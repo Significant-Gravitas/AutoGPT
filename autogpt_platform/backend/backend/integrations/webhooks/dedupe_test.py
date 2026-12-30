@@ -138,7 +138,8 @@ async def test_a_renewal_leaves_the_event_of_a_queued_run_alone(redis: FakeRedis
 
 
 @pytest.mark.usefixtures("renew_often")
-async def test_renewing_ends_with_the_delivery(mocker: MockerFixture):
+@pytest.mark.parametrize("queued", [False, True])
+async def test_renewing_ends_with_the_delivery(mocker: MockerFixture, queued: bool):
     """Even when a renewal drops the cancel, as redis-py's can on Python 3.11."""
     renewal = DroppedCancel()
     earlier = asyncio.all_tasks()
@@ -150,6 +151,8 @@ async def test_renewing_ends_with_the_delivery(mocker: MockerFixture):
         finally:
             renewal.armed = False  # Letting go is answered at once.
         [renewing] = asyncio.all_tasks() - earlier
+        if queued:
+            await report_started_run("run-1")
     try:
         done, _ = await asyncio.wait([renewing], timeout=_HANG_SECONDS)
     finally:
@@ -193,50 +196,51 @@ async def test_a_request_cancelled_as_it_claims_its_event_lets_go_of_it(
         await asyncio.Event().wait()
 
     mocker.patch.object(redis, "eval", new=reply_that_never_comes)
-    task = asyncio.create_task(_deliver(*EVENT))
-    async with asyncio.timeout(_HANG_SECONDS):
-        await stored.wait()
-    mocker.patch.object(redis, "eval", new=run_script)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    request = asyncio.create_task(_deliver(*EVENT))
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await stored.wait()
+    finally:
+        mocker.patch.object(redis, "eval", new=run_script)
+        await cancel_left_running(request)
 
+    assert request.cancelled()
     assert await _deliver(*EVENT)
 
 
+@pytest.mark.usefixtures("renew_often")
 async def test_a_request_cancelled_as_it_keeps_its_event_still_keeps_it(
     redis: FakeRedis, mocker: MockerFixture
 ):
-    """Redis is slow to record that its run is queued. The event is held meanwhile."""
-    run_script = redis.eval
-    keeping, reply, kept = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    """Redis can take longer to record that a run is queued than one claim lasts."""
+    replace = dedupe.string_compare_and_set
+    recording, reply = asyncio.Event(), asyncio.Event()
 
-    async def slow_at_first(*args):
-        if keeping.is_set():
-            return await run_script(*args)
-        keeping.set()
-        await reply.wait()
-        result = await run_script(*args)
-        kept.set()
-        return result
+    async def slow_to_record(*args, new: str | None, **options) -> bool:
+        if new == dedupe._STARTED:
+            recording.set()
+            await reply.wait()
+        return await replace(*args, new=new, **options)
 
-    async def request():
-        async with one_run_per_event(*EVENT):
-            mocker.patch.object(redis, "eval", new=slow_at_first)
-            await report_started_run("run-1")
+    mocker.patch.object(dedupe, "string_compare_and_set", new=slow_to_record)
+    earlier = asyncio.all_tasks()
+    request = asyncio.create_task(_deliver(*EVENT))
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await recording.wait()
+            await cancel_left_running(request)
+            [key] = await redis.keys()
+            await redis.expire(key, 30)
+            while await redis.ttl(key) <= 30:
+                await asyncio.sleep(0.01)
 
-    task = asyncio.create_task(request())
-    async with asyncio.timeout(_HANG_SECONDS):
-        await keeping.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    [key] = await redis.keys()
+            reply.set()
+            while await redis.ttl(key) <= 3 * DAY:
+                await asyncio.sleep(0.01)
+    finally:
+        await cancel_left_running(*(asyncio.all_tasks() - earlier))
 
-    reply.set()
-    async with asyncio.timeout(_HANG_SECONDS):
-        await kept.wait()
-    assert await redis.ttl(key) > 3 * DAY
+    assert request.cancelled()
 
 
 async def test_a_run_that_outlasts_its_hold_before_it_is_queued_keeps_the_event(

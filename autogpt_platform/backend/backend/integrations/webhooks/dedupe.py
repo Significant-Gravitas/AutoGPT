@@ -59,12 +59,8 @@ async def one_run_per_event(
             )
             yield False
             return
-        renewal = asyncio.create_task(claim.keep_renewed())
-        try:
-            with reporting_started_runs(claim.record_start):
-                yield True
-        finally:
-            renewal.cancel()
+        with reporting_started_runs(claim.record_start):
+            yield True
     finally:
         # Also when cut off while taking the claim, which Redis may have stored by then.
         await claim.release()
@@ -78,33 +74,28 @@ class _EventClaim:
         event = "\n".join((webhook_id, trigger_id, event_id))
         self._key = f"webhook_event:{hashlib.sha256(event.encode()).hexdigest()}"
         self._token = uuid4().hex
+        self._renewal: asyncio.Task[None] | None = None
         self._started = False
 
     async def take(self) -> bool:
-        """Claim the event, unless another delivery has.
+        """Claim the event, unless another delivery has, and keep the claim renewed.
 
         Also True when Redis can't answer: a rare second run beats none at all."""
-        return await self._replace_own(self._token, _STARTING_SECONDS, or_missing=True)
-
-    async def keep_renewed(self) -> None:
-        """Keep the claim from running out while its run is being queued."""
-        while True:
-            raise_a_dropped_cancel()
-            await asyncio.sleep(_RENEW_EVERY_SECONDS)
-            if not await self._replace_own(self._token, _STARTING_SECONDS):
-                return  # The run is queued, or the claim ran out after all.
+        if not await self._replace_own(self._token, _STARTING_SECONDS, or_missing=True):
+            return False
+        self._renewal = asyncio.create_task(self._keep_renewed())
+        return True
 
     async def record_start(self, _run_id: str) -> None:
         """Hold the event for as long as its provider may send it again."""
         self._started = True
         # Shielded: cut off with its request, the event would be let go too soon.
-        await asyncio.shield(
-            self._replace_own(_STARTED, _STARTED_SECONDS, or_missing=True)
-        )
+        await asyncio.shield(self._hold())
 
     async def release(self) -> None:
         """Leave the event to the next delivery, unless its run is queued."""
         if not self._started:
+            self._stop_renewing()
             await self._replace_own(None)
 
     async def has_started(self) -> bool:
@@ -116,6 +107,22 @@ class _EventClaim:
         except Exception:
             logger.warning("Webhook event claim can't be read", exc_info=True)
             return False
+
+    async def _keep_renewed(self) -> None:
+        while True:
+            raise_a_dropped_cancel()
+            await asyncio.sleep(_RENEW_EVERY_SECONDS)
+            if not await self._replace_own(self._token, _STARTING_SECONDS):
+                return  # The run is queued, or the claim ran out after all.
+
+    def _stop_renewing(self) -> None:
+        if self._renewal is not None:
+            self._renewal.cancel()
+
+    async def _hold(self) -> None:
+        await self._replace_own(_STARTED, _STARTED_SECONDS, or_missing=True)
+        # Not before: when Redis is slow, that can take longer than a claim lasts.
+        self._stop_renewing()
 
     async def _replace_own(
         self, new: str | None, seconds: int = 0, or_missing: bool = False
