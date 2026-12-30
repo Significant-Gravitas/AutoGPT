@@ -148,6 +148,8 @@ _SENTRY_PERSONAL_FIELDS = (
     "ip",
     "ip_address",
     "username",
+    # What staff look a customer up by (``data/org_plan_list.py``).
+    "name_or_email",
 )
 # Matched case-insensitively against every key in the event, as sentry's
 # EventScrubber does (with its PII list, since send_default_pii is off).
