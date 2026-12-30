@@ -15,7 +15,12 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
-import { cleanup, render, screen } from "@/tests/integrations/test-utils";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 
 import {
   LAST_DAY_DEC_20,
@@ -28,6 +33,7 @@ import {
 } from "../../../settings/billing/__tests__/org-billing-fixtures";
 import type { PlanLinePlace } from "../plan-line-words";
 import { PlanLine } from "../PlanLine";
+import { serveChatConnections } from "./serve-plan";
 
 const { initialize } = useAuthStore.getState();
 const ENDED = {
@@ -57,6 +63,8 @@ interface OpenArgs {
   place?: PlanLinePlace;
   // The organization open in the app, while the page's own is Acme.
   active?: typeof ACME;
+  // The reader's chats run on their own AI connection.
+  hasOwnConnection?: boolean;
 }
 
 // What a page would do with a control, once the plan is known or can't be.
@@ -72,7 +80,9 @@ function open({
   people = PEOPLE,
   place,
   active = ACME,
+  hasOwnConnection = false,
 }: OpenArgs) {
+  serveChatConnections(hasOwnConnection);
   useAuthStore.setState({
     user: { id: viewer.user_id, email: viewer.email } as User,
     isUserLoading: false,
@@ -128,6 +138,33 @@ describe("The line of a plan that has stopped", () => {
 
   it.each([
     [
+      "none",
+      NONE,
+      "Acme has no plan yet, so nothing new can be connected until it has one. Removing still works.",
+    ],
+    [
+      "canceled",
+      CANCELED,
+      "Acme's plan was canceled, so nothing new can be connected until it has a new one. Removing still works.",
+    ],
+  ])(
+    "says by a Connect that the plan is %s, whatever the reader's chats run on",
+    async (_, state, sentence) => {
+      open({
+        plan: planForMember(state),
+        place: "connect",
+        hasOwnConnection: true,
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(
+          `${sentence} Ask Nicholas`,
+        ),
+      );
+    },
+  );
+
+  it.each([
+    [
       "missing",
       NONE,
       "Acme has no plan yet. Chats and workflows start when it has one.",
@@ -161,6 +198,25 @@ describe("The line of a plan that has stopped", () => {
       expect(
         screen.getByText(/Acme then switches on by itself\.$/),
       ).toBeDefined();
+    },
+  );
+
+  it.each([
+    ["missing", NONE, "Acme has no plan yet. Workflows start when it has one."],
+    [
+      "canceled",
+      CANCELED,
+      "Acme's plan was canceled. Workflows start again with a new plan.",
+    ],
+  ])(
+    "leaves chats out while it is %s, for someone whose chats run on their own AI connection",
+    async (_, state, sentence) => {
+      open({ plan: planForMember(state), hasOwnConnection: true });
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(
+          `${sentence} Ask Nicholas`,
+        ),
+      );
     },
   );
 
