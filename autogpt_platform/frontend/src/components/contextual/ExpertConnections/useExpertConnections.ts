@@ -15,7 +15,7 @@ import {
   sayGiven,
   whatItHas,
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/useGiveNewConnection";
-import { refreshConnections } from "@/components/contextual/SharedConnections/refreshConnections";
+import { refreshTeamExperts } from "@/components/contextual/SharedConnections/refreshConnections";
 import {
   whyItStays,
   type OwnConnection,
@@ -78,7 +78,7 @@ export function useExpertConnections({ orgID, orgName, team, expert }: Args) {
           connectionID,
           request,
         ));
-    await refreshConnections(queryClient);
+    await refreshTeamExperts(queryClient);
   }
 
   function noteFailure(error: unknown) {

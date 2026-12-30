@@ -7,13 +7,15 @@ import type { SharedCredentialMeta } from "@/app/api/__generated__/models/shared
 import { Button } from "@/components/atoms/Button/Button";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 
-import { accountName, whyItStays } from "./helpers";
+import { accountName, ownLine, whyItStays } from "./helpers";
 import { useOwnConnections } from "./useOwnConnections";
 
 /** Giving a connection from the person's own list. */
 export function useGiveAway(orgID: string) {
   const own = useOwnConnections(orgID);
+  const { user } = useAuth();
   const [connection, setConnection] = useState<CredentialsMetaResponse | null>(
     null,
   );
@@ -42,6 +44,10 @@ export function useGiveAway(orgID: string) {
       whyItStays: (id: string) => {
         const each = find(id);
         return each && whyItStays(each);
+      },
+      lineOf: (id: string) => {
+        const each = find(id);
+        return each ? ownLine(each, user?.email) : undefined;
       },
     },
   };

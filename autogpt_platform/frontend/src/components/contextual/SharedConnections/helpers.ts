@@ -1,6 +1,10 @@
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import { teamInSentence } from "@/app/(platform)/teams/helpers";
-import { formatCredentialName } from "@/components/contextual/IntegrationsPanel/helpers";
+import {
+  formatCredentialName,
+  serviceName,
+  type ServiceRef,
+} from "@/components/contextual/IntegrationsPanel/helpers";
 
 type Account = Pick<
   SharedCredentialMeta,
@@ -46,4 +50,29 @@ export function whoUsesIt(expertNames: string[], nobody: string) {
  *  "can connect one". */
 export function whoConnects(teamName: string, orgName: string) {
   return `${teamInSentence(teamName, "The team")}'s team admins, and ${orgName}'s owner and admins in this team`;
+}
+
+const NAMES = new Intl.ListFormat("en-GB", { type: "conjunction" });
+// More than these are counted, not named.
+const NAMED = 3;
+
+interface KeptArgs {
+  own: ServiceRef[];
+  shared: ServiceRef[];
+  orgName: string;
+}
+
+/** What stays connected when one is removed: "Stripe, and Acme's Slack". */
+export function whatIsKept({ own, shared, orgName }: KeptArgs) {
+  const count = own.length + shared.length;
+  if (count === 0) return null;
+  if (count > NAMED) return `The other ${count} connections`;
+  return [
+    NAMES.format(own.map(serviceName)),
+    shared.length > 0
+      ? `${orgName}'s ${NAMES.format(shared.map(serviceName))}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(", and ");
 }

@@ -40,6 +40,8 @@ interface Props {
   onGive?: () => void;
   /** Why it can't be given; null when it can. */
   whyItStays?: string | null;
+  /** The grey line, in place of the kind and the masked value. */
+  line?: string;
   isDeleting?: boolean;
 }
 
@@ -50,6 +52,7 @@ export function CredentialRow({
   onDelete,
   onGive,
   whyItStays = null,
+  line,
   isDeleting = false,
 }: Props) {
   return (
@@ -86,17 +89,25 @@ export function CredentialRow({
             <span className="text-body leading-5.5 font-medium text-foreground-base">
               {credential.title}
             </span>
-            <span className="inline-flex items-center justify-center rounded-lg bg-surface-hover px-2 py-0.5 text-caption leading-5 font-medium text-foreground-body">
-              {credential.isSignIn
-                ? "For chats"
-                : typeBadgeLabel(credential.type)}
-            </span>
+            {line ? null : (
+              <span className="inline-flex items-center justify-center rounded-lg bg-surface-hover px-2 py-0.5 text-caption leading-5 font-medium text-foreground-body">
+                {credential.isSignIn
+                  ? "For chats"
+                  : typeBadgeLabel(credential.type)}
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-3 leading-5">
-            <span className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase">
-              {credential.blocksNote ?? formatMaskedValue(credential)}
-            </span>
-          </div>
+          {line ? (
+            <Text as="span" variant="small" tone="secondary">
+              {line}
+            </Text>
+          ) : (
+            <div className="flex items-center gap-3 leading-5">
+              <span className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase">
+                {credential.blocksNote ?? formatMaskedValue(credential)}
+              </span>
+            </div>
+          )}
           {onGive && whyItStays ? (
             <span className="flex items-center gap-1.5">
               <Icon icon={SquareLock02Icon} size={14} tone="secondary" />
@@ -109,21 +120,23 @@ export function CredentialRow({
       </div>
 
       {credential.isManaged ? (
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span
-                tabIndex={0}
-                className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
-              >
-                Managed
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              Managed by AutoGPT — cannot be removed
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+        onGive ? null : (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span
+                  tabIndex={0}
+                  className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-body uppercase focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
+                >
+                  Managed
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                Managed by AutoGPT — cannot be removed
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )
       ) : onGive ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

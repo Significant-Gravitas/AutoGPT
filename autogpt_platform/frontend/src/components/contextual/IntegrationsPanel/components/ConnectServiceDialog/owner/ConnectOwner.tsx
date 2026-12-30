@@ -29,6 +29,7 @@ interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
   isAsking: boolean;
   setIsAsking: (isAsking: boolean) => void;
   isForOthers: boolean;
+  orgID: string;
 }
 
 const ConnectOwnerContext = createContext<ConnectOwnerChoice | null>(null);
@@ -70,6 +71,7 @@ export function ConnectOwnerProvider({
         isAsking,
         setIsAsking,
         isForOthers,
+        orgID,
       }}
     >
       {children}

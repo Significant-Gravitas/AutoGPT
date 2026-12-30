@@ -8,7 +8,7 @@ import { GiveAwayDialogs } from "@/components/contextual/SharedConnections/GiveC
 import { useGiveAway } from "@/components/contextual/SharedConnections/GiveConnection/useGiveAway";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
-import { useCompany } from "@/services/org-team/useCompany";
+import type { Org } from "@/services/org-team/store";
 
 import { DeleteConfirmDialog } from "../DeleteConfirmDialog/DeleteConfirmDialog";
 import { IntegrationsListEmpty } from "../IntegrationsListEmpty/IntegrationsListEmpty";
@@ -45,12 +45,15 @@ interface Props {
   onQueryChange: (query: string) => void;
   /** Background for the sticky rows; it must match the surface below. */
   stickyClassName: string;
+  /** Where the person's connections can be given to others. */
+  company: Org | null;
 }
 
 export function IntegrationsList({
   query,
   onQueryChange: setQuery,
   stickyClassName,
+  company,
 }: Props) {
   const {
     providers,
@@ -66,7 +69,6 @@ export function IntegrationsList({
     buildTargets,
   } = useIntegrationsList(query);
   const reduceMotion = useReducedMotion();
-  const company = useCompany();
   const giveAway = useGiveAway(company?.id ?? "");
   const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
   const [pendingForceIds, setPendingForceIds] = useState<string[]>([]);

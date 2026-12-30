@@ -182,7 +182,7 @@ export function GiveConnectionDialog(props: Props) {
               </Text>
             </div>
           ) : null}
-          <div className="flex flex-col gap-2 pt-3 lg:flex-row-reverse">
+          <div className="sticky bottom-0 flex flex-col gap-2 bg-surface pt-3 lg:static lg:flex-row-reverse">
             <Button
               disabled={!owner || dialog.isAsking || dialog.stopped !== null}
               loading={isGiving}

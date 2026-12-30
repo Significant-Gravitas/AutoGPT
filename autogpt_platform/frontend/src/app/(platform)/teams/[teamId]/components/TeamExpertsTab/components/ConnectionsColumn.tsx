@@ -5,6 +5,7 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
+import { ConnectionList } from "@/components/contextual/SharedConnections/ConnectionList";
 import { ConnectButton } from "@/components/contextual/SharedConnections/ConnectButton";
 import { whoConnects } from "@/components/contextual/SharedConnections/helpers";
 import { NothingConnected } from "@/components/contextual/SharedConnections/NothingConnected";
@@ -14,7 +15,6 @@ import { teamInSentence } from "../../../../helpers";
 import { CONNECTIONS_ID, connectionsHeading } from "../helpers";
 import { useConnectionsColumn } from "../useConnectionsColumn";
 import { ColumnHeading } from "./ColumnHeading";
-import { ConnectionList } from "./ConnectionList";
 import { RowsSkeleton } from "./RowsSkeleton";
 
 interface Props {
@@ -105,7 +105,7 @@ export function ConnectionsColumn(props: Props) {
               ) : null}
               <ConnectionList
                 connections={ofTeam}
-                teamName={inSentence}
+                ownerName={inSentence}
                 detailOf={(connection) =>
                   column.detailOf(connection, "no expert uses it")
                 }
@@ -156,7 +156,7 @@ export function ConnectionsColumn(props: Props) {
               ) : null}
               <ConnectionList
                 connections={ofOrg}
-                teamName={orgName}
+                ownerName={orgName}
                 detailOf={(connection) =>
                   column.detailOf(
                     connection,

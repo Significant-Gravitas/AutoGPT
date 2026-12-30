@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 import { ChosenOwner } from "./ChosenOwner";
 import { JUST_YOU, useConnectOwner } from "./ConnectOwner";
+import { OnlyYours } from "./OnlyYours";
 import { OwnerChoices } from "./OwnerChoices";
 import { whatItMeans } from "./helpers";
 
@@ -23,6 +24,11 @@ export function ConnectOwnerField({ isSignIn }: Props) {
   if (!choice) return null;
   const { owner, setOwner, isAsking, setIsAsking, teams, org, orgName } =
     choice;
+  // Somebody who can connect for nobody else isn't asked.
+  if (teams.length === 0 && !org && owner.kind === "you")
+    return choice.isLoading ? null : (
+      <OnlyYours orgID={choice.orgID} teams={choice.others} />
+    );
   const meaning = whatItMeans(owner, isSignIn, user?.email);
 
   return (
