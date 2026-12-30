@@ -271,6 +271,6 @@ describe("Whose connection a run uses", () => {
     await userEvent.click(
       missing.getByRole("button", { name: "Connect my own Webflow" }),
     );
-    expect(await screen.findByLabelText("API key")).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Cancel" })).toBeDefined();
   });
 });
