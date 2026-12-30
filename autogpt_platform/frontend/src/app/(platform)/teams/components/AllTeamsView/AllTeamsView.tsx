@@ -104,7 +104,7 @@ export function AllTeamsView({ orgID, orgName }: Props) {
       {isError ? (
         <ErrorCard
           context="teams"
-          responseError={{ message: "We couldn't load the teams." }}
+          responseError={{ message: "Couldn't load the teams." }}
           onRetry={() => refetch()}
         />
       ) : isLoading ? (
