@@ -4,6 +4,7 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { Text } from "@/components/atoms/Text/Text";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
+import { useHasPlaceChip } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
 import { cn } from "@/lib/utils";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import type { ReactNode } from "react";
@@ -30,6 +31,8 @@ const POSITIONS = [
 export function TeamPageHeader({ experts, companyName, actions }: Props) {
   const flank = experts.slice(0, 2);
   const labels = useExpertsLabels();
+  // On a phone the name stands beside the organization's chip.
+  const hasPlaceChip = useHasPlaceChip();
 
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -57,7 +60,12 @@ export function TeamPageHeader({ experts, companyName, actions }: Props) {
           </span>
         </div>
         <div className="flex min-w-0 flex-col gap-0.5">
-          <Text variant="h4" as="h1" tone="primary">
+          <Text
+            variant="h4"
+            as="h1"
+            tone="primary"
+            className={cn(hasPlaceChip && "max-md:sr-only")}
+          >
             {labels.name}
           </Text>
           <Text variant="body" tone="muted">

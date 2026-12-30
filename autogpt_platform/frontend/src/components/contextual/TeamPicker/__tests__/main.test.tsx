@@ -53,13 +53,19 @@ function seedTeams(teams: (typeof TEAM_A)[], { isPersonal = false } = {}) {
 // Harness wiring the picker to the real state hook, mirroring how create
 // surfaces consume it.
 function Harness({ destinationOrgId }: { destinationOrgId?: string }) {
-  const { teamId, setTeamId, hasTeams, teamRequestInit } =
+  const { teamId, setTeamId, hasTeams, teamsFailed, isReady, teamRequestInit } =
     useCreateTeamSelection(destinationOrgId);
   const headers = new Headers(teamRequestInit.headers);
   return (
     <>
-      <TeamPicker hasTeams={hasTeams} value={teamId} onChange={setTeamId} />
+      <TeamPicker
+        hasTeams={hasTeams}
+        teamsFailed={teamsFailed}
+        value={teamId}
+        onChange={setTeamId}
+      />
       <div data-testid="has-teams">{String(hasTeams)}</div>
+      <div data-testid="ready">{String(isReady)}</div>
       <div data-testid="current">{teamId ?? "org-home"}</div>
       <div data-testid="org-header">{headers.get("X-Org-Id")}</div>
       <div data-testid="team-header">{headers.get("X-Team-Id")}</div>
@@ -112,11 +118,13 @@ describe("TeamPicker", () => {
     expect(screen.getByTestId("team-header").textContent).toBe("");
   });
 
-  it("renders nothing when the person has no teams", () => {
-    seedTeams([]);
+  it("offers and asks nothing in a personal organization with no teams", () => {
+    seedTeams([], { isPersonal: true });
     render(<Harness />);
 
     expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+    expect(screen.getByTestId("ready").textContent).toBe("true");
     expect(currentValue()).toBe("org-home");
   });
 
@@ -194,14 +202,18 @@ describe("TeamPicker", () => {
     expect(getLastUsedTeam("org-2")).toBe("team-c");
   });
 
-  it("keeps a remembered team when the teams fail to load, creating in the organization's home meanwhile", () => {
+  it("keeps a remembered team when the teams fail to load, and is not ready to create meanwhile", () => {
     setLastUsedTeam("org-1", "team-a");
     // As after a failed team request: the workspace loaded, with no teams.
     seedTeams([]);
     render(<Harness />);
 
-    expect(currentValue()).toBe("org-home");
-    expect(screen.getByTestId("team-header").textContent).toBe("");
+    expect(screen.getByText("We couldn't load your teams.")).toBeDefined();
+    expect(screen.getByTestId("ready").textContent).toBe("false");
+    // Not the organization's home: the server refuses this one.
+    expect(screen.getByTestId("team-header").textContent).toBe(
+      "__org_context_loading__",
+    );
     expect(getLastUsedTeam("org-1")).toBe("team-a");
   });
 
@@ -306,12 +318,24 @@ describe("TeamPicker on its own", () => {
   it("renders nothing unless its screen offers a team, whatever the organization holds", () => {
     seedTeams([TEAM_A, TEAM_B]);
     const { rerender } = render(
-      <TeamPicker hasTeams={false} value={null} onChange={() => {}} />,
+      <TeamPicker
+        hasTeams={false}
+        teamsFailed={false}
+        value={null}
+        onChange={() => {}}
+      />,
     );
 
     expect(screen.queryByRole("combobox")).toBeNull();
 
-    rerender(<TeamPicker hasTeams value={null} onChange={() => {}} />);
+    rerender(
+      <TeamPicker
+        hasTeams
+        teamsFailed={false}
+        value={null}
+        onChange={() => {}}
+      />,
+    );
     expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
   });
 });

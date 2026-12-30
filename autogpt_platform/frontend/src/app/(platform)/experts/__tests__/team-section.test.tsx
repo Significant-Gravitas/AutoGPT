@@ -270,7 +270,7 @@ describe("One team's experts on the Experts page", () => {
     ).toBeDefined();
   });
 
-  it("invites whoever may to hire the first one", async () => {
+  it("says that a team has none, without sending anybody to hire for it", async () => {
     experts = {};
     renderPage();
 
@@ -278,11 +278,7 @@ describe("One team's experts on the Experts page", () => {
     expect(
       await within(section).findByText("Design has no experts yet"),
     ).toBeDefined();
-    expect(
-      within(section).getByText(
-        "Hire or create one and everyone in Design will see it.",
-      ),
-    ).toBeDefined();
+    expect(within(section).queryByText(/hire|create/i)).toBeNull();
   });
 
   it("pauses, then offers to resume", async () => {
@@ -458,10 +454,16 @@ describe("One team's experts on the Experts page", () => {
     expect(await screen.findByText("Design has no experts yet")).toBeDefined();
   });
 
-  it("says nothing about routines it couldn't count when firing", async () => {
+  it("says that it couldn't count the routines when firing, and tries again", async () => {
+    let isDown = true;
     server.use(
       http.get(`${EXPERTS_URL}/:expertID/routines`, () =>
-        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json({
+              routines: [{ enabled: true }, { enabled: true }],
+              permissions,
+            }),
       ),
     );
     renderPage();
@@ -476,8 +478,20 @@ describe("One team's experts on the Experts page", () => {
     const dialog = await screen.findByRole("dialog", { name: "Fire Maria?" });
     const confirm = within(dialog).getByTestId("fire-expert-confirm");
     await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
-    expect(within(dialog).getAllByRole("listitem")).toHaveLength(3);
-    expect(within(dialog).queryByText(/pause|preview|routine/)).toBeNull();
+    expect(
+      within(dialog).getByText(
+        /^Couldn't load Maria's routines\. Those that are on stop too\./,
+      ),
+    ).toBeDefined();
+
+    isDown = false;
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Try again" }),
+    );
+    expect(
+      await within(dialog).findByText("Maria's 2 routines stop."),
+    ).toBeDefined();
+    expect(within(dialog).queryByText(/^Couldn't load/)).toBeNull();
   });
 
   it.each([
