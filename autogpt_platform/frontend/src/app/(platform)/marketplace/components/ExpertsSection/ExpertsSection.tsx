@@ -57,7 +57,7 @@ export function ExpertsSection({ category }: Props) {
             <div className="flex items-center gap-2">
               <Button
                 as="NextLink"
-                href="/team"
+                href="/experts"
                 variant="secondary"
                 size="small"
               >

@@ -1,10 +1,10 @@
 """Routes for the connections a team or an organization owns.
 
 A member lists and reads the connections they may use. A team's admins add
-and remove the team's, and the organization's owner and admins the
-organization's; each gives one of their own connections where they may add
-one. The organization's owner and admins may also remove a team's connection
-without joining the team, but not use it. Who may do what, and what these
+and remove the team's, as do the organization's owner and admins who are in the
+team, and those two the organization's; each gives one of their own connections
+where they may add one. The organization's owner and admins may also remove a
+team's connection without joining the team, but not use it. Who may do what, and what these
 rows are, is in `backend.data.shared_credential_access`.
 """
 
