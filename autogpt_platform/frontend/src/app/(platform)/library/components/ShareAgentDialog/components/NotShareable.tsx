@@ -1,0 +1,53 @@
+import { getTeamInitial } from "@/components/atoms/TeamTile/helpers";
+import { Text } from "@/components/atoms/Text/Text";
+
+import { PlainNote } from "./PlainNote";
+
+interface EveryonesProps {
+  organizationName: string;
+}
+
+/** A workflow of the organization itself: everybody in it has it already. */
+export function EveryonesWorkflow({ organizationName }: EveryonesProps) {
+  return (
+    <div className="flex items-start gap-3 rounded-2xl border border-border-base p-3">
+      <span
+        aria-hidden
+        className="inline-flex size-10 shrink-0 items-center justify-center rounded-md bg-surface-inverse"
+      >
+        <Text as="span" variant="large" weight="semibold" tone="inverse">
+          {getTeamInitial(organizationName)}
+        </Text>
+      </span>
+      <div className="min-w-0 flex-1">
+        <Text variant="body" weight="medium" className="break-words">
+          Everyone at {organizationName} can already use this.
+        </Text>
+        <Text variant="small" tone="muted" className="break-words">
+          It belongs to all of {organizationName}, not to one team.
+        </Text>
+      </div>
+    </div>
+  );
+}
+
+interface MarketplacesProps {
+  /** The team whose entry it is, or null for the person's own. */
+  teamName: string | null;
+}
+
+/** An entry for somebody else's workflow, which only its maker could share. */
+export function MarketplacesWorkflow({ teamName }: MarketplacesProps) {
+  return (
+    <div className="flex flex-col gap-5">
+      <Text variant="small" tone="muted">
+        From the Marketplace
+      </Text>
+      <PlainNote>
+        It&apos;s {teamName ? `${teamName}'s` : "your own"} copy of a
+        Marketplace workflow, so it can&apos;t be shared. To give a team its own
+        copy, duplicate it to that team.
+      </PlainNote>
+    </div>
+  );
+}

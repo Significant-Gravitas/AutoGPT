@@ -1,6 +1,7 @@
 "use client";
 
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -14,6 +15,9 @@ import {
   whoMayShare,
 } from "../../helpers";
 import { JoinTeamToShare } from "../JoinTeamToShare/JoinTeamToShare";
+import { EveryonesWorkflow, MarketplacesWorkflow } from "../NotShareable";
+import { PlainNote } from "../PlainNote";
+import { WhoCanShare } from "../WhoCanShare/WhoCanShare";
 import { AddTeam } from "./components/AddTeam";
 import { OwnConnections } from "./components/OwnConnections";
 import { ShareBoxLoading } from "./components/ShareBoxLoading";
@@ -29,7 +33,7 @@ interface Props {
 /** Who has the workflow, and adding a team. What was just done stays said
  *  until the dialog closes, which unmounts this. */
 export function ShareBox({ agent, orgId }: Props) {
-  const box = useShareBox(orgId, agent.graph_id);
+  const box = useShareBox(orgId, agent);
   const actions = useShareActions({
     orgId,
     graphId: agent.graph_id,
@@ -48,11 +52,31 @@ export function ShareBox({ agent, orgId }: Props) {
     failure?.action === "share" &&
     !rows.some(({ grant }) => grant.principal_id === failure.teamId);
 
-  if (view.kind === "not-allowed") {
+  if (view.kind === "everyones")
+    return <EveryonesWorkflow organizationName={organizationName} />;
+  if (view.kind === "marketplace") {
+    const isTeams = agent.owner_type === OwnerType.TEAM;
     return (
-      <Text variant="small" tone="muted" data-testid="share-not-allowed">
-        {whoMayShare(agent.owner_type)}
-      </Text>
+      <MarketplacesWorkflow
+        teamName={
+          (isTeams && teams.find(({ id }) => id === agent.team_id)?.name) ||
+          null
+        }
+      />
+    );
+  }
+  if (view.kind === "not-allowed") {
+    return owner.isTeams && owner.team ? (
+      <WhoCanShare
+        orgId={orgId}
+        graphId={agent.graph_id}
+        team={owner.team}
+        orgMembers={box.members}
+        makerId={owner.makerId}
+        organizationName={organizationName}
+      />
+    ) : (
+      <PlainNote>{whoMayShare(agent.owner_type)}</PlainNote>
     );
   }
   if (view.kind === "error") {
@@ -108,17 +132,18 @@ export function ShareBox({ agent, orgId }: Props) {
         <JoinTeamToShare
           orgId={orgId}
           team={view.team}
+          hasShares={box.grants.length > 0}
           onJoined={box.handleJoined}
         />
       ) : null}
       {view.kind === "cannot" ? (
-        <Text variant="small" tone="muted" data-testid="share-cannot-share">
+        <PlainNote>
           {cannotShareCopy({
             reason: view.reason,
             ownerType: agent.owner_type,
             hasShares: view.hasShares,
           })}
-        </Text>
+        </PlainNote>
       ) : null}
       <OwnConnections organizationName={organizationName} />
     </div>

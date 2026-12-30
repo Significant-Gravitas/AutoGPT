@@ -14,6 +14,8 @@ import {
   useGetV2ListWorkspaces,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -31,7 +33,8 @@ import { describeOwner, shareView } from "../../helpers";
 
 /** What the box shows: who has the workflow, whose it is, and who may still
  *  get it. */
-export function useShareBox(orgId: string, graphId: string) {
+export function useShareBox(orgId: string, agent: LibraryAgent) {
+  const graphId = agent.graph_id;
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.user?.id ?? null);
 
@@ -68,19 +71,25 @@ export function useShareBox(orgId: string, graphId: string) {
   // The server lets only the people who may share a workflow see its shares,
   // so a refusal there means this person can't share it either.
   const grantsError: unknown = grantsQuery.error;
-  const isNotAllowed =
-    grantsError instanceof ApiError && grantsError.status === 403;
+  const refusal =
+    grantsError instanceof ApiError ? grantsError.status : undefined;
   const isLoading =
-    grantsQuery.isLoading || teamsQuery.isLoading || versionsQuery.isLoading;
+    grantsQuery.isLoading ||
+    teamsQuery.isLoading ||
+    versionsQuery.isLoading ||
+    membersQuery.isLoading;
   const listing = grantsQuery.data;
   const grants = listing?.grants ?? [];
   const teams = (teamsQuery.data ?? []).map(normalizeTeam);
   const versions = versionsQuery.data ?? [];
+  const members = membersQuery.data ?? [];
+  const ownerType =
+    currentVersion(versions)?.owner_type ?? agent.owner_type ?? null;
   const owner = describeOwner({
     versions,
     teams,
     teamToJoin: listing?.team_to_join ?? null,
-    members: membersQuery.data ?? [],
+    members,
     userId,
   });
 
@@ -108,13 +117,18 @@ export function useShareBox(orgId: string, graphId: string) {
 
   return {
     view: shareView({
-      isNotAllowed,
+      isNotAllowed: refusal === 403,
+      // The organization has no such workflow, and the entry says it was made
+      // by somebody else.
+      isMarketplaces: refusal === 404 && !agent.can_access_graph,
+      isEveryones: ownerType === OwnerType.ORG,
       isLoading,
       isError: (!listing && grantsQuery.isError) || !teamsQuery.data,
       listing,
     }),
     grants,
     teams,
+    members,
     versions,
     owner,
     isRetrying: grantsQuery.isFetching || teamsQuery.isFetching,

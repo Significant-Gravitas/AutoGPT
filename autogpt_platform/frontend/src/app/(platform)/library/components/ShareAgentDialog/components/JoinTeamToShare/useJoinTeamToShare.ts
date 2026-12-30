@@ -5,7 +5,7 @@ import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 
 interface Args {
-  orgId: string | null;
+  orgId: string;
   team: TeamToJoin;
   onJoined: () => Promise<void>;
 }
@@ -16,7 +16,6 @@ export function useJoinTeamToShare({ orgId, team, onJoined }: Args) {
     usePostV2SelfJoinOpenWorkspace();
 
   async function handleJoin() {
-    if (!orgId) return;
     try {
       await joinTeam({ orgId, wsId: team.id });
     } catch (error: unknown) {

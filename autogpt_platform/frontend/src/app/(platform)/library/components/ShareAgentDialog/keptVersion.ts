@@ -49,7 +49,9 @@ export function keptIfNotEveryChange(kept: Kept) {
   return kept.kind === "older" ? kept.words : "as it is today";
 }
 
-export function currentVersion(versions: Version[]) {
+export function currentVersion<V extends Version>(
+  versions: V[],
+): V | undefined {
   return versions.find((version) => version.is_active) ?? versions[0];
 }
 

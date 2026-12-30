@@ -81,6 +81,8 @@ export function whoMayShare(ownerType: string | null | undefined): string {
 // What the dialog shows beside the list of shares, from the server's answer:
 // the form only once the server says they may share.
 export type ShareView =
+  | { kind: "everyones" }
+  | { kind: "marketplace" }
   | { kind: "not-allowed" }
   | { kind: "loading" }
   | { kind: "error" }
@@ -89,13 +91,17 @@ export type ShareView =
   | { kind: "cannot"; reason: CannotShareReason | null; hasShares: boolean };
 
 export function shareView(args: {
+  isEveryones: boolean;
+  isMarketplaces: boolean;
   isNotAllowed: boolean;
   isLoading: boolean;
   isError: boolean;
   listing: GrantListResponse | undefined;
 }): ShareView {
-  if (args.isNotAllowed) return { kind: "not-allowed" };
   if (args.isLoading) return { kind: "loading" };
+  if (args.isMarketplaces) return { kind: "marketplace" };
+  if (args.isEveryones) return { kind: "everyones" };
+  if (args.isNotAllowed) return { kind: "not-allowed" };
   if (args.isError || !args.listing) return { kind: "error" };
   if (args.listing.may_share) return { kind: "form" };
   if (args.listing.team_to_join)
@@ -140,6 +146,8 @@ export interface WorkflowOwner {
   /** Whether that team owns it, rather than a person who keeps it there. */
   isTeams: boolean;
   isYours: boolean;
+  /** Who made it, when the workflow's history says. */
+  makerId: string | null;
   /** The line under the title: whose it is and who made it. */
   line: string | null;
 }
@@ -154,7 +162,7 @@ export function describeOwner(args: {
   userId: string | null;
 }): WorkflowOwner {
   const { versions, teams, teamToJoin, members, userId } = args;
-  const current = currentVersion(versions) as GraphModel | undefined;
+  const current = currentVersion(versions);
   const teamId = current?.team_id ?? teamToJoin?.id ?? null;
   const team = teams.find(({ id }) => id === teamId) ?? null;
   const teamName = team?.name ?? teamToJoin?.name;
@@ -179,7 +187,7 @@ export function describeOwner(args: {
       : whose
         ? `${whose}, made by ${maker}`
         : `Made by ${maker}`;
-  return { teamId, team, isTeams, isYours, line };
+  return { teamId, team, isTeams, isYours, makerId, line };
 }
 
 /** The teams that can still get it: not those with a row, nor its own. */
