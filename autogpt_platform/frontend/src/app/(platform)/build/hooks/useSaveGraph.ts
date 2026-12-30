@@ -22,6 +22,8 @@ import {
   getTempFlowId,
 } from "@/services/builder-draft/draft-service";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { getDoneMessage } from "@/components/contextual/TeamPicker/teamActions";
+import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { CustomEdge } from "../components/FlowEditor/edges/CustomEdge";
 import type { CustomNode } from "../components/FlowEditor/nodes/CustomNode/CustomNode";
@@ -127,11 +129,16 @@ export const useSaveGraph = ({
 
           onSuccess?.(data);
           if (showToast) {
-            toast({
-              title: "Workflow saved successfully",
-              description: "The workflow has been saved successfully.",
-              variant: "default",
-            });
+            const place = getWorkPlace(data);
+            toast(
+              place
+                ? { title: getDoneMessage("Saved", place) }
+                : {
+                    title: "Workflow saved successfully",
+                    description: "The workflow has been saved successfully.",
+                    variant: "default",
+                  },
+            );
           }
         },
       },

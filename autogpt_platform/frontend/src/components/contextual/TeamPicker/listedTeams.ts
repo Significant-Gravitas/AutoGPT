@@ -1,5 +1,4 @@
 import type { Team } from "@/services/org-team/store";
-import type { ChatPlaces } from "../../chatPlace";
 
 /** More teams than this get a search field and a shorter first list. */
 const MOST_TEAMS_LISTED = 7;
@@ -23,7 +22,8 @@ export function hasManyTeams(teams: Team[]) {
 
 /** The team rows on screen. The picked team is always among the first ones. */
 export function getVisibleTeams(
-  { teams, selected }: ChatPlaces,
+  teams: Team[],
+  selectedId: string | null,
   query: string,
   showsAll: boolean,
 ) {
@@ -33,7 +33,7 @@ export function getVisibleTeams(
   }
   if (showsAll || !hasManyTeams(teams)) return teams;
   return teams.filter(
-    (team, index) => index < FIRST_TEAMS_LISTED || team.id === selected.id,
+    (team, index) => index < FIRST_TEAMS_LISTED || team.id === selectedId,
   );
 }
 

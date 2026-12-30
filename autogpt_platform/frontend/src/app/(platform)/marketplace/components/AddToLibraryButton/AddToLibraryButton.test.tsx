@@ -127,9 +127,9 @@ async function pickFromMenu(teamName: string) {
     name: "Choose where to add Test Agent",
   });
   await waitFor(() => expect(menu).toHaveProperty("disabled", false));
-  fireEvent.pointerDown(menu, { button: 0 });
+  fireEvent.click(menu);
   fireEvent.click(
-    await screen.findByRole("menuitem", { name: `Add to ${teamName}` }),
+    await screen.findByRole("radio", { name: new RegExp(`^${teamName}`) }),
   );
 }
 
@@ -370,18 +370,21 @@ describe("AddToLibraryButton", () => {
       renderButton(queryClient);
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
-      fireEvent.pointerDown(
+      fireEvent.click(
         screen.getByRole("button", { name: "Choose where to add Test Agent" }),
-        { button: 0 },
       );
-      const items = await screen.findAllByRole("menuitem");
-      expect(items.map((item) => item.textContent)).toEqual([
-        "Add to Growth",
-        ...(offered ? ["Add to Acme"] : []),
+      const rows = await screen.findAllByRole("radio");
+      expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
+        "General",
+        "Growth",
+        ...(offered ? ["Acme"] : []),
       ]);
       if (!offered) return;
+      expect(rows[2].textContent).toContain(
+        "Company-wide. For all of Acme, not one team.",
+      );
 
-      fireEvent.click(items[1]);
+      fireEvent.click(rows[2]);
       await waitFor(() => expect(add.called).toBe(1));
       expect(add.teamHeader).toBeNull();
       await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
@@ -411,16 +414,13 @@ describe("AddToLibraryButton", () => {
     expect(
       await screen.findByRole("button", { name: "Add Test Agent to Design" }),
     ).toHaveProperty("disabled", false);
-    fireEvent.pointerDown(
+    fireEvent.click(
       screen.getByRole("button", { name: "Choose where to add Test Agent" }),
-      { button: 0 },
     );
-    expect(
-      screen.queryByRole("menuitem", { name: "Add to General" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("menuitem", { name: "Add to Growth" }),
-    ).toBeNull();
+    const rows = await screen.findAllByRole("radio");
+    expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
+      "Design",
+    ]);
   });
 
   it("says the teams can't be loaded, also when the organization has the workflow, and keeps Try again's keys from the card behind it", async () => {

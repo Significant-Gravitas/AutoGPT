@@ -1,6 +1,13 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/molecules/DropdownMenu/DropdownMenu";
 import type { Meta, StoryObj } from "@storybook/nextjs";
+import type { ComponentProps } from "react";
 import { SplitButton } from "./SplitButton";
 
 const meta: Meta<typeof SplitButton> = {
@@ -12,7 +19,7 @@ const meta: Meta<typeof SplitButton> = {
     docs: {
       description: {
         component:
-          "A primary action button joined to a caret that opens a menu of alternate actions. Composes the Button atom and DropdownMenu molecule so it reads as one control.",
+          "A primary action button joined to a caret that opens a menu of alternate actions. It is handed the menu, a DropdownMenu or a TeamMenu, and gives it the caret to open it with.",
       },
     },
   },
@@ -42,18 +49,23 @@ const meta: Meta<typeof SplitButton> = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const sampleItems = [
-  { key: "org", label: "Organization", onSelect: () => {} },
-  { key: "team-a", label: "Design team", onSelect: () => {} },
-  { key: "team-b", label: "Growth team", onSelect: () => {} },
-];
+const sampleMenu: ComponentProps<typeof SplitButton>["menu"] = (caret) => (
+  <DropdownMenu>
+    <DropdownMenuTrigger asChild>{caret({})}</DropdownMenuTrigger>
+    <DropdownMenuContent align="end">
+      <DropdownMenuItem>Acme</DropdownMenuItem>
+      <DropdownMenuItem>Design</DropdownMenuItem>
+      <DropdownMenuItem>Growth</DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>
+);
 
 export const Basic: Story = {
   args: {
-    primaryLabel: "Add to Organization",
+    primaryLabel: "Add to Acme",
     variant: "primary",
     size: "large",
-    items: sampleItems,
+    menu: sampleMenu,
   },
   render: function BasicStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;
@@ -62,11 +74,11 @@ export const Basic: Story = {
 
 export const Ghost: Story = {
   args: {
-    primaryLabel: "Add to Design team",
+    primaryLabel: "Add to Design",
     variant: "ghost",
     size: "small",
     leftIcon: <Icon icon={PlusSignIcon} size={14} />,
-    items: sampleItems,
+    menu: sampleMenu,
   },
   render: function GhostStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;
@@ -79,7 +91,7 @@ export const Loading: Story = {
     variant: "primary",
     size: "large",
     loading: true,
-    items: sampleItems,
+    menu: sampleMenu,
   },
   render: function LoadingStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;
@@ -88,11 +100,11 @@ export const Loading: Story = {
 
 export const Disabled: Story = {
   args: {
-    primaryLabel: "Add to Organization",
+    primaryLabel: "Add to Acme",
     variant: "secondary",
     size: "large",
     disabled: true,
-    items: sampleItems,
+    menu: sampleMenu,
   },
   render: function DisabledStory(args) {
     return <SplitButton {...args} onPrimaryClick={() => {}} />;

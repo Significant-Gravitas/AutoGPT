@@ -15,6 +15,8 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { getSavedLine } from "@/components/contextual/TeamPicker/teamActions";
+import { useWorkPlace } from "@/components/contextual/TeamPicker/useWorkPlace";
 import { useBuilderTenantScope } from "../../../hooks/useBuilderTenantScope";
 import { retryUnlessClientError } from "../../../helpers/graphLoadError";
 
@@ -119,6 +121,10 @@ export const useNewSaveControl = () => {
     };
   }, [handleSave, mustShowTeam, setSaveControlOpen, form]);
 
+  const savedPlace = useWorkPlace(
+    graph && { organizationId: graph.organization_id, teamId: graph.team_id },
+  );
+
   useEffect(() => {
     if (graph) {
       form.reset({
@@ -135,5 +141,6 @@ export const useNewSaveControl = () => {
     handleSave,
     teamSelection: flowID ? null : teamSelection,
     isReady,
+    savedLine: flowID && savedPlace ? getSavedLine(savedPlace) : null,
   };
 };

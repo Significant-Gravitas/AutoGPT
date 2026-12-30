@@ -59,12 +59,16 @@ describe("NewSaveControl's team choice, through its real hook", () => {
     renderSaveControl("?flowID=graph-1&flowVersion=1");
 
     expect(await screen.findByTestId("save-control-name-input")).toBeDefined();
-    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
   });
 
   it("offers the team choice when saving a new workflow", async () => {
     renderSaveControl("");
 
-    expect(await screen.findByRole("combobox", { name: "Team" })).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Change the team" }),
+    ).toBeDefined();
   });
 });

@@ -114,22 +114,25 @@ describe("CronSchedulerDialog team picker", () => {
     );
 
     expect(screen.getByRole("dialog")).toBeDefined();
-    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Change the team" }),
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        "Your own schedule, kept with the workflows in Research.",
+      ),
+    ).toBeDefined();
 
     fireEvent.change(screen.getByLabelText("Schedule Name"), {
       target: { value: "Morning run" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Schedule in Research" }),
+    );
 
     await waitFor(() => {
       expect(sent).toEqual([{ org: "org-1", team: "team-b" }]);
     });
-  });
-
-  it("offers the team choice for a workflow that isn't saved yet", () => {
-    renderDialog("");
-
-    expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
   });
 });
 
@@ -155,7 +158,7 @@ describe("CronSchedulerDialog interval", () => {
     const user = userEvent.setup();
     const sent = captureSentCrons();
     renderDialog("?flowID=graph-xyz&flowVersion=2");
-    const done = () => screen.getByRole("button", { name: "Done" });
+    const done = () => screen.getByRole("button", { name: "Schedule" });
 
     await waitFor(() => expect(done()).toHaveProperty("disabled", false));
     await user.click(screen.getByRole("combobox", { name: "Repeats" }));

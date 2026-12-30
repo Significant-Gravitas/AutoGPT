@@ -13,7 +13,8 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useEffect, useState } from "react";
-import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { useWorkPlace } from "@/components/contextual/TeamPicker/useWorkPlace";
+import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
@@ -46,17 +47,26 @@ export function useCronSchedulerDialog({
 
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
-  const teamSelection = useCreateTeamSelection(tenantScope.organizationId);
+  const savedTeamId = useGraphStore((state) =>
+    state.loadedGraph?.id === flowID ? state.loadedGraph?.team_id : null,
+  );
+  // The schedule goes with its workflow: the server runs it only there.
+  const place = useWorkPlace(
+    flowID
+      ? {
+          organizationId: tenantScope.organizationId,
+          teamId: tenantScope.teamId ?? savedTeamId,
+        }
+      : null,
+  );
 
   const { mutateAsync: createSchedule, isPending: isCreatingSchedule } =
     usePostV1CreateExecutionSchedule({
-      request: flowID
-        ? getTenantRequestInit(
-            tenantScope.organizationId,
-            tenantScope.teamId,
-            tenantScope.isReady,
-          )
-        : teamSelection.teamRequestInit,
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
       mutation: {
         onSuccess: (response, create) => {
           forgetScheduleCreateKey({ userId, create });
@@ -85,7 +95,7 @@ export function useCronSchedulerDialog({
       },
     });
 
-  const isReady = flowID ? tenantScope.isReady : teamSelection.isReady;
+  const isReady = flowID !== null && tenantScope.isReady;
 
   useEffect(() => {
     if (open) {
@@ -155,8 +165,7 @@ export function useCronSchedulerDialog({
     scheduleName,
     scheduleNameError,
     isCreatingSchedule,
-    // A saved workflow's schedule goes with it.
-    teamSelection: flowID ? null : teamSelection,
+    place,
     isReady,
   };
 }

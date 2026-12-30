@@ -11,14 +11,19 @@ import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LibraryAgentResponse } from "@/app/api/__generated__/models/libraryAgentResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import type { ButtonProps } from "@/components/atoms/Button/helpers";
-import {
-  SplitButton,
-  SplitButtonItem,
-} from "@/components/atoms/SplitButton/SplitButton";
+import { SplitButton } from "@/components/atoms/SplitButton/SplitButton";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { sortTeams } from "@/components/contextual/TeamPicker/listedTeams";
+import {
+  getCompanyWideDetail,
+  getDoneMessage,
+  WORKFLOW_LIST_NOTE,
+} from "@/components/contextual/TeamPicker/teamActions";
+import { TeamMenu } from "@/components/contextual/TeamPicker/TeamMenu";
+import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
 import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
 import { useCanAddCompanyWide } from "@/components/contextual/TeamPicker/useCanAddCompanyWide";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
@@ -29,7 +34,7 @@ import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
 import * as Sentry from "@sentry/nextjs";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type SyntheticEvent } from "react";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -78,6 +83,11 @@ function UndoActions({
   );
 }
 
+// The card behind the button opens on a click, Enter or Space.
+function stopPropagation(event: SyntheticEvent) {
+  event.stopPropagation();
+}
+
 interface Props {
   creatorSlug: string;
   agentSlug: string;
@@ -122,8 +132,12 @@ export function AddToLibraryButton({
   const orgName = useOrgTeamStore(
     (s) => s.orgs.find((org) => org.id === s.activeOrgID)?.name ?? "",
   );
+  const listedTeamIDs = useOrgTeamStore((s) => s.listedTeamIDs);
   const currentTeams = picksTeam
-    ? teams.filter((team) => team.orgId === activeOrgID)
+    ? sortTeams(
+        teams.filter((team) => team.orgId === activeOrgID),
+        listedTeamIDs ?? [],
+      )
     : [];
   // That one Add names the default team, where the server files the row
   // anyway, so a workflow already added there is seen and Add hides.
@@ -194,6 +208,10 @@ export function AddToLibraryButton({
       ),
   );
 
+  function canAddTo(teamId: string | null) {
+    return availableTargets.some((target) => target.id === teamId);
+  }
+
   // Without the teams, the places that lack the workflow aren't all known.
   const knowsTeams = isLoaded && !teamsFailed;
   if (knowsTeams && !isLibraryLoading && availableTargets.length === 0) {
@@ -219,8 +237,13 @@ export function AddToLibraryButton({
         queryKey: getGetV2ListLibraryAgentsQueryKey(),
       });
 
+      const place = picksTeam
+        ? getWorkPlace({ organization_id: activeOrgID, team_id: teamId })
+        : null;
       const addedToast = toast({
-        title: `Workflow ${agentName} added to your library.`,
+        title: place
+          ? getDoneMessage("Added", place)
+          : `Workflow ${agentName} added to your library.`,
         description: (
           <UndoActions
             libraryAgentID={data.id}
@@ -283,6 +306,7 @@ export function AddToLibraryButton({
         disabled={!isLoaded || teamsFailed || isCheckingLibrary}
         leftIcon={<Icon icon={PlusSignIcon} size={14} />}
         onClick={(event) => handleAdd(personalTeamId, { event })}
+        onKeyDown={stopPropagation}
         className={buttonClassName}
         aria-label={`Add ${agentName} to library`}
       >
@@ -292,8 +316,8 @@ export function AddToLibraryButton({
     if (!teamsFailed) return addButton;
     return (
       <span
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
+        onClick={stopPropagation}
+        onKeyDown={stopPropagation}
         className="z-raised inline-flex flex-wrap items-center gap-2"
       >
         {addButton}
@@ -309,16 +333,12 @@ export function AddToLibraryButton({
   const primaryTeamId = primaryTarget?.id ?? null;
   const primaryLabelName = primaryTarget?.name ?? "";
 
-  const menuItems: SplitButtonItem[] = availableTargets
-    .filter((target) => target.id !== primaryTeamId)
-    .map((target) => ({
-      key: target.id ?? "org-home",
-      label: `Add to ${target.name}`,
-      onSelect: () => handleAdd(target.id, { isPick: true }),
-    }));
-
   return (
-    <span onClick={(e) => e.stopPropagation()} className="z-raised inline-flex">
+    <span
+      onClick={stopPropagation}
+      onKeyDown={stopPropagation}
+      className="z-raised inline-flex"
+    >
       <SplitButton
         variant={variant}
         size={size}
@@ -329,8 +349,21 @@ export function AddToLibraryButton({
         primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
         menuAriaLabel={`Choose where to add ${agentName}`}
         onPrimaryClick={(event) => handleAdd(primaryTeamId, { event })}
-        items={menuItems}
         buttonClassName={buttonClassName}
+        menu={(caret) => (
+          <TeamMenu
+            title="Add to"
+            teams={currentTeams.filter(({ id }) => canAddTo(id))}
+            selectedId={primaryTeamId}
+            organizationName={orgName}
+            organizationDetail={
+              canAddTo(null) ? getCompanyWideDetail(orgName) : undefined
+            }
+            note={WORKFLOW_LIST_NOTE}
+            onSelect={(teamId) => void handleAdd(teamId, { isPick: true })}
+            trigger={caret}
+          />
+        )}
       />
     </span>
   );

@@ -10,6 +10,7 @@ import {
   setLastUsedTeam,
   type TeamMemory,
 } from "./helpers";
+import { noteTeamLeft, noteTeamName } from "./leftTeam";
 import { useOtherOrgGeneral } from "./useOtherOrgGeneral";
 import { useTeamsFailed } from "./useTeamsFailed";
 
@@ -74,6 +75,8 @@ export function useCreateTeamSelection(
   // teams loading there is none, so the previous organization's never shows.
   const chosenTeamId =
     selection.orgId === activeOrgID ? selection.teamId : null;
+  const chosenTeamName =
+    orgTeams.find((team) => team.id === chosenTeamId)?.name ?? null;
   // A team the person left, or that went away.
   const isStale =
     isLoaded &&
@@ -100,12 +103,19 @@ export function useCreateTeamSelection(
     [memory, activeOrgID],
   );
 
+  useEffect(() => {
+    if (memory !== "new-work" || !picksTeam || !activeOrgID) return;
+    if (chosenTeamId === null || chosenTeamName === null) return;
+    noteTeamName(activeOrgID, chosenTeamId, chosenTeamName);
+  }, [memory, picksTeam, activeOrgID, chosenTeamId, chosenTeamName]);
+
   // A stale remembered team is cleared from storage, so a remount doesn't
   // restore it: by the first of the page's forms, and not once another tab
   // has picked a team since.
   useEffect(() => {
-    if (!picksTeam || !isStale || !activeOrgID) return;
+    if (!picksTeam || !isStale || !activeOrgID || !chosenTeamId) return;
     if (getLastUsedTeam(activeOrgID, memory) !== chosenTeamId) return;
+    if (memory === "new-work") noteTeamLeft(activeOrgID, chosenTeamId);
     setLastUsedTeam(activeOrgID, null, memory);
   }, [picksTeam, isStale, activeOrgID, chosenTeamId, memory]);
 
@@ -133,6 +143,8 @@ export function useCreateTeamSelection(
     // For a surface that stays on the page after it has made something.
     forgetCompanyWide: () => setCompanyWideIn(null),
     hasTeams: picksTeam && orgTeams.length > 0,
+    // The open organization's teams are on their way.
+    isLoadingTeams: enabled && isTeamOrg && !isLoaded,
     teamsFailed,
     retryTeams: isOtherTeamOrg ? other.retry : retryOpenOrg,
     isReady,

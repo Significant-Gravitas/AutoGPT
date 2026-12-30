@@ -1,7 +1,7 @@
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { useOrgTeamStore, type Team } from "@/services/org-team/store";
 import {
   act,
   fireEvent,
@@ -14,7 +14,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getLastUsedTeam, setLastUsedTeam } from "../helpers";
-import { TeamPicker } from "../TeamPicker";
+import { TeamActionButton } from "../TeamActionButton";
 import { useCreateTeamSelection } from "../useCreateTeamSelection";
 
 const GENERAL = {
@@ -53,7 +53,7 @@ function org(id: string, isPersonal = false) {
   };
 }
 
-function seedTeams(teams: (typeof TEAM_A)[], { isPersonal = false } = {}) {
+function seedTeams(teams: Team[], { isPersonal = false } = {}) {
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
     activeTeamID: null,
@@ -71,7 +71,13 @@ function Harness({ destinationOrgId }: { destinationOrgId?: string | null }) {
   const headers = new Headers(teamRequestInit.headers);
   return (
     <>
-      <TeamPicker selection={selection} organizationOption="company-wide" />
+      <TeamActionButton
+        action="save"
+        selection={selection}
+        onClick={() => {}}
+        isBusy={false}
+        isDisabled={false}
+      />
       <button onClick={selection.forgetCompanyWide}>Closed</button>
       <div data-testid="has-teams">{String(hasTeams)}</div>
       <div data-testid="ready">{String(isReady)}</div>
@@ -106,6 +112,24 @@ function holdRole(role: { is_owner: boolean; is_admin: boolean }) {
   return asked;
 }
 
+function changeTeam() {
+  return screen.queryByRole("button", { name: "Change the team" });
+}
+
+async function openList() {
+  const arrow = changeTeam();
+  if (!arrow) throw new Error("no arrow");
+  fireEvent.click(arrow);
+  return await screen.findAllByRole("radio");
+}
+
+async function pick(name: string) {
+  const rows = await openList();
+  const row = rows.find((r) => r.querySelector("bdi")?.textContent === name);
+  if (!row) throw new Error(`no row ${name}`);
+  fireEvent.click(row);
+}
+
 function currentValue() {
   return screen.getByTestId("current").textContent;
 }
@@ -134,7 +158,7 @@ describe("TeamPicker", () => {
     });
     render(<Harness />);
 
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(changeTeam()).toBeNull();
     expect(currentValue()).toBe("personal-default");
     expect(screen.getByTestId("team-header").textContent).toBe(
       "personal-default",
@@ -146,7 +170,7 @@ describe("TeamPicker", () => {
     seedTeams([TEAM_A], { isPersonal: true });
     render(<Harness />);
 
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(changeTeam()).toBeNull();
     expect(currentValue()).toBe("org-home");
     expect(screen.getByTestId("team-header").textContent).toBe("");
   });
@@ -155,7 +179,7 @@ describe("TeamPicker", () => {
     seedTeams([], { isPersonal: true });
     render(<Harness />);
 
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(changeTeam()).toBeNull();
     expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
     expect(screen.getByTestId("ready").textContent).toBe("true");
     expect(currentValue()).toBe("org-home");
@@ -166,8 +190,8 @@ describe("TeamPicker", () => {
     render(<Harness />);
 
     expect(
-      screen.getByRole("combobox", { name: "Team" }).textContent,
-    ).toContain("General");
+      screen.getByRole("button", { name: "Save to General" }),
+    ).toBeDefined();
     expect(screen.getByTestId("org-header").textContent).toBe("org-1");
     expect(screen.getByTestId("team-header").textContent).toBe("team-general");
   });
@@ -196,15 +220,17 @@ describe("TeamPicker", () => {
       await waitFor(() => expect(members).toHaveBeenCalled());
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
-      fireEvent.click(screen.getByRole("combobox", { name: "Team" }));
-      const options = await screen.findAllByRole("option");
-
-      expect(options.map((option) => option.textContent)).toEqual([
+      const rows = await openList();
+      expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
         "General",
         "Growth",
         "Platform",
-        ...(offered ? ["Company-wide"] : []),
+        ...(offered ? ["org-1"] : []),
       ]);
+      if (!offered) return;
+      expect(rows[3].textContent).toContain(
+        "Company-wide. For all of org-1, not one team.",
+      );
     },
   );
 
@@ -216,12 +242,12 @@ describe("TeamPicker", () => {
 
     await waitFor(() => expect(members).toHaveBeenCalled());
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    fireEvent.click(screen.getByRole("combobox", { name: "Team" }));
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Company-wide" }),
-    );
+    await pick("org-1");
 
     await waitFor(() => expect(currentValue()).toBe("org-home"));
+    expect(
+      screen.getByText("All 3 members of org-1 can run and change it."),
+    ).toBeDefined();
     expect(screen.getByTestId("ready").textContent).toBe("true");
     expect(getLastUsedTeam("org-1")).toBe("team-a");
     fireEvent.click(screen.getByText("Closed"));
@@ -232,8 +258,7 @@ describe("TeamPicker", () => {
     seedTeams([GENERAL, TEAM_A, TEAM_B]);
     render(<Harness />);
 
-    fireEvent.click(screen.getByRole("combobox", { name: "Team" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
+    await pick("Platform");
 
     await waitFor(() => expect(currentValue()).toBe("team-b"));
     expect(screen.getByTestId("team-header").textContent).toBe("team-b");
@@ -247,8 +272,8 @@ describe("TeamPicker", () => {
 
     expect(currentValue()).toBe("team-a");
     expect(
-      screen.getByRole("combobox", { name: "Team" }).textContent,
-    ).toContain("Growth");
+      screen.getByRole("button", { name: "Save to Growth" }),
+    ).toBeDefined();
   });
 
   it("falls back to General, and forgets the team, when it no longer exists", async () => {
@@ -275,7 +300,7 @@ describe("TeamPicker", () => {
     render(<Harness destinationOrgId="org-2" />);
 
     expect(screen.getByTestId("has-teams").textContent).toBe("false");
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(changeTeam()).toBeNull();
     expect(screen.getByTestId("ready").textContent).toBe("false");
     await waitFor(() =>
       expect(screen.getByTestId("ready").textContent).toBe("true"),
@@ -314,7 +339,7 @@ describe("TeamPicker", () => {
     seedTeams([GENERAL, TEAM_A]);
     render(<Harness destinationOrgId={null} />);
 
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(changeTeam()).toBeNull();
     expect(screen.getByTestId("ready").textContent).toBe("true");
     expect(screen.getByTestId("org-header").textContent).toBe("");
     expect(screen.getByTestId("team-header").textContent).toBe("");
@@ -417,8 +442,7 @@ describe("a team picked in another tab", () => {
     pickInAnotherTab("team-b");
     expect(currentValue()).toBe("team-a");
 
-    fireEvent.click(screen.getByRole("combobox", { name: "Team" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
+    await pick("Platform");
 
     await waitFor(() => expect(currentValue()).toBe("team-b"));
   });
@@ -434,4 +458,88 @@ describe("a team picked in another tab", () => {
     await waitFor(() => expect(currentValue()).toBe("team-general"));
     expect(getLastUsedTeam("org-1")).toBe("team-b");
   });
+});
+
+describe("the line under the button", () => {
+  function showIn(name: string, memberCount: number) {
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([GENERAL, { ...TEAM_A, name, memberCount }]);
+    render(<Harness />);
+  }
+
+  it.each([
+    ["Design", 5, "The 5 members of Design can run and change it."],
+    ["Design", 1, "The 1 member of Design can run and change it."],
+    [
+      "Customer onboarding and renewals, Europe",
+      9,
+      "Customer onboarding and renewals, Europe: its 9 members can run and change it.",
+    ],
+  ])("says who gets what goes to %s with %i", (name, count, line) => {
+    showIn(name, count);
+    expect(screen.getByText(line)).toBeDefined();
+  });
+
+  it("says once that the person has left the team", async () => {
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([GENERAL, TEAM_A]);
+    const { unmount } = render(<Harness />);
+    act(() => useOrgTeamStore.getState().setTeams([GENERAL]));
+
+    expect(
+      await screen.findByText(
+        "You are no longer in Growth, so this goes to General.",
+      ),
+    ).toBeDefined();
+    unmount();
+    render(<Harness />);
+    expect(
+      screen.getByText("Everyone in General can run and change it."),
+    ).toBeDefined();
+  });
+
+  it("says so in the first form that opens after the person left, not in one nobody saw", async () => {
+    function Unseen() {
+      useCreateTeamSelection();
+      return null;
+    }
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([GENERAL, TEAM_A]);
+    const { unmount } = render(<Unseen />);
+    act(() => useOrgTeamStore.getState().setTeams([GENERAL]));
+    await waitFor(() => expect(getLastUsedTeam("org-1")).toBeNull());
+    unmount();
+
+    render(<Harness />);
+    expect(screen.getByText(/^You are no longer in Growth/)).toBeDefined();
+  });
+
+  it("says nothing of a team left once another is picked", async () => {
+    setLastUsedTeam("org-1", "team-a");
+    seedTeams([GENERAL, TEAM_A, TEAM_B]);
+    render(<Harness />);
+    act(() => useOrgTeamStore.getState().setTeams([GENERAL, TEAM_B]));
+    await screen.findByText(/^You are no longer in Growth/);
+
+    await pick("Platform");
+    expect(screen.queryByText(/^You are no longer/)).toBeNull();
+    await pick("General");
+    expect(screen.queryByText(/^You are no longer/)).toBeNull();
+  });
+});
+
+it("shows the verb alone, and is off, while the teams load", () => {
+  useOrgTeamStore.setState({
+    activeOrgID: "org-1",
+    orgs: [org("org-1")],
+    isLoaded: false,
+    teams: [],
+  });
+  render(<Harness />);
+
+  expect(screen.getByRole("button", { name: "Save workflow" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(changeTeam()).toBeNull();
 });
