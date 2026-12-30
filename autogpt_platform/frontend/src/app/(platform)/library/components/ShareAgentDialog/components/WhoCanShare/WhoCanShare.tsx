@@ -38,7 +38,12 @@ export function WhoCanShare({
   const { data: teamMembers, isLoading } = useGetV2ListWorkspaceMembers(
     orgId,
     team.id,
-    { query: { select: (res) => res.data as TeamMemberResponse[] } },
+    {
+      query: {
+        select: (res) => res.data as TeamMemberResponse[],
+        retry: false,
+      },
+    },
   );
   const sharers = whoCanShare({
     team,
