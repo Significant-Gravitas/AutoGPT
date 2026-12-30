@@ -11,10 +11,7 @@ import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__g
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
-import {
-  CreateSurface,
-  setLastUsedTeam,
-} from "@/components/contextual/TeamPicker/helpers";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
@@ -138,7 +135,7 @@ beforeEach(() => {
   window.localStorage.clear();
   openCompany();
   useOrgTeamStore.setState({ teams: TEAMS, listedTeamIDs: ["sales"] });
-  setLastUsedTeam("org-acme", CreateSurface.Copilot, "design");
+  setLastUsedTeam("org-acme", "design");
   experts = { design: [teamExpert("Maria")] };
   permissions = MANAGER;
   serveMembers([["Nadia Rahman", true]]);
@@ -183,7 +180,7 @@ describe("One team's experts on the Experts page", () => {
     ["never picked", null],
     ["left", "gone"],
   ])("starts on General when a team was %s", async (_, teamID) => {
-    setLastUsedTeam("org-acme", CreateSurface.Copilot, teamID);
+    setLastUsedTeam("org-acme", teamID);
     renderPage();
 
     const section = await findSection("General");

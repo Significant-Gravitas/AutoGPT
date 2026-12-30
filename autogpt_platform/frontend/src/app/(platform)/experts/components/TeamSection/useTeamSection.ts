@@ -1,7 +1,6 @@
 import { useListTeamExperts } from "@/app/api/__generated__/endpoints/experts/experts";
 import { okData } from "@/app/api/helpers";
 import {
-  CreateSurface,
   getLastUsedTeam,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
@@ -20,7 +19,7 @@ import { SETUP_POLL_MS } from "../../helpers";
 export function useTeamSection(company: Org | null) {
   const allTeams = useOrgTeamStore((state) => state.teams);
   const listedTeamIDs = useOrgTeamStore((state) => state.listedTeamIDs);
-  const [picked, setPicked] = useState<{ orgID: string; teamID: string }>();
+  const [pickedID, setPickedID] = useState<string | null>(null);
 
   const teams = company
     ? sortTeams(
@@ -29,10 +28,8 @@ export function useTeamSection(company: Org | null) {
       )
     : [];
   const team = company
-    ? (teams.find(({ id }) => id === picked?.teamID) ??
-      teams.find(
-        ({ id }) => id === getLastUsedTeam(company.id, CreateSurface.Copilot),
-      ) ??
+    ? (teams.find(({ id }) => id === pickedID) ??
+      teams.find(({ id }) => id === getLastUsedTeam(company.id)) ??
       teams.find(({ isDefault }) => isDefault) ??
       null)
     : null;
@@ -53,18 +50,13 @@ export function useTeamSection(company: Org | null) {
   // The server answers 403 while a team's experts are closed for the account.
   const isClosed =
     query.error instanceof ApiError && query.error.status === 403;
-  const hasPicked = picked !== undefined;
-
-  function pick(teamID: string) {
-    if (company) setPicked({ orgID: company.id, teamID });
-  }
 
   return {
     teams,
     // The heading comes with the first answer and then stays, since it is
     // where another team is picked.
-    team: !isClosed && (query.data || query.isError || hasPicked) ? team : null,
-    pick,
+    team: !isClosed && (query.data || query.isError || pickedID) ? team : null,
+    pick: setPickedID,
     experts: query.data?.experts ?? [],
     permissions: query.data?.permissions ?? null,
     isLoading: query.isPending,
@@ -74,4 +66,3 @@ export function useTeamSection(company: Org | null) {
 }
 
 export type TeamSectionState = ReturnType<typeof useTeamSection>;
-export type SectionTeam = Team;
