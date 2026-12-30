@@ -1,4 +1,4 @@
-"""Send Instagram direct messages, to a commenter or in an open conversation."""
+"""Send a direct message to somebody who commented on Instagram."""
 
 from backend.blocks._person import PersonUse
 from backend.sdk import (
@@ -50,8 +50,7 @@ class InstagramSendPrivateReplyBlock(Block):
     class Output(BlockSchemaOutput):
         message_id: str = SchemaField(description="ID of the message that was sent")
         recipient_id: str = SchemaField(
-            description="The person's Instagram-scoped ID, for Send Instagram Direct "
-            "Message once they answer"
+            description="The person's Instagram-scoped ID, the comment's `author_id`"
         )
         comment_id: str = SchemaField(
             description="ID of the comment, once its private reply was sent, for "
@@ -64,7 +63,7 @@ class InstagramSendPrivateReplyBlock(Block):
             description=(
                 "Send a direct message to somebody who commented on your Instagram "
                 "post or reel. Instagram allows one per comment, within 7 days of "
-                "it; anything more has to wait until they answer."
+                "it."
             ),
             categories={BlockCategory.SOCIAL, BlockCategory.COMMUNICATION},
             input_schema=InstagramSendPrivateReplyBlock.Input,
@@ -98,68 +97,3 @@ class InstagramSendPrivateReplyBlock(Block):
         yield "message_id", sent.message_id
         yield "recipient_id", sent.recipient_id
         yield "comment_id", input_data.comment_id
-
-
-class InstagramSendDirectMessageBlock(Block):
-    """Send a direct message to somebody who wrote in the last 24 hours."""
-
-    person_use = PersonUse.CANT_TELL
-
-    class Input(BlockSchemaInput):
-        credentials: InstagramCredentialsInput = instagram_credentials_field(
-            InstagramScope.MANAGE_MESSAGES
-        )
-        recipient_id: str = SchemaField(
-            description="The person's Instagram-scoped ID, from Send Instagram "
-            "Private Reply; not their username",
-            placeholder=_TEST_SENT.recipient_id,
-        )
-        text: str = SchemaField(
-            description="The message, up to 1,000 bytes; links are allowed",
-            min_length=1,
-        )
-        account: str = instagram_account_field()
-
-    class Output(BlockSchemaOutput):
-        message_id: str = SchemaField(description="ID of the message that was sent")
-        recipient_id: str = SchemaField(description="The person it was sent to")
-
-    def __init__(self):
-        super().__init__(
-            id="acbebc3c-c5b3-4206-9da6-51a2b68e1566",
-            description=(
-                "Send an Instagram direct message to somebody who messaged your "
-                "account in the last 24 hours. Instagram does not let a business "
-                "message anyone first; to answer a comment, use Send Instagram "
-                "Private Reply."
-            ),
-            categories={BlockCategory.SOCIAL, BlockCategory.COMMUNICATION},
-            input_schema=InstagramSendDirectMessageBlock.Input,
-            output_schema=InstagramSendDirectMessageBlock.Output,
-            test_credentials=TEST_CREDENTIALS,
-            test_input={
-                "credentials": TEST_CREDENTIALS_INPUT,
-                "recipient_id": _TEST_SENT.recipient_id,
-                "text": "Happy to help! What would you like to know?",
-            },
-            test_output=[
-                ("message_id", _TEST_SENT.message_id),
-                ("recipient_id", _TEST_SENT.recipient_id),
-            ],
-            test_mock={"send": lambda credentials, data: _TEST_SENT},
-            effect=BlockEffect.EXTERNAL,
-            display_name="Send Instagram Direct Message",
-        )
-
-    @staticmethod
-    async def send(credentials: InstagramCredentials, data: Input) -> SentMessage:
-        return await InstagramClient(credentials).send_message(
-            data.account, data.recipient_id, data.text
-        )
-
-    async def run(
-        self, input_data: Input, *, credentials: InstagramCredentials, **kwargs
-    ) -> BlockOutput:
-        sent = await self.send(credentials, input_data)
-        yield "message_id", sent.message_id
-        yield "recipient_id", sent.recipient_id

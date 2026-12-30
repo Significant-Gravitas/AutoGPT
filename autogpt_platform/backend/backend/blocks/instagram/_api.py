@@ -178,20 +178,6 @@ class InstagramClient:
     async def send_private_reply(
         self, account: str, comment_id: str, text: str
     ) -> SentMessage:
-        return await self._send_message(
-            account, {"comment_id": instagram_id(comment_id, "comment_id")}, text
-        )
-
-    async def send_message(
-        self, account: str, recipient_id: str, text: str
-    ) -> SentMessage:
-        return await self._send_message(
-            account, {"id": instagram_id(recipient_id, "recipient_id")}, text
-        )
-
-    async def _send_message(
-        self, account: str, recipient: dict[str, str], text: str
-    ) -> SentMessage:
         size = len(text.encode())
         if size > MAX_MESSAGE_BYTES:
             raise ValueError(
@@ -202,7 +188,10 @@ class InstagramClient:
         return await self._post(
             SentMessage,
             f"{pick_account(self._accounts, account).id}/messages",
-            {"recipient": recipient, "message": {"text": text}},
+            {
+                "recipient": {"comment_id": instagram_id(comment_id, "comment_id")},
+                "message": {"text": text},
+            },
         )
 
     async def _scan(

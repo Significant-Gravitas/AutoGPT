@@ -10,10 +10,7 @@ from backend.blocks.instagram._config import TEST_CREDENTIALS
 from backend.blocks.instagram._fake_instagram_test import fake_instagram, run
 from backend.blocks.instagram.comments import InstagramGetMediaCommentsBlock
 from backend.blocks.instagram.media import InstagramListMediaBlock
-from backend.blocks.instagram.messages import (
-    InstagramSendDirectMessageBlock,
-    InstagramSendPrivateReplyBlock,
-)
+from backend.blocks.instagram.messages import InstagramSendPrivateReplyBlock
 from backend.util.exceptions import BlockExecutionError
 
 SHOP = InstagramAccount(id="17841400000000001", username="mapleflorist")
@@ -31,13 +28,6 @@ ACTS_AS_ONE = [
         "messages",
         SENT,
         {"comment_id": "5", "text": "Hi"},
-    ),
-    (
-        InstagramSendDirectMessageBlock,
-        "POST",
-        "messages",
-        SENT,
-        {"recipient_id": "777", "text": "Hi"},
     ),
 ]
 

@@ -20,10 +20,7 @@ from backend.blocks.instagram.comments import (
     keyword_pattern,
 )
 from backend.blocks.instagram.media import InstagramListMediaBlock
-from backend.blocks.instagram.messages import (
-    InstagramSendDirectMessageBlock,
-    InstagramSendPrivateReplyBlock,
-)
+from backend.blocks.instagram.messages import InstagramSendPrivateReplyBlock
 from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 from backend.util.request import HTTPServerError
 
@@ -269,19 +266,6 @@ async def test_a_private_reply_is_addressed_to_the_comment():
     }
 
 
-async def test_a_direct_message_is_addressed_to_the_person():
-    with fake_instagram() as instagram:
-        instagram.on(MESSAGES, SENT)
-        outputs = await run(
-            InstagramSendDirectMessageBlock(), recipient_id=PERSON_ID, text="Hello"
-        )
-    assert outputs == [("message_id", "mid-1"), ("recipient_id", PERSON_ID)]
-    assert instagram.sent(MESSAGES)[0]["json"] == {
-        "recipient": {"id": PERSON_ID},
-        "message": {"text": "Hello"},
-    }
-
-
 async def test_a_public_reply_goes_under_the_comment():
     with fake_instagram() as instagram:
         instagram.on(REPLIES, {"id": "17873440459141021"})
@@ -324,8 +308,8 @@ async def test_comment_to_dm_from_keyword_to_public_reply():
         (reply(b"", 401), 401, "Connect Instagram again"),
         (refusal(100, 2534025), 400, "within 7 days"),
         (refusal(-1, 2534023), 400, "may already have had one"),
-        (refusal(10, 2534022), 400, "within 24 hours"),
-        (refusal(100, 2534014), 400, "not a username"),
+        (refusal(10, 2534022), 400, "turned off messages"),
+        (refusal(100, 2534014), 400, "turned off messages"),
         (refusal(200, 2534041), 400, "allow access to messages"),
         (
             refusal(
@@ -416,8 +400,8 @@ async def test_a_message_is_measured_in_bytes():
     fits, too_long = "é" * 500, "é" * 501
     with fake_instagram() as instagram:
         instagram.on(MESSAGES, SENT)
-        block = InstagramSendDirectMessageBlock()
-        await run(block, recipient_id=PERSON_ID, text=fits)
+        block = InstagramSendPrivateReplyBlock()
+        await run(block, comment_id=COMMENT_ID, text=fits)
         with pytest.raises(BlockExecutionError, match="at most 1000 bytes"):
-            await run(block, recipient_id=PERSON_ID, text=too_long)
+            await run(block, comment_id=COMMENT_ID, text=too_long)
     assert len(instagram.calls) == 1

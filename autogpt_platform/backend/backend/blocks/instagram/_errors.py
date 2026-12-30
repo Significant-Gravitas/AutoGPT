@@ -17,10 +17,11 @@ MAX_QUOTED_MESSAGE = 300
 _TOKEN_REFUSED = {102, 190}
 _RATE_LIMITED = {4, 17, 32, 341, 613, *range(80000, 80015)}
 _TEMPORARY = {1, 2}
-_WINDOW_CLOSED = {2018065, 2018278, 2534022}
 # 2534023 is the live answer to a second private reply; it comes with code -1.
 _NOT_PRIVATELY_REPLIABLE = {2534023, 2534025}
 _UNREACHABLE_PERSON = {1545041, 2018001, 2018108, 2534014}
+# Private replies need no messaging window, so waiting for one is no advice.
+_WINDOW_CLOSED = {2018065, 2018278, 2534022}
 _MESSAGE_ACCESS_OFF = 2534041
 _OBJECT_MISSING = 33
 # Meta documents these two by their text and gives no subcode.
@@ -72,18 +73,12 @@ def raise_for_error(response: Response, write: bool = False) -> None:
 
 def _refusal(error: GraphError, status: int) -> tuple[str, int] | None:
     """The message and status for a failure people can fix. Subcodes come first:
-    code 10 means both a closed messaging window and a missing permission."""
+    code 10 means both an unreachable person and a missing permission."""
     if error.refuses_token or status == 401:
         return (
             "Instagram no longer accepts this connection: it expired or access was "
             "removed. Connect Instagram again.",
             401,
-        )
-    if error.error_subcode in _WINDOW_CLOSED:
-        return (
-            "Instagram's messaging window for this person is closed. A direct "
-            "message must be sent within 24 hours of their last message.",
-            400,
         )
     if error.error_subcode in _NOT_PRIVATELY_REPLIABLE:
         return (
@@ -92,11 +87,10 @@ def _refusal(error: GraphError, status: int) -> tuple[str, int] | None:
             "one, be too old or have been deleted.",
             400,
         )
-    if error.error_subcode in _UNREACHABLE_PERSON or error.code == 551:
+    if error.error_subcode in _UNREACHABLE_PERSON | _WINDOW_CLOSED or error.code == 551:
         return (
-            "Instagram can't deliver a message to this person. Use the ID from "
-            "their comment or message, not a username; they may also have turned "
-            "off messages.",
+            "Instagram can't deliver a message to this person. They may have turned "
+            "off messages from accounts they don't follow.",
             400,
         )
     text = error.message.casefold()

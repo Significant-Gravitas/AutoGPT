@@ -628,7 +628,6 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
-| [Instagram Send Direct Message](block-integrations/instagram/messages.md#instagram-send-direct-message) | Send an Instagram direct message to somebody who messaged your account in the last 24 hours |
 | [Instagram Send Private Reply](block-integrations/instagram/messages.md#instagram-send-private-reply) | Send a direct message to somebody who commented on your Instagram post or reel |
 | [Outlook Create Draft](block-integrations/outlook/write_mail.md#outlook-create-draft) | Save an email in your Outlook Drafts folder, with files if you like, for you to check and send yourself |
 | [Outlook Draft Reply](block-integrations/outlook/answer_mail.md#outlook-draft-reply) | Write a reply to an email and save it in your Outlook Drafts folder, in the same conversation and with the original quoted below, for you to check and send yourself |

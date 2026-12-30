@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 def _build_provider() -> Provider:
     builder = (
         ProviderBuilder("instagram")
-        .with_description("Posts, comments, private replies and direct messages")
+        .with_description("Posts, comments and private replies")
         .with_base_cost(1, BlockCostType.RUN)
     )
     if os.getenv(CONFIG_ID_ENV_VAR):

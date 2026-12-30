@@ -28,6 +28,15 @@ A per-webhook URL with a `BlockManualWebhookConfig` would work only for somebody
 
 Meta also asks for a Live app, Advanced Access for `instagram_manage_comments`, and a public account.
 
+## Direct messages need the same work
+
+There is also no block that sends a direct message to somebody who answered a private reply. One was built and taken out again (pull request #18822), because Instagram refused it in a live test on 2026-12-30: `(#10) This message is sent outside of allowed window`, subcode 2534022, minutes after the person had written.
+
+The conversations endpoint showed that message, from the same Instagram-scoped ID. The app was not subscribed to the account's `messages`, so the likely cause, not proven, is that Meta opens the window only for an app that is. Subscribing afterwards did not open it for the message that was already there. To add the block:
+
+1. Subscribe the account with `subscribed_fields=messages`, have somebody send it a new message, and check that an answer goes through.
+2. If it does, every connected account needs that subscription. Meta then sends the platform everything people write to those accounts, so decide first what is kept and what the user is told.
+
 ## Until then
 
 Run a workflow on a schedule: Get Instagram Comments with `keywords`, `posted_after` and `limit` at 1,000, then Send Instagram Private Reply, then Reply to Instagram Comment. Two things keep people from being answered twice:

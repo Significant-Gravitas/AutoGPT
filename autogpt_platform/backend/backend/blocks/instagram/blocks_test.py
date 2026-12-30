@@ -38,7 +38,6 @@ def test_every_block_is_named_as_people_read_it():
         "Get Instagram Comments",
         "List Instagram Posts and Reels",
         "Reply to Instagram Comment",
-        "Send Instagram Direct Message",
         "Send Instagram Private Reply",
     ]
 
@@ -48,7 +47,6 @@ def test_whatever_another_person_reads_is_external():
         "InstagramGetMediaCommentsBlock": BlockEffect.READ,
         "InstagramListMediaBlock": BlockEffect.READ,
         "InstagramReplyToCommentBlock": BlockEffect.EXTERNAL,
-        "InstagramSendDirectMessageBlock": BlockEffect.EXTERNAL,
         "InstagramSendPrivateReplyBlock": BlockEffect.EXTERNAL,
     }
 
@@ -78,7 +76,6 @@ def test_each_block_asks_only_for_the_permissions_it_uses():
         "InstagramGetMediaCommentsBlock": {basic, read_comments},
         "InstagramReplyToCommentBlock": {basic, read_comments},
         "InstagramSendPrivateReplyBlock": {basic, read_comments, send_messages},
-        "InstagramSendDirectMessageBlock": {basic, send_messages},
     }
 
 
