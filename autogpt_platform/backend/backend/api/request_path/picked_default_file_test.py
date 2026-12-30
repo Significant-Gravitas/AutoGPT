@@ -142,7 +142,7 @@ async def test_a_member_runs_it_with_the_sign_in_their_team_was_given(
     assert await _runs(scene) == [scene.member.user_id]
 
 
-async def test_no_file_shows_when_its_sign_in_cannot_be_checked(
+async def test_when_a_sign_in_cannot_be_checked_no_file_shows_and_no_save_drops_it(
     api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
 ) -> None:
     async def seen() -> set[str | None]:
@@ -156,14 +156,19 @@ async def test_no_file_shows_when_its_sign_in_cannot_be_checked(
         access, "get_usable_shared_credential", side_effect=ConnectionError
     )
     assert await seen() == {None}
+    with pytest.raises(ConnectionError):
+        await _member_saves(api, scene)
 
 
-async def test_a_teams_expert_is_shown_no_picked_file(scene: Scene) -> None:
+async def test_a_teams_expert_is_shown_no_picked_file(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
     async def usable() -> frozenset[str]:
         return await picked_files.usable_sign_ins(
             scene.maker.user_id, scene.org_id, [scene.sign_in]
         )
 
+    await _give(api, scene)
     expert = TeamExpertActor(
         expert_id="expert",
         organization_id=scene.org_id,
@@ -182,18 +187,8 @@ async def test_a_members_save_keeps_the_file_they_see(
 ) -> None:
     if given:
         await _give(api, scene)
-    headers = scene.headers(scene.member)
 
-    saved = await api.put(
-        f"/api/graphs/{scene.graph_id}",
-        json={
-            **_workflow(scene.sign_in),
-            "id": scene.graph_id,
-            "version": 2,
-            "is_active": False,
-        },
-        headers=headers,
-    )
+    saved = await _member_saves(api, scene)
 
     assert saved.status_code == 200, saved.text
     nodes = await prisma.agentnode.find_many(
@@ -255,6 +250,19 @@ async def _seen(
         "library batch": default(batch),
         "library as Otto lists it": default(otto.agents[0].model_dump(mode="json")),
     }
+
+
+async def _member_saves(api: httpx.AsyncClient, scene: Scene) -> httpx.Response:
+    return await api.put(
+        f"/api/graphs/{scene.graph_id}",
+        json={
+            **_workflow(scene.sign_in),
+            "id": scene.graph_id,
+            "version": 2,
+            "is_active": False,
+        },
+        headers=scene.headers(scene.member),
+    )
 
 
 async def _connect_google(person: Account, organization_id: str) -> str:

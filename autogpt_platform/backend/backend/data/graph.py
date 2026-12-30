@@ -81,7 +81,7 @@ from backend.data.tenancy import (
     tenancy_for_new_row,
     visibility_filter,
 )
-from backend.integrations.picked_files import usable_sign_ins
+from backend.integrations.picked_files import shown_sign_ins
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
 from backend.util.cron import normalize_recommended_schedule
@@ -2077,7 +2077,7 @@ async def get_graph(
         # for whoever picked them and whoever may use the sign-in they were picked
         # with. Marketplace readers and other teammates pick their own.
         graph_model.clear_auto_credentials(
-            keep_ids=await usable_sign_ins(
+            keep_ids=await shown_sign_ins(
                 user_id, organization_id, graph_model.picked_sign_ins()
             )
         )
@@ -3008,7 +3008,7 @@ async def get_graph_all_versions(
         return []
 
     async def usable(graphs: Iterable[AgentGraph]) -> frozenset[str]:
-        return await usable_sign_ins(
+        return await shown_sign_ins(
             user_id, organization_id, picked_sign_ins(graphs, user_id)
         )
 

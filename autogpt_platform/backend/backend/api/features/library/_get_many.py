@@ -11,7 +11,7 @@ import backend.data.graph as graph_db
 from backend.data import ownership
 from backend.data.includes import library_agent_include
 from backend.data.tenancy import places_open_to
-from backend.integrations.picked_files import usable_sign_ins
+from backend.integrations.picked_files import shown_sign_ins
 from backend.util.exceptions import SubGraphsTooLargeError
 
 from ._schedule_info import _fetch_schedule_info
@@ -200,7 +200,7 @@ async def _load_details(
         store_listing=store_listing,
         sub_graphs=sub_graphs,
         settings=settings,
-        usable_sign_ins=await usable_sign_ins(
+        usable_sign_ins=await shown_sign_ins(
             user_id,
             row.organizationId,
             graph_db.picked_sign_ins([row.AgentGraph, *sub_graphs], row.userId),

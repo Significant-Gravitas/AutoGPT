@@ -66,6 +66,7 @@ async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None
         agentGraphVersion=2,
         organizationId="org-1",
         teamId="team-1",
+        AgentGraph=None,
     )
     agents = MagicMock()
     agents.find_many = AsyncMock(return_value=[row])
@@ -97,6 +98,7 @@ async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None
     execution_counts.assert_awaited_once_with(USER_ID, [row])
     from_db.assert_called_once_with(
         row,
+        usable_sign_ins=frozenset(),
         execution_count_override=7,
         schedule_info={},
         store_listing_version_id="listing-version-1",
@@ -107,6 +109,7 @@ async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None
 @pytest.mark.asyncio
 async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() -> None:
     meeting = Rendezvous(2)
+    sub_graph = SimpleNamespace(id="sub", userId=USER_ID)
     row = SimpleNamespace(
         id="ua1",
         userId=USER_ID,
@@ -115,7 +118,7 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
         isArchived=False,
         organizationId=None,
         teamId=None,
-        AgentGraph=SimpleNamespace(id="g1"),
+        AgentGraph=SimpleNamespace(id="g1", userId=USER_ID),
     )
     agents = MagicMock()
     agents.find_many = AsyncMock(return_value=[row])
@@ -123,7 +126,7 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
     from_db = MagicMock(return_value="library agent")
     with (
         patch.object(prisma.models.LibraryAgent, "prisma", return_value=agents),
-        patch.object(graph_db, "get_sub_graphs", meeting.returning(["sub"])),
+        patch.object(graph_db, "get_sub_graphs", meeting.returning([sub_graph])),
         patch.object(
             library_db, "_fetch_schedule_info", meeting.returning({"g1": "soon"})
         ),
@@ -133,7 +136,10 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
 
     assert agent == "library agent"
     from_db.assert_called_once_with(
-        row, sub_graphs=["sub"], schedule_info={"g1": "soon"}
+        row,
+        sub_graphs=[sub_graph],
+        schedule_info={"g1": "soon"},
+        usable_sign_ins=frozenset(),
     )
 
 
@@ -168,7 +174,7 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
             organizationId="org-1",
             teamId=team_id,
             isArchived=False,
-            AgentGraph=SimpleNamespace(id="g1"),
+            AgentGraph=SimpleNamespace(id="g1", userId=USER_ID),
         )
 
     # Only the one in a team needs the person's role there.

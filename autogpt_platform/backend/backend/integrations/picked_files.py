@@ -18,33 +18,43 @@ logger = logging.getLogger(__name__)
 _manager = IntegrationCredentialsManager()
 
 
-async def usable_sign_ins(
+async def shown_sign_ins(
     user_id: str, organization_id: str | None, credential_ids: Iterable[str]
 ) -> frozenset[str]:
-    """Those of *credential_ids* that a run of *user_id* in *organization_id* (None:
-    their personal one) could use, as `run_credentials` finds them. None for a team's
-    expert, who runs with what it was granted, nor when they can't be read: the field is
-    then shown empty."""
-    wanted = frozenset(credential_ids)
-    if not wanted or acting_team_expert() is not None:
-        return frozenset()
+    """`usable_sign_ins` for a read, which shows a file's field empty when they can't
+    be checked."""
     try:
-        store = _manager.scoped(organization_id).store
-        own = wanted & {c.id for c in await store.get_all_creds(user_id)}
-        others = sorted(wanted - own)
-        if organization_id is None or not others:
-            return own
-        shared = await asyncio.gather(
-            *(
-                shared_credential_access_db().get_usable_shared_credential(
-                    user_id, organization_id, credential_id
-                )
-                for credential_id in others
-            )
-        )
+        return await usable_sign_ins(user_id, organization_id, credential_ids)
     except Exception:
         logger.exception(f"Could not read which picked files user #{user_id} may use")
         return frozenset()
+
+
+async def usable_sign_ins(
+    user_id: str,
+    organization_id: str | None,
+    credential_ids: Iterable[str],
+    manager: IntegrationCredentialsManager = _manager,
+) -> frozenset[str]:
+    """Those of *credential_ids* that a run of *user_id* in *organization_id* (None:
+    their personal one) could use, as `run_credentials` finds them. None for a team's
+    expert, who runs with what it was granted."""
+    wanted = frozenset(credential_ids)
+    if not wanted or acting_team_expert() is not None:
+        return frozenset()
+    stored = await manager.scoped(organization_id).store.get_all_creds(user_id)
+    own = wanted & {credential.id for credential in stored}
+    others = sorted(wanted - own)
+    if organization_id is None or not others:
+        return own
+    shared = await asyncio.gather(
+        *(
+            shared_credential_access_db().get_usable_shared_credential(
+                user_id, organization_id, credential_id
+            )
+            for credential_id in others
+        )
+    )
     return own | {
         credential_id for credential_id, found in zip(others, shared) if found
     }

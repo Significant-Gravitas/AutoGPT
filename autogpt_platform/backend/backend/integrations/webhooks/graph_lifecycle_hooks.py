@@ -76,7 +76,7 @@ async def clear_unowned_auto_credentials(
     if not graph.auto_credentials_refs():
         return
     usable_ids = await usable_sign_ins(
-        user_id, organization_id, graph.picked_sign_ins()
+        user_id, organization_id, graph.picked_sign_ins(), credentials_manager
     )
     for node, field_name, credentials_id in graph.clear_auto_credentials(
         keep_ids=usable_ids

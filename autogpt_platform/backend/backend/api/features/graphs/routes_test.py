@@ -1355,6 +1355,11 @@ def _own_credentials(mocker: pytest_mock.MockFixture, *credentials_ids: str) -> 
         "backend.integrations.webhooks.graph_lifecycle_hooks.credentials_manager.store.get_all_creds",
         new=AsyncMock(return_value=[Mock(id=cid) for cid in credentials_ids]),
     )
+    # None was given to a team or the organization.
+    mocker.patch(
+        "backend.integrations.picked_files.shared_credential_access_db",
+        return_value=Mock(get_usable_shared_credential=AsyncMock(return_value=None)),
+    )
 
 
 @pytest.mark.usefixtures("google_sheets_enabled")

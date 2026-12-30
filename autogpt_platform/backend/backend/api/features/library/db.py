@@ -703,7 +703,7 @@ async def _usable_sign_ins(
     *user_id* may use where the entry is. Files of a workflow the entry's own person
     made show without it."""
     graphs = [entry.AgentGraph, *sub_graphs] if entry.AgentGraph else []
-    return await picked_files.usable_sign_ins(
+    return await picked_files.shown_sign_ins(
         user_id, entry.organizationId, graph_db.picked_sign_ins(graphs, entry.userId)
     )
 
