@@ -62,7 +62,11 @@ export function OrganizationRow({ customer, onOpen, onRenew }: Props) {
             </Text>
           ) : null}
           {member ? (
-            <Text variant="small" tone="muted" className="max-w-full break-all">
+            <Text
+              variant="small"
+              tone="muted"
+              className="max-w-full break-words"
+            >
               {`${member} is a member`}
             </Text>
           ) : null}
@@ -116,25 +120,19 @@ interface PlanLineProps {
  * where the line's own edge cuts it off. */
 function PlanLine({ plan, lastDay }: PlanLineProps) {
   return (
-    <span className="max-w-full overflow-hidden">
-      <span className="-ml-3 flex flex-wrap">
-        {[plan, lastDay].map((part, index) => (
-          <span key={index} className="relative pl-3 whitespace-nowrap">
-            <Text
-              variant="small"
-              as="span"
-              tone="muted"
-              className="absolute left-1"
-              aria-hidden
-            >
-              ·
-            </Text>
-            <Text variant="small" as="span" tone="muted">
-              {part}
-            </Text>
-          </span>
-        ))}
-      </span>
+    <span className="flex max-w-full overflow-hidden">
+      <Text variant="small" as="span" tone="muted">
+        <span className="-ml-2.5 flex flex-wrap">
+          {[plan, lastDay].map((part, index) => (
+            <span key={index} className="relative pl-2.5 whitespace-nowrap">
+              <span aria-hidden className="absolute left-1">
+                ·
+              </span>
+              <span>{part}</span>
+            </span>
+          ))}
+        </span>
+      </Text>
     </span>
   );
 }

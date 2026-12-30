@@ -167,7 +167,7 @@ describe("Every customer in the list", () => {
 
       expect(row.getAllByText(state)).not.toHaveLength(0);
       // In its column, and in the line that a phone has for it.
-    expect(row.getAllByText(plan)).toHaveLength(2);
+      expect(row.getAllByText(plan)).toHaveLength(2);
       expect(row.getAllByText(lastDay)).toHaveLength(2);
       expect(row.getByText(customer.owner_email)).toBeDefined();
       expect(
