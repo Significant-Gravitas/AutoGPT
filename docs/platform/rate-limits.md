@@ -146,6 +146,15 @@ With a delimiter set, a **File Read** block sends each row of the file on as an 
 - **What you see:** the block fails before it sends anything on, with "The file would give 12,000 outputs, over the limit of 10,000. Set a row limit to read it in parts." If a size limit is set, the message also suggests raising it.
 - Not configurable.
 
+### Pull request files and review comments a GitHub block reads
+
+With **Include PR Changes** on, a **Read Pull Request** block reads at most 3,000 changed files of a pull request, which is also the most GitHub lists for one. A **Get PR Review Comments** block reads at most 1,000 review comments, from the whole pull request or from the one review it names.
+
+- **Counted per:** run of the block.
+- **What you see:** a **Read Pull Request** block refuses a pull request with more than 3,000 changed files rather than return part of its changes, and reports an error if the changes, together with its other outputs, would pass 32 MiB once encoded. If the base or head commit changes while the block reads files, retry the block. A **Get PR Review Comments** block stops its list at 1,000 comments, or earlier if the comments would pass 32 MiB, and then its **Comments Truncated** output is true, so the workflow can tell the list is incomplete.
+- **Not an atomic snapshot:** GitHub lists a pull request's files and comments in pages. The block checks each changed file against the head commit it first read and reads the head and base again at the end, but a push or base change undone while it reads can still slip through, and the pull request can move after the block finishes. The **Merge Pull Request** and **Create PR Review** blocks don't take a commit to check, so before approving or merging, read the pull request again and compare its `pull_request.head.sha` with the one you reviewed.
+- Not configurable.
+
 ### Schedules
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
