@@ -7,6 +7,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 
+import { useChatWork } from "@/app/(platform)/components/PlanLine/useChatWork";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -43,6 +44,7 @@ export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
     isChatsError,
     refetchChats,
   } = useOnlyYouBox({ orgID, teamID: team.id });
+  const canChat = useChatWork(orgID).offReason === null;
   const isEmpty = !chats.length && !files.count;
   const hasFailed = isChatsError || files.isError;
 
@@ -78,7 +80,8 @@ export function OnlyYouBox({ orgID, orgName, team, onLeave }: Props) {
       ) : isEmpty ? (
         hasFailed || hasOlder ? null : (
           <Text variant="small" tone="secondary">
-            Nothing here yet. Start a chat and it shows up in this box.
+            Nothing here yet.
+            {canChat ? " Start a chat and it shows up in this box." : null}
           </Text>
         )
       ) : (

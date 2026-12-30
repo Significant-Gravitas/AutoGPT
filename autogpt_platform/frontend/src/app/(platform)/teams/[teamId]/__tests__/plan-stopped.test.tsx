@@ -119,6 +119,22 @@ describe("A team's page once the plan has stopped", () => {
       await team.findByRole("button", { name: /^Ask Nicholas/ }),
     ).toBeDefined();
     expect(whatIsOff()).toEqual(["New workflow"]);
+    expect(
+      team.getByText(/^Acme has no plan yet\. Workflows start when it has one/),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "Nothing here yet. Start a chat and it shows up in this box.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("doesn't tell anyone to start a chat while chats are off", async () => {
+    openPage({}, "ended");
+
+    expect(await screen.findByText(PLAN_LINE)).toBeDefined();
+    expect(await screen.findByText("Nothing here yet.")).toBeDefined();
+    expect(screen.queryByText(/Start a chat and it shows up/)).toBeNull();
   });
 
   it("keeps every chat off once the plan has ended, whatever it would run on", async () => {
