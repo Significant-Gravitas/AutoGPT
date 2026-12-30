@@ -135,11 +135,9 @@ export function TeamExpertItem({
         />
       </Link>
       {rest}
-      {permissions.can_chat ? null : (
-        <Text variant="small" tone="muted" className="mx-7 mb-5">
-          Chat with a team&apos;s expert is not ready yet.
-        </Text>
-      )}
+      <Text variant="small" tone="muted" className="mx-7 mb-5">
+        Chat with a team&apos;s expert is not ready yet.
+      </Text>
     </article>
   );
 }
