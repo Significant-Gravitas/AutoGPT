@@ -3,6 +3,7 @@ import {
   getListExpertsMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
+  getGetV2GetOrganizationPlanStatusMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -163,7 +164,12 @@ afterEach(() => {
 });
 
 describe("One team's experts on the Experts page", () => {
-  it("shows the team the person works in, and that chat isn't ready", async () => {
+  it.each([
+    ["while the server keeps it closed", false],
+    // There is no way to a chat on this page yet.
+    ["also once the server allows it", true],
+  ])("says that chat isn't ready, %s", async (_, can_chat) => {
+    permissions = { ...MANAGER, can_chat };
     renderPage();
 
     const section = await findSection("Design");
@@ -228,7 +234,7 @@ describe("One team's experts on the Experts page", () => {
       "DDesign4 members · Maria",
     ]);
 
-    await userEvent.click(within(list).getByRole("radio", { name: /Sales/ }));
+    await userEvent.click(within(list).getAllByRole("radio")[1]);
     const sales = await findSection("Sales");
     expect(
       await within(sales).findByRole("article", { name: "Sasha" }),
@@ -490,6 +496,61 @@ describe("One team's experts on the Experts page", () => {
     expect(
       within(section).queryAllByRole("button", { name: "Retry setup" }),
     ).toHaveLength(retries);
+  });
+
+  it("starts nothing for a team once the plan has ended, and still stops", async () => {
+    experts.design = [
+      teamExpert("Maria", {
+        setup_status: "failed",
+        setup_failures: ["Brief"],
+      }),
+      teamExpert("Jules", { paused_at: new Date("2026-12-29T00:00:00Z") }),
+    ];
+    server.use(
+      getGetPlatformConfigMockHandler({ payment_enabled: true }),
+      getGetV2GetOrganizationPlanStatusMockHandler({
+        org_id: "org-acme",
+        org_name: "Acme",
+        owner_name: "Nadia Rahman",
+        state: "ended",
+        can_renew: false,
+      }),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    await waitFor(() =>
+      expect(
+        within(section)
+          .getByRole("button", { name: "Retry setup" })
+          .hasAttribute("disabled"),
+      ).toBe(true),
+    );
+
+    async function listActions(name: string) {
+      await userEvent.click(
+        within(section).getByRole("button", { name: `${name} actions` }),
+      );
+      await screen.findByRole("menu");
+      const actions = screen
+        .getAllByRole("menuitem")
+        .map((item) => [
+          item.textContent,
+          item.getAttribute("aria-disabled") !== "true",
+        ]);
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      return actions;
+    }
+    expect(await listActions("Maria")).toEqual([
+      ["Pause", true],
+      ["Edit budget", true],
+      ["Fire Maria", true],
+    ]);
+    expect(await listActions("Jules")).toEqual([
+      ["Resume", false],
+      ["Edit budget", true],
+      ["Fire Jules", true],
+    ]);
   });
 
   it.each(["Scheduled", "Needs setup"])(
