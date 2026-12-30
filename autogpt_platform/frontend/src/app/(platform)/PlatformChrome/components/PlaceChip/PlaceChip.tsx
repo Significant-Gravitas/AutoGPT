@@ -104,7 +104,7 @@ function Chip({ pathname }: { pathname: string }) {
           />
           {isInvited ? (
             <>
-              <span className="sr-only">. {INVITATION_WAITS}</span>
+              <span className="sr-only">{INVITATION_WAITS}</span>
               <WaitingDot className="-top-0.5 -right-0.5 ring-canvas" />
             </>
           ) : null}
