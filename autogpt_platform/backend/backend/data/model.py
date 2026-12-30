@@ -1038,7 +1038,14 @@ class CreditHistoryRelatedExecution(BaseModel):
     amount: int | None = None
 
 
+def _team_is_private_is_always_sent(schema: dict[str, Any]) -> None:
+    schema.setdefault("required", []).append("team_is_private")
+
+
 class CreditTransactionItem(UserCreditTransaction):
+    # With a default for whoever builds one, and required for whoever reads the API.
+    model_config = ConfigDict(json_schema_extra=_team_is_private_is_always_sent)
+
     id: str = ""
     usage_chat_session_id: str | None = Field(
         default=None, description="The AutoPilot chat the usage came from"
@@ -1077,6 +1084,11 @@ class CreditTransactionItem(UserCreditTransaction):
         description="The team the charged work was in; none at the organization's home",
     )
     team_name: str | None = None
+    team_is_private: bool = Field(
+        default=False,
+        description="Whether that team is private. Its name is null for a reader who "
+        "can't see it.",
+    )
     details_hidden: bool = Field(
         default=False,
         description="Whether what the charge was for is withheld from this reader",

@@ -94,6 +94,7 @@ const grant: CreditTransactionItem = {
   transaction_time: new Date("2026-11-20T09:00:00Z"),
   amount: BEFORE,
   user_id: buyer.id,
+  team_is_private: false,
 };
 
 const purchase: CreditTransactionItem = {
@@ -103,6 +104,7 @@ const purchase: CreditTransactionItem = {
   transaction_time: new Date("2026-11-22T15:00:00Z"),
   amount: TOP_UP,
   user_id: buyer.id,
+  team_is_private: false,
 };
 
 // Answers for the calls tests hold: the page's fulfil call and sign-in's

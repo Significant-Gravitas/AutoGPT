@@ -31111,6 +31111,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Name"
           },
+          "team_is_private": {
+            "type": "boolean",
+            "title": "Team Is Private",
+            "description": "Whether that team is private. Its name is null for a reader who can't see it.",
+            "default": false
+          },
           "details_hidden": {
             "type": "boolean",
             "title": "Details Hidden",
@@ -31119,7 +31125,7 @@
           }
         },
         "type": "object",
-        "required": ["user_id"],
+        "required": ["user_id", "team_is_private"],
         "title": "CreditTransactionItem"
       },
       "CreditTransactionType": {
@@ -48608,8 +48614,7 @@
           "team_is_private": {
             "type": "boolean",
             "title": "Team Is Private",
-            "description": "Whether the team it names is private, also for a reader who isn't in it and finds it in no list of teams.",
-            "default": false
+            "description": "Whether the team is private. Its name is null for a reader who can't see it."
           },
           "includes_everyone": {
             "type": "boolean",
@@ -48630,6 +48635,7 @@
         "required": [
           "team_id",
           "team_name",
+          "team_is_private",
           "includes_everyone",
           "total_spent",
           "transaction_count",

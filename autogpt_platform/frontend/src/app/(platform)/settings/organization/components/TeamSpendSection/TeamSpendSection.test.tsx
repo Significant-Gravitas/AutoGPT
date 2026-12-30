@@ -10,6 +10,7 @@ const SPEND_URL = "http://localhost:3000/api/proxy/api/orgs/org-1/spend";
 const ALPHA = {
   team_id: "team-a",
   team_name: "Alpha",
+  team_is_private: false,
   includes_everyone: true,
   total_spent: 5000,
   transaction_count: 5,
@@ -34,6 +35,7 @@ const ALPHA = {
 const BETA = {
   team_id: "team-b",
   team_name: "Beta",
+  team_is_private: false,
   includes_everyone: true,
   total_spent: 4000,
   transaction_count: 4,
@@ -51,6 +53,7 @@ const BETA = {
 const HOME = {
   team_id: null,
   team_name: null,
+  team_is_private: false,
   includes_everyone: true,
   total_spent: 1000,
   transaction_count: 1,
