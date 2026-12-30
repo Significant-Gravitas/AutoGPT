@@ -13,7 +13,10 @@ interface Props extends ComponentPropsWithoutRef<typeof CommandPrimitive.Item> {
 }
 
 /** A row of the `field` variant: what it stands for, and a tick box. A row
- *  that can't be picked keeps its text readable, since that says why. */
+ *  that can't be picked is dimmed, but not the text that says why: content of
+ *  its own dims its name with `group-aria-disabled:opacity-50`, as `TeamRow`
+ *  does. `aria-checked` says what is ticked; `aria-selected` is cmdk's, for the
+ *  row the keys are on. */
 export const FieldItem = forwardRef<HTMLDivElement, Props>(function FieldItem(
   { isPicked, className, children, ...props },
   ref,
