@@ -3,12 +3,11 @@
 import { getAdminListAnAccountSTeamOrganizations } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import { okData } from "@/app/api/helpers";
-import { useMountEffect } from "@/hooks/useMountEffect";
 import { ApiError } from "@/lib/api-error";
-import { useQueryState } from "nuqs";
 import { useState } from "react";
 import { ACCOUNT_QUERY_PARAM } from "../../helpers";
 import { useSending } from "../../useSending";
+import { useTakeParam } from "../../useTakeParam";
 
 type Found =
   | { kind: "nobody"; email: string }
@@ -16,8 +15,7 @@ type Found =
   | { kind: "organizations"; email: string; organizations: OrgPlanSummary[] };
 
 export function useFindCustomer(onOpen: (org: OrgPlanSummary) => void) {
-  const [account, setAccount] = useQueryState(ACCOUNT_QUERY_PARAM);
-  const [email, setEmail] = useState(account ?? "");
+  const [email, setEmail] = useState("");
   const [found, setFound] = useState<Found | null>(null);
   const { isSending, send } = useSending();
 
@@ -44,12 +42,10 @@ export function useFindCustomer(onOpen: (org: OrgPlanSummary) => void) {
     });
   }
 
-  // Admin > Users links here with an account's address. It is looked up once
-  // and leaves the page's own address, where browsers and logs keep it.
-  useMountEffect(() => {
-    if (!account) return;
+  // Admin > Users links here with an account's address.
+  useTakeParam(ACCOUNT_QUERY_PARAM, (account) => {
+    setEmail(account);
     lookUp(account);
-    void setAccount(null, { history: "replace" });
   });
 
   return {
