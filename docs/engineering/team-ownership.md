@@ -147,10 +147,11 @@ written one row at a time (`backend/data/shared_credentials.py`,
   /credentials/{id}/give`. Responses never carry a secret.
 - **Giving.** A member gives one of their own connections to a team or the
   org. The row keeps its id, so the workflows that name it keep naming it, and
-  its `createdByUserId`. A sign-in (OAuth) acts as its person at the provider,
-  so giving one asks for confirmation first. Giving refuses while triggers use
-  the connection, and for AutoGPT-managed or ChatGPT (Codex) sign-ins, which
-  stay with their account. It never happens in a personal organization.
+  its `createdByUserId`. It needs a plan, as adding one does. A sign-in
+  (OAuth) acts as its person at the provider, so giving one asks for
+  confirmation first. Giving refuses while triggers use the connection, and
+  for AutoGPT-managed or ChatGPT (Codex) sign-ins, which stay with their
+  account. It never happens in a personal organization.
 - **Lifecycle.** Removing someone from the org and erasing their account
   delete only USER rows, so a team's and the org's connections stay. Deleting
   a team deletes its connections. Deleting the org only marks it deleted, so

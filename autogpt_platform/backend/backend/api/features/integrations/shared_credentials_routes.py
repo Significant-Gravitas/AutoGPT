@@ -186,7 +186,11 @@ async def remove_shared_credential(
     return CredentialsDeletionResponse(revoked=tokens_revoked)
 
 
-@router.post("/credentials/{cred_id}/give", summary="Give Credential To Team")
+@router.post(
+    "/credentials/{cred_id}/give",
+    summary="Give Credential To Team",
+    dependencies=[Depends(enforce_payment_paywall)],
+)
 async def give_credential(
     ctx: Annotated[RequestContext, Security(get_request_context)],
     cred_id: Annotated[str, Path(title="The ID of your connection")],

@@ -426,11 +426,10 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/experts/{expert_id}/pod",
     "PATCH /api/experts/{expert_id}/soul",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
-    # Giving one's own workflow or connection to a team or the organization
-    # changes its owner and runs nothing.
+    # Giving one's own workflow to a team or the organization changes its owner
+    # and runs nothing.
     "POST /api/graphs/{graph_id}/give-to-team",
     "PATCH /api/graphs/{graph_id}/settings",
-    "POST /api/integrations/credentials/{cred_id}/give",
     "PATCH /api/library/agents/{library_agent_id}",
     "POST /api/library/folders",
     "POST /api/library/folders/agents/bulk-move",
