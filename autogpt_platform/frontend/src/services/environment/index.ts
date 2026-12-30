@@ -31,9 +31,14 @@ function getAGPTServerApiUrl() {
     return process.env.AGPT_SERVER_URL;
   }
 
-  const url =
-    process.env.NEXT_PUBLIC_AGPT_SERVER_URL || "http://localhost:8006/api";
-  return resolveBrowserURL(url);
+  return resolveBrowserURL(getPublicAGPTServerApiUrl());
+}
+
+// The backend's address as a browser is given it, on the server too, where
+// getAGPTServerApiUrl() may name one only the server can reach. It may be
+// relative to the page's origin.
+function getPublicAGPTServerApiUrl() {
+  return process.env.NEXT_PUBLIC_AGPT_SERVER_URL || "http://localhost:8006/api";
 }
 
 function getAGPTServerBaseUrl() {
@@ -198,6 +203,7 @@ export const environment = {
   getBehaveAs,
   getAppEnv,
   getAGPTServerApiUrl,
+  getPublicAGPTServerApiUrl,
   getAGPTServerBaseUrl,
   getAGPTWsServerUrl,
   getRevision,

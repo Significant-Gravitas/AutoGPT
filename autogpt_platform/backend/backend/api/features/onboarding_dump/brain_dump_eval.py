@@ -62,9 +62,9 @@ class FileResult(BaseModel):
     model: str = ""
     """Which STT model actually produced this transcript.
 
-    The pipeline falls back to ``FALLBACK_MODEL`` silently, so without
-    this a run meant to gate ``gpt-4o-transcribe`` can pass on
-    ``whisper-1``'s numbers with nothing in the report saying so.
+    When ``FALLBACK_MODEL`` is set the pipeline falls back to it
+    silently, so without this a run meant to gate the primary model can
+    pass on the fallback's numbers with nothing in the report saying so.
     """
     segment_count: int = 0
     seams: list[Seam] = []

@@ -11,8 +11,13 @@ import fastapi
 from fastapi import UploadFile
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
-from backend.data.workspace import WorkspaceFile, get_or_create_workspace
+from backend.data.workspace import (
+    FileAttributeTooLongError,
+    WorkspaceFile,
+    get_or_create_workspace,
+)
 from backend.util.settings import Config
+from backend.util.text_limits import UNSAVEABLE_CHARACTER
 from backend.util.workspace import WorkspaceManager
 
 logger = logging.getLogger(__name__)
@@ -22,20 +27,36 @@ async def store_workspace_upload(
     user_id: str,
     file: UploadFile,
     *,
+    organization_id: str | None,
+    team_id: str | None,
     session_id: str | None = None,
     overwrite: bool = False,
 ) -> WorkspaceFile:
-    """Write an uploaded file into the user's persistent workspace.
+    """Write an uploaded file into the user's persistent workspace, in the
+    organization and team the caller is acting in. The scope is required so
+    no surface can write a file outside one by leaving it out.
 
     Raises `fastapi.HTTPException` with the status each failure earns: 400 for
-    a virus, 409 for a name conflict, 413 for size or quota, 500 for a scanner
-    outage or a storage failure, whose details stay out of the response.
+    a virus, invalid/NUL characters, or an over-long name, 409 for a name conflict,
+    413 for size or quota, 500 for a scanner outage or a storage failure, whose
+    details stay out of the response.
     """
     filename = _sanitized_filename(file)
+    if session_id is not None and "\x00" in session_id:
+        raise fastapi.HTTPException(
+            status_code=400, detail=f"Chat ID {UNSAVEABLE_CHARACTER}"
+        )
     content = await read_within_size_limit(file, Config().max_file_size_mb)
 
     workspace = await get_or_create_workspace(user_id)
-    manager = WorkspaceManager(user_id, workspace.id, session_id)
+    manager = WorkspaceManager(
+        user_id,
+        workspace.id,
+        session_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        access="create",
+    )
     try:
         return await manager.write_file(
             content, filename, overwrite=overwrite, metadata={"origin": "user-upload"}
@@ -49,6 +70,8 @@ async def store_workspace_upload(
         raise fastapi.HTTPException(
             status_code=500, detail="Unable to store file. Please try again."
         ) from e
+    except FileAttributeTooLongError as e:
+        raise fastapi.HTTPException(status_code=400, detail=str(e)) from e
     except ValueError as e:
         # write_file raises ValueError for path-conflict, size-limit, and
         # storage-quota cases; map each to its correct HTTP status.
@@ -60,7 +83,12 @@ async def store_workspace_upload(
 
 def _sanitized_filename(file: UploadFile) -> str:
     """Basename only — a path in the filename must not steer the write."""
-    return os.path.basename(file.filename or "upload") or "upload"
+    raw_name = file.filename or "upload"
+    if "\x00" in raw_name:
+        raise fastapi.HTTPException(
+            status_code=400, detail=f"File name {UNSAVEABLE_CHARACTER}"
+        )
+    return os.path.basename(raw_name) or "upload"
 
 
 async def read_within_size_limit(file: UploadFile, max_size_mb: int) -> bytes:

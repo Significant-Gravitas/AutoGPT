@@ -34,7 +34,7 @@ from .backfill_pages import BATCH_SIZE, rows
 
 _SUFFIX = re.compile(
     r"(?:;\s*src_episodes=(?P<episodes>[^;]*))?"
-    r"(?:;\s*src_facts=(?P<facts>[^;]*))?\s*$"
+    r"(?:;\s*src_facts=(?P<facts>[^;]*))?\Z"
 )
 _KEYS = ("src_facts=", "src_episodes=")
 

@@ -86,6 +86,14 @@ describe("redactURL", () => {
     ["/share/s-1", `/share/${REDACTED}`],
     ["/share/chat/s-1", `/share/chat/${REDACTED}`],
     [
+      "https://platform.agpt.co/org/invite/i-1",
+      `https://platform.agpt.co/org/invite/${REDACTED}`,
+    ],
+    [
+      "/api/proxy/api/invitations/i-1/details",
+      `/api/proxy/api/invitations/${REDACTED}/details`,
+    ],
+    [
       "/api/proxy/api/platform-linking/tokens/t-1/info",
       `/api/proxy/api/platform-linking/tokens/${REDACTED}/info`,
     ],
@@ -118,6 +126,7 @@ describe("redactURL", () => {
     "/link/[token]",
     "/share/[token]",
     "/share/chat/[token]",
+    "/org/invite/[token]",
   ])("keeps %s", (url) => {
     expect(redactURL(url)).toBe(url);
   });
@@ -197,6 +206,14 @@ describe("redactEventURLs", () => {
 
 describe("redactURLsInText", () => {
   it.each([
+    [
+      "opened /reset-password?next=/docs/(intro)&token=secret",
+      `opened /reset-password?next=${REDACTED}&token=${REDACTED}`,
+    ],
+    [
+      "opened (/reset-password?next=/docs/(intro)&token=secret)",
+      `opened (/reset-password?next=${REDACTED}&token=${REDACTED})`,
+    ],
     [
       '1.2.3.4:5 - "GET /api/invitations/i-1/decline?x=1 HTTP/1.1" 401',
       `1.2.3.4:5 - "GET /api/invitations/${REDACTED}/decline?x=${REDACTED} HTTP/1.1" 401`,

@@ -6,6 +6,7 @@ from backend.api.features.local_executor.gating import (
     is_computer_use_enabled,
     is_local_executor_enabled,
     is_workflow_recording_enabled,
+    local_executor_flag,
     local_executor_turned_off,
 )
 from backend.util.feature_flag import Flag
@@ -65,21 +66,23 @@ async def test_recording_requires_both_feature_flags() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("flag_read", "turned_off"),
+    ("flag_read", "turned_off", "flag"),
     [
-        ((False, True), True),
-        ((True, True), False),
+        ((False, True), True, False),
+        ((True, True), False, True),
         # A flag read that failed returns its default, which says nothing.
-        ((False, False), False),
+        ((False, False), False, None),
     ],
     ids=["flag-off", "on", "flag-unreadable"],
 )
 async def test_an_open_connection_ends_only_on_a_real_off(
-    flag_read: tuple[bool, bool], turned_off: bool
+    flag_read: tuple[bool, bool], turned_off: bool, flag: bool | None
 ) -> None:
-    """A flag outage must not drop every connected machine at once."""
+    """A flag outage must not drop every connected machine at once, at the
+    watch's periodic check or at a token renewal."""
     with patch(
         "backend.api.features.local_executor.gating.evaluate_feature_flag",
         AsyncMock(return_value=flag_read),
     ):
         assert await local_executor_turned_off("user-1") is turned_off
+        assert await local_executor_flag("user-1") is flag

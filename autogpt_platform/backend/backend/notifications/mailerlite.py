@@ -39,12 +39,16 @@ removals, so nothing in this module touches the tour → changelog handoff.
 """
 
 import hashlib
+import html
+import json
 import logging
+import re
 from collections.abc import Mapping
+from urllib.parse import quote
 
 from backend.data.notifications import SubscriberField
 from backend.notifications.audience_enrichment import merge_with_held
-from backend.util.request import Requests
+from backend.util.request import Requests, Response
 from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -130,6 +134,94 @@ class MailerLiteError(RuntimeError):
     """A MailerLite call failed. Raised so the queued job retries with backoff
     — a MailerLite outage must never fail payment processing, but it must not
     silently drop an enrolment either."""
+
+
+# MailerLite's own explanation goes into the error, because a status alone
+# can't say why a call was refused (dev answered every group add with an
+# undocumented 413 for a month). Addresses are scrubbed out of it: the message
+# reaches the logs and the dead-letter log line, and a validation error can
+# repeat the submitted address.
+_MAX_EXPLANATION_CHARS = 300
+# Only this much of a body is looked at, so scrubbing a large error page stays
+# cheap on the consumer's event loop.
+_MAX_SCANNED_CHARS = 2000
+# Splitting on these and checking each piece is linear in the text; a regex
+# for an address around an `@` backtracks on long pieces without one.
+_DELIMITERS = re.compile(r"([\s\"'<>(),\[\]{}|]+)")
+# An `@` as it may reach us once HTML entities are decoded: plain, URL-encoded
+# once or twice (a lookup puts the address in the URL path), JSON-escaped, or
+# fullwidth.
+_AT_SIGNS = ("@", "%40", "%2540", "\\u0040", "＠")
+
+
+def _failure(
+    response: Response, action: str, email: str | None = None
+) -> MailerLiteError:
+    """The error for a call MailerLite refused: `action` (which must name a
+    subscriber only by `pseudonym`), the status, and what MailerLite said,
+    without `email` or anything else address-shaped."""
+    explanation = _explanation(response, email)
+    return MailerLiteError(
+        f"{action} failed with {response.status}"
+        + (f": {explanation}" if explanation else "")
+    )
+
+
+def _explanation(response: Response, email: str | None) -> str:
+    """MailerLite's `message` and `errors`, or the start of a body that isn't
+    JSON (a proxy's error page). JSON without either key says nothing, since
+    it can only be a record holding what someone typed."""
+    body = response.content
+    if not isinstance(body, bytes) or not body:
+        return ""
+    text = body.decode("utf-8", errors="replace")
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    except (ValueError, RecursionError):
+        # JSON Python won't read (too deep, or a huge number) is no error
+        # message, and it may be a record holding what someone typed.
+        return ""
+    else:
+        text = _reason(parsed)
+    return _scrubbed(text, email)
+
+
+def _reason(parsed: object) -> str:
+    if not isinstance(parsed, dict):
+        return ""
+    parts = [str(parsed["message"])] if parsed.get("message") else []
+    errors = parsed.get("errors")
+    if isinstance(errors, dict):
+        for field, problems in errors.items():
+            listed = problems if isinstance(problems, list) else [problems]
+            parts.append(f"{field}: {'; '.join(str(p) for p in listed)}")
+    elif isinstance(errors, list):
+        parts.append("; ".join(str(p) for p in errors))
+    return " | ".join(parts)
+
+
+def _scrubbed(text: str, email: str | None) -> str:
+    cut = len(text) > _MAX_SCANNED_CHARS
+    # Entities decoded, so `&#x40;`, `&#064;` and `&commat;` are a plain `@`.
+    text = html.unescape(text[:_MAX_SCANNED_CHARS])
+    if email and email.strip():
+        known = email.strip()
+        for form in (known, quote(known, safe=""), json.dumps(known)[1:-1]):
+            text = re.sub(re.escape(form), "<email>", text, flags=re.I)
+    pieces = _DELIMITERS.split(text)
+    if cut:
+        # The last piece may be the start of an address cut before its `@`.
+        pieces = pieces[:-1]
+    text = "".join(
+        "<email>" if any(at in piece.lower() for at in _AT_SIGNS) else piece
+        for piece in pieces
+    )
+    text = " ".join(text.split())
+    if cut or len(text) > _MAX_EXPLANATION_CHARS:
+        text = text[:_MAX_EXPLANATION_CHARS] + "…"
+    return text
 
 
 async def enroll_in_onboarding(email: str, fields: Fields | None = None) -> None:
@@ -302,9 +394,8 @@ async def unsubscribe(email: str, fields: Fields | None = None) -> None:
     )
     # 404 means the subscriber was deleted since the lookup: nobody to mail.
     if response.status not in _OK_STATUSES and response.status != 404:
-        raise MailerLiteError(
-            f"Unsubscribing MailerLite subscriber {pseudonym(email)} failed with "
-            f"{response.status}"
+        raise _failure(
+            response, f"Unsubscribing MailerLite subscriber {pseudonym(email)}", email
         )
     logger.info(f"Unsubscribed {pseudonym(email)} in MailerLite")
 
@@ -330,9 +421,8 @@ async def forget_subscriber(email: str) -> bool:
     )
     # 404: removed since the lookup, which is the state we want.
     if response.status not in _OK_STATUSES and response.status != 404:
-        raise MailerLiteError(
-            f"Forgetting MailerLite subscriber {pseudonym(email)} failed with "
-            f"{response.status}"
+        raise _failure(
+            response, f"Forgetting MailerLite subscriber {pseudonym(email)}", email
         )
     logger.info(f"Asked MailerLite to forget {pseudonym(email)}")
     return response.status != 404
@@ -356,10 +446,7 @@ async def ensure_fields() -> list[SubscriberField]:
             json={"name": field.value, "type": kind},
         )
         if response.status not in _OK_STATUSES:
-            raise MailerLiteError(
-                f"Creating the MailerLite field {field.value} failed with "
-                f"{response.status}"
-            )
+            raise _failure(response, f"Creating the MailerLite field {field.value}")
         key = ((response.json() or {}).get("data") or {}).get("key")
         if key != field.value:
             # Writes go by key, so a field under another key would silently
@@ -387,9 +474,7 @@ async def read_fields() -> dict[str, str]:
             f"{API_BASE}/fields?limit=100&page={page}", headers=_headers()
         )
         if response.status != 200:
-            raise MailerLiteError(
-                f"Reading MailerLite fields failed with {response.status}"
-            )
+            raise _failure(response, "Reading MailerLite fields")
         body = response.json() or {}
         rows = body.get("data") or []
         for row in rows:
@@ -419,9 +504,10 @@ async def _remove_from_group(
     )
     # 404 means they are already out of the group, which is the desired state.
     if response.status not in _OK_STATUSES and response.status != 404:
-        raise MailerLiteError(
-            f"Removing subscriber {pseudonym(email)} from the {description} group "
-            f"failed with {response.status}"
+        raise _failure(
+            response,
+            f"Removing subscriber {pseudonym(email)} from the {description} group",
+            email,
         )
     logger.info(f"Removed {pseudonym(email)} from the MailerLite {description} group")
 
@@ -442,13 +528,17 @@ async def _add_to_group(
 
 
 async def _upsert(email: str, body: dict, description: str) -> None:
+    payload = {"email": email, **body}
     response = await _client().post(
-        f"{API_BASE}/subscribers", headers=_headers(), json={"email": email, **body}
+        f"{API_BASE}/subscribers", headers=_headers(), json=payload
     )
     if response.status not in _OK_STATUSES:
-        raise MailerLiteError(
+        # The request's size is in the message, since a 413 means too large.
+        raise _failure(
+            response,
             f"MailerLite {description} for subscriber {pseudonym(email)} "
-            f"failed with {response.status}"
+            f"({len(json.dumps(payload).encode())}-byte request)",
+            email,
         )
 
 
@@ -467,9 +557,8 @@ async def _find_subscriber(email: str, client: Requests | None = None) -> dict |
     if response.status == 404:
         return None
     if response.status not in _OK_STATUSES:
-        raise MailerLiteError(
-            f"Looking up MailerLite subscriber {pseudonym(email)} failed with "
-            f"{response.status}"
+        raise _failure(
+            response, f"Looking up MailerLite subscriber {pseudonym(email)}", email
         )
     return (response.json() or {}).get("data") or {}
 

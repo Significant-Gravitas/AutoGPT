@@ -24,7 +24,7 @@ from prisma.models import User
 
 from backend.data.credit import UserCredit, invalidate_billing_lookups
 from backend.data.redis_client import get_redis_async
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.stripe_invoice_payments import paid_by_stripe_collection
 from backend.data.wallet_payment_state import (
     WalletPayment,
@@ -105,7 +105,7 @@ async def settle_wallet_payment(
 
 async def _settle_locked(payment: WalletPayment, *, may_pay: bool) -> None:
     invoice_id = payment.invoice_id
-    invoice = dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
+    invoice = stripe_dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
     if may_pay and invoice.get("status") in _PAYABLE_INVOICE_STATUSES:
         try:
             # Out of band, so Stripe does not also retry the card that failed.
@@ -113,7 +113,9 @@ async def _settle_locked(payment: WalletPayment, *, may_pay: bool) -> None:
                 stripe.Invoice.pay_async, invoice_id, paid_out_of_band=True
             )
         except stripe.StripeError:
-            invoice = dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
+            invoice = stripe_dict(
+                await stripe_call(stripe.Invoice.retrieve_async, invoice_id)
+            )
             if invoice.get("status") in _PAYABLE_INVOICE_STATUSES:
                 logger.warning(
                     f"Wallet debit taken for invoice {invoice_id} (user"
@@ -155,7 +157,9 @@ async def reconcile_wallet_payment_on_paid_invoice(invoice: dict) -> None:
         payment = await _unfinished_wallet_payment(user.id, invoice_id)
         if payment is None:
             return
-        fresh = dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
+        fresh = stripe_dict(
+            await stripe_call(stripe.Invoice.retrieve_async, invoice_id)
+        )
         await _settle_unpayable(payment, fresh)
 
 

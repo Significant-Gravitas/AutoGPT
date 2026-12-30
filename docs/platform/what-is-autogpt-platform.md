@@ -1,6 +1,17 @@
+---
+description: The AutoGPT Platform runs continuous AI agents you build from blocks; see its architecture, supported LLM providers, licenses and ways to get started.
+layout:
+  description:
+    visible: false
+---
+
 # What is the AutoGPT Platform?
 
 The AutoGPT Platform is a groundbreaking system that revolutionizes AI utilization for businesses and individuals. It enables the creation, deployment, and management of continuous agents that work tirelessly on your behalf, bringing unprecedented efficiency and innovation to your workflows.
+
+{% hint style="success" %}
+**See it in action:** [**Start free for 7 days**](https://platform.agpt.co/signup?utm_source=docs&utm_medium=platform_overview) with nothing to install, or [**take the interactive tour**](https://platform.agpt.co/tour/chat?utm_source=docs&utm_medium=platform_overview) to watch AutoPilot build and run an agent in your browser.
+{% endhint %}
 
 ## Key Features
 
@@ -79,6 +90,7 @@ This strategy allows us to share previously closed-source components, fostering 
 
 ## Ready to Get Started?
 
+* **Just want to try it?** [**Start free for 7 days**](https://platform.agpt.co/signup?utm_source=docs&utm_medium=platform_getstarted) and start building in your browser — no install required. Prefer to watch first? [**Take the interactive tour**](https://platform.agpt.co/tour/chat?utm_source=docs&utm_medium=platform_getstarted).
 * **Cloud:** Read the [Getting Started (Cloud)](getting-started-cloud.md) guide to start using the hosted platform immediately, or see [what each hosted plan costs](https://agpt.co/pricing/).
 * **Self-Host:** Run the whole platform from one Docker image, `significantgravitas/autogpt` on Docker Hub, with the [single-container guide](single-container.md), or read the [Self-Hosting Guide](getting-started.md) to run each service with Docker Compose on your own infrastructure.
 * **Build on it:** Run and build agents from your own code with the [AutoGPT Platform API](integrating/api-guide.md), or give Claude, Cursor or another AI tool access through its [MCP server](integrating/mcp-server.md).

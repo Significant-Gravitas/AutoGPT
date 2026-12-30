@@ -1,3 +1,10 @@
+---
+description: See when each block in an AutoGPT agent runs, how typed pins and lists carry data between blocks, and how to handle a failure through a block's error pin.
+layout:
+  description:
+    visible: false
+---
+
 # Data Flow & Execution
 
 ## Overview

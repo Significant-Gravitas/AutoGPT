@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { ExternalLinkModal } from "../ExternalLinkModal/ExternalLinkModal";
+import { addressToShow } from "../../helpers";
 import { useExternalLinkButton } from "./useExternalLinkButton";
 
 interface Props {
@@ -34,7 +35,7 @@ export function ExternalLinkButton({ url, title, className, children }: Props) {
         {children}
       </button>
       <ExternalLinkModal
-        url={url}
+        url={isAsking ? addressToShow(url) : url}
         isOpen={isAsking}
         onClose={handleClose}
         onConfirm={handleConfirm}

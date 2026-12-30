@@ -30,15 +30,9 @@ def _clean_context():
 @pytest.fixture(autouse=True)
 def _no_skills():
     """Skills are read through Redis and the workspace; keep them out."""
-    with (
-        patch(
-            "backend.copilot.tools.session_registry.is_skills_feature_enabled",
-            AsyncMock(return_value=True),
-        ),
-        patch(
-            "backend.copilot.tools.session_registry.list_all_skills",
-            AsyncMock(return_value=[]),
-        ),
+    with patch(
+        "backend.copilot.tools.session_registry.list_all_skills",
+        AsyncMock(return_value=[]),
     ):
         yield
 

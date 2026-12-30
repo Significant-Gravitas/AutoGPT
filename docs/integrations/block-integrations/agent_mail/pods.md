@@ -1,7 +1,16 @@
+---
+description: Create and manage AgentMail pods, isolated workspaces that each hold their own inboxes, domains, threads and drafts for one customer.
+layout:
+  description:
+    visible: false
+---
+
 # Agent Mail Pods
 <!-- MANUAL: file_description -->
 Blocks for creating, managing, and querying pods in AgentMail. Pods provide multi-tenant isolation between customers — each pod acts as an isolated workspace containing its own inboxes, domains, threads, and drafts. Use pods when building SaaS platforms, agency tools, or AI agent fleets serving multiple customers.
 <!-- END MANUAL -->
+
+[AgentMail on AutoGPT](https://agpt.co/integrations/agentmail/)
 
 ## Agent Mail Create Pod
 

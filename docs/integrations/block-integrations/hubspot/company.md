@@ -1,7 +1,16 @@
+---
+description: Create, update and retrieve company records in the HubSpot CRM.
+layout:
+  description:
+    visible: false
+---
+
 # HubSpot Company
 <!-- MANUAL: file_description -->
 Blocks for managing HubSpot company records in the CRM.
 <!-- END MANUAL -->
+
+[HubSpot on AutoGPT](https://agpt.co/integrations/hubspot/)
 
 ## Hub Spot Company
 
@@ -29,7 +38,7 @@ Company data is passed as a dictionary with standard HubSpot company properties 
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | company | Company information | Dict[str, Any] |
-| status | Operation status | str |
+| status | created, retrieved, updated, or company_not_found | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

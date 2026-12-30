@@ -8,12 +8,15 @@ import httpx
 import openai
 import pytest
 
+import backend.blocks.llm as llm
 from backend.api.model import CreateGraph
 from backend.api.rest_api import AgentServer
 from backend.blocks._base import BlockCost, BlockCostType
 from backend.blocks.ai_condition import AIConditionBlock
 from backend.blocks.llm import AITextGeneratorBlock, LLMModel
+from backend.blocks.orchestrator import OrchestratorBlock
 from backend.data.block_cost_config import BLOCK_COSTS, MODEL_COST
+from backend.data.dynamic_fields import merge_execution_input
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     GraphExecutionStats,
@@ -286,6 +289,46 @@ async def test_orchestrator_tracks_llm_stats():
         # Verify outputs
         assert "finished" in outputs  # Should have finished since no tool calls
         assert outputs["finished"] == "I need to think about this."
+
+
+@pytest.mark.asyncio
+async def test_one_off_attempts_stop_at_the_retry_cap():
+    block = OrchestratorBlock()
+    input_data = OrchestratorBlock.Input(
+        prompt="Search for keywords",
+        model=llm.DEFAULT_LLM_MODEL,
+        credentials=cast(llm.AICredentials, llm.TEST_CREDENTIALS_INPUT),
+        retry=llm.MAX_LLM_RETRIES + 40,
+        agent_mode_max_iterations=0,
+    )
+
+    with patch.object(
+        OrchestratorBlock,
+        "_create_tool_node_signatures",
+        new_callable=AsyncMock,
+        return_value=[],
+    ), patch.object(
+        OrchestratorBlock,
+        "_attempt_llm_call_with_validation",
+        new_callable=AsyncMock,
+        side_effect=ValueError("bad tool call"),
+    ) as attempt:
+        with pytest.raises(ValueError, match="bad tool call"):
+            async for _ in block.run(
+                input_data,
+                credentials=llm.TEST_CREDENTIALS,
+                graph_id="test-graph-id",
+                node_id="test-node-id",
+                graph_exec_id="test-exec-id",
+                node_exec_id="test-node-exec-id",
+                user_id="test-user-id",
+                graph_version=1,
+                execution_context=ExecutionContext(human_in_the_loop_safe_mode=False),
+                execution_processor=MagicMock(),
+            ):
+                pass
+
+    assert attempt.call_count == llm.MAX_LLM_RETRIES
 
 
 @pytest.mark.asyncio
@@ -1342,6 +1385,7 @@ async def _run_nested_tool(
     settle=None,
     tool_block_id: str = "1f292d4a-41a4-4977-9684-7c8d560b9f91",
     tool_input: dict | None = None,
+    input_defaults: dict | None = None,
 ) -> GraphExecutionStats:
     """Run ``_execute_single_tool_with_manager`` against a tool node, with the
     charge and the node run replaced by fakes that record what the executor
@@ -1351,22 +1395,27 @@ async def _run_nested_tool(
     is awaited with the entry after the run, where the executor reconciles,
     and the delta it returns is added to the run's stats as the manager does.
     ``tool_block_id`` and ``tool_input`` are the tool node's block and the
-    input it is queued with. Returns the run's stats.
+    input supplied by the model. Returns the run's stats.
     """
     from backend.blocks.orchestrator import ExecutionParams, OrchestratorBlock, ToolInfo
 
     block = OrchestratorBlock()
     mock_db_client = AsyncMock()
     target_node = MagicMock()
-    target_node.input_default = {"model": "gpt-5.5-pro"}
+    target_node.input_default = (
+        input_defaults if input_defaults is not None else {"model": "gpt-5.5-pro"}
+    )
     target_node.block_id = tool_block_id
     mock_db_client.get_node.return_value = target_node
     node_exec_result = MagicMock()
     node_exec_result.node_exec_id = "nested-exec-id"
-    mock_db_client.upsert_execution_input.return_value = (
-        node_exec_result,
-        tool_input or {"model": "gpt-5.5-pro", "prompt": "x"},
-    )
+    stored = {}
+
+    async def upsert_input(*, input_name, input_data, **_kwargs):
+        stored[input_name] = input_data
+        return node_exec_result, stored.copy()
+
+    mock_db_client.upsert_execution_input.side_effect = upsert_input
     mock_db_client.get_execution_outputs_by_node_exec_id.return_value = {}
 
     async def charge(entry):
@@ -1397,7 +1446,7 @@ async def _run_nested_tool(
         tool_call=MagicMock(id="call_1"),
         tool_name="write_text",
         tool_def={"function": {"name": "write_text", "_sink_node_id": "sink"}},
-        input_data={"prompt": "x"},
+        input_data=tool_input if tool_input is not None else {"prompt": "x"},
         field_mapping={},
     )
     params = ExecutionParams(
@@ -1415,6 +1464,22 @@ async def _run_nested_tool(
     ):
         await block._execute_single_tool_with_manager(tool_info, params, processor)
     return processor.execution_stats
+
+
+@pytest.mark.asyncio
+async def test_tool_call_model_pin_overrides_exact_and_nested_defaults():
+    charge = AsyncMock(return_value=(0, 0))
+    await _run_nested_tool(
+        events=[],
+        seen_baseline=[],
+        charge_side_effect=charge,
+        input_defaults={"input_#_a": 0, "input_#_a_$_0": 2},
+        tool_input={"input_#_a": 42},
+    )
+    charge.assert_awaited_once()
+    assert charge.await_args is not None
+    entry = charge.await_args.args[0]
+    assert merge_execution_input(entry.inputs.copy())["input"] == {"a": 42}
 
 
 @pytest.mark.asyncio
@@ -1454,7 +1519,11 @@ async def test_nested_tool_is_charged_for_the_model_it_runs():
     wallet.spend_credits.return_value = 1_000
     events: list[str] = []
 
-    with patch("backend.executor.billing.get_db_client", return_value=wallet):
+    with (
+        patch("backend.executor.billing.get_db_client", return_value=wallet),
+        # Nothing is charged where credits are off.
+        patch.object(billing.settings.config, "enable_credit", True),
+    ):
         await _run_nested_tool(
             events=events,
             seen_baseline=[],
@@ -1463,7 +1532,7 @@ async def test_nested_tool_is_charged_for_the_model_it_runs():
             tool_input={
                 "input_value": "hi",
                 "condition": "is a greeting",
-                "model": "anthropic/claude-opus-4-5",
+                "model": "anthropic/claude-sonnet-5.5",
                 "credentials": {
                     "id": anthropic_credentials.id,
                     "provider": anthropic_credentials.provider,
@@ -1474,7 +1543,7 @@ async def test_nested_tool_is_charged_for_the_model_it_runs():
 
     assert events == ["charge", "run"]
     [spend] = wallet.spend_credits.call_args_list
-    assert spend.kwargs["cost"] == MODEL_COST[LLMModel.CLAUDE_4_5_OPUS] > 0
+    assert spend.kwargs["cost"] == MODEL_COST[LLMModel.CLAUDE_5_5_SONNET] > 0
 
 
 @pytest.mark.asyncio
@@ -1558,6 +1627,8 @@ async def test_a_tool_call_bills_its_usage_and_the_run_cost_shows_it(
     sync_db.spend_credits.side_effect = spend
     async_db = MagicMock()
     async_db.spend_credits = AsyncMock(side_effect=spend)
+    # Nothing is charged where credits are off.
+    monkeypatch.setattr(billing.settings.config, "enable_credit", True)
     monkeypatch.setattr(billing, "get_db_client", lambda: sync_db)
     monkeypatch.setattr(billing, "get_database_manager_async_client", lambda: async_db)
     monkeypatch.setattr(billing, "get_block", lambda _id: AITextGeneratorBlock())

@@ -1,6 +1,7 @@
 classic/frontend/build/** linguist-generated
 
 **/poetry.lock linguist-generated
+**/uv.lock linguist-generated
 
 docs/_javascript/** linguist-vendored
 # Third-party list, rewritten by scripts/refresh-disposable-email-domains.mjs
@@ -19,3 +20,6 @@ autogpt_platform/db/*.sh text eol=lf
 # Served to people's computers and piped to `sh`, which reads a carriage
 # return as part of the command.
 autogpt_platform/frontend/public/local-pc/*.sh text eol=lf
+# What the frontend answers at /install.sh, kept byte for byte by its tests
+# and run through a shell by local_executor's.
+autogpt_platform/frontend/src/app/install.sh/__tests__/served/*.sh text eol=lf

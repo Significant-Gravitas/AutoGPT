@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 10 April to 1 May 2026: an artifacts side panel in AutoPilot, live agent briefings and an AI chat panel in the builder."
+layout:
+  description:
+    visible: false
+---
+
 # Artifacts, Briefings, and Builder Chat
 
 *April 10 – May 1, 2026*

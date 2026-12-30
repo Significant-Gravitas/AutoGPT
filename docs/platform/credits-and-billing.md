@@ -1,3 +1,10 @@
+---
+description: Automation credits pay for the blocks your AutoGPT agents run; see how blocks are priced, check your balance and task costs, and add credits.
+layout:
+  description:
+    visible: false
+---
+
 # Credits & Billing
 
 ## Overview

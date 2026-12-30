@@ -1,7 +1,16 @@
+---
+description: Create, update and retrieve contact records in the HubSpot CRM.
+layout:
+  description:
+    visible: false
+---
+
 # HubSpot Contact
 <!-- MANUAL: file_description -->
 Blocks for managing HubSpot contact records in the CRM.
 <!-- END MANUAL -->
+
+[HubSpot on AutoGPT](https://agpt.co/integrations/hubspot/)
 
 ## Hub Spot Contact
 
@@ -29,7 +38,7 @@ Contact data includes standard properties like email, first name, last name, pho
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | contact | Contact information | Dict[str, Any] |
-| status | Operation status | str |
+| status | created, retrieved, updated, or contact_not_found | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

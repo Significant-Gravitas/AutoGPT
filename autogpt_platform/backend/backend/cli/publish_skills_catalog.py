@@ -1,14 +1,16 @@
 """Publish the skills catalog into this environment's marketplace.
 
-    poetry run publish-skills-catalog [--dry-run] [--path DIR | --ref REF]
+    poetry run publish-skills-catalog [--dry-run]
+        [--path DIR | --repo OWNER/NAME [--ref REF]]
 
 Runs right after ``prisma migrate deploy`` on every deploy, so an environment
-serves the catalog's ``main`` as of that deploy. Idempotent: a second run
-against the same commit changes nothing. Rollback is a run against an older
-commit (``--ref <sha>``).
+serves the catalog bundled with the code it runs (``autogpt_platform/catalog``).
+Idempotent: a second run against the same commit changes nothing. Rollback is
+a revert, deployed like any other change, or a run against an older checkout
+(``--path``).
 
-The catalog is downloaded from GitHub unless ``--path`` or
-``SKILLS_CATALOG_PATH`` names a local checkout. See
+``--path`` or ``SKILLS_CATALOG_PATH`` names another checkout, and ``--repo``
+(with ``--ref``) downloads one from GitHub instead. See
 :mod:`backend.api.features.store.skill_catalog_release` for the environment
 variables and :mod:`backend.api.features.store.skill_catalog` for what a
 publish does and does not touch.
@@ -32,6 +34,7 @@ from backend.api.features.store.skill_catalog import (
 from backend.api.features.store.skill_catalog_release import (
     CatalogError,
     CatalogSource,
+    download_target,
     fetch_catalog,
     load_release,
     local_revision,
@@ -52,7 +55,9 @@ def main() -> None:
     parser.add_argument(
         "--repo", help="GitHub repo, owner/name (also SKILLS_CATALOG_REPO)"
     )
-    parser.add_argument("--ref", help="branch, tag or commit (also SKILLS_CATALOG_REF)")
+    parser.add_argument(
+        "--ref", help="branch, tag or commit of --repo (also SKILLS_CATALOG_REF)"
+    )
     parser.add_argument(
         "--dry-run", action="store_true", help="report the plan without writing"
     )
@@ -117,13 +122,12 @@ def _source(args: argparse.Namespace, into: Path) -> CatalogSource:
             repository=f"file:{root}", revision=local_revision(root), root=root
         )
     if args.repo or args.ref:
-        repo = args.repo or os.environ.get("SKILLS_CATALOG_REPO") or ""
-        ref = args.ref or os.environ.get("SKILLS_CATALOG_REF") or ""
-        return fetch_catalog(
-            into,
-            repo=repo or "Significant-Gravitas/skills-catalog",
-            ref=ref or "main",
+        target = download_target(
+            args.repo or os.environ.get("SKILLS_CATALOG_REPO"),
+            args.ref or os.environ.get("SKILLS_CATALOG_REF"),
         )
+        if target is not None:
+            return fetch_catalog(into, repo=target[0], ref=target[1])
     return resolve_catalog(into)
 
 

@@ -9,10 +9,11 @@ export const REDACTED = "[REDACTED]";
 const API_CREDENTIAL_SEGMENT =
   /(?=(\/api\/(?:integrations\/(?:[^/?\s]+\/)?webhooks|platform-linking\/(?:user-)?tokens|public\/shared(?:\/chats)?|invitations(?!\/pending(?:[/?\s"']|$))|auth\/reset-password)\/)([^/?\s]+))/gi;
 // The pages whose own path is the token: a setup link, /link/<token> (not
-// /link/slack, which is static), and a share, /share/<token> or
-// /share/chat/<token>. A route name like /link/[token] holds no token.
+// /link/slack, which is static), a share, /share/<token> or
+// /share/chat/<token>, and an organization invitation, /org/invite/<token>.
+// A route name like /link/[token] holds no token.
 const PAGE_TOKEN_ROUTE =
-  /\/(?:link\/(?!slack(?:[/?#\s"']|$))|share\/(?!chat\/\[)(?:chat\/)?)(?![[\]"'])/;
+  /\/(?:link\/(?!slack(?:[/?#\s"']|$))|share\/(?!chat\/\[)(?:chat\/)?|org\/invite\/)(?![[\]"'])/;
 const PAGE_TOKEN = /[^/?#\s"'<>()]+/;
 const SCHEME = /(?:[a-z][a-z\d+.-]*:)?\/\//;
 
@@ -28,9 +29,7 @@ export function pageTokenAfter(start: RegExp) {
   );
 }
 
-// In text, a URL starts at the text's start or after a space, "(", "<" or
-// "=": `(url)`, `<url>`, `href=/link/<token>`.
-const PAGE_CREDENTIAL_SEGMENT = pageTokenAfter(/^|[\s(<=]/);
+const PAGE_CREDENTIAL_SEGMENT = pageTokenAfter(/^|[\s(<="']/);
 
 /**
  * Mask the path segments that are credentials themselves: a setup link's or a

@@ -3,7 +3,7 @@
     "name": "AutoGPT",
     "slug": "autogpt-mobile",
     "owner": "autogpt",
-    "version": "0.2.0",
+    "version": "0.4.0",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -18,8 +18,17 @@
     "ios": {
       "bundleIdentifier": "co.agpt.autogpt.app",
       "supportsTablet": false,
+      "usesAppleSignIn": true,
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true,
+        "com.apple.security.application-groups": ["group.co.agpt.autogpt.app"]
+      },
+      "infoPlist": {
+        "NSSupportsLiveActivities": true,
+        "NSSupportsLiveActivitiesFrequentUpdates": true
       }
     },
     "android": {
@@ -39,6 +48,27 @@
       "expo-secure-store",
       "expo-sharing",
       [
+        "expo-share-intent",
+        {
+          "iosActivationRules": {
+            "NSExtensionActivationSupportsText": true,
+            "NSExtensionActivationSupportsWebURLWithMaxCount": 1,
+            "NSExtensionActivationSupportsWebPageWithMaxCount": 1,
+            "NSExtensionActivationSupportsImageWithMaxCount": 10,
+            "NSExtensionActivationSupportsFileWithMaxCount": 10
+          },
+          "androidIntentFilters": [
+            "text/*",
+            "*/*"
+          ],
+          "androidMultiIntentFilters": [
+            "*/*"
+          ]
+        }
+      ],
+      "./plugins/withShareExtensionName",
+      "expo-apple-authentication",
+      [
         "expo-splash-screen",
         {
           "backgroundColor": "#0B0B0D",
@@ -50,7 +80,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Attach photos to your chats.",
-          "cameraPermission": false,
+          "cameraPermission": "Take photos to attach to your chats.",
           "microphonePermission": "Dictate your messages."
         }
       ],
@@ -62,6 +92,44 @@
         }
       ],
       "expo-sqlite",
+      "./plugins/app-intents/withAppIntents",
+      "@bacons/apple-targets",
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "AskOtto",
+              "label": "Ask Otto",
+              "description": "Talk to Otto in one tap.",
+              "minWidth": "110dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 2,
+              "targetCellHeight": 2,
+              "resizeMode": "none",
+              "updatePeriodMillis": 1800000
+            },
+            {
+              "name": "NeedsYou",
+              "label": "What needs you",
+              "description": "What needs you and what your team is working on, with Ask Otto.",
+              "minWidth": "250dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal|vertical",
+              "updatePeriodMillis": 1800000
+            }
+          ]
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#0B0B0D"
+        }
+      ],
       [
         "@sentry/react-native",
         {

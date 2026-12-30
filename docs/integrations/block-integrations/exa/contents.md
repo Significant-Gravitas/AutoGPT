@@ -1,7 +1,16 @@
+---
+description: Fetch clean text, highlights or summaries of known URLs with Exa's contents API.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Contents
 <!-- MANUAL: file_description -->
 Blocks for retrieving and extracting content from web pages using Exa's contents API.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Contents
 

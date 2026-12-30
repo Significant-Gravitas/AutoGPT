@@ -30,6 +30,7 @@ from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.copilot.sdk.governor import TurnGovernor
 from backend.copilot.sdk.usage_meter import UsageMeter, cli_price_ratio
 from backend.copilot.turn_pause import TurnPause
+from backend.data.acting_for import acting_for, acting_for_headers
 from backend.data.credit import UsageTransactionMetadata
 from backend.util.exceptions import InsufficientBalanceError
 
@@ -68,13 +69,21 @@ class _Wallet:
     def __init__(self, balance: int) -> None:
         self.balance = balance
         self.debits: list[int] = []
+        # Each debit's key, and the scope it was sent with.
+        self.sent: list[tuple[str | None, dict[str, str]]] = []
 
     async def get_credits(self, user_id: str) -> int:
         return self.balance
 
     async def spend_credits(
-        self, *, user_id: str, cost: int, metadata: UsageTransactionMetadata
+        self,
+        *,
+        user_id: str,
+        cost: int,
+        metadata: UsageTransactionMetadata,
+        transaction_key: str | None = None,
     ) -> int:
+        self.sent.append((transaction_key, acting_for_headers()))
         # A debit is a round trip: other charges run while it is in flight.
         await asyncio.sleep(0)
         if cost > self.balance:
@@ -592,6 +601,27 @@ async def test_the_turn_pays_what_one_charge_at_its_end_would_have(
 
 
 @pytest.mark.asyncio
+async def test_each_debit_is_a_close_out_with_a_key_of_its_own(credits, wallet):
+    """A turn's debits pay for what its model already used. Each is sent
+    without the scope the turn acts under (`closing_out`), so a removal can't
+    refuse it and leave the usage unbilled, and with a key minted for it, so
+    a resend of one whose answer was lost debits it once."""
+    turn = await _turn()
+
+    with acting_for("user-1", "org-1", "team-1", "execute"):
+        async with credit_billing(turn):
+            for cost in (25_000, 25_000, 5_000):
+                await record_credit_billed_cost("user-1", cost)
+
+    keys = [key for key, _ in wallet.sent]
+    assert {
+        "debited": wallet.debits,
+        "keys minted": sum(1 for key in set(keys) if key),
+        "scopes sent": [scope for _, scope in wallet.sent],
+    } == {"debited": [2, 3, 1], "keys minted": 3, "scopes sent": [{}, {}, {}]}
+
+
+@pytest.mark.asyncio
 async def test_concurrent_records_never_charge_more_than_the_turn_spent(
     credits, wallet
 ):
@@ -832,10 +862,10 @@ async def test_outside_a_credit_billed_turn_a_tool_asks_the_allowance(mocker):
         "backend.copilot.credit_billing.platform_spend_refusal",
         AsyncMock(return_value="You've reached your daily usage limit."),
     )
-    assert await tool_spend_refusal("user-1") == (
+    assert await tool_spend_refusal("user-1", None) == (
         "You've reached your daily usage limit."
     )
-    allowance.assert_awaited_once_with("user-1", surface="chat")
+    allowance.assert_awaited_once_with("user-1", None, surface="chat")
 
 
 @pytest.mark.asyncio
@@ -851,7 +881,7 @@ async def test_a_credit_billed_turns_tools_spend_up_to_its_cap(
     turn = await _billed(credits, balance=75)
     async with credit_billing(turn):
         await record_credit_billed_cost("user-1", spent_credits * 10_000)
-        refusal = await tool_spend_refusal("user-1")
+        refusal = await tool_spend_refusal("user-1", None)
     assert (refusal is not None) is refused
     allowance.assert_not_awaited()
 
@@ -861,6 +891,6 @@ async def test_a_tool_past_what_the_turn_holds_holds_more_and_runs(credits, wall
     turn = await _billed(credits, balance=500)
     async with credit_billing(turn):
         await record_credit_billed_cost("user-1", 1_000_000)
-        assert await tool_spend_refusal("user-1") is None
+        assert await tool_spend_refusal("user-1", None) is None
         assert turn.held_credits == 201
     assert wallet.debits == [100]

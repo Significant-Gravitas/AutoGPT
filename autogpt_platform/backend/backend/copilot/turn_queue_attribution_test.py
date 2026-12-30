@@ -32,7 +32,7 @@ def fifo(monkeypatch: pytest.MonkeyPatch):
     db.update_chat_session_status = AsyncMock(return_value=True)
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.record_chat_session_turn = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock()
+    db.get_queued_chat_message = AsyncMock()
     session = ChatSessionInfo(
         session_id="session-1",
         user_id="user-1",
@@ -44,6 +44,12 @@ def fifo(monkeypatch: pytest.MonkeyPatch):
     session.metadata.llm_credential_id = None
     monkeypatch.setattr(turn_queue, "chat_db", lambda: db)
     monkeypatch.setattr(utils, "chat_db", lambda: db)
+    monkeypatch.setattr(
+        turn_queue,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
+    monkeypatch.setattr(turn_queue, "require_exact_chat_session_scope", AsyncMock())
     monkeypatch.setattr(turn_queue, "_get_session_lock", lock)
     monkeypatch.setattr(turn_queue, "invalidate_session_cache", AsyncMock())
     monkeypatch.setattr(turn_queue, "track_user_message", MagicMock())
@@ -95,13 +101,18 @@ def pending(metadata):
 async def test_admission_captures_authoritative_attribution_without_parent(fifo):
     db, _publisher, current = fifo
     await turn_queue.enqueue_turn(
-        user_id="user-1", session_id="session-1", message="queued work"
+        user_id="user-1",
+        session_id="session-1",
+        organization_id=None,
+        team_id=None,
+        message="queued work",
     )
     current.assert_awaited_once_with("user-1")
     assert db.add_chat_message.call_args.kwargs["metadata"]["cost_context"] == {
         "user_id": "user-1",
         "trial_id": None,
         "generation": "paid-1",
+        "team_org_id": None,
     }
 
 
@@ -111,7 +122,11 @@ async def test_unavailable_attribution_prevents_queue_admission(fifo):
     current.side_effect = UsageActivationUnavailable("Usage activation is processing")
     with pytest.raises(UsageActivationUnavailable):
         await turn_queue.enqueue_turn(
-            user_id="user-1", session_id="session-1", message="queued work"
+            user_id="user-1",
+            session_id="session-1",
+            organization_id=None,
+            team_id=None,
+            message="queued work",
         )
     db.add_chat_message.assert_not_awaited()
     db.update_chat_session_status.assert_not_awaited()
@@ -131,12 +146,14 @@ async def test_queued_turn_keeps_admission_context_across_activation(
         await turn_queue.enqueue_turn(
             user_id="user-1",
             session_id="session-1",
+            organization_id=None,
+            team_id=None,
             message="queued work",
             message_metadata={"cost_context": {"user_id": "forged"}},
         )
     metadata = db.add_chat_message.call_args.kwargs["metadata"]
     assert metadata["cost_context"] == original.model_dump(mode="json")
-    db.get_latest_user_message_in_session.return_value = pending(metadata)
+    db.get_queued_chat_message.return_value = pending(metadata)
     completing_turn = TrialCostContext(
         user_id="user-1", trial_id=None, generation="other-generation"
     )
@@ -155,7 +172,7 @@ async def test_queued_turn_keeps_admission_context_across_activation(
 async def test_retry_uses_persisted_trial_snapshot_after_publish_failure(fifo):
     db, publisher, current = fifo
     snapshot = TrialCostContext(user_id="user-1", trial_id="trial-1")
-    db.get_latest_user_message_in_session.return_value = pending(
+    db.get_queued_chat_message.return_value = pending(
         {"cost_context": snapshot.model_dump(mode="json")}
     )
     publisher.publish_message.side_effect = [RuntimeError("RabbitMQ blip"), None]
@@ -189,7 +206,7 @@ async def test_unknown_queued_attribution_stays_queued_without_publishing(
     fifo, metadata
 ):
     db, publisher, current = fifo
-    db.get_latest_user_message_in_session.return_value = pending(metadata)
+    db.get_queued_chat_message.return_value = pending(metadata)
     with pytest.raises(ValueError):
         await turn_queue.dispatch_next_for_user("user-1")
     db.update_chat_session_status.assert_any_await(

@@ -1,7 +1,16 @@
+---
+description: Extract structured data from web pages with Firecrawl's AI extraction.
+layout:
+  description:
+    visible: false
+---
+
 # Firecrawl Extract
 <!-- MANUAL: file_description -->
 Blocks for extracting structured data from web pages using Firecrawl's AI extraction.
 <!-- END MANUAL -->
+
+[Firecrawl on AutoGPT](https://agpt.co/integrations/firecrawl/)
 
 ## Firecrawl Extract
 

@@ -1,7 +1,16 @@
+---
+description: Retweet and remove retweets on Twitter/X, and see who retweeted a tweet.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Retweet
 <!-- MANUAL: file_description -->
 Blocks for retweeting and getting retweet information on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get Retweeters
 

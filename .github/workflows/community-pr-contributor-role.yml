@@ -1,0 +1,57 @@
+name: Community - Tell contributors about the Discord Contributor role
+
+# Runs on a timer, not on a pull request event: nothing a PR author does starts
+# a run, and the code that runs is always the default branch's.
+on:
+  schedule:
+    - cron: '2,17,32,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log who would be told, without asking the roles service, labelling or commenting
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: community-contributor-role
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    # Writes only with the repository variable DISCORD_CONTRIBUTOR_COMMENT set to "on".
+    # A dry run started by hand needs only the real repository.
+    if: >-
+      github.repository == 'Significant-Gravitas/AutoGPT' &&
+      (vars.DISCORD_CONTRIBUTOR_COMMENT == 'on' || (github.event_name == 'workflow_dispatch' && inputs.dry_run))
+    runs-on: ubuntu-latest
+    # Runs share one queue, so a hung call must not hold it for long.
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out this workflow's script
+      issues: read # count merged PRs and find earlier comments by their label
+      pull-requests: write # create the label, then label and comment on the PR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts/community_pr_contributor_role.cjs
+          sparse-checkout-cone-mode: false
+      - name: Comment once when an outside contributor reaches the threshold
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          # The roles service gives Contributor at the same count; change both together.
+          THRESHOLD: '5'
+          TOLD_LABEL: discord-contributor
+          LINK_URL: https://roles.agpt.co/link
+          PRIVACY_URL: https://roles.agpt.co/privacy
+          LINK_STATE_URL: https://roles.agpt.co/link-state
+          LOOKBACK_HOURS: '72'
+          MAX_COMMENTS_PER_RUN: '5'
+          LINK_STATE_TOKEN: ${{ secrets.ROLES_LINK_STATE_TOKEN }}
+          SWITCH: ${{ vars.DISCORD_CONTRIBUTOR_COMMENT }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        with:
+          script: |
+            await require('./.github/workflows/scripts/community_pr_contributor_role.cjs')({ github, context, core });

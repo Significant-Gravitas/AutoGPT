@@ -10,13 +10,16 @@ portable and debuggable.
 from datetime import datetime
 from typing import Any
 
-from .fetch import DreamInput, EpisodeRow, FactRow, SessionRow
+from .fetch_models import DreamInput, EpisodeRow, FactRow, SessionRow
 
 
 def input_bundle_to_dict(input_bundle: DreamInput) -> dict[str, Any]:
     return {
         "user_id": input_bundle.user_id,
         "expert_id": input_bundle.expert_id,
+        # The saved organization of the scope the pass reads: with the owner
+        # and the expert it rebuilds the scope (``DreamInput.memory_scope``).
+        "organization_id": input_bundle.organization_id,
         "group_id": input_bundle.group_id,
         "window_start": input_bundle.window_start.isoformat(),
         "window_end": input_bundle.window_end.isoformat(),
@@ -68,6 +71,7 @@ def input_bundle_from_dict(data: dict[str, Any]) -> DreamInput:
     return DreamInput(
         user_id=data["user_id"],
         expert_id=data.get("expert_id"),
+        organization_id=data.get("organization_id"),
         group_id=data["group_id"],
         window_start=datetime.fromisoformat(data["window_start"]),
         window_end=datetime.fromisoformat(data["window_end"]),

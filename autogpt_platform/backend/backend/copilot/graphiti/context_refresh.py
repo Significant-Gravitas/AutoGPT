@@ -30,9 +30,11 @@ and where the block goes: ``sdk/service.py``
 ``_resend_with_fresh_warm_context``) and ``baseline/service.py``
 (``_refresh_follow_up_warm_context``). A block, the first turn's included,
 goes into its turn's model input only, marked (``context_marker.py``), and
-is never stored, so a later turn reads memory only through its own refresh:
-a turn the substance gate skips ("ok, do it") recalls nothing, and a fact
-forgotten after an earlier turn is not in any later one.
+never into a stored message. The SDK engine's session keeps it while the
+prompt cache holds (``copilot/session_hints.py``); past that, a later turn
+reads memory only through its own refresh, and one the substance gate skips
+("ok, do it") recalls nothing. A fact forgotten after an earlier turn is not
+in a later one, unless that turn restored the session before the forget ended.
 """
 
 import asyncio
@@ -111,6 +113,8 @@ def start_refresh(
     message: str | None,
     *,
     expert_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
     force: bool = False,
 ) -> PendingRefresh | None:
     """Start ``refresh_warm_context`` as a task, to be joined with
@@ -125,7 +129,14 @@ def start_refresh(
         return None
     loop = asyncio.get_running_loop()
     task = loop.create_task(
-        refresh_warm_context(user_id, message, expert_id=expert_id, force=force),
+        refresh_warm_context(
+            user_id,
+            message,
+            expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            force=force,
+        ),
         name=f"warm-ctx-refresh-{user_id[:12]}",
     )
     # The loop holds tasks weakly, and the caller may be a generator that is
@@ -169,6 +180,8 @@ async def refresh_warm_context(
     message: str | None,
     *,
     expert_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
     force: bool = False,
 ) -> str | None:
     """Re-fetch warm context on a FOLLOW-UP turn, keyed on the current message.
@@ -187,6 +200,10 @@ async def refresh_warm_context(
     run it through ``start_refresh`` / ``join_refresh``, which bound what it
     adds to time-to-first-token by the join grace.
 
+    ``organization_id`` / ``team_id`` are the session's, as on the first
+    turn: the refresh reads the memory scope of the session's saved
+    organization and its shared tiers, never the owner's memory elsewhere.
+
     Returns the ``<temporal_context>`` block, or ``None`` when skipped, empty,
     failed or timed out.
     """
@@ -198,6 +215,8 @@ async def refresh_warm_context(
         user_id,
         message or "",
         expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
         recipe=REFRESH_RECIPE,
         # No ratification hits. The first turn's results passed a
         # per-candidate classifier, so promoting a tentative edge on a hit is

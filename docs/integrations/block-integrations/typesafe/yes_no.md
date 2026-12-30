@@ -1,7 +1,16 @@
+---
+description: Make a TypeSafe Jev yes/no judgment, with an optional confidence threshold for an unsure branch.
+layout:
+  description:
+    visible: false
+---
+
 # Typesafe Yes No
 <!-- MANUAL: file_description -->
 Make a Jev yes/no judgment with an optional confidence threshold for an unsure branch.
 <!-- END MANUAL -->
+
+[TypeSafe on AutoGPT](https://agpt.co/integrations/typesafe/)
 
 ## Jev Yes No
 

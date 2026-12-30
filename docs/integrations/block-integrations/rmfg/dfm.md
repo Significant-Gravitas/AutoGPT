@@ -1,7 +1,16 @@
+---
+description: Run an RMFG design-for-manufacturing (DFM) check on a configured design, reporting whether it is ready, needs input or is blocked.
+layout:
+  description:
+    visible: false
+---
+
 # Rmfg Dfm
 <!-- MANUAL: file_description -->
 Blocks that check manufacturability (design for manufacturing) of a configured design. A DFM report says whether the configuration is ready, needs input or is blocked, and reports what each part and hole can take.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Create DFM Report
 

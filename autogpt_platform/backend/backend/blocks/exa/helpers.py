@@ -3,10 +3,10 @@
 The content-option models and payload builders live in ``content_settings.py``
 and ``content_payload.py``, and the response models in ``result_models.py``;
 they are re-exported here because blocks and saved imports use these names.
-This module itself holds the cost models and billing helpers.
+This module itself holds the cost models, billing helpers and SDK client.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from backend.data.model import NodeExecutionStats
 from backend.sdk import BaseModel, Block, SchemaField
@@ -43,6 +43,9 @@ from .result_models import (
     SearchSynthesis,
     SearchWarning,
 )
+
+if TYPE_CHECKING:
+    from exa_py import AsyncExa
 
 __all__ = [
     "ContentSettings",
@@ -81,7 +84,15 @@ __all__ = [
     "process_context_field",
     "process_highlights",
     "process_text_field",
+    "sdk_client",
 ]
+
+
+def sdk_client(api_key: str) -> "AsyncExa":
+    """The Exa SDK's client, with the SDK imported only once a block runs."""
+    from exa_py import AsyncExa
+
+    return AsyncExa(api_key=api_key)
 
 
 class CostDollarsSearch(BaseModel):

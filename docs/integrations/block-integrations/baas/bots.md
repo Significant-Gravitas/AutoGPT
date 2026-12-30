@@ -1,7 +1,16 @@
+---
+description: Deploy Meeting BaaS bots that join and record meetings, fetch the recorded data, remove a bot from a meeting and delete recordings.
+layout:
+  description:
+    visible: false
+---
+
 # Baas Bots
 <!-- MANUAL: file_description -->
 Blocks for deploying and managing meeting recording bots using the BaaS (Bot as a Service) API.
 <!-- END MANUAL -->
+
+[Meeting BaaS on AutoGPT](https://agpt.co/integrations/meeting-baas/)
 
 ## Baas Bot Delete Recording
 

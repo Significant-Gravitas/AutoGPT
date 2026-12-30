@@ -1,7 +1,16 @@
+---
+description: Post content to LinkedIn through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
+---
+
 # Ayrshare Post To LinkedIn
 <!-- MANUAL: file_description -->
 Blocks for posting content to LinkedIn using the Ayrshare social media management API.
 <!-- END MANUAL -->
+
+[LinkedIn on AutoGPT](https://agpt.co/integrations/linkedin/)
 
 ## Post To LinkedIn
 

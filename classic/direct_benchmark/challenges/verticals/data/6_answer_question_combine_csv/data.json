@@ -12,13 +12,10 @@
     "ground": {
         "answer": "The correct amount spent on utilities.",
         "eval": {
-            "type": "file"
+            "type": "python"
         },
         "files": [
-            "output.txt"
-        ],
-        "should_contain": [
-            "1861"
+            "test.py"
         ]
     },
     "info": {

@@ -6,6 +6,19 @@
 
 <h1 align="center">AutoGPT — Your team of AI Experts</h1>
 
+<!-- Keep these links. The zdoc.app translations update automatically with the README. -->
+<p align="center">
+  <b>English</b> ·
+  <a href="README.zh.md">简体中文</a> ·
+  <a href="https://zdoc.app/de/Significant-Gravitas/AutoGPT">Deutsch</a> ·
+  <a href="https://zdoc.app/es/Significant-Gravitas/AutoGPT">Español</a> ·
+  <a href="https://zdoc.app/fr/Significant-Gravitas/AutoGPT">français</a> ·
+  <a href="https://zdoc.app/ja/Significant-Gravitas/AutoGPT">日本語</a> ·
+  <a href="https://zdoc.app/ko/Significant-Gravitas/AutoGPT">한국어</a> ·
+  <a href="https://zdoc.app/pt/Significant-Gravitas/AutoGPT">Português</a> ·
+  <a href="https://zdoc.app/ru/Significant-Gravitas/AutoGPT">Русский</a>
+</p>
+
 <p align="center">
   Bring in specialists for content, sales, research, and recurring work.<br />
   Brief them in plain English. Let <strong>Otto</strong> coordinate.
@@ -169,18 +182,17 @@ Looking for the original standalone AutoGPT? Explore [Classic](classic/README.md
   <img src="https://contrib.rocks/image?repo=Significant-Gravitas/AutoGPT&amp;max=1000&amp;columns=10" alt="AutoGPT contributors" />
 </a>
 
+## Thanks
+
+<a href="https://coderabbit.link/autogpt">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/content/imgs/readme/coderabbit-white-typemark.svg" />
+    <img src="docs/content/imgs/readme/coderabbit-orange-typemark.svg" alt="CodeRabbit" width="240" />
+  </picture>
+</a>
+
+Thanks to [CodeRabbit](https://coderabbit.link/autogpt) for reviewing our pull requests.
+
 <p align="center">
   <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme&amp;utm_content=footer_get_started"><strong>Sign up for a trial →</strong></a>
 </p>
-
----
-
-<!-- Keep these links. Translations will automatically update with the README. -->
-[Deutsch](https://zdoc.app/de/Significant-Gravitas/AutoGPT) |
-[Español](https://zdoc.app/es/Significant-Gravitas/AutoGPT) |
-[français](https://zdoc.app/fr/Significant-Gravitas/AutoGPT) |
-[日本語](https://zdoc.app/ja/Significant-Gravitas/AutoGPT) |
-[한국어](https://zdoc.app/ko/Significant-Gravitas/AutoGPT) |
-[Português](https://zdoc.app/pt/Significant-Gravitas/AutoGPT) |
-[Русский](https://zdoc.app/ru/Significant-Gravitas/AutoGPT) |
-[中文](https://zdoc.app/zh/Significant-Gravitas/AutoGPT)
