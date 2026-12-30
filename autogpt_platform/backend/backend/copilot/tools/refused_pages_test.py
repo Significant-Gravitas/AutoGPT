@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import pytest
 
 from ._test_data import make_session
-from .agent_browser import BrowserNavigateTool
+from .agent_browser import BrowserNavigateTool, _Snapshot
 from .models import BrowserNavigateResponse, ErrorResponse, WebFetchResponse
 from .web_fetch import WebFetchTool
 
@@ -161,7 +161,7 @@ async def test_browser_navigate_names_the_refusing_site_and_a_fallback(
         patch(
             "backend.copilot.tools.agent_browser._snapshot",
             new_callable=AsyncMock,
-            return_value="- textbox [ref=e1]",
+            return_value=_Snapshot(text="- textbox [ref=e1]"),
         ),
     ):
         result = await BrowserNavigateTool()._execute(

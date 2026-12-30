@@ -12,7 +12,9 @@ Ordering is the design, cheapest and most certain first:
 4. the user's rule on that subject in this chat -> allow, judge or ask; a
    shell command they rejected here, or another way to do the same, asks
    whatever the rule and the mode say (``repeat``)
-5. otherwise the mode's verdict for that effect: run, ask, or the supervisor
+5. otherwise the mode's verdict for that effect: run, ask, or the supervisor. An
+   outward call, which Auto asks about, goes to the tuned judge for the people whom it
+   decides for (``deciding.outward_judgement``)
 
 The supervisor is last because it is the least trusted step: it can only turn
 a run into a question, never the reverse. ``deciding`` picks which judge that is.
@@ -44,6 +46,7 @@ from . import (
     decision_events,
     declined,
     held,
+    outward_count,
     repeat,
 )
 from . import review as review_store
@@ -57,6 +60,7 @@ from .headline import Headline
 from .judged_input import RUN_FILES_KEY, RUNS_KEY, judged_args, typed_messages
 from .policy import (
     DEFAULT_MODE,
+    LINKED_CHAT_PLATFORMS,
     PARKABLE,
     AutopilotMode,
     Effect,
@@ -70,6 +74,7 @@ from .policy import (
 )
 from .spent_approval import FoldPass, passing, take_pass, unmatched, use
 from .subject import Subject
+from .their_day import day_for
 from .tuned_answer import TunedAnswer
 
 logger = logging.getLogger(__name__)
@@ -99,8 +104,6 @@ _TOO_MANY_SCRIPTS = (
     "This command could run too many files for the automatic check to read. "
     "Approve it yourself, or ask for it in smaller pieces."
 )
-# A chat driven from these runs in Auto, and its cards are answered in the channel.
-LINKED_CHAT_PLATFORMS = frozenset({"discord", "slack", "teams", "telegram"})
 # Any other linked platform has no buttons to answer a card with, so it runs
 # ungated: a held call would strand the chat.
 CARDLESS_PLATFORMS = (
@@ -245,7 +248,8 @@ async def check_action(
 
     Shadow walks these same steps in ``_shadow_inputs`` and ``_shadow_finding``
     without spending anything; a step added or moved here must be mirrored
-    there."""
+    there. Which judge decides is not: the gate's own does there, and the rule for
+    outward calls, with the tuned judge beside them (``shadow_arms``)."""
     if user_id and passing():
         fold_pass = take_pass(
             review_store.review_id_for(session.session_id, user_id, tool_name, args)
@@ -357,6 +361,7 @@ async def check_action(
 
     tuned = partial(
         deciding.tuned_judgement,
+        user_id,
         tool_name,
         args,
         session,
@@ -376,6 +381,9 @@ async def check_action(
         judge,
         over_ceiling,
         repeat_of=_repeat_check(session, user_id, tool_name, rule_key, args, files_of),
+        judge_outward=partial(
+            deciding.outward_judgement, user_id, session, subject, effect, tuned
+        ),
     )
     record = partial(
         decision_events.record_decision,
@@ -424,6 +432,7 @@ async def _approved(
     here, whatever then becomes of the call."""
     if review_store.is_spend_card(card):
         await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
+    await outward_count.start_again(session.session_id, review_store.reason_code(card))
     await declined.approve(session.session_id, user_id, card)
     return Decision(
         allowed=True,
@@ -460,12 +469,14 @@ async def rule_on(
     mode: AutopilotMode | None = None,
     read_rule: Callable[[], Awaitable[chat_rules.RuleHit | None]] | None = None,
     repeat_of: Callable[[], Awaitable[declined.Repeat | None]] | None = None,
+    judge_outward: Callable[[], Awaitable[Judgement | None]] | None = None,
 ) -> Ruling:
     """The user's rule on the subject in this chat, else the mode's verdict for
     its effect, the supervisor deciding where either says judge. ``mode``
     stands in for the chat's own. ``read_rule`` reads the rule in place of the store, so
     several rulings can share one reading. ``repeat_of`` finds the command the user
-    rejected that this one does again, which asks before any of that.
+    rejected that this one does again, which asks before any of that. ``judge_outward`` has
+    the tuned judge's answer to what Auto itself would ask about, where it decides that.
 
     In a chat with a team's expert, whoever manages the team's experts set the
     mode, so a rule counts there only where it is stricter."""
@@ -507,12 +518,16 @@ async def rule_on(
     by = "rule" if rule else "mode"
     if verdict is Verdict.RUN:
         return Ruling(run=True, by=by)
-    if verdict is Verdict.ASK and subject is not None and subject.reason:
+    judgement = None
+    if verdict is Verdict.JUDGE:
+        judgement = await judge()
+    elif mode == "auto" and judge_outward is not None:
+        judgement = await judge_outward()
+    if judgement is None and subject is not None and subject.reason:
         return Ruling(run=False, reason=subject.reason, reason_kind="subject", by=by)
-    if verdict is Verdict.ASK:
+    if judgement is None:
         reason = _ASK_FIRST if mode == "ask_first" else _OUTWARD
         return Ruling(run=False, reason=reason, by=by)
-    judgement = await judge()
     # Only an ask carries the supervisor's words onto a card.
     if judgement.allowed:
         return Ruling(run=True, by="supervisor", judgement=judgement)
@@ -658,6 +673,7 @@ async def _shadow_inputs(
     files = None
     if context_of is not None and effect is not Effect.UNGATED:
         files = await context_of()
+    today = await day_for(user_id, subject) if chat is not None else ""
     arm_call, arms_failed = shadow_arms.arm_call(
         chat,
         tool_name=tool_name,
@@ -666,6 +682,7 @@ async def _shadow_inputs(
         subject=subject,
         effect=effect,
         files=files,
+        today=today,
     )
     return action_shadow.Inputs(
         user_messages=user_messages,

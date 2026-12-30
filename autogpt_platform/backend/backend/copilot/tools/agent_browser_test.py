@@ -22,6 +22,7 @@ from backend.util.request_test_helpers import trust_endpoints
 from backend.util.workspace import WorkspaceManager
 
 from .agent_browser import (
+    _MAX_SNAPSHOT_CHARS,
     BrowserActTool,
     BrowserNavigateTool,
     BrowserScreenshotTool,
@@ -32,6 +33,8 @@ from .agent_browser import (
     _restore_browser_state,
     _run,
     _save_browser_state,
+    _Snapshot,
+    _snapshot,
     close_browser_daemon,
     close_browser_session,
 )
@@ -71,6 +74,7 @@ def _reset_and_mock_state(monkeypatch):
     monkeypatch.setattr(
         "backend.copilot.tools.agent_browser._fire_and_forget_save", MagicMock()
     )
+    monkeypatch.setattr("backend.copilot.gate.seen_page.keep", AsyncMock())
     yield
     _mod._alive_sessions.clear()
     _mod._session_locks.clear()
@@ -212,7 +216,7 @@ class TestSsrfViaValidateUrl:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="",
+                    return_value=_Snapshot(text=""),
                 ):
                     await self.tool._execute(
                         user_id="user1",
@@ -361,7 +365,7 @@ class TestBrowserNavigateExecute:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="[snapshot]",
+                    return_value=_Snapshot(text="[snapshot]"),
                 ):
                     result = await self.tool._execute(
                         user_id="user1",
@@ -396,7 +400,7 @@ class TestBrowserNavigateExecute:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="",
+                    return_value=_Snapshot(text=""),
                 ):
                     await self.tool._execute(
                         user_id="user1",
@@ -523,7 +527,7 @@ class TestBrowserActExecute:
             with patch(
                 "backend.copilot.tools.agent_browser._snapshot",
                 new_callable=AsyncMock,
-                return_value="[updated-snapshot]",
+                return_value=_Snapshot(text="[updated-snapshot]"),
             ):
                 result = await self.tool._execute(
                     user_id="user1", session=self.session, **kwargs
@@ -971,45 +975,52 @@ class TestAuthCheck:
 
 
 class TestSnapshot:
-    @pytest.mark.asyncio
-    async def test_snapshot_truncation(self):
-        from .agent_browser import _MAX_SNAPSHOT_CHARS, _snapshot
-
-        big_text = "x" * (_MAX_SNAPSHOT_CHARS + 1000)
+    async def _shown(self, **output):
         with patch(
             "backend.copilot.tools.agent_browser._run",
             new_callable=AsyncMock,
-            return_value=_run_result(rc=0, stdout=big_text),
+            return_value=_run_result(**output),
         ):
-            result = await _snapshot("test-session")
-        assert len(result) <= _MAX_SNAPSHOT_CHARS
-        assert "truncated" in result.lower()
+            return await _snapshot("test-session")
 
     @pytest.mark.asyncio
-    async def test_snapshot_failure(self):
-        from .agent_browser import _snapshot
+    async def test_a_short_page_is_shown_whole_with_what_has_a_ref(self):
+        refs = {"e1": {"role": "button", "name": "Submit"}}
+        shown = {"snapshot": '- button "Submit" [ref=e1]\n', "refs": refs}
 
-        with patch(
-            "backend.copilot.tools.agent_browser._run",
-            new_callable=AsyncMock,
-            return_value=_run_result(rc=1, stderr="daemon died"),
-        ):
-            result = await _snapshot("test-session")
-        assert "snapshot failed" in result
+        page = await self._shown(rc=0, stdout=json.dumps({"data": shown}))
+
+        assert page.text == '- button "Submit" [ref=e1]'
+        assert page.refs == refs
 
     @pytest.mark.asyncio
-    async def test_snapshot_short_content_not_truncated(self):
-        from .agent_browser import _snapshot
+    async def test_a_long_page_is_cut_and_keeps_all_of_its_refs(self):
+        refs = {f"e{n}": {"role": "link", "name": "More"} for n in range(400)}
+        shown = {"snapshot": "x" * (_MAX_SNAPSHOT_CHARS + 1000), "refs": refs}
 
-        short = "button @e1 Submit"
-        with patch(
-            "backend.copilot.tools.agent_browser._run",
-            new_callable=AsyncMock,
-            return_value=_run_result(rc=0, stdout=short),
-        ):
-            result = await _snapshot("test-session")
-        assert result == short
-        assert "truncated" not in result
+        page = await self._shown(rc=0, stdout=json.dumps({"data": shown}))
+
+        assert len(page.text) <= _MAX_SNAPSHOT_CHARS
+        assert "truncated" in page.text.lower()
+        assert len(page.refs) == 400
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "output",
+        [
+            {"rc": 1, "stderr": "daemon died"},
+            {"rc": 1, "stdout": '{"error": "daemon died", "success": false}'},
+            {"rc": 0, "stdout": "no json"},
+            {"rc": 0, "stdout": '{"data": null}'},
+            {"rc": 0, "stdout": '{"data": {"snapshot": "- link"}}'},
+        ],
+    )
+    async def test_a_page_that_cannot_be_read_names_nothing(self, output):
+        page = await self._shown(**output)
+
+        assert page.text.startswith("[snapshot failed")
+        assert page.refs == {}
+        assert output["rc"] == 0 or "daemon died" in page.text
 
 
 # ---------------------------------------------------------------------------
@@ -1986,7 +1997,7 @@ class TestStatePersistenceIntegration:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="",
+                    return_value=_Snapshot(text=""),
                 ):
                     result = await tool._execute(
                         user_id="user1",
@@ -2050,7 +2061,7 @@ class TestStatePersistenceIntegration:
                 with patch(
                     "backend.copilot.tools.agent_browser._snapshot",
                     new_callable=AsyncMock,
-                    return_value="",
+                    return_value=_Snapshot(text=""),
                 ):
                     result = await tool._execute(
                         user_id=None,
@@ -2082,7 +2093,7 @@ class TestStatePersistenceIntegration:
             with patch(
                 "backend.copilot.tools.agent_browser._snapshot",
                 new_callable=AsyncMock,
-                return_value="",
+                return_value=_Snapshot(text=""),
             ):
                 result = await tool._execute(
                     user_id="user1",

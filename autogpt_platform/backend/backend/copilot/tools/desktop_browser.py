@@ -13,8 +13,11 @@ from typing import Any
 
 from backend.copilot import desktop_browser as driver
 from backend.copilot.context import get_current_sandbox, is_local_pc_executor
+from backend.copilot.gate import seen_page
+from backend.copilot.gate.browser_acts import Act, acts_of, presses_keys
+from backend.copilot.gate.browser_subject import browser_subject, focus_after
 from backend.copilot.gate.policy import Effect
-from backend.copilot.gate.subject import Subject
+from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.env import config as chat_config
 from backend.util.sandbox_login import LoginChainChanged
@@ -102,7 +105,7 @@ class DesktopBrowserTool(BaseTool):
         self, user_id: str, session: ChatSession, args: dict[str, Any]
     ) -> Subject | None:
         """A call that only reads the page, or goes to one, runs like the
-        other browser reads; anything that types, clicks or answers asks."""
+        other browser reads; of any other, what it types into or clicks."""
         actions = args.get("actions")
         if (
             isinstance(actions, list)
@@ -117,7 +120,12 @@ class DesktopBrowserTool(BaseTool):
                 name="the desktop browser",
                 effect=Effect.READ,
             )
-        return None
+        acts = acts_of(actions)
+        if any(map(presses_keys, acts)):
+            return NO_OP  # refused as it runs, with what to do instead
+        return browser_subject(
+            self.name, acts, await _seen(acts, args.get("ref_scope"))
+        )
 
     @property
     def is_available(self) -> bool:
@@ -199,6 +207,8 @@ class DesktopBrowserTool(BaseTool):
             dialog = await driver.open_dialog(sandbox, session_name)
             if dialog is not None:
                 return self._blocked(session, actions, dialog)
+        page_key = seen_page.desktop_key(sandbox.sandbox_id)
+        before = await seen_page.last(page_key)
         receipts, acted = await self._act(sandbox, session_name, actions, groups)
         stamp = driver.new_doc_stamp()
         observation, observed = await self._observe(
@@ -224,6 +234,21 @@ class DesktopBrowserTool(BaseTool):
             # is refused until a snapshot issues one.
             logger.warning("[desktop_browser] could not issue a scope", exc_info=True)
             token = None
+        acts = acts_of([{"action": a.name, **a.params} for a in actions])
+        did_all = all(receipt.status == "completed" for receipt in receipts)
+        url = observation.url if observation else ""
+        await seen_page.keep(
+            page_key,
+            url,
+            observation.named if observation else {},
+            typed_at=(
+                (before.url if before else "", url)
+                if any(act.types for act in acts)
+                else ()
+            ),
+            focus=focus_after(acts, before, url) if did_all else None,
+            scope=token or "",
+        )
         file_id = await self._save_look(
             user_id, session, sandbox, actions, receipts, look_path
         )
@@ -422,3 +447,15 @@ class DesktopBrowserTool(BaseTool):
         look.result["file_id"] = written.file_id
         look.result["filename"] = filename
         return written.file_id
+
+
+async def _seen(acts: list[Act], ref_scope: Any) -> seen_page.SeenPage | None:
+    """The page as the last call showed it. None where the call names refs of another
+    snapshot, as nobody can say what those are."""
+    sandbox = get_current_sandbox()
+    if sandbox is None or is_local_pc_executor(sandbox):
+        return None
+    page = await seen_page.last(seen_page.desktop_key(sandbox.sandbox_id))
+    if page and page.scope != ref_scope and any(act.target for act in acts):
+        return None
+    return page

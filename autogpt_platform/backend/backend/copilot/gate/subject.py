@@ -20,6 +20,8 @@ from backend.integrations.mcp_catalog import mcp_tool_effect
 
 from .effects import JUDGED_BLOCKS, block_effect, graph_effect
 from .policy import Effect
+from .told import Told
+from .told_of import told_of_block, told_of_tool
 
 if TYPE_CHECKING:
     from backend.data.graph import GraphModel
@@ -52,6 +54,11 @@ class Subject(BaseModel):
     # The card's main button approves the subject for the rest of the chat, not
     # this one call: it says so, and its answer sets the chat's rule.
     approve_covers_chat: bool = False
+    # Its card offers no rule for later calls, as it can't say what that would cover.
+    asks_each_time: bool = False
+    # What there is to tell the tuned judge of an outward call; it decides on none
+    # without (``deciding.outward_judgement``).
+    told: Told | None = None
 
 
 # A schema lookup, ``validate_only``, a dry run, or a trigger workflow's details:
@@ -79,6 +86,7 @@ def block_subject(
             _priced(effect, lambda: block_usage_cost(block, inputs)[0]) if priced else 0
         ),
         preview=preview,
+        told=told_of_block(block, inputs, effect),
     )
 
 
@@ -169,6 +177,7 @@ def mcp_subject(server_url: str, tool: str) -> Subject:
         effect=effect,
         reason=reason,
         irreversible=mapped == "irreversible",
+        told=told_of_tool(tool, host, mcp_key(server_url), mapped),
     )
 
 

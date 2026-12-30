@@ -25,7 +25,7 @@ export const AUTOPILOT_MODE_OPTIONS: ModeOption[] = [
     value: "auto",
     label: "Auto",
     description:
-      "Asks before anything leaves the platform, and about edits or commands that look risky.",
+      "Does what you ask without stopping. Asks first when something would be hard to undo and you didn't clearly ask for it, like an email, a payment or a public post.",
     icon: SecurityCheckIcon,
   },
   {

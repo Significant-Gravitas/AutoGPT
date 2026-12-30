@@ -205,6 +205,9 @@ class _Redis:
         await self.let_others(key)
         return found
 
+    async def delete(self, key: str) -> int:
+        return int(self.hashes.pop(key, None) is not None)
+
     async def hdel(self, key: str, *fields: str) -> int:
         found = self.hashes.get(key, {})
         return sum(found.pop(field, None) is not None for field in fields)
@@ -222,6 +225,7 @@ class _Transaction:
     def __init__(self, redis: _Redis) -> None:
         self.redis = redis
         self.key = ""
+        self.results: list[int] = []
 
     async def __aenter__(self) -> "_Transaction":
         return self
@@ -237,12 +241,19 @@ class _Transaction:
     def hdel(self, key: str, field: str) -> None:
         self.redis.hashes[key].pop(field, None)
 
+    def hincrby(self, key: str, field: str, by: int) -> None:
+        fields = self.redis.hashes.setdefault(key, {})
+        fields[field] = str(int(fields.get(field, 0)) + by)
+        self.results.append(int(fields[field]))
+
     def expire(self, key: str, ttl: int) -> None:
         self.key = key
         self.redis.expire_in[key] = ttl
+        self.results.append(1)
 
-    async def execute(self) -> None:
+    async def execute(self) -> list[int]:
         await self.redis.let_others(self.key)
+        return self.results
 
 
 class _Cards:
