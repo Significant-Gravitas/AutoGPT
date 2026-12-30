@@ -53,7 +53,7 @@ async def test_the_notice_can_be_read_before_agreeing_to_it(
     assert "It may use no connected account." in kept
     assert "It may use Mail (" in picked["notice"] and "Notes" not in picked["notice"]
     assert "It may use Notes (" in new["notice"]
-    assert "https://example.com" in new["notice"]
+    assert new["notice"].endswith("let it open https://example.com/a.")
     unknown = await notice(routine_id=routine_id, connection_ids=["somebody's"])
     assert unknown.status_code == 400
     assert team_expert_routines.NOT_THE_EXPERTS in unknown.json()["detail"]
@@ -72,4 +72,5 @@ async def test_the_notice_can_be_read_before_agreeing_to_it(
     await _change(api, scene, expert_id, routine_id, {"prompt": asked["prompt"]})
     [listed] = (await _list(api, scene, expert_id))["routines"]
     assert listed["notice"] == changed
-    assert "Mail (" in changed and "https://example.com" in changed
+    assert "Mail (" in changed
+    assert changed.endswith("let it open https://example.com/b.")
