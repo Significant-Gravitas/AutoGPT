@@ -444,7 +444,7 @@ describe("Adding credits", () => {
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith({
         title: "Added $500.00 to Acme",
-        description: "The balance is now 267,440 credits ($2,674.40).",
+        description: "Acme has $2,674.40 now.",
         variant: "success",
       }),
     );
@@ -589,7 +589,7 @@ describe("Taking a setup back", () => {
     ).toBeDefined();
     expect(
       dialog.getByText(
-        "Take back the $2,174.40 of credits. They stay in Acme's balance.",
+        "Take back the credits it gave. Acme's balance stays as it is, $2,174.40.",
       ),
     ).toBeDefined();
     await takeBack(dialog);

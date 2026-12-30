@@ -19,6 +19,8 @@ interface Props {
   isDestructive?: boolean;
   isOff?: boolean;
   isSending: boolean;
+  /** What has to be filled in before the action, always in view above it. */
+  needed?: ReactNode;
   /** A quiet way to another question, apart from the two buttons. */
   aside?: ReactNode;
   onAction: () => void;
@@ -38,6 +40,7 @@ export function StaffDialog({
   isDestructive = false,
   isOff = false,
   isSending,
+  needed,
   aside,
   onAction,
   onClose,
@@ -69,6 +72,7 @@ export function StaffDialog({
           {children}
           {/* Stays in view at the foot of a dialog that scrolls. */}
           <div className="sticky -bottom-1 z-raised -mx-1 -mb-1 flex flex-col bg-surface px-1 pb-1">
+            {needed ? <div className="pt-1 pb-4">{needed}</div> : null}
             {error ? (
               <Alert variant="error">
                 <AlertDescription className="break-words">
