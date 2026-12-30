@@ -15,6 +15,8 @@ const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
   useRouter: () => router,
+  usePathname: () => "/library",
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 const ACME: Org = {
