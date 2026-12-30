@@ -96,7 +96,12 @@ export function CustomerRow({ setup, isNew, onOpen, onFix }: Props) {
           size="icon-sm"
           tone="quiet"
           leadingIcon={ArrowRight01Icon}
-          aria-label={`Open ${name}`}
+          // Without a name, only the address tells one row from another.
+          aria-label={
+            setup.organization_name
+              ? `Open ${name}`
+              : `Open ${name}, ${setup.email}`
+          }
           withTooltip={false}
           className="after:absolute after:inset-0"
           onClick={onOpen}
