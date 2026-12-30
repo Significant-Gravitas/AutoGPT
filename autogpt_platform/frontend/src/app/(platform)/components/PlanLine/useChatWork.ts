@@ -18,7 +18,7 @@ export function useChatWork(organizationID?: string | null) {
   const isMissing = stoppedPlan !== null && stoppedPlan.state !== "ended";
   const scope = useOrgConnectionScope("connections", organizationID);
   const picked = useCopilotUIStore((state) => state.copilotLlmAuth);
-  const { data } = useGetV2ListChatConnections({
+  const { data, isLoading } = useGetV2ListChatConnections({
     request: scope.request,
     query: {
       queryKey: scope.queryKey,
@@ -40,5 +40,6 @@ export function useChatWork(organizationID?: string | null) {
     offReason: isOff ? offReason : null,
     // Known to start all the same, while everything else that is new can't.
     startsWithoutPlan: isMissing && isOwn,
+    isLoading,
   };
 }

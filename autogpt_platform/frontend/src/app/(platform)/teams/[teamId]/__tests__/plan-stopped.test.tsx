@@ -120,7 +120,9 @@ describe("A team's page once the plan has stopped", () => {
     ).toBeDefined();
     expect(whatIsOff()).toEqual(["New workflow"]);
     expect(
-      team.getByText(/^Acme has no plan yet\. Workflows start when it has one/),
+      await team.findByText(
+        /^Acme has no plan yet\. Workflows start when it has one/,
+      ),
     ).toBeDefined();
     expect(
       screen.getByText(
