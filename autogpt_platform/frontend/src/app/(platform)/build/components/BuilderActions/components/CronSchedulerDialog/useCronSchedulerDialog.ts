@@ -46,7 +46,7 @@ export function useCronSchedulerDialog({
 
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
-  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
+  const { teamId, setTeamId, hasTeams, teamsFailed, teamRequestInit, isReady } =
     useCreateTeamSelection(tenantScope.organizationId);
 
   const { mutateAsync: createSchedule, isPending: isCreatingSchedule } =
@@ -157,6 +157,7 @@ export function useCronSchedulerDialog({
     teamId,
     setTeamId,
     hasTeams: !flowID && hasTeams,
+    teamsFailed: !flowID && teamsFailed,
     isReady: flowID ? tenantScope.isReady : isReady,
   };
 }

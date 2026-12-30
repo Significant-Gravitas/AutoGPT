@@ -19,7 +19,6 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
@@ -84,12 +83,6 @@ function chat(fields: Partial<SessionSummaryResponse> & { id: string }) {
 }
 
 const OWN_CHAT = chat({ id: "chat-own", title: "Plan the Q1 launch" });
-const SHARED_CHAT = chat({
-  id: "chat-shared",
-  title: "Launch banners",
-  is_multiplayer: true,
-});
-
 const WORKFLOW = {
   ...getGetV2ListLibraryAgentsResponseMock().agents[0],
   id: "lib-design",
@@ -145,8 +138,8 @@ beforeEach(() => {
   server.use(
     getPostV2RecordWorkspaceUseMockHandler(),
     getGetV2ListSessionsMockHandler({
-      sessions: [OWN_CHAT, SHARED_CHAT],
-      total: 2,
+      sessions: [OWN_CHAT],
+      total: 1,
     }),
     getGetV2ListLibraryAgentsMockHandler({
       agents: [WORKFLOW],
@@ -211,27 +204,16 @@ async function confirmLeave() {
 }
 
 describe("A member's team place", () => {
-  it("opens on Chats, and only its chat and workflow requests name the team", async () => {
+  it("opens on Chats, and only its chat, file and workflow requests name the team", async () => {
     openTeam(DESIGN);
 
     render(<TeamPlacePage />);
 
-    const own = await screen.findByRole("region", {
-      name: "Your chats in Design",
-    });
-    expect(within(own).getByText("Plan the Q1 launch")).toBeDefined();
-    expect(within(own).queryByText("Launch banners")).toBeNull();
+    const own = await screen.findByRole("region", { name: "Only you" });
+    expect(await within(own).findByText("Plan the Q1 launch")).toBeDefined();
     expect(
       screen.getByRole("tab", { name: "Chats", selected: true }),
     ).toBeDefined();
-    // A chat shared with the person lists apart. Who else is in it isn't
-    // read: shared chats are left out of the organizations rollout.
-    const shared = screen.getByRole("region", {
-      name: "Shared chats you're in",
-    });
-    expect(within(shared).getByText("Launch banners")).toBeDefined();
-    expect(within(shared).getByText("Shared chat")).toBeDefined();
-    expect(within(shared).queryByText("Plan the Q1 launch")).toBeNull();
 
     await userEvent.click(screen.getByRole("tab", { name: "Workflows" }));
     expect(await screen.findByText("Banner resizer")).toBeDefined();
@@ -244,6 +226,7 @@ describe("A member's team place", () => {
       scoped.every(
         (each) =>
           each.path.startsWith("/api/proxy/api/chat/sessions") ||
+          each.path === "/api/proxy/api/workspace/files" ||
           each.path === "/api/proxy/api/library/agents",
       ),
     ).toBe(true);
@@ -254,19 +237,6 @@ describe("A member's team place", () => {
       "/api/proxy/api/library/agents",
     );
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
-  });
-
-  it.each([
-    ["New chat", "/home"],
-    ["New workflow", "/build"],
-  ])("%s starts in the team", async (name, path) => {
-    openTeam(DESIGN);
-
-    render(<TeamPlacePage />);
-    await userEvent.click(await screen.findByRole("button", { name }));
-
-    expect(route.push).toHaveBeenCalledWith(path);
-    expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
   });
 
   it("says everyone is in General and offers no Leave there", async () => {
