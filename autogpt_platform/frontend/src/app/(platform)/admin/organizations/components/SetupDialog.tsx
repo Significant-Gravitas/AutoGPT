@@ -18,6 +18,7 @@ interface Props {
   onMoved: OnMoved;
   onCanceled: () => void;
   onShowSetup: (setupID: string) => void;
+  onLookUp: (email: string) => void;
   onClose: () => void;
 }
 
@@ -29,6 +30,7 @@ export function SetupDialog({
   onMoved,
   onCanceled,
   onShowSetup,
+  onLookUp,
   onClose,
 }: Props) {
   switch (job) {
@@ -51,6 +53,7 @@ export function SetupDialog({
           setups={setups}
           onMoved={onMoved}
           onShowSetup={onShowSetup}
+          onLookUp={onLookUp}
           onClose={onClose}
         />
       );

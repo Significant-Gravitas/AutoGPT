@@ -12,9 +12,11 @@ import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
   accounts,
   answers,
+  customers,
   EMAIL,
   expectPrivate,
   findDialog,
+  listed,
   openRecord,
   ORGANIZATION,
   press,
@@ -214,7 +216,9 @@ describe("Fix the address", () => {
     // One button does it, as soon as one is chosen.
     expect(isOff(dialog)).toBe(true);
     expect(dialog.queryByRole("button", { name: /^Give it to/ })).toBeNull();
+    expect(dialog.getByText("Nothing moves until you choose.")).toBeDefined();
     fireEvent.click(dialog.getByRole("radio", { name: /^Acme Lab/ }));
+    expect(dialog.queryByText("Nothing moves until you choose.")).toBeNull();
     press(dialog, "Move it");
 
     await waitFor(() => expect(sent).toHaveLength(3));
@@ -241,6 +245,10 @@ describe("Fix the address", () => {
       "value",
       "Acme",
     );
+    // The name that was refused would be refused again.
+    expect(isOff(dialog)).toBe(true);
+    type(dialog, "Organization", "acme ");
+    expect(isOff(dialog)).toBe(true);
     type(dialog, "Organization", " ");
     expect(isOff(dialog)).toBe(true);
     type(dialog, "Organization", "Acme Bakery");
@@ -357,6 +365,56 @@ describe("Fix the address", () => {
     );
     expect(receipt.getAllByText(new RegExp(NEW))).toHaveLength(2);
     expect(sent[1]).toEqual(sent[0]);
+  });
+
+  const GONE = "This setup isn't waiting any more: it was applied or canceled.";
+
+  it("leads to the new address when the setup is gone after a move that wasn't answered", async () => {
+    accounts({ email: NEW, id: "user-9" });
+    const sent = moving({ status: 0 }, { status: 404, body: { detail: GONE } });
+    const dialog = await openFixAddress(SETUP, () =>
+      sent.length > 0 ? [OTHER] : [SETUP, OTHER],
+    );
+    customers(() => [listed("Acme", { owner_email: NEW }), listed("Fernhill")]);
+    type(dialog, "New address", NEW);
+    press(dialog, "Check");
+    await dialog.findByText(/Nothing has moved yet\.$/);
+    press(dialog, "Yes, it's theirs");
+    press(dialog, "Move it");
+    await dialog.findByText(/^No answer came/);
+    press(dialog, "Try again");
+
+    const gone = await findDialog("Fix the address");
+    expect(
+      await gone.findByText(
+        `This setup isn't waiting any more. Either the move went through and ${NEW} has the plan and credits now, or it was canceled meanwhile. Look ${NEW} up to see.`,
+      ),
+    ).toBeDefined();
+    expect(gone.getAllByRole("button", { name: "Close" })).not.toHaveLength(0);
+    press(gone, `Look up ${NEW}`);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByRole("searchbox", { name: "Find a company" }),
+    ).toHaveProperty("value", NEW);
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("customer-row").textContent?.startsWith("AAcme"),
+      ).toBe(true),
+    );
+  });
+
+  it("only closes when the setup was gone before the first try", async () => {
+    accounts();
+    moving({ status: 404, body: { detail: GONE } });
+    const dialog = await openFixAddress();
+    await check(dialog);
+    press(dialog, "Move it");
+
+    expect(await dialog.findByText(GONE)).toBeDefined();
+    expect(
+      dialog.queryByRole("button", { name: /^(Move it|Try again|Look up)/ }),
+    ).toBeNull();
   });
 
   it.each([

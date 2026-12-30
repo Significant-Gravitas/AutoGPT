@@ -1,23 +1,21 @@
 "use client";
 
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
-import { AddressCheck } from "../AddressCheck/AddressCheck";
-import { AccountCard, getServerFacts } from "../AddressCheck/AccountCard";
-import { AccountQuestion } from "../AddressCheck/AccountQuestion";
-import { ORGANIZATION_NAME_MAX_LENGTH } from "../CustomerSetups/helpers";
-import { DestinationPicker } from "../SetupFixes/components/DestinationPicker";
-import { describeNewOne } from "../SetupFixes/newOne";
 import { StaffDialog } from "../StaffDialog";
-import { describeGivenAtOnce } from "./helpers";
+import { MoveForm } from "./MoveForm";
 import { type OnMoved, useFixAddress } from "./useFixAddress";
+
+// A longer address would not fit the button on a phone.
+const LONGEST_IN_BUTTON = 32;
 
 interface Props {
   setup: PendingCustomerSetup;
   setups: PendingCustomerSetup[];
   onMoved: OnMoved;
   onShowSetup: (setupID: string) => void;
+  /** Searches the list for an address. */
+  onLookUp: (email: string) => void;
   onClose: () => void;
 }
 
@@ -26,31 +24,18 @@ export function FixAddressDialog({
   setups,
   onMoved,
   onShowSetup,
+  onLookUp,
   onClose,
 }: Props) {
   const fix = useFixAddress({ setup, setups, onMoved });
-  const { check, askedAbout, choice, name } = fix;
-  const atOnce = check.isSettled
-    ? describeGivenAtOnce(setup, check.account)
-    : null;
+  const { stop } = fix;
 
-  if (fix.isTooLate) {
-    return (
-      <StaffDialog
-        title="Fix the address"
-        maxWidth="32rem"
-        keepLabel="Close"
-        isSending={false}
-        onClose={onClose}
-      >
-        <Address>{setup.email}</Address>
-        <Text variant="body" tone="secondary">
-          {
-            "The plan's last day has already passed. Change the last day first, then fix the address."
-          }
-        </Text>
-      </StaffDialog>
-    );
+  function getActionLabel() {
+    if (!stop) return fix.isTriedAlready ? "Try again" : "Move it";
+    if (!stop.lookUp) return undefined;
+    return stop.lookUp.length > LONGEST_IN_BUTTON
+      ? "Look up this address"
+      : `Look up ${stop.lookUp}`;
   }
 
   return (
@@ -58,94 +43,27 @@ export function FixAddressDialog({
       title="Fix the address"
       maxWidth="32rem"
       error={fix.error}
-      question={
-        choice
-          ? fix.destination?.kind === "new"
-            ? "name"
-            : "organization"
-          : (askedAbout?.id ?? null)
-      }
-      keepLabel={fix.isTriedAlready ? "Close" : "Keep it"}
-      actionLabel={fix.isTriedAlready ? "Try again" : "Move it"}
-      isOff={!fix.isReady}
+      question={fix.question}
+      keepLabel={stop || fix.isTriedAlready ? "Close" : "Keep it"}
+      actionLabel={getActionLabel()}
+      isOff={stop ? !stop.lookUp : !fix.isReady}
       isSending={fix.isSending}
-      onAction={fix.move}
+      onAction={() => {
+        if (stop?.lookUp) onLookUp(stop.lookUp);
+        else fix.move();
+      }}
       onClose={onClose}
     >
-      <Address>{setup.email}</Address>
-      <AddressCheck
-        id="setup-new-address"
-        label="New address"
-        check={check}
-        disabled={fix.isSending}
-        onShowWaiting={onShowSetup}
-      />
-      {check.isSettled ? (
+      <Text variant="body" weight="medium" className="break-all">
+        {setup.email}
+      </Text>
+      {stop ? (
         <Text variant="body" tone="secondary" className="break-words">
-          {`The setup moves to ${check.checked}, with the same plan, seats, last day and credits.`}
-          {setup.gave_access
-            ? ` Organizations turn off for ${setup.email}, except one that has a plan. An account that only changed its address keeps them.`
-            : null}
+          {stop.why}
         </Text>
-      ) : null}
-      {atOnce ? (
-        <Text variant="body" className="break-words">
-          {atOnce}
-        </Text>
-      ) : null}
-      {askedAbout ? (
-        <div className="flex flex-col gap-3">
-          <AccountCard
-            email={check.checked ?? ""}
-            facts={getServerFacts(askedAbout)}
-          />
-          <AccountQuestion
-            disabled={fix.isSending}
-            onConfirm={() => fix.confirm(askedAbout.id)}
-          />
-        </div>
-      ) : null}
-      {choice ? (
-        <div className="flex flex-col gap-2">
-          <Text variant="body" weight="medium">
-            Which organization?
-          </Text>
-          <Text variant="body" tone="secondary">
-            Nothing moves until you choose.
-          </Text>
-          <DestinationPicker
-            organizations={choice.without_plan ?? []}
-            value={fix.destination}
-            onChange={fix.choose}
-            newNote={describeNewOne()}
-            disabled={fix.isSending}
-          />
-        </div>
-      ) : null}
-      {name !== null && !choice ? (
-        <Input
-          id="setup-new-organization"
-          label="Organization"
-          labelVariant="body"
-          size="small"
-          textSize="body-lg"
-          autoComplete="off"
-          maxLength={ORGANIZATION_NAME_MAX_LENGTH}
-          hint="They can rename it afterwards"
-          value={name}
-          disabled={fix.isSending}
-          onChange={(event) => fix.changeName(event.target.value)}
-          wrapperClassName="!mb-0"
-        />
-      ) : null}
+      ) : (
+        <MoveForm setup={setup} fix={fix} onShowSetup={onShowSetup} />
+      )}
     </StaffDialog>
-  );
-}
-
-function Address({ children }: { children: string }) {
-  return (
-    <Text variant="body" weight="medium" className="break-all">
-      {children}
-    </Text>
   );
 }

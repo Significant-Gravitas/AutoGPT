@@ -120,6 +120,7 @@ export function TeamCustomers() {
           onMoved={customers.handleMoved}
           onCanceled={customers.handleCanceled}
           onShowSetup={customers.showInstead}
+          onLookUp={customers.lookUp}
           onClose={customers.closeDialog}
         />
       ) : null}

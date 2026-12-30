@@ -19,7 +19,13 @@ import {
   type Destination,
   toDestinationTerms,
 } from "../SetupFixes/destination";
-import { hasEnded, REFUSALS } from "./helpers";
+import {
+  describeGone,
+  hasEnded,
+  LAST_DAY_PASSED,
+  REFUSALS,
+  type Stop,
+} from "./helpers";
 
 export type OnMoved = (
   email: string,
@@ -43,8 +49,11 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   // Itself under the new address, once a move whose answer was lost is there.
   const check = useAddressCheck(setups.filter(({ id }) => id !== setup.id));
   const [error, setError] = useState<string | null>(null);
-  const [isTooLate, setIsTooLate] = useState(hasEnded(setup));
-  const [isUnanswered, setIsUnanswered] = useState(false);
+  const [stop, setStop] = useState<Stop | null>(() =>
+    hasEnded(setup) ? LAST_DAY_PASSED : null,
+  );
+  /** The address of a move whose answer never came. */
+  const [unanswered, setUnanswered] = useState<string | null>(null);
   /** Whom the server asks about, when the check didn't see that account. */
   const [askedAbout, setAskedAbout] = useState<ExistingAccount | null>(null);
   const [confirmedID, setConfirmedID] = useState<string | null>(null);
@@ -53,6 +62,7 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
   const [destination, setDestination] = useState<Destination | null>(null);
   /** Null until the server refuses for want of another name. */
   const [name, setName] = useState<string | null>(null);
+  const [refusedName, setRefusedName] = useState("");
   const isChosen = destination?.kind === "theirs" || !!destination?.name.trim();
 
   function changeAddress(value: string) {
@@ -86,12 +96,16 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     onMoved(email, result, { ...terms, organization_id: null, ...given });
   }
 
-  function handleFailure(moveError: unknown, email: string) {
+  function handleFailure(
+    moveError: unknown,
+    email: string,
+    sentName: string | null,
+  ) {
     // What was chosen may be what is refused, so the next try asks again.
     setChoice(null);
     setDestination(null);
     if (!isRefusal(moveError)) {
-      setIsUnanswered(true);
+      setUnanswered(email);
       setError(
         "No answer came, so it isn't known whether the setup was moved. Try again finds out: a setup that has moved isn't moved twice.",
       );
@@ -100,21 +114,27 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
     const { message } = moveError;
     const moved = setups.find(({ id }) => id === setup.id);
     if (
-      isUnanswered &&
+      unanswered === email &&
       REFUSALS.isThereAlready.test(message) &&
       moved?.email === email
     ) {
       finish(email, { pending: moved }, {});
       return;
     }
-    setIsUnanswered(false);
+    if (REFUSALS.isGone.test(message)) {
+      setStop(unanswered ? describeGone(setup, unanswered) : { why: message });
+      return;
+    }
+    setUnanswered(null);
     if (REFUSALS.hasEnded.test(message)) {
-      setIsTooLate(true);
+      setStop(LAST_DAY_PASSED);
       return;
     }
     if (REFUSALS.needsAName.test(message)) {
+      // With none sent, the server goes by the setup's own.
       const own = setup.organization_id ? null : setup.organization_name;
-      setName((typed) => typed ?? own ?? "");
+      setRefusedName(sentName ?? own ?? "");
+      setName(sentName ?? own ?? "");
     }
     setError(describeFailure(moveError, ""));
   }
@@ -136,24 +156,30 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
           await mutateAsync({ setupId: setup.id, data: { ...given, email } }),
         );
         if (!result) throw new Error("The move's answer has no result");
-        setIsUnanswered(false);
+        setUnanswered(null);
         if (result.choice) ask(result.choice);
         else finish(email, result, given);
       } catch (moveError) {
-        handleFailure(moveError, email);
+        handleFailure(moveError, email, given.organization_name);
       } finally {
         refreshSetups(queryClient);
       }
     });
   }
 
+  function getQuestion() {
+    if (!choice) return askedAbout?.id ?? null;
+    return destination?.kind === "new" ? "name" : "organization";
+  }
+
   return {
     check: { ...check, change: changeAddress },
+    question: getQuestion(),
     isSending,
     error,
-    isTooLate,
+    stop,
     /** Nothing is promised to stay as it is once a move may have happened. */
-    isTriedAlready: error !== null || isUnanswered,
+    isTriedAlready: error !== null || unanswered !== null,
     askedAbout,
     confirm: (accountID: string) => {
       setConfirmedID(accountID);
@@ -171,7 +197,12 @@ export function useFixAddress({ setup, setups, onMoved }: Args) {
       check.isSettled &&
       askedAbout === null &&
       (choice === null || isChosen) &&
-      name?.trim() !== "",
+      name?.trim() !== "" &&
+      (name === null || !isSameName(name, refusedName)),
     move: () => move(),
   };
+}
+
+function isSameName(one: string, other: string) {
+  return one.trim().toLowerCase() === other.trim().toLowerCase();
 }

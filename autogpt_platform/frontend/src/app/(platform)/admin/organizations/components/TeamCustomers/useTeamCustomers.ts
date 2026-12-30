@@ -192,6 +192,12 @@ export function useTeamCustomers() {
     act: (setup: PendingCustomerSetup, job: SetupAction) =>
       setDialog({ setup, job }),
     closeDialog: () => setDialog(null),
+    lookUp: (email: string) => {
+      setDialog(null);
+      setPanel(null);
+      setTab("all");
+      setSearch(email);
+    },
     showInstead: (setupID: string) => {
       setDialog(null);
       setPanel({ kind: "record", setupID });

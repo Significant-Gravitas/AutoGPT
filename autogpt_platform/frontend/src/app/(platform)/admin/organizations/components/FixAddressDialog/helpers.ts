@@ -7,7 +7,29 @@ export const REFUSALS = {
   isThereAlready: /^This setup is for that address already/,
   hasEnded: /^The plan's last day has already passed/,
   needsAName: /^This account (already )?owns /,
+  isGone: /^This setup isn't waiting any more/,
 };
+
+/** Why nothing can be moved, now or any more. */
+export interface Stop {
+  why: string;
+  /** The address that shows what came of it. */
+  lookUp?: string;
+}
+
+export const LAST_DAY_PASSED: Stop = {
+  why: "The plan's last day has already passed. Change the last day first, then fix the address.",
+};
+
+/** A setup that is gone after a move to *email* that wasn't answered: that
+ * move may have given it at once, or somebody canceled it. */
+export function describeGone(setup: PendingCustomerSetup, email: string): Stop {
+  const what = setup.credits ? "the plan and credits" : "the plan";
+  return {
+    why: `This setup isn't waiting any more. Either the move went through and ${email} has ${what} now, or it was canceled meanwhile. Look ${email} up to see.`,
+    lookUp: email,
+  };
+}
 
 export function hasEnded(setup: PendingCustomerSetup) {
   return setup.ends_at !== null && setup.ends_at <= new Date();
