@@ -49,6 +49,7 @@ export function AllTeamsView({ orgID, orgName }: Props) {
     isJoining,
     join,
     isOrgAdmin,
+    areRightsLoading,
     isNewTeamOpen,
     newTeamName,
     openNewTeam,
@@ -83,7 +84,7 @@ export function AllTeamsView({ orgID, orgName }: Props) {
         <Text variant="small" tone="muted" className="mx-1">
           All teams
         </Text>
-        <TeamsMovedNote canMakeTeams={isOrgAdmin} />
+        {areRightsLoading ? null : <TeamsMovedNote canMakeTeams={isOrgAdmin} />}
         <AllTeamsHead
           orgName={orgName}
           avatarUrl={avatarUrl}
