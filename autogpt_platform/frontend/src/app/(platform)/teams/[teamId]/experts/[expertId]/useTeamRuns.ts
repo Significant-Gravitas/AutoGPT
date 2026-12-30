@@ -28,7 +28,8 @@ function placeOf({ organization_id, team_id, id }: Expert) {
 
 /** An expert's runs, newest first, those of one routine if given. */
 export function useRuns(expert: Expert, routineID: string | null) {
-  const params = { routine_id: routineID, limit: PAGE };
+  // A null would go out as the text "null", so what isn't asked for is left out.
+  const params = { routine_id: routineID ?? undefined, limit: PAGE };
   const query = useInfiniteQuery({
     queryKey: [
       ...getListTeamExpertRunsQueryKey(...placeOf(expert), params),
@@ -37,7 +38,7 @@ export function useRuns(expert: Expert, routineID: string | null) {
     queryFn: ({ pageParam }) =>
       listTeamExpertRuns(
         ...placeOf(expert),
-        { ...params, before: pageParam },
+        { ...params, before: pageParam ?? undefined },
         getTenantRequestInit(expert.organization_id, null),
       ),
     initialPageParam: null as string | null,
@@ -89,7 +90,7 @@ export function useRunMessages(expert: Expert, sessionID: string) {
       readTeamExpertRun(
         ...placeOf(expert),
         sessionID,
-        { limit: MESSAGES_PAGE, before_sequence: pageParam },
+        { limit: MESSAGES_PAGE, before_sequence: pageParam ?? undefined },
         getTenantRequestInit(expert.organization_id, null),
       ),
     initialPageParam: null as number | null,

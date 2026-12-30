@@ -10,7 +10,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import TeamExpertPage from "../page";
 import { EXPERT_URL, MEMBER, serveExpert, serveTeam } from "./fixtures";
 
@@ -85,6 +93,12 @@ const MESSAGES = [
   }),
 ];
 
+// As the server does with a word where it wants an id or a number.
+function refuse() {
+  return HttpResponse.json({ detail: "Not an id" }, { status: 422 });
+}
+
+let hasEarlier: boolean;
 let runs: TeamExpertRun[];
 let asked: URLSearchParams[];
 const COMPUTER = window.innerWidth;
@@ -108,6 +122,7 @@ beforeEach(() => {
   serveExpert(MEMBER);
   serveTeam();
   runs = [];
+  hasEarlier = false;
   asked = [];
   server.use(
     http.get(`${EXPERT_URL}/routines`, () =>
@@ -118,21 +133,32 @@ beforeEach(() => {
     ),
     http.get(`${EXPERT_URL}/runs`, ({ request }) => {
       const params = new URL(request.url).searchParams;
+      if ([...params.values()].includes("null")) return refuse();
       asked.push(params);
       const isOlder = params.get("before") === "page-2";
+      const of = params.get("routine_id");
+      const listed = runs.filter(({ routine_id }) => !of || routine_id === of);
       return HttpResponse.json({
-        runs: isOlder ? [run("old", { title: "Old check" })] : runs,
+        runs: isOlder ? [run("old", { title: "Old check" })] : listed,
         has_more: runs.length > 2 && !isOlder,
         next_before: runs.length > 2 && !isOlder ? "page-2" : null,
       });
     }),
-    http.get(`${EXPERT_URL}/runs/:session/messages`, () =>
-      HttpResponse.json({
-        messages: MESSAGES,
-        has_more: false,
-        oldest_sequence: 0,
-      }),
-    ),
+    http.get(`${EXPERT_URL}/runs/:session/messages`, ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      if ([...params.values()].includes("null")) return refuse();
+      const isEarlier = params.get("before_sequence") === "1";
+      const isLong = hasEarlier && !isEarlier;
+      return HttpResponse.json({
+        messages: isLong
+          ? MESSAGES.slice(1)
+          : isEarlier
+            ? MESSAGES.slice(0, 1)
+            : MESSAGES,
+        has_more: isLong,
+        oldest_sequence: isLong ? 1 : 0,
+      });
+    }),
   );
 });
 
@@ -197,6 +223,22 @@ describe("The Runs tab of a team's expert", () => {
     ).toBeDefined();
   });
 
+  it("shows a long run's end, and its earlier steps when asked", async () => {
+    hasEarlier = true;
+    runs = [run("a")];
+    renderPage();
+    const open = await screen.findByRole("article", { name: "Posts check" });
+    const earlier = await within(open).findByRole("button", {
+      name: "Show earlier steps",
+    });
+    expect(within(open).queryByText(/^Started from/)).toBeNull();
+    await userEvent.click(earlier);
+    expect(await within(open).findByText(/^Started from/)).toBeDefined();
+    expect(
+      within(open).queryByRole("button", { name: "Show earlier steps" }),
+    ).toBeNull();
+  });
+
   it("asks for older runs", async () => {
     runs = [run("a"), run("b"), run("c")];
     renderPage();
@@ -209,13 +251,31 @@ describe("The Runs tab of a team's expert", () => {
     ).toBeNull();
   });
 
+  it("doesn't say why where the server doesn't", async () => {
+    runs = [
+      run("a", { session_id: null, result: null }),
+      run("b", { session_id: null, result: null, status: "failed" }),
+    ];
+    renderPage();
+    const tab = await screen.findByRole("region", { name: "Runs" });
+    const rows = await within(tab).findAllByRole("listitem");
+    expect(rows[0].textContent).toMatch(/Its record was deleted\.$/);
+    expect(rows[1].textContent).toMatch(/No record of this run\.$/);
+    expect(within(tab).queryByRole("button")).toBeNull();
+    expect(within(tab).queryByRole("article")).toBeNull();
+  });
+
   it("shows only the runs of one routine, then all", async () => {
+    runs = [run("a"), run("b", { routine_id: "links", title: "Links check" })];
     renderPage("?tab=runs&routine=posts");
     expect(await screen.findByText("Only “Posts check”")).toBeDefined();
     expect(asked.some((params) => params.get("routine_id") === "posts")).toBe(
       true,
     );
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toBeDefined());
+    expect(screen.queryByText("Links check")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(await screen.findByText("Links check")).toBeDefined();
     await waitFor(() =>
       expect(screen.queryByText("Only “Posts check”")).toBeNull(),
     );
@@ -229,10 +289,19 @@ describe("The Runs tab of a team's expert", () => {
     const row = await within(tab).findByRole("listitem");
     expect(within(tab).queryByRole("article")).toBeNull();
 
+    const moved: Element[] = [];
+    HTMLElement.prototype.scrollIntoView = function (this: Element) {
+      moved.push(this);
+    };
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
     await userEvent.click(within(row).getByRole("button"));
     expect(
       await within(tab).findByRole("article", { name: "Posts check" }),
     ).toBeDefined();
+    // The row of tabs goes to the top, so the run doesn't start low.
+    expect(moved).toEqual([screen.getByRole("tablist")]);
     await userEvent.click(
       within(tab).getByRole("button", { name: "All runs" }),
     );

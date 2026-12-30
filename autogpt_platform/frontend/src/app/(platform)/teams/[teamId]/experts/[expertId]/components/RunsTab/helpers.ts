@@ -11,17 +11,23 @@ import { isThisWeek } from "../../dates";
 import type { Named } from "../../useReader";
 import { MOST_LATEST_RUNS, type Run } from "../../useTeamRuns";
 
-/** It never got as far as a chat, so there is nothing to open. */
+/** A run without a chat has nothing to open: it never got that far, or its chat
+ *  was deleted later. Only a reason tells that it didn't run. */
 export function didNotRun(run: Run) {
-  return run.status === "failed" && run.session_id === null;
+  return (
+    run.status === "failed" && run.session_id === null && run.reason !== null
+  );
 }
 
 /** Under the run's name in the list. */
 export function describeRun(run: Run) {
   if (run.status === "running") return "Running now";
+  if (run.session_id === null) {
+    if (run.status === "succeeded") return "Its record was deleted.";
+    return run.reason ? `Didn't run. ${run.reason}` : "No record of this run.";
+  }
   if (run.status === "failed") {
-    const failed = didNotRun(run) ? "Didn't run." : "Failed.";
-    return run.reason ? `${failed} ${run.reason}` : failed;
+    return run.reason ? `Failed. ${run.reason}` : "Failed.";
   }
   return run.result ? toPlainText(run.result) : "";
 }
@@ -29,7 +35,8 @@ export function describeRun(run: Run) {
 /** On the Overview, where there is no second line. */
 export function nameRun(run: Run) {
   if (run.status !== "failed") return run.title;
-  return `${run.title} · ${didNotRun(run) ? "didn't run" : "failed"}`;
+  if (didNotRun(run)) return `${run.title} · didn't run`;
+  return `${run.title} · ${run.session_id ? "failed" : "no record"}`;
 }
 
 /** The Overview's figure, counted in the latest runs the server gives. */
