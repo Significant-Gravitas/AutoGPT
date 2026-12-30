@@ -74,7 +74,7 @@ describe("a member the server lets neither share nor see who has it", () => {
       ),
     ).toBeDefined();
     expect(people()).toEqual([
-      "Lee ChenTeam admin of Platform. Made this workflow",
+      "Lee ChenTeam admin of Platform · made this workflow",
       "NicholasOwner of Acme, in Platform",
     ]);
     offersNoSharing();
@@ -90,7 +90,7 @@ describe("a member the server lets neither share nor see who has it", () => {
       name: "Lee or Nicholas can share this",
     });
     expect(people().join()).not.toContain("Mo Haddad");
-    expect(people().join()).not.toContain("Made this workflow");
+    expect(people().join()).not.toContain("made this workflow");
   });
 
   it.each([
@@ -343,7 +343,7 @@ describe("a workflow nobody can share", () => {
     [
       "one a team keeps",
       { ...FROM_MARKETPLACE, owner_type: "TEAM" } as LibraryAgent,
-      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give a team its own copy, duplicate it to that team.",
+      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give another team its own copy, duplicate it to that team.",
     ],
   ])("says it came from the Marketplace: %s", async (_whose, agent, words) => {
     acme.listing = { failsWith: 404 };

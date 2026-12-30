@@ -36,7 +36,7 @@ export function whoCanShare(args: {
     (isTeamAdmin ? admins : others).push({
       userId: member.user_id,
       name: member.name?.trim() || member.email,
-      why: member.user_id === makerId ? `${role}. Made this workflow` : role,
+      why: member.user_id === makerId ? `${role} · made this workflow` : role,
     });
   }
   return [...admins, ...others];
