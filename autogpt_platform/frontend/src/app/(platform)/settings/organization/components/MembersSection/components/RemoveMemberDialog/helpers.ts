@@ -23,7 +23,7 @@ export function removalOutcomes(
   const deleted = { fate: "deleted", badge: "Deleted" } as const;
   const invitations: Outcome = {
     icon: Mail01Icon,
-    title: `Invitations ${name} sent that nobody has accepted`,
+    title: `Any invitations ${name} sent that nobody has accepted`,
     detail: "Taken back. Invite those people again if they should still join.",
     ...deleted,
   };
