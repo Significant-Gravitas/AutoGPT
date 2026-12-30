@@ -49,7 +49,8 @@ export function AddressField({ ref, id, label, check, disabled }: Props) {
         loading={check.isChecking}
         disabled={disabled || !check.address.trim()}
         onClick={check.check}
-        className="shrink-0"
+        // The field keeps 2px under itself.
+        className="mb-0.5 shrink-0"
       >
         Check
       </Button>

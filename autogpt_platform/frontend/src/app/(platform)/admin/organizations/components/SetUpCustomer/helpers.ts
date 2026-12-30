@@ -1,3 +1,4 @@
+import type { ExistingAccount } from "@/app/api/__generated__/models/existingAccount";
 import type { OrganizationOption } from "@/app/api/__generated__/models/organizationOption";
 import { getPlanName, pluralize } from "../../../users/helpers";
 import { describeDaysAhead, formatDay, formatLastDay } from "../../dates";
@@ -15,7 +16,14 @@ export function describeTheirs(organizations: OrganizationOption[]) {
 }
 
 /** What step 1 settled, on the line it folds to. */
-export function describeBuyer(address: string, account: CheckedAccount | null) {
+export function describeBuyer(
+  address: string,
+  account: CheckedAccount | null,
+  serverAccount: ExistingAccount | null,
+) {
+  if (!account && serverAccount) {
+    return `${address} · their account, made ${formatDay(serverAccount.created_at)}`;
+  }
   if (!account) return `${address} · no account yet, so it waits`;
   return account.user.emailVerified
     ? `${address} · their account, made ${formatDay(account.user.createdAt)}`
@@ -48,17 +56,30 @@ interface Line {
 export function getReviewLines(
   address: string,
   account: CheckedAccount | null,
+  /** The server's word of an account that the check didn't see. */
+  serverAccount: ExistingAccount | null,
   form: SetupForm,
 ): Line[] {
   const isGivenNow =
     account !== null && account.user.emailVerified && !account.user.banned;
   const seats = Number(form.seats);
+
+  // The server doesn't say of its account whether the address is verified.
+  function getMoment() {
+    if (!account && serverAccount) return "unknown";
+    return isGivenNow ? "now" : "later";
+  }
+
   const endsAt = getEnd(form);
   const credits = parseDollars(form.dollars);
   const about = form.about.trim();
   const lines: (Line | null)[] = [
-    { label: "For", value: address, note: describeWhose(account) },
-    describeOrganization(address, form, isGivenNow),
+    {
+      label: "For",
+      value: address,
+      note: describeWhose(account, serverAccount),
+    },
+    describeOrganization(address, form, getMoment()),
     about
       ? {
           label: "About",
@@ -86,7 +107,7 @@ export function getReviewLines(
           note: `${describeDaysAhead(endsAt)}.`,
         },
     credits === null
-      ? null
+      ? { label: "Credits", value: "None" }
       : {
           label: "Credits",
           value: `${formatDollars(credits)}, which is ${formatCreditCount(credits)}`,
@@ -96,7 +117,13 @@ export function getReviewLines(
   return lines.filter((line) => line !== null);
 }
 
-function describeWhose(account: CheckedAccount | null) {
+function describeWhose(
+  account: CheckedAccount | null,
+  serverAccount: ExistingAccount | null,
+) {
+  if (!account && serverAccount) {
+    return `Their account, made ${formatDay(serverAccount.created_at)}.`;
+  }
   if (!account) {
     return "No account yet. It waits until they sign up with this address and verify it.";
   }
@@ -108,10 +135,17 @@ function describeWhose(account: CheckedAccount | null) {
     : "Their account. It waits until they verify this address.";
 }
 
+const CREATED = {
+  now: (address: string) => `Created now, with ${address} as its owner.`,
+  later: () => "Created for them when they sign in.",
+  unknown: () =>
+    "Created now if they have verified this address, and otherwise when they sign in.",
+};
+
 function describeOrganization(
   address: string,
   form: SetupForm,
-  isGivenNow: boolean,
+  moment: "now" | "later" | "unknown",
 ): Line {
   const label = "Organization";
   if (form.organization) {
@@ -132,8 +166,6 @@ function describeOrganization(
   return {
     label,
     value: name,
-    note: isGivenNow
-      ? `Created now, with ${address} as its owner.`
-      : "Created for them when they sign in.",
+    note: CREATED[moment](address),
   };
 }

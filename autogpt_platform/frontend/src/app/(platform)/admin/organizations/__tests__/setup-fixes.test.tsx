@@ -71,10 +71,11 @@ describe("Fixing a stuck setup", () => {
     await openFix("name_taken", "Rename");
     const dialog = await findDialog("Another name for Acme");
     expect(
-      dialog.getByText(
-        "Business · 15 seats · through Jun 30, 2027 · $2,500.00 for INV-1042",
-      ),
-    ).toBeDefined();
+      dialog.getByText(/^Business · 15 seats · through Jun 30, 2027/)
+        .textContent,
+    ).toBe(
+      "Business · 15 seats · through Jun 30, 2027 · $2,500.00 for INV-1042",
+    );
     expect(
       dialog.getByText(
         "Created now, with everything above. The $2,500.00 can't be taken back here.",

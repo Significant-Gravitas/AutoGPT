@@ -15,14 +15,17 @@ import { Refusal } from "./Refusal";
 const ID_PREFIX = "set-up";
 
 export function PlanStep({ customer }: { customer: SetUpCustomerState }) {
-  const { form, theirs, focus } = customer;
+  const { form, theirs, refusal } = customer;
+  const refusedField = refusal?.field;
   const { account } = customer.check;
   const owned = account ? getOwned(account).length : undefined;
 
   // A refusal opens the step at the field it is about.
   useEffect(() => {
-    if (focus) document.getElementById(`${ID_PREFIX}-${focus}`)?.focus();
-  }, [focus]);
+    if (refusedField) {
+      document.getElementById(`${ID_PREFIX}-${refusedField}`)?.focus();
+    }
+  }, [refusedField]);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -31,10 +34,12 @@ export function PlanStep({ customer }: { customer: SetUpCustomerState }) {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+      <Refusal>{customer.error}</Refusal>
       <PlanFields
         idPrefix={ID_PREFIX}
         form={form}
         onChange={customer.update}
+        refusal={refusal}
         organization={
           theirs.length > 0 ? (
             <div className="flex flex-col gap-2">
@@ -62,7 +67,6 @@ export function PlanStep({ customer }: { customer: SetUpCustomerState }) {
           )
         }
       />
-      <Refusal>{customer.error}</Refusal>
       <div className="flex">
         <Button type="submit" size="small" disabled={!customer.canReview}>
           Review

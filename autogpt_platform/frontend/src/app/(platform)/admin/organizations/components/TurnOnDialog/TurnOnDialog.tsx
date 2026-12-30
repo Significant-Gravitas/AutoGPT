@@ -89,33 +89,36 @@ export function TurnOnDialog({ initialEmail, onSetUp, onClose }: Props) {
               wrapperClassName="!mb-0"
             />
           ) : null}
-          {on.error ? (
-            <Alert variant="error">
-              <AlertDescription className="break-words">
-                {on.error}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          <Dialog.Footer className="max-lg:flex-col-reverse max-lg:items-stretch">
-            <Button
-              type="button"
-              variant="secondary"
-              size="small"
-              loading={on.isSending}
-              disabled={!on.canTurnOn}
-              onClick={on.turnOn}
-            >
-              Turn on without a plan
-            </Button>
-            <Button
-              type="button"
-              size="small"
-              disabled={on.isSending}
-              onClick={() => onSetUp(check.address.trim(), user?.id)}
-            >
-              Set up a customer instead
-            </Button>
-          </Dialog.Footer>
+          {/* Stays in view at the foot of a dialog that scrolls. */}
+          <div className="sticky bottom-0 z-raised -mx-1 flex flex-col bg-surface px-1">
+            {on.error ? (
+              <Alert variant="error">
+                <AlertDescription className="break-words">
+                  {on.error}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            <Dialog.Footer className="max-lg:flex-col-reverse max-lg:items-stretch">
+              <Button
+                type="button"
+                variant="secondary"
+                size="small"
+                loading={on.isSending}
+                disabled={!on.canTurnOn}
+                onClick={on.turnOn}
+              >
+                Turn on without a plan
+              </Button>
+              <Button
+                type="button"
+                size="small"
+                disabled={on.isSending}
+                onClick={() => onSetUp(check.address.trim(), user?.id)}
+              >
+                Set up a customer instead
+              </Button>
+            </Dialog.Footer>
+          </div>
         </div>
       </Dialog.Content>
     </Dialog>
