@@ -6,7 +6,7 @@ import { useReturnFocus } from "@/components/molecules/Dialog/useReturnFocus";
 import { Sheet, SheetContent } from "@/components/molecules/Sheet/Sheet";
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { DialogTitle } from "@radix-ui/react-dialog";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 /** Takes the focus when a panel closes and what opened it is gone. */
 export const PAGE_HEADER_ID = "team-customers-header";
@@ -41,12 +41,14 @@ export function CustomerPanel({
 
   const { handleCloseAutoFocus } = useReturnFocus(true, false);
 
-  // The row that opened it goes with a setup that is canceled or given.
-  function returnFocus(event: Event) {
-    handleCloseAutoFocus(event);
-    if (document.activeElement !== document.body) return;
-    document.getElementById(PAGE_HEADER_ID)?.focus({ preventScroll: true });
-  }
+  // The row that opened it goes with a setup that is canceled or given. Only
+  // after the sheet or the dialog had its turn to give the focus back.
+  useEffect(
+    () => () => {
+      window.setTimeout(focusHeaderIfLost, 100);
+    },
+    [],
+  );
 
   function handleOpenChange(open: boolean) {
     if (!open) onClose();
@@ -78,7 +80,7 @@ export function CustomerPanel({
     <Sheet open onOpenChange={handleOpenChange}>
       <SheetContent
         aria-describedby={undefined}
-        onCloseAutoFocus={returnFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
         className={
           isWide
             ? "flex w-[34rem] max-w-full flex-col sm:max-w-[34rem]"
@@ -108,4 +110,9 @@ export function CustomerPanel({
       </SheetContent>
     </Sheet>
   );
+}
+
+function focusHeaderIfLost() {
+  if (document.activeElement !== document.body) return;
+  document.getElementById(PAGE_HEADER_ID)?.focus({ preventScroll: true });
 }
