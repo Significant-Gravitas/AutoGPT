@@ -37,6 +37,9 @@ export function ModalRunSection() {
     retryNodeCredentials,
   } = useRunAgentModalContext();
   const place = useRunPlace();
+  const isTrigger =
+    defaultRunType === "automatic-trigger" ||
+    defaultRunType === "manual-trigger";
 
   const triggerConfigFieldEntries = Object.entries(triggerConfigFields || {});
   const inputFields = Object.entries(agentInputFields || {});
@@ -52,8 +55,7 @@ export function ModalRunSection() {
 
   return (
     <div className="flex flex-col gap-4">
-      {defaultRunType === "automatic-trigger" ||
-      defaultRunType === "manual-trigger" ? (
+      {isTrigger ? (
         <ModalSection
           title="Task Trigger"
           subtitle="Set up a trigger for the workflow to run this task automatically"
@@ -137,7 +139,7 @@ export function ModalRunSection() {
           title={place ? "Connections" : "Task Credentials"}
           subtitle={
             place
-              ? "This run uses these connections."
+              ? `${isTrigger ? "Each run" : "This run"} uses these connections.`
               : "These are the credentials the workflow will use to perform this task"
           }
         >

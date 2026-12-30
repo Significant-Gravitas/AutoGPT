@@ -93,10 +93,16 @@ interface Workflow {
   needs: Record<string, ReturnType<typeof field>>;
   mine?: unknown[];
   shared?: SharedCredentialMeta[];
+  isTrigger?: boolean;
 }
 
 /** One of Design's workflows, with its run form open. */
-async function openRunForm({ needs, mine = [], shared = [] }: Workflow) {
+async function openRunForm({
+  needs,
+  mine = [],
+  shared = [],
+  isTrigger = false,
+}: Workflow) {
   serveTeam();
   const started: { credentials_inputs?: Record<string, { id: string }> }[] = [];
   const graph = getGetV1GetSpecificGraphResponseMock({
@@ -125,8 +131,14 @@ async function openRunForm({ needs, mine = [], shared = [] }: Workflow) {
           properties: needs,
           required: Object.keys(needs),
         },
-        has_external_trigger: false,
-        trigger_setup_info: null,
+        has_external_trigger: isTrigger,
+        trigger_setup_info: isTrigger
+          ? {
+              provider: "stripe",
+              config_schema: { type: "object", properties: {} },
+              credentials_input_name: "stripe",
+            }
+          : null,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),
@@ -169,7 +181,9 @@ async function openRunForm({ needs, mine = [], shared = [] }: Workflow) {
   await userEvent.click(
     await screen.findByRole("button", { name: "Setup your task" }),
   );
-  await screen.findByText("This run uses these connections.");
+  await screen.findByText(
+    `${isTrigger ? "Each run" : "This run"} uses these connections.`,
+  );
   return started;
 }
 
@@ -203,6 +217,17 @@ describe("Whose connection a run uses", () => {
     await waitFor(() => expect(started).toHaveLength(1));
     expect(started[0].credentials_inputs?.stripe.id).toBe(STRIPE.id);
     expect(started[0].credentials_inputs?.google.id).toBe(MY_GOOGLE.id);
+  });
+
+  it("says of a trigger that each of its runs uses them", async () => {
+    await openRunForm({
+      needs: { stripe: field("stripe", "api_key") },
+      shared: [STRIPE],
+      isTrigger: true,
+    });
+    expect(
+      await screen.findByRole("button", { name: "Set up Trigger" }),
+    ).toBeDefined();
   });
 
   it("keeps to the person's own, and offers the team's and the organization's", async () => {
