@@ -229,7 +229,7 @@ describe("Managing the routines of a team's expert", () => {
       within(dialog).getByRole("checkbox", { name: "GitHub, Acme site" }),
     );
     expect(
-      within(dialog).getByText(/^This is for what it may use now\./),
+      within(dialog).getByText(/^This note is for what was ticked before\./),
     ).toBeDefined();
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Switch it on" }),
@@ -355,6 +355,52 @@ describe("Managing the routines of a team's expert", () => {
       ),
     ).toBeDefined();
     expect(sent).toEqual([{ what: "change", body: { title: "Links check" } }]);
+  });
+
+  it("keeps its own time after a look at the picker", async () => {
+    routines = [
+      routine("Links", { crons: ["0 16 * * 5"], responsible_user_id: "nadia" }),
+    ];
+    renderPage("?tab=routines&routine=Links");
+    await userEvent.click(
+      within(await findDialog("Links")).getByRole("button", { name: "Change" }),
+    );
+    const dialog = await findDialog("Change “Links”");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Change the time" }),
+    );
+    expect(within(dialog).getByText("Now: Fridays at 4:00 PM")).toBeDefined();
+    expect(
+      within(dialog).getByText("Saving makes you responsible for it."),
+    ).toBeDefined();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Keep it" }),
+    );
+    expect(within(dialog).queryByRole("tab", { name: "Repeats" })).toBeNull();
+    expect(within(dialog).queryByText(/^Saving makes you/)).toBeNull();
+    await userEvent.type(within(dialog).getByLabelText("Name"), " check");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    expect(await screen.findByText("Saved")).toBeDefined();
+    expect(sent).toEqual([{ what: "change", body: { title: "Links check" } }]);
+  });
+
+  it("sends another time only when the picker stays open", async () => {
+    routines = [routine("Links", { crons: ["0 16 * * 5"] })];
+    renderPage("?tab=routines&routine=Links");
+    await userEvent.click(
+      within(await findDialog("Links")).getByRole("button", { name: "Change" }),
+    );
+    const dialog = await findDialog("Change “Links”");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Change the time" }),
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    expect(await screen.findByText("Saved")).toBeDefined();
+    expect(sent).toEqual([{ what: "change", body: { crons: ["0 9 * * *"] } }]);
   });
 
   it("says before saving that other instructions make you responsible", async () => {
