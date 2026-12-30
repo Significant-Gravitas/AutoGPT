@@ -132,10 +132,8 @@ async def test_each_says_who_sent_it_and_names_its_teams(
     await prisma.user.update(
         where={"id": company.owner.user_id}, data={"name": "Olive Owner"}
     )
-    by_admin = await _invitation(company.org_id, board, company.admin, days=2)
-    await prisma.orginvitation.update(
-        where={"id": by_admin.id}, data={"teamIds": [board, deleted, other, open_team]}
-    )
+    teams = [board, deleted, other, open_team]
+    by_admin = await _invitation(company.org_id, teams, company.admin, days=2)
 
     async def told(person: Account) -> dict[str, tuple[str | None, list[object]]]:
         answered = await api.get(
@@ -151,13 +149,17 @@ async def test_each_says_who_sent_it_and_names_its_teams(
         }
 
     general = await prisma.team.find_unique_or_raise(where={"id": company.general})
+    finance = await prisma.team.find_unique_or_raise(where={"id": company.finance})
     in_general = [(general.id, general.name, False)]
     # The admin gave no name, so goes by the address the member list shows.
     address = f"{company.admin.user_id}@example.com"
     # Board is private, and only the admin is in it.
     in_two = [(board, "Board", True), (open_team, "Sales", False)]
     expected = {
-        company.waiting: ("Olive Owner", in_general),
+        company.waiting: (
+            "Olive Owner",
+            [*in_general, (finance.id, finance.name, True)],
+        ),
         company.expired: ("Olive Owner", in_general),
         by_admin.id: (address, in_two),
     }
