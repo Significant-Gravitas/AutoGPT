@@ -30,7 +30,10 @@ function toSentence(message: string) {
   if (owned) {
     return `This account already owns ${owned}. Open its record to change its plan, or give another name.`;
   }
-  const plain = message.replace(/^Value error, /, "");
+  const plain = message
+    .replace(/^Value error, /, "")
+    // As its field is called here.
+    .replace(/^This payment reference /, "This invoice ");
   return plain === message
     ? message
     : plain.charAt(0).toUpperCase() + plain.slice(1);

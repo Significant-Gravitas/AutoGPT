@@ -25,7 +25,7 @@ export function TypedName({ name, label, disabled, onChange }: Props) {
       textSize="body-lg"
       autoComplete="off"
       spellCheck={false}
-      placeholder={name}
+      placeholder="Its name"
       value={typed}
       disabled={disabled}
       onChange={(event) => {

@@ -102,7 +102,10 @@ export function useTakeBack({ org, plan, setups, onClose }: Args) {
     try {
       await orgMutation.mutateAsync({ orgId: org.org_id });
     } catch (orgError) {
-      return `The plan is canceled, but organizations ${isRefusal(orgError) ? "are still on" : "may still be on"} for ${org.name}.`;
+      const forWhom = ownerAccess.goesToo
+        ? `${org.name} and for ${org.owner_email}`
+        : org.name;
+      return `The plan is canceled, but organizations ${isRefusal(orgError) ? "are still on" : "may still be on"} for ${forWhom}.`;
     }
     if (!ownerID || !ownerAccess.goesToo) return null;
     try {

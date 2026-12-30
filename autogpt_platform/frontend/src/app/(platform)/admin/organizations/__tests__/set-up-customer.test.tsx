@@ -496,8 +496,10 @@ describe("Setting a customer up", () => {
     await goToReview(panel);
     press(panel, "Set up Acme");
 
-    expect(await panel.findByText(detail)).toBeDefined();
-    expect(step(name).getByText(detail)).toBeDefined();
+    // The field is called "Invoice" here.
+    const why = detail.replace("payment reference", "invoice");
+    expect(await panel.findByText(why)).toBeDefined();
+    expect(step(name).getByText(why)).toBeDefined();
     // Nothing that was typed is lost.
     if (name === "Buyer") press(panel, "Continue");
     if (name === "Review") press(panel, "Change Plan");
@@ -521,14 +523,13 @@ describe("Setting a customer up", () => {
       await goToReview(panel);
       press(panel, "Set up Acme");
 
+      const why = detail.replace("payment reference", "invoice");
       const field = await panel.findByLabelText(label);
       await waitFor(() => expect(document.activeElement).toBe(field));
-      expect(field.closest('[data-slot="input"]')?.textContent).toContain(
-        detail,
-      );
+      expect(field.closest('[data-slot="input"]')?.textContent).toContain(why);
       expect(panel.queryByRole("alert")).toBeNull();
       type(panel, label, label === "Invoice" ? "INV-1043" : "2027-07-31");
-      expect(panel.queryByText(detail)).toBeNull();
+      expect(panel.queryByText(why)).toBeNull();
     },
   );
 
