@@ -78,8 +78,6 @@
             "id": "<id 2>",
             "llm_auth_provider": null,
             "llm_credential_id": null,
-            "llm_endpoint_id": null,
-            "llm_endpoint_model": null,
             "metadata": {
               "cost_context": {
                 "generation": null,

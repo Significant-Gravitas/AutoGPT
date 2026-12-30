@@ -70,8 +70,6 @@
             "id": "<id 2>",
             "llm_auth_provider": null,
             "llm_credential_id": null,
-            "llm_endpoint_id": null,
-            "llm_endpoint_model": null,
             "metadata": {
               "expert_id": "<expert>",
               "hidden": true,
@@ -161,8 +159,6 @@
       "is_user_message": true,
       "llm_auth_provider": "platform",
       "llm_credential_id": null,
-      "llm_endpoint_id": null,
-      "llm_endpoint_model": null,
       "message": "Introduce yourself",
       "message_metadata": {
         "expert_id": "<expert>",

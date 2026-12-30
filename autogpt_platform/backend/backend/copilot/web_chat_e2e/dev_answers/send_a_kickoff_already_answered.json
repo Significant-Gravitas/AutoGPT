@@ -78,8 +78,6 @@
             "id": "<id 2>",
             "llm_auth_provider": null,
             "llm_credential_id": null,
-            "llm_endpoint_id": null,
-            "llm_endpoint_model": null,
             "metadata": {
               "expert_id": "<expert>",
               "hidden": true,
@@ -103,8 +101,6 @@
             "id": "<id 3>",
             "llm_auth_provider": null,
             "llm_credential_id": null,
-            "llm_endpoint_id": null,
-            "llm_endpoint_model": null,
             "metadata": null,
             "model": null,
             "name": null,
