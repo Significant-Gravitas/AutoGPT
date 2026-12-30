@@ -18,6 +18,8 @@ Reads one web page with Automatio and returns its main content as markdown
 ### How it works
 <!-- MANUAL: how_it_works -->
 The block sends the address to Automatio's page reader with your API key and yields the page's main content as markdown, with its title. Automatio charges the key's owner per call.
+
+A refused request, such as a rejected key or an empty credit balance, is raised as a block error. If the reply has no content or title, that output is an empty string.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -36,7 +38,11 @@ The block sends the address to Automatio's page reader with your API key and yie
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Take each result of a search, read the page, and pass its text to an AI block that answers a question from it.
+**Question answering**: Read a page and pass its text to an AI block that answers a question from it.
+
+**Search follow-up**: Read each address the Automatio Search block returns and summarize the pages.
+
+**Page notes**: Turn an article's address into markdown and save it with its title.
 <!-- END MANUAL -->
 
 ---
