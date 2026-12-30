@@ -8,8 +8,8 @@ interface Props {
   sender: string | null;
   /** After the sender's name, or the organization's once their account is gone. */
   line: string;
-  /** Another line for the organization alone. */
-  lineWithoutSender?: string;
+  /** Above the organization alone, where the line wouldn't read on from it. */
+  labelWithoutSender?: string;
 }
 
 /** Who sent the invitation, with their organization's mark on their picture. */
@@ -17,8 +17,9 @@ export function InvitedBy({
   orgName,
   sender,
   line,
-  lineWithoutSender = line,
+  labelWithoutSender,
 }: Props) {
+  const label = sender ? undefined : labelWithoutSender;
   return (
     <div className="flex items-center gap-3">
       {sender ? (
@@ -34,6 +35,11 @@ export function InvitedBy({
         <OrgTile name={orgName} size="large" />
       )}
       <div className="flex min-w-0 flex-col">
+        {label ? (
+          <Text variant="small" tone="secondary">
+            {label}
+          </Text>
+        ) : null}
         <Text
           variant="body"
           weight="medium"
@@ -42,9 +48,11 @@ export function InvitedBy({
         >
           {sender ?? orgName}
         </Text>
-        <Text variant="small" tone="secondary">
-          {sender ? line : lineWithoutSender}
-        </Text>
+        {label ? null : (
+          <Text variant="small" tone="secondary">
+            {line}
+          </Text>
+        )}
       </div>
     </div>
   );

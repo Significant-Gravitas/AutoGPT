@@ -10,12 +10,12 @@ const NONE: UserInvitationResponse[] = [];
  * soonest first. The server sends none to an account that hasn't proved its
  * address. One that couldn't be read counts as none.
  */
-export function useWaitingInvitations({ isSignedIn = true } = {}) {
+export function useWaitingInvitations() {
   const { enabled, ready } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
   const { data, isLoading, refetch } =
     useGetV2ListPendingInvitationsForCurrentUser({
       query: {
-        enabled: isSignedIn && enabled === true,
+        enabled: enabled === true,
         // Home's bars wait for this answer, so a failing one gives up soon.
         retry: 1,
         select: (response) => okData(response)?.toSorted(byLastDay),

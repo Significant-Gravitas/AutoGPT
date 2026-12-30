@@ -15,6 +15,7 @@ import { SignedInAs } from "./SignedInAs";
 
 interface Props {
   details: InvitationDetailsResponse;
+  userEmail: string | null;
   invitePath: string;
   isChecking: boolean;
   /** They say the address is confirmed, perhaps on another device. */
@@ -26,6 +27,7 @@ interface Props {
 /** Someone invited with a role confirms their address before they can join. */
 export function StepFirstView({
   details,
+  userEmail,
   invitePath,
   isChecking,
   onCheck,
@@ -106,7 +108,7 @@ export function StepFirstView({
           a member and make you {invitedRole(details)} after.
         </Text>
       )}
-      <SignedInAs email={email} onSwitchAccount={onSwitchAccount} />
+      <SignedInAs email={userEmail} onSwitchAccount={onSwitchAccount} />
     </InviteCard>
   );
 }

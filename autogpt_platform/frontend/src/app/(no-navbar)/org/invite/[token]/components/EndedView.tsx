@@ -6,7 +6,10 @@ import { InvitedBy } from "@/components/contextual/InvitationSheet/components/In
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { formatInvitationDay } from "@/services/org-team/invitation-words";
+import {
+  formatInvitationDay,
+  INVITATIONS_STAY_OPEN,
+} from "@/services/org-team/invitation-words";
 import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 
 import { askForNewInvitation, theSender } from "../copy";
@@ -46,11 +49,10 @@ export function EndedView({ details, userEmail, onSwitchAccount }: Props) {
         orgName={details.org_name}
         sender={details.invited_by}
         line={`invited you to ${details.org_name}`}
-        lineWithoutSender="An invitation to join"
+        labelWithoutSender="An invitation to join"
       />
       <InviteHeading title={`This invitation ended${lastDay}`}>
-        Invitations stay open for 7 days. Ask {theSender(details)} to send a new
-        one.
+        {INVITATIONS_STAY_OPEN} Ask {theSender(details)} to send a new one.
       </InviteHeading>
       <div className="flex flex-col gap-3 rounded-lg bg-surface-muted p-4">
         <Text variant="body" className="break-words">

@@ -3,7 +3,7 @@
 import { createIconComponent } from "@/components/atoms/Icon/Icon";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import {
-  formatInvitationDay,
+  formatOpenUntil,
   invitedRole,
 } from "@/services/org-team/invitation-words";
 import { Mail01Icon } from "@hugeicons/core-free-icons";
@@ -43,5 +43,5 @@ export function HomeNotices() {
 function describeInvitation(invitation: UserInvitationResponse) {
   const isPlainMember = !invitation.is_admin && !invitation.is_billing_manager;
   const role = isPlainMember ? "" : ` as ${invitedRole(invitation)}`;
-  return `You're invited to join ${invitation.org_name}${role}. It stays open until ${formatInvitationDay(invitation.expires_at)}.`;
+  return `You're invited to join ${invitation.org_name}${role}. It stays open until ${formatOpenUntil(invitation.expires_at)}.`;
 }

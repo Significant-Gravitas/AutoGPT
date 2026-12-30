@@ -52,7 +52,7 @@ const DETAILS: InvitationDetailsResponse = {
   is_member: false,
   is_admin: false,
   is_billing_manager: false,
-  expires_at: new Date("2026-12-28T12:00:00Z"),
+  expires_at: new Date("2026-12-29T17:00:00Z"),
 };
 
 const ANOTHER_ACCOUNTS_VIEW: InvitationDetailsResponse = {
@@ -75,7 +75,7 @@ const WAITING: UserInvitationResponse = {
   org_slug: "acme",
   is_admin: false,
   is_billing_manager: false,
-  expires_at: new Date("2026-12-28T12:00:00Z"),
+  expires_at: new Date("2026-12-29T17:00:00Z"),
   created_at: new Date("2026-12-21T12:00:00Z"),
 };
 
@@ -236,12 +236,21 @@ function refuseJoining(
   );
 }
 
-function openPage() {
-  return render(
+function inviteLinksPage() {
+  return (
     <NuqsTestingAdapter hasMemory>
       <OrgInvitePage />
-    </NuqsTestingAdapter>,
+    </NuqsTestingAdapter>
   );
+}
+
+function openPage() {
+  return render(inviteLinksPage());
+}
+
+/** Holds the date still; timers run on. */
+function setToday(now: string) {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
 }
 
 function button(name: string) {
@@ -258,6 +267,7 @@ function heading(name: string) {
 const originalLocation = Object.getOwnPropertyDescriptor(window, "location");
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   if (originalLocation) {
     Object.defineProperty(window, "location", originalLocation);
@@ -268,6 +278,7 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setToday("2026-12-22T17:00:00Z");
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   mockWaiting([]);
   mockUseParams.mockReturnValue({ token: TOKEN });
@@ -281,6 +292,7 @@ beforeEach(() => {
     configurable: true,
     value: {
       href: `http://localhost/org/invite/${TOKEN}`,
+      reload: vi.fn(),
       origin: "http://localhost",
       pathname: `/org/invite/${TOKEN}`,
       search: "",
@@ -300,11 +312,14 @@ describe("the invitation's page, signed out", () => {
     await userEvent.click(button("Create account"));
   }
 
-  it("makes the account on the page and then takes it in", async () => {
+  it("makes the account on the page, then asks the question there", async () => {
     const seen = answerDetails(detailsWith({}));
     mockSignup.mockResolvedValue({ success: true, next: "/onboarding" });
-    mockRefreshSession.mockResolvedValue({ user: { id: "user-sam" } });
-    openPage();
+    mockRefreshSession.mockImplementation(async () => {
+      signIn();
+      return { user: { id: "user-sam" } };
+    });
+    const { rerender } = openPage();
 
     expect(await heading("You have an invitation")).toBeDefined();
     expect(seen).not.toHaveBeenCalled();
@@ -317,7 +332,19 @@ describe("the invitation's page, signed out", () => {
       false,
       `/org/invite/${TOKEN}`,
     );
+    // The auth store, a stand-in here, would render the page again.
+    rerender(inviteLinksPage());
+    expect(await heading("Join Acme Inc?")).toBeDefined();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("loads the page again when the new session can't be read", async () => {
+    mockSignup.mockResolvedValue({ success: true, next: "/onboarding" });
+    mockRefreshSession.mockResolvedValue({ user: null });
+    openPage();
+    await fillAndSend();
+
+    await waitFor(() => expect(window.location.reload).toHaveBeenCalledOnce());
   });
 
   it("sends someone with an account to sign in, and back here", async () => {
@@ -415,6 +442,29 @@ describe("the question on the page", () => {
     ).toBeDefined();
     expect(screen.getByText("Signed in as sam@example.com")).toBeDefined();
   });
+
+  it.each([
+    ["UTC", "2026-12-22T17:00:00Z", "Mon, Dec 28"],
+    ["Pacific/Honolulu", "2026-12-22T17:00:00Z", "Mon, Dec 28"],
+    ["Pacific/Honolulu", "2026-12-29T09:59:00Z", "Mon, Dec 28"],
+    // That day is over for the reader, the invitation isn't.
+    ["Pacific/Honolulu", "2026-12-29T10:00:00Z", "Tue, Dec 29, 7:00 AM"],
+    ["UTC", "2026-12-29T10:00:00Z", "Tue, Dec 29, 5:00 PM"],
+    ["Pacific/Kiritimati", "2026-12-28T12:00:00Z", "Wed, Dec 30, 7:00 AM"],
+  ])(
+    "names the day its email does, and the end itself after it: %s, %s",
+    async (zone, now, until) => {
+      vi.stubEnv("TZ", zone);
+      setToday(now);
+      answerDetails(detailsWith({}));
+      openPage();
+
+      const note = await screen.findByText(/^Not now keeps it open until/);
+      expect(note.textContent?.replace(/\s/g, " ")).toBe(
+        `Not now keeps it open until ${until}.`,
+      );
+    },
+  );
 
   it("puts the organization in place of a sender whose account is gone", async () => {
     answerDetails(detailsWith({ invited_by: null }));
@@ -790,7 +840,7 @@ describe("the page when the invitation can't be answered", () => {
       openPage();
 
       expect(
-        await heading("This invitation ended on Mon, Dec 28"),
+        await heading("This invitation ended on Tue, Dec 29"),
       ).toBeDefined();
       expect(screen.getByText(advice)).toBeDefined();
       await user.click(button("Copy the message"));

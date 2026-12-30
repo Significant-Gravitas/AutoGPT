@@ -26,7 +26,8 @@ export function WrongAccountView({
       <InvitedBy
         orgName={details.org_name}
         sender={details.invited_by}
-        line="An invitation to join"
+        line={`invited you to ${details.org_name}`}
+        labelWithoutSender="An invitation to join"
       />
       <InviteHeading
         title={

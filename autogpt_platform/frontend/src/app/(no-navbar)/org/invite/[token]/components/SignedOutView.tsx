@@ -8,6 +8,8 @@ import { SignupForm } from "@/components/auth/SignupForm/SignupForm";
 import { SignupLegalLine } from "@/components/auth/SignupForm/SignupLegalLine";
 import { useSignupForm } from "@/components/auth/SignupForm/useSignupForm";
 
+import { INVITATIONS_STAY_OPEN } from "@/services/org-team/invitation-words";
+
 import { InviteCard, InviteHeading } from "./InviteCard";
 
 interface Props {
@@ -93,8 +95,8 @@ function OpenForAWeek() {
         className="mt-0.5 shrink-0"
       />
       <Text variant="small" tone="secondary">
-        Invitations stay open for 7 days. If your email is older than that, ask
-        the person who invited you for a new one first.
+        {INVITATIONS_STAY_OPEN} If your email is older than that, ask the person
+        who invited you for a new one first.
       </Text>
     </div>
   );
