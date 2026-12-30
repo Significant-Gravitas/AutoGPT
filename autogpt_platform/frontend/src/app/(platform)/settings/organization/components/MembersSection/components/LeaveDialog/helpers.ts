@@ -43,13 +43,13 @@ export function whoCanRemove(
 // The same list as when somebody else removes them (`removalOutcomes`), said
 // to the person themselves.
 export function leavingOutcomes(
+  leaver: OrgMemberResponse,
   orgName: string,
-  mayHaveInvited: boolean,
 ): Outcome[] {
   const deleted = { fate: "deleted", badge: "Deleted" } as const;
   const invitations: Outcome = {
     icon: Mail01Icon,
-    title: "Invitations you sent that nobody has accepted",
+    title: "Any invitations you sent that nobody has accepted",
     detail: "Taken back",
     ...deleted,
   };
@@ -71,7 +71,7 @@ export function leavingOutcomes(
       detail: "Anything built on the keys stops working.",
       ...deleted,
     },
-    ...(mayHaveInvited ? [invitations] : []),
+    ...(leaver.is_admin ? [invitations] : []),
     {
       icon: UserLock01Icon,
       title: "Workflows only you can open",

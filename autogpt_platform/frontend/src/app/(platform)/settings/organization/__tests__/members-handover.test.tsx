@@ -47,16 +47,6 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
   };
 });
 
-const WAITING = {
-  id: "inv-1",
-  email: "mei@acme.test",
-  is_admin: false,
-  is_billing_manager: false,
-  team_ids: [],
-  created_at: new Date(),
-  expires_at: new Date(Date.now() + 5 * 86_400_000),
-};
-
 const PAYMENTS_OFF = {
   ...TEAM_PLAN,
   state: "not_required" as const,
@@ -496,7 +486,6 @@ describe("Leaving", () => {
       "Your chats, files and experts in Acme IncWith what Otto remembers of you there.Deleted",
       "Your runs, schedules, triggers and templatesDeleted",
       "Your own connections and API keys in Acme IncAnything built on the keys stops working.Deleted",
-      "Invitations you sent that nobody has acceptedTaken backDeleted",
       "Workflows only you can openTheir Marketplace listings go too.Deleted",
       "Workflows other people useThey go to the owner or a teammateStay at Acme Inc",
       "Your personal account, and everything in itStay yours",
@@ -558,13 +547,12 @@ describe("Leaving", () => {
   });
 
   it.each([
-    ["Adam", ADMIN_MEMBER, [WAITING], true],
-    ["Adam", ADMIN_MEMBER, [], false],
-    ["Billy", BILLING_MEMBER, [WAITING], true],
+    ["Adam", ADMIN_MEMBER, true],
+    ["Billy", BILLING_MEMBER, false],
   ])(
     "sends %s, who has a role, to the owner",
-    async (name, viewer, orgInvitations, mayHaveInvited) => {
-      serveOrg(membersViewedAs(viewer), { orgInvitations });
+    async (name, viewer, canInvite) => {
+      serveOrg(membersViewedAs(viewer));
       render(<OrganizationSettingsPage />);
       const panel = await open(name);
       expect(
@@ -583,9 +571,9 @@ describe("Leaving", () => {
       ).toBeDefined();
       expect(
         lines(dialog).includes(
-          "Invitations you sent that nobody has acceptedTaken backDeleted",
+          "Any invitations you sent that nobody has acceptedTaken backDeleted",
         ),
-      ).toBe(mayHaveInvited);
+      ).toBe(canInvite);
     },
   );
 });

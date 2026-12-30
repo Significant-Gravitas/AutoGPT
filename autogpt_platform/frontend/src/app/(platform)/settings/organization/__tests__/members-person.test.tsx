@@ -345,7 +345,7 @@ describe("Removing someone", () => {
     const dialog = await askToRemove("Adam");
 
     expect(
-      dialog.getByText("Invitations Adam sent that nobody has accepted"),
+      dialog.getByText("Any invitations Adam sent that nobody has accepted"),
     ).toBeDefined();
     expect(
       dialog.getByText(
