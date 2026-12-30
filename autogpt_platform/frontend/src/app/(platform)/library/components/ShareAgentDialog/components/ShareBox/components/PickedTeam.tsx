@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -42,6 +42,7 @@ export function PickedTeam({
 }: Props) {
   const [capability, setCapability] = useState<string>(GrantCapability.Execute);
   const [getsEveryChange, setGetsEveryChange] = useState(false);
+  const labelId = useId();
 
   return (
     <fieldset
@@ -88,15 +89,10 @@ export function PickedTeam({
       </TabsLine>
 
       <div className="flex flex-col gap-1.5">
-        <Text
-          variant="small"
-          weight="medium"
-          tone="secondary"
-          id="share-when-it-changes"
-        >
+        <Text variant="small" weight="medium" tone="secondary" id={labelId}>
           When this workflow changes
         </Text>
-        <ChoiceGroup aria-labelledby="share-when-it-changes">
+        <ChoiceGroup aria-labelledby={labelId}>
           <TeamChoice
             isSelected={!getsEveryChange}
             tabIndex={getsEveryChange ? -1 : 0}

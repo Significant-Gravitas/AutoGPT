@@ -27,6 +27,7 @@ import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeTeam } from "@/services/org-team/normalize";
 import { useQueryClient } from "@tanstack/react-query";
 
+import { useForgetWhenRefused } from "../../../../hooks/useForgetWhenRefused";
 import { describeOwner, shareView } from "../../helpers";
 
 /** What the box shows: who has the workflow, whose it is, and who may still
@@ -67,9 +68,17 @@ export function useShareBox(orgId: string, graphId: string) {
 
   // The server lets only the people who may share a workflow see its shares,
   // so a refusal there means this person can't share it either.
-  const grantsError: unknown = grantsQuery.error;
-  const isNotAllowed =
-    grantsError instanceof ApiError && grantsError.status === 403;
+  const isNotAllowed = useForgetWhenRefused(grantsQuery);
+  // Without the history a workflow's own team would be offered as a new one,
+  // so the box waits for it, except from the server's own "no".
+  const versionsError: unknown = versionsQuery.error;
+  const isHistoryMissing =
+    versionsQuery.isError &&
+    !versionsQuery.data &&
+    !(
+      versionsError instanceof ApiError &&
+      (versionsError.status === 403 || versionsError.status === 404)
+    );
   const isLoading =
     grantsQuery.isLoading || teamsQuery.isLoading || versionsQuery.isLoading;
   const listing = grantsQuery.data;
@@ -110,17 +119,24 @@ export function useShareBox(orgId: string, graphId: string) {
     view: shareView({
       isNotAllowed,
       isLoading,
-      isError: (!listing && grantsQuery.isError) || !teamsQuery.data,
+      isError:
+        (!listing && grantsQuery.isError) ||
+        (!teamsQuery.data && teamsQuery.isError) ||
+        isHistoryMissing,
       listing,
     }),
     grants,
     teams,
     versions,
     owner,
-    isRetrying: grantsQuery.isFetching || teamsQuery.isFetching,
+    isRetrying:
+      grantsQuery.isFetching ||
+      teamsQuery.isFetching ||
+      versionsQuery.isFetching,
     retry: () => {
       void grantsQuery.refetch();
       void teamsQuery.refetch();
+      if (isHistoryMissing) void versionsQuery.refetch();
     },
     refresh,
     refreshTeams,

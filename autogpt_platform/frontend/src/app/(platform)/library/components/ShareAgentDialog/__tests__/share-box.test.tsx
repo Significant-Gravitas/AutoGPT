@@ -1,11 +1,15 @@
+import { server } from "@/mocks/mock-server";
+import { QueryClient } from "@tanstack/react-query";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 import {
@@ -146,6 +150,7 @@ describe("the share box, first", () => {
       ["the newest one listed", 9, day(12, 21), "as it was yesterday"],
       ["one saved before that", 8, day(12, 22), "as it was on Dec 1"],
       ["one that isn't listed", 2, day(11, 5), "as it was earlier"],
+      ["one saved since the list was read", 10, day(12, 22), ""],
     ])(
       "never takes %s for today's, nor names a wrong day",
       async (_which, kept, sharedAt, words) => {
@@ -155,7 +160,9 @@ describe("the share box, first", () => {
         openBox();
 
         await waitFor(async () =>
-          expect((await rows())[1]).toContain(`4 members · ${words}Can view`),
+          expect((await rows())[1]).toContain(
+            `4 members${words && ` · ${words}`}Can view`,
+          ),
         );
       },
     );
@@ -185,6 +192,22 @@ describe("the share box, first", () => {
     expect(sales).not.toContain("as it");
     expect(screen.queryByText(/'s workflow/)).toBeNull();
     expect(await pillNames()).toContain("Add Design, 5 members");
+  });
+
+  it("offers no team until it knows whose workflow it is, and tries again", async () => {
+    const history = acme.versions;
+    acme.versions = { failsWith: 500 };
+    openBox();
+
+    expect(
+      await screen.findByText("We couldn't load who has this."),
+    ).toBeDefined();
+    expect(regionsInBox()).toHaveLength(0);
+
+    acme.versions = history;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await pillNames()).not.toContain("Add Platform, 4 members");
+    expect((await rows())[0]).toContain("Platform's workflow");
   });
 
   it("shows a workflow that is yours alone as yours", async () => {
@@ -318,7 +341,7 @@ describe("the share box, with many teams", () => {
     fireEvent.change(search, { target: { value: "zebra" } });
     expect(screen.getByText("No team matches “zebra”.")).toBeDefined();
     fireEvent.change(search, { target: { value: "HIR" } });
-    fireEvent.click(screen.getByRole("button", { name: /Hiring/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Hiring/ }));
 
     expect(
       within(await screen.findByTestId("share-picked-team")).getByText(
@@ -634,6 +657,37 @@ describe("who may not share", () => {
     },
   );
 
+  it.each([
+    ["while the box stays open", false],
+    ["on opening the box again", true],
+  ])(
+    "doesn't show who has it when a refresh after the refusal only fails, %s",
+    async (_when, opensAgain) => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      acme.grants = [grant("sales")];
+      const view = openBox(WORKFLOW, queryClient);
+      await rows();
+
+      acme.listing = { failsWith: 403 };
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText(/Only an admin of the team/);
+
+      acme.listing = { failsWith: 500 };
+      if (opensAgain) {
+        view.unmount();
+        openBox(WORKFLOW, queryClient);
+      } else {
+        await act(() => queryClient.invalidateQueries());
+      }
+      expect(
+        await screen.findByText("We couldn't load who has this."),
+      ).toBeDefined();
+      expect(regionsInBox()).toHaveLength(0);
+    },
+  );
+
   it("lets an owner or admin outside the team stop a share, not make one", async () => {
     acme.versions = { failsWith: 404 };
     acme.grants = [grant("sales")];
@@ -653,6 +707,56 @@ describe("who may not share", () => {
       screen.getByRole("button", { name: "Stop sharing with Sales" }),
     );
     await waitFor(() => expect(acme.stops).toEqual(["grant-sales"]));
+  });
+
+  it("joins the team from the box, and then offers teams", async () => {
+    let answer = 400;
+    server.use(
+      http.post("*/workspaces/platform/join", () => {
+        if (answer === 200) acme.standing = {};
+        return HttpResponse.json(PLATFORM, { status: answer });
+      }),
+    );
+    acme.teams = [GENERAL, { ...PLATFORM, is_member: false }, DESIGN];
+    acme.standing = {
+      may_share: false,
+      cannot_share_reason: "join_team",
+      team_to_join: { id: "platform", name: "Platform", can_join: true },
+    };
+    openBox();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join Platform" }),
+    );
+    expect(await screen.findByText("Couldn't join team")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
+
+    answer = 200;
+    acme.teams = [GENERAL, PLATFORM, DESIGN];
+    fireEvent.click(screen.getByRole("button", { name: "Join Platform" }));
+    expect(await pillNames()).toContain("Add Design, 5 members");
+    expect(screen.queryByRole("button", { name: "Join Platform" })).toBeNull();
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().teams.map(({ id }) => id)).toContain(
+        "platform",
+      ),
+    );
+  });
+
+  it("says a private team's admin needs to add them, with no way to join", async () => {
+    acme.standing = {
+      may_share: false,
+      cannot_share_reason: "join_team",
+      team_to_join: { id: "platform", name: "Platform", can_join: false },
+    };
+    openBox();
+
+    expect(
+      await screen.findByText(
+        /^Platform is private, so one of its team admins needs to add you\./,
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Join/ })).toBeNull();
   });
 
   it("offers no team when the workflow's team was deleted", async () => {
@@ -681,6 +785,7 @@ describe("with organizations off", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(setIsOpen).toHaveBeenCalledWith(false);
+    expect(acme.requests).toEqual([]);
   });
 
   it("shows nothing without an organization", () => {

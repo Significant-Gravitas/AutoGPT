@@ -4,10 +4,10 @@ import { useState } from "react";
 
 import { useGetV2ListGrantsSharedWithMyTeams } from "@/app/api/__generated__/endpoints/grants/grants";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
+import { useForgetWhenRefused } from "../../hooks/useForgetWhenRefused";
 import { activeOrganizationName, isTeamOrg } from "../ShareAgentDialog/helpers";
 
 const SHOWN_AT_FIRST = 6;
@@ -28,17 +28,7 @@ export function useSharedWithTeamsSection() {
       select: (res) => res.data as ReceivedGrantResponse[],
     },
   });
-  // Refused, as after leaving the organization: what had loaded goes too, and
-  // asking again changes nothing. Remembered until a refresh works, since the
-  // query keeps the old list and a later failure of another kind replaces the
-  // refusal.
-  const [refusedOrgId, setRefusedOrgId] = useState<string | null>(null);
-  const error: unknown = query.error;
-  const isRefusal = error instanceof ApiError && error.status === 403;
-  if (isRefusal && refusedOrgId !== orgId) setRefusedOrgId(orgId);
-  if (query.isSuccess && refusedOrgId === orgId && orgId !== null)
-    setRefusedOrgId(null);
-  const isRefused = isRefusal || (orgId !== null && refusedOrgId === orgId);
+  const isRefused = useForgetWhenRefused(query);
   const grants = isShown && !isRefused ? (query.data ?? []) : [];
 
   return {
