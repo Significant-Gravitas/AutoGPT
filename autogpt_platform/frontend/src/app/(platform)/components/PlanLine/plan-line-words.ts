@@ -4,15 +4,20 @@ import { formatPlanDay } from "@/services/org-team/plan-status";
 // Where the line stands, which decides what it says of an ended plan.
 export type PlanLinePlace = "page" | "run" | "schedule" | "chat" | "connect";
 
-export function planLineSentence(
-  plan: OrgPlanResponse,
-  orgName: string,
-  place: PlanLinePlace,
-) {
+interface Args {
+  plan: OrgPlanResponse;
+  orgName: string;
+  place: PlanLinePlace;
+  // The reader's chats run on their own AI connection, which needs no plan.
+  doChatsWork: boolean;
+}
+
+export function planLineSentence({ plan, orgName, place, doChatsWork }: Args) {
+  const what = doChatsWork ? "Workflows" : "Chats and workflows";
   if (plan.state === "none")
-    return `${orgName} has no plan yet. Chats and workflows start when it has one.`;
+    return `${orgName} has no plan yet. ${what} start when it has one.`;
   if (plan.state === "canceled")
-    return `${orgName}'s plan was canceled. Chats and workflows start again with a new plan.`;
+    return `${orgName}'s plan was canceled. ${what} start again with a new plan.`;
 
   const day = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";
   const ended = `${orgName}'s plan ended${day}`;

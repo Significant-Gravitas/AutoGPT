@@ -36,5 +36,9 @@ export function useChatWork(organizationID?: string | null) {
   // Which one it would run on isn't known yet, or can't be read: nothing is off.
   const isOff = !isMissing || (data !== undefined && !isOwn);
 
-  return { offReason: isOff ? offReason : null };
+  return {
+    offReason: isOff ? offReason : null,
+    // Known to start all the same, while everything else that is new can't.
+    startsWithoutPlan: isMissing && isOwn,
+  };
 }

@@ -47,6 +47,18 @@ const OWN: AIConnectionOffer = {
   credential_id: "cred-1",
 };
 
+/** What the person's next chat runs on: AutoGPT's own models, or an AI
+ *  connection of their own. */
+export function serveChatConnections(hasOwnConnection: boolean) {
+  server.use(
+    getGetV2ListChatConnectionsMockHandler200({
+      offers: hasOwnConnection
+        ? [{ ...PLATFORM, is_default: false }, OWN]
+        : [PLATFORM],
+    }),
+  );
+}
+
 /** Acme's plan, and what the person's chats run on: AutoGPT's own models
  *  unless `hasOwnConnection`. */
 export function servePlan(
@@ -65,10 +77,6 @@ export function servePlan(
       owner_name: "Nicholas",
       can_renew: false,
     }),
-    getGetV2ListChatConnectionsMockHandler200({
-      offers: hasOwnConnection
-        ? [{ ...PLATFORM, is_default: false }, OWN]
-        : [PLATFORM],
-    }),
   );
+  serveChatConnections(hasOwnConnection);
 }
