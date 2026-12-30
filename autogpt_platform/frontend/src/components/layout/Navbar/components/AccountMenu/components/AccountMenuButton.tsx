@@ -7,10 +7,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import { cn } from "@/lib/utils";
 import { WaitingDot } from "../../OrganizationSwitcher/components/WaitingDot";
-import {
-  INVITATION_WAITS,
-  type Person,
-} from "../../OrganizationSwitcher/helpers";
+import type { Person } from "../../OrganizationSwitcher/helpers";
 import { useOrganizationPlaces } from "../../OrganizationSwitcher/useOrganizationPlaces";
 import { InitialAvatar } from "./InitialAvatar";
 
@@ -18,15 +15,16 @@ const OPENS = "Open profile menu";
 
 interface Props extends ComponentPropsWithoutRef<"button"> {
   person: Person;
-  /** An invitation waits, and nothing else on the page shows it. */
-  isInvited: boolean;
+  /** What waits for the person's answer, unless something else on the page
+   *  shows it. */
+  news: string | null;
 }
 
 /** What opens the menu: the person's picture and, for somebody with more than
  *  their own place, which one they are in. A folded sidebar has the pictures
  *  alone. */
 export const AccountMenuButton = forwardRef<HTMLButtonElement, Props>(
-  function AccountMenuButton({ person, isInvited, className, ...props }, ref) {
+  function AccountMenuButton({ person, news, className, ...props }, ref) {
     const { isAlone, active, organizations, isInOrganization, isInOwnPlace } =
       useOrganizationPlaces();
     const organization = !isAlone && isInOrganization ? active : null;
@@ -44,7 +42,7 @@ export const AccountMenuButton = forwardRef<HTMLButtonElement, Props>(
           place
             ? `${OPENS}: ${[place.name, place.line].filter(Boolean).join(", ")}`
             : OPENS,
-          isInvited && INVITATION_WAITS,
+          news,
         ]
           .filter(Boolean)
           .join(". ")}
@@ -85,7 +83,7 @@ export const AccountMenuButton = forwardRef<HTMLButtonElement, Props>(
               className="h-8 w-8 shrink-0"
             />
           )}
-          {isInvited ? (
+          {news ? (
             <WaitingDot className="-top-0.5 -right-0.5 ring-shell" />
           ) : null}
         </span>

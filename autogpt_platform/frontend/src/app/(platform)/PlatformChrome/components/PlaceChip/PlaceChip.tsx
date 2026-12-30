@@ -6,11 +6,10 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { InitialAvatar } from "@/components/layout/Navbar/components/AccountMenu/components/InitialAvatar";
 import { WaitingDot } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/WaitingDot";
-import { INVITATION_WAITS } from "@/components/layout/Navbar/components/OrganizationSwitcher/helpers";
 import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
 import { useOwnProfile } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOwnProfile";
+import { useWaitingNews } from "@/components/layout/Navbar/components/OrganizationSwitcher/useWaitingNews";
 import { useExpertsLabels } from "@/services/experts/experts-label";
-import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -36,7 +35,7 @@ function Chip({ pathname }: { pathname: string }) {
   const { active, organizations, isInOrganization, isInOwnPlace } =
     useOrganizationPlaces();
   const { data: profile } = useOwnProfile();
-  const isInvited = useWaitingInvitations().invitations.length > 0;
+  const news = useWaitingNews();
   const pageName = getPageName(pathname, useExpertsLabels().name, isInOwnPlace);
   if (!active) return null;
   // Its own name while the server hasn't said it is the person's.
@@ -102,9 +101,9 @@ function Chip({ pathname }: { pathname: string }) {
             className="shrink-0"
             aria-hidden
           />
-          {isInvited ? (
+          {news ? (
             <>
-              <span className="sr-only">{INVITATION_WAITS}</span>
+              <span className="sr-only">{news}</span>
               <WaitingDot className="-top-0.5 -right-0.5 ring-canvas" />
             </>
           ) : null}

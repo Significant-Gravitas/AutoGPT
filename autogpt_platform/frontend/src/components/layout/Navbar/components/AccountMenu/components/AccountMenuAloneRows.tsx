@@ -1,6 +1,6 @@
-import { useCanCreateOrganization } from "@/services/org-team/useCanCreateOrganization";
+import { useStartOffer } from "@/components/contextual/StartOrganization/useStartOffer";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
-import { CreateOrganizationRow } from "../../OrganizationSwitcher/components/CreateOrganizationRow";
+import { StartOrganizationRow } from "../../OrganizationSwitcher/components/StartOrganizationRow";
 import { InvitationRows } from "../../OrganizationSwitcher/components/InvitationRows";
 
 interface Props {
@@ -11,14 +11,14 @@ interface Props {
  *  chip there, only the menu has them. */
 export function AccountMenuAloneRows({ onPick }: Props) {
   const { invitations } = useWaitingInvitations();
-  const canCreate = useCanCreateOrganization();
-  if (invitations.length === 0 && !canCreate) return null;
+  const offer = useStartOffer();
+  if (invitations.length === 0 && !offer) return null;
   return (
     <>
       <div className="mx-3 my-1 h-px bg-surface-active" />
       <div className="px-2 py-1">
         <InvitationRows onPick={onPick} />
-        <CreateOrganizationRow />
+        <StartOrganizationRow />
       </div>
     </>
   );

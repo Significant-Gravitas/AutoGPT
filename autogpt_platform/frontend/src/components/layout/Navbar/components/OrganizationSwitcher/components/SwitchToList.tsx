@@ -9,7 +9,7 @@ import { InitialAvatar } from "../../AccountMenu/components/InitialAvatar";
 import { JUST_YOU, type Person, rowLine } from "../helpers";
 import { useOrganizationPlaces } from "../useOrganizationPlaces";
 import { useSwitchPlace } from "../useSwitchPlace";
-import { CreateOrganizationRow } from "./CreateOrganizationRow";
+import { StartOrganizationRow } from "./StartOrganizationRow";
 import { InvitationRows } from "./InvitationRows";
 import { PlaceRow } from "./PlaceRow";
 
@@ -89,7 +89,7 @@ export function SwitchToList({ person, onSwitch }: Props) {
               onClick={() => handleSwitch(switchToOwnPlace, ownPlace)}
             />
           ) : null}
-          <CreateOrganizationRow />
+          <StartOrganizationRow />
         </div>
       ) : null}
     </div>

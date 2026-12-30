@@ -10,8 +10,8 @@ import {
   getGetV2GetPersonalOrganizationContextMockHandler,
   getGetV2GetPersonalOrganizationContextResponseMock,
   getGetV2ListOrganizationMembersMockHandler,
-  getPostV2CreateOrganizationMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -24,7 +24,6 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
-import { expectTypingKept } from "@/tests/integrations/typing";
 import { toast as sonner } from "sonner";
 
 import TeamPlacePage from "../[teamId]/page";
@@ -95,12 +94,14 @@ interface World {
   organizations?: Org[];
   invitations?: UserInvitationResponse[];
   canCreate?: boolean;
+  isPlanReady?: boolean;
 }
 
 function inOwnPlace({
   organizations = [],
   invitations = [],
   canCreate = false,
+  isPlanReady = false,
 }: World = {}) {
   useOrgTeamStore.setState({
     activeOrgID: OWN.id,
@@ -110,11 +111,16 @@ function inOwnPlace({
     isLoaded: true,
   });
   server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: true }),
     getGetV2ListPendingInvitationsForCurrentUserMockHandler(() => invitations),
     getGetV2ListOrganizationMembersMockHandler([]),
     getGetV2GetPersonalOrganizationContextMockHandler(
       getGetV2GetPersonalOrganizationContextResponseMock({
         can_create_organization: canCreate,
+        team_plan_ready: isPlanReady,
+        team_plan_organization_name: null,
+        team_plan_about: null,
+        team_plan_terms: null,
       }),
     ),
   );
@@ -171,9 +177,7 @@ describe("All teams in your own place", () => {
     expect(await screen.findByText(IN_YOUR_ACCOUNT)).toBeDefined();
     const row = await screen.findByRole("listitem");
     expect(within(row).getByText("12 members")).toBeDefined();
-    expect(
-      screen.queryByRole("button", { name: "Create organization" }),
-    ).toBeNull();
+    expect(screen.queryByText("Ask for a team plan")).toBeNull();
     const button = within(row).getByRole("button", { name: "Switch to Acme" });
     expect(button.textContent).toBe("Switch to Acme");
     await userEvent.click(button);
@@ -293,49 +297,61 @@ describe("All teams in your own place", () => {
     expect(screen.queryByRole("list")).toBeNull();
   });
 
-  it.each([
-    ["leaves the text to the server when it stays empty", "", null],
-    ["leaves it to the server when only spaces are typed", "  ", null],
-    ["sends what the company does", "We bake bread.", "We bake bread."],
-  ])("creating an organization %s", async (_, typed, sent) => {
+  it("lets somebody in no organization ask for a team plan", async () => {
     inOwnPlace({ canCreate: true });
-    const created: unknown[] = [];
-    server.use(
-      getPostV2CreateOrganizationMockHandler(async ({ request }) => {
-        created.push(await request.json());
-        return {
-          id: ACME.id,
-          name: "Acme Inc",
-          slug: "acme",
-          avatar_url: null,
-          description: null,
-          is_personal: false,
-          member_count: 1,
-          created_at: new Date("2026-12-29T10:00:00Z"),
-        };
-      }),
-    );
     render(<AllTeamsPage />);
+
+    const ask = await screen.findByRole("button", {
+      name: /^Ask for a team plan/,
+    });
+    expect(ask.textContent).toContain(
+      "To work with other people. We set it up with you.",
+    );
+    await userEvent.click(ask);
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "No team plan is set up for you yet",
+      }),
+    ).toBeDefined();
+  });
+
+  it("offers to create an organization on a server without payments", async () => {
+    inOwnPlace({ canCreate: true });
+    server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
+    render(<AllTeamsPage />);
+
     await userEvent.click(
       await screen.findByRole("button", { name: "Create organization" }),
     );
-    const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByLabelText("About the company (optional)")).toBeDefined();
-    await userEvent.type(dialog.getByLabelText("Name"), "Acme Inc");
-    const box = dialog.getByRole<HTMLTextAreaElement>("textbox", {
-      name: "About Acme Inc (optional)",
-      description: "Otto and your experts read this in every chat there.",
+
+    expect(
+      await screen.findByRole("dialog", { name: "Create organization" }),
+    ).toBeDefined();
+  });
+
+  it("has a team plan that waits after the invitations and before the organizations", async () => {
+    inOwnPlace({
+      organizations: [NORTHWIND],
+      invitations: [INVITATION],
+      isPlanReady: true,
     });
-    if (typed) await expectTypingKept(box, typed);
+    render(<AllTeamsPage />);
+
+    await screen.findByText("Your team plan is ready.");
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(within(rows[0]).getByText("Acme invited you")).toBeDefined();
+    expect(within(rows[2]).getByText("Northwind")).toBeDefined();
     await userEvent.click(
-      dialog.getByRole("button", { name: "Create organization" }),
+      within(rows[1]).getByRole("button", { name: "Create organization" }),
     );
 
-    await waitFor(() =>
-      expect(created).toEqual([
-        expect.objectContaining({ name: "Acme Inc", description: sent }),
-      ]),
-    );
+    expect(
+      await screen.findByRole("dialog", {
+        name: "One invitation is waiting for you",
+      }),
+    ).toBeDefined();
   });
 
   it("offers to try again when the organizations couldn't be read", async () => {

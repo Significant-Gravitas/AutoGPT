@@ -27,7 +27,7 @@ export function PlaceRow({ picture, name, line, ...props }: Props) {
           {name}
         </Text>
         {line ? (
-          <Text as="span" variant="small" tone="secondary" className="truncate">
+          <Text as="span" variant="small" tone="secondary">
             {line}
           </Text>
         ) : null}

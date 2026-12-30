@@ -6,7 +6,7 @@ import {
 import { environment } from "@/services/environment";
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
+import { useWaitingNews } from "../OrganizationSwitcher/useWaitingNews";
 import { MenuItemGroup } from "../../helpers";
 import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
@@ -47,7 +47,7 @@ export function AccountMenu({
   const [isOpen, setIsOpen] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
   const { isOn, isAlone, active, listState } = useOrganizationPlaces();
-  const { invitations } = useWaitingInvitations();
+  const news = useWaitingNews();
   // On a phone the chip on the page holds them, once they have loaded.
   const showsPlaces = isOn && (!isPhone || listState === "failed");
   // With no other place there is no chip.
@@ -65,7 +65,7 @@ export function AccountMenu({
       <PopoverTrigger asChild>
         <AccountMenuButton
           person={{ name: userName, handle: userHandle, avatarSrc }}
-          isInvited={invitations.length > 0 && !hasChip}
+          news={hasChip ? null : news}
           aria-controls={popupId}
           aria-haspopup="true"
         />

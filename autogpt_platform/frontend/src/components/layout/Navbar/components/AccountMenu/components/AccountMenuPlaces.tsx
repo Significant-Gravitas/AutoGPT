@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Org } from "@/services/org-team/store";
 import { Tick02Icon } from "@hugeicons/core-free-icons";
-import { CreateOrganizationRow } from "../../OrganizationSwitcher/components/CreateOrganizationRow";
+import { StartOrganizationRow } from "../../OrganizationSwitcher/components/StartOrganizationRow";
 import { InvitationRows } from "../../OrganizationSwitcher/components/InvitationRows";
 import { OrganizationButtons } from "../../OrganizationSwitcher/components/OrganizationButtons";
 import { SwitchToList } from "../../OrganizationSwitcher/components/SwitchToList";
@@ -45,7 +45,7 @@ export function AccountMenuPlaces({ person, onSwitch }: Props) {
         <OwnCard person={person} org={active} isKnown={isInOwnPlace} />
       )}
       {isAlone ? (
-        <CreateOrganizationRow />
+        <StartOrganizationRow />
       ) : (
         <>
           <div className="mx-1 my-1 h-px bg-surface-active" />

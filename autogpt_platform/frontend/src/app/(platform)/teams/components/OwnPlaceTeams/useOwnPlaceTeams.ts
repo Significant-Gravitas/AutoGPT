@@ -1,5 +1,7 @@
-import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useStartOffer } from "@/components/contextual/StartOrganization/useStartOffer";
+import { useWaitingPlan } from "@/components/contextual/StartOrganization/useWaitingPlan";
 import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
+import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useCanCreateOrganization } from "@/services/org-team/useCanCreateOrganization";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
@@ -7,20 +9,23 @@ export function useOwnPlaceTeams() {
   const { organizations } = useOrganizationPlaces();
   const { invitations, isLoading: isLoadingInvitations } =
     useWaitingInvitations();
+  const { isLoading: isLoadingPlan } = useWaitingPlan();
+  const { isPending: isLoadingPayment } = usePlatformPayment();
+  const canCreate = useCanCreateOrganization();
+  const offer = useStartOffer();
   const hasOrganization = organizations.length > 0;
-  const mayAsk = !isLoadingInvitations && !hasOrganization;
-  const isNothingWaiting = mayAsk && invitations.length === 0;
-  const canCreate = useCanCreateOrganization({ enabled: isNothingWaiting });
-  const { isLoading: isLoadingAccess } = useGetV2GetPersonalOrganizationContext(
-    { query: { enabled: isNothingWaiting } },
-  );
+  const hasPlan = offer?.kind === "plan";
+  const hasRows = invitations.length > 0 || hasPlan || hasOrganization;
+  const ask = canCreate && !hasRows ? offer : null;
 
   return {
     organizations,
     invitations,
     hasOrganization,
-    canCreate: isNothingWaiting && canCreate,
-    isLoading: isLoadingInvitations || isLoadingAccess,
-    isEmpty: isNothingWaiting && !canCreate,
+    hasPlan,
+    // The way in for somebody who has no other.
+    ask,
+    isLoading: isLoadingInvitations || isLoadingPlan || isLoadingPayment,
+    isEmpty: !hasRows && ask === null,
   };
 }

@@ -74,6 +74,8 @@ const GLOBEX: UserInvitationResponse = {
   is_admin: true,
   expires_at: new Date("2026-12-26T12:00:00Z"),
 };
+const ASK =
+  "Ask for a team planTo work with other people. We set it up with you.";
 const ME = "user-nicholas";
 const DESKTOP_WIDTH = window.innerWidth;
 let queryClient: QueryClient;
@@ -146,11 +148,15 @@ function iAmInvited(...invitations: UserInvitationResponse[]) {
   );
 }
 
-function mayCreate(can_create_organization: boolean) {
+function mayCreate(can_create_organization: boolean, isPlanReady = false) {
   server.use(
     getGetV2GetPersonalOrganizationContextMockHandler(
       getGetV2GetPersonalOrganizationContextResponseMock({
         can_create_organization,
+        team_plan_ready: isPlanReady,
+        team_plan_organization_name: null,
+        team_plan_about: null,
+        team_plan_terms: null,
       }),
     ),
   );
@@ -254,11 +260,11 @@ test("an owner sees their organization first, then where else they can go, then 
       .getAttribute("href"),
   ).toBe("/settings/organization?tab=invitations");
 
-  await screen.findByRole("button", { name: "Create organization" });
+  await screen.findByTestId("start-organization-row");
   expect(rows()).toEqual([
     "NNorthwind7 members",
     expect.stringMatching(/NicholasPersonal · just you$/),
-    "Create organization",
+    ASK,
   ]);
   expect(within(menu).getByText("Nicholas · nicholas@acme.com")).toBeDefined();
   expect(ownLinks(menu)).toEqual(["Your settings"]);
@@ -439,12 +445,8 @@ test("in their own place the card is the person, and every organization is one p
   expect(within(card()).getByText("Nicholas")).toBeDefined();
   expect(within(card()).getByText("Personal · just you")).toBeDefined();
   expect(within(card()).queryByRole("link")).toBeNull();
-  await screen.findByRole("button", { name: "Create organization" });
-  expect(rows()).toEqual([
-    "AAcme12 members",
-    "NNorthwind7 members",
-    "Create organization",
-  ]);
+  await screen.findByTestId("start-organization-row");
+  expect(rows()).toEqual(["AAcme12 members", "NNorthwind7 members", ASK]);
 });
 
 test("picking a place opens it and closes the menu", async () => {
@@ -495,10 +497,27 @@ test("a name too long for a button stands whole in the card alone", async () => 
   ).toBeDefined();
 });
 
-test("offers to create an organization only while the server lets them", async () => {
+test.each([
+  ["a plan that waits", true, "Create organizationYour team plan is ready."],
+  ["no plan", false, ASK],
+])(
+  "the last row, with %s, is there whoever may create",
+  async (_, isPlanReady, words) => {
+    mayCreate(false, isPlanReady);
+    inPlaces(ACME, [OWN, ACME]);
+    await openMenu();
+
+    await screen.findByTestId("start-organization-row");
+    expect(rows().at(-1)).toBe(words);
+  },
+);
+
+test("without payments it creates an organization, only while the server lets them", async () => {
+  server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
   inPlaces(ACME, [OWN, ACME]);
   await openMenu();
-  await screen.findByRole("button", { name: "Create organization" });
+  await screen.findByTestId("start-organization-row");
+  expect(rows().at(-1)).toBe("Create organization");
 
   mayCreate(false);
   await queryClient.invalidateQueries({
@@ -506,23 +525,39 @@ test("offers to create an organization only while the server lets them", async (
   });
 
   await waitFor(() =>
-    expect(
-      screen.queryByRole("button", { name: "Create organization" }),
-    ).toBeNull(),
+    expect(screen.queryByTestId("start-organization-row")).toBeNull(),
   );
 });
 
-test("Create organization opens its dialog", async () => {
+test.each([
+  ["asks for a plan", false, "No team plan is set up for you yet"],
+  ["starts with the plan that waits", true, "Your team plan is ready"],
+])("the last row opens the dialog that %s", async (_, isPlanReady, name) => {
+  mayCreate(true, isPlanReady);
   inPlaces(ACME, [OWN, ACME]);
   await openMenu();
 
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Create organization" }),
-  );
+  await userEvent.click(await screen.findByTestId("start-organization-row"));
+
+  expect(await screen.findByRole("dialog", { name })).toBeDefined();
+});
+
+test("the invited aren't told to ask for a plan, but hear of one that is ready", async () => {
+  iAmInvited(BRIGHTBOOKS);
+  inPlaces(OWN, [OWN]);
+  await openMenu();
+  await screen.findByTestId("invitation-row");
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(screen.queryByTestId("start-organization-row")).toBeNull();
+
+  mayCreate(true, true);
+  await queryClient.invalidateQueries({
+    queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
+  });
 
   expect(
-    await screen.findByRole("dialog", { name: "Create organization" }),
-  ).toBeDefined();
+    (await screen.findByTestId("start-organization-row")).textContent,
+  ).toContain("Your team plan is ready.");
 });
 
 test("shows rows on their way while the organizations load", async () => {
@@ -587,8 +622,8 @@ test("takes no personal organization for the person's own until the server names
   useOrgTeamStore.setState({ personalOrgID: null });
   await openMenu();
 
-  await screen.findByRole("button", { name: "Create organization" });
-  expect(rows()).toEqual(["NNorthwind7 members", "Create organization"]);
+  await screen.findByTestId("start-organization-row");
+  expect(rows()).toEqual(["NNorthwind7 members", ASK]);
 });
 
 test("a personal organization, open, is nobody's in particular until it is known whose", async () => {
@@ -642,14 +677,14 @@ test("a menu opened before the list loaded places the person once it has", async
   expect(card().getAttribute("aria-current")).toBe("true");
 });
 
-test("someone in no organization reads that they are on their own, and can create one", async () => {
+test("someone in no organization reads that they are on their own, and can ask for a plan", async () => {
   inPlaces(OWN, [OWN]);
   const menu = await openMenu();
 
   expect(within(card()).getByText("Nicholas")).toBeDefined();
   expect(within(card()).getByText("Personal · just you")).toBeDefined();
   expect(
-    await screen.findByRole("button", { name: "Create organization" }),
+    await screen.findByRole("button", { name: /^Ask for a team plan/ }),
   ).toBeDefined();
   expect(screen.queryByText("Switch to")).toBeNull();
   expect(ownLinks(menu)).toEqual(["Profile", "Settings", "Billing"]);
@@ -662,7 +697,7 @@ test("on a phone, with no chip, someone in no organization finds the same in the
   expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
   expect(within(menu).getByText("Personal")).toBeDefined();
   expect(
-    await screen.findByRole("button", { name: "Create organization" }),
+    await screen.findByRole("button", { name: /^Ask for a team plan/ }),
   ).toBeDefined();
   expect(ownLinks(menu)).toEqual(["Profile", "Settings", "Billing"]);
 });
@@ -787,9 +822,8 @@ test("on a phone the menu has the invitation of somebody on their own, who has n
   expect(words([await screen.findByTestId("invitation-row")])).toEqual([
     BRIGHTBOOKS_ROW,
   ]);
-  expect(
-    screen.queryByRole("button", { name: "Create organization" }),
-  ).toBeNull();
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(screen.queryByTestId("start-organization-row")).toBeNull();
 });
 
 test("on a phone with a chip, the menu leaves the invitation and the dot to it", async () => {
@@ -814,7 +848,9 @@ test.each([
     await menuButton();
 
     expect(
-      await screen.findByRole("button", { name: /An invitation is waiting$/ }),
+      await screen.findByRole("button", {
+        name: /An invitation is waiting\.$/,
+      }),
     ).toBeDefined();
   },
 );
@@ -831,4 +867,14 @@ test("invitations that couldn't be read leave the button and the menu as they ar
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   expect(screen.queryByTestId("invitation-row")).toBeNull();
   expect(screen.queryByRole("button", { name: /is waiting/ })).toBeNull();
+});
+
+test("the button says that a team plan waits", async () => {
+  mayCreate(true, true);
+  inPlaces(ACME, [OWN, ACME]);
+  await menuButton();
+
+  expect(
+    await screen.findByRole("button", { name: /Your team plan is ready\.$/ }),
+  ).toBeDefined();
 });

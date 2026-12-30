@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { AskRow } from "./components/AskRow";
 import { InvitationRow } from "./components/InvitationRow";
 import { OrganizationRow } from "./components/OrganizationRow";
+import { PlanRow } from "./components/PlanRow";
 import { useOwnPlaceTeams } from "./useOwnPlaceTeams";
 
 /** All teams in the person's own place, which has none: the ways to where
@@ -15,7 +16,8 @@ export function OwnPlaceTeams() {
     organizations,
     invitations,
     hasOrganization,
-    canCreate,
+    hasPlan,
+    ask,
     isLoading,
     isEmpty,
   } = useOwnPlaceTeams();
@@ -56,15 +58,16 @@ export function OwnPlaceTeams() {
           {invitations.map((invitation) => (
             <InvitationRow key={invitation.id} invitation={invitation} />
           ))}
+          {hasPlan ? <PlanRow isFirstStep={invitations.length === 0} /> : null}
           {organizations.map((org) => (
             <OrganizationRow
               key={org.id}
               org={org}
               organizations={organizations}
-              isFirstStep={invitations.length === 0}
+              isFirstStep={invitations.length === 0 && !hasPlan}
             />
           ))}
-          {canCreate ? <AskRow /> : null}
+          {ask ? <AskRow offer={ask} /> : null}
         </ul>
       )}
     </main>

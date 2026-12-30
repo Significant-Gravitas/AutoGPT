@@ -144,6 +144,7 @@ beforeEach(() => {
     getGetV2GetPersonalOrganizationContextMockHandler(
       getGetV2GetPersonalOrganizationContextResponseMock({
         can_create_organization: true,
+        team_plan_ready: false,
       }),
     ),
     http.get("*/api/store/profile", () =>
@@ -341,7 +342,7 @@ test("a waiting invitation puts a dot on the chip and comes first in its sheet",
   openPage("/library");
   expect(
     await screen.findByRole("button", {
-      name: /Acme ?An invitation is waiting$/,
+      name: /Acme ?An invitation is waiting\.$/,
     }),
   ).toBeDefined();
   const sheet = await openSheet();
