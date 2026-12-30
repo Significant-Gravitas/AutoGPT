@@ -66,7 +66,11 @@ export function NewMenu({ selectedFolderId, selectedFolderName }: Props) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-44">
           {uploadOffReason ? (
-            <OffMenuItem label="Upload file" reason={uploadOffReason} />
+            <OffMenuItem
+              label="Upload file"
+              reason={uploadOffReason}
+              icon={Upload03Icon}
+            />
           ) : (
             <DropdownMenuItem
               onSelect={openFilePicker}
