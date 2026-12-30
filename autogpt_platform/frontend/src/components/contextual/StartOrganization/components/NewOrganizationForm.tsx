@@ -4,9 +4,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { InvitationList } from "@/components/contextual/InvitationSheet/components/InvitationList";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import { createLabel } from "../helpers";
+import { createLabel, type WaitingPlan } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
-import type { WaitingPlan } from "../useWaitingPlan";
 import { OrganizationFields } from "./OrganizationFields";
 import { PlanFacts } from "./PlanFacts";
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import type { WaitingPlanTerms } from "@/app/api/__generated__/models/waitingPlanTerms";
 import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
 import { slugify } from "@/components/contextual/CreateOrgDialog/schema";
@@ -23,6 +24,24 @@ export const newOrganizationSchema = z.object({
 });
 
 export type NewOrganizationValues = z.infer<typeof newOrganizationSchema>;
+
+/** The team plan that starts with the organization its buyer creates. */
+export interface WaitingPlan {
+  /** The name the organization has to have, when the plan was set up for one. */
+  name: string | null;
+  /** What AutoGPT wrote about the company. */
+  about: string | null;
+  /** What it gives; null when that couldn't be read. */
+  terms: WaitingPlanTerms | null;
+}
+
+export function toWaitingPlan(context: DefaultOrgResponse): WaitingPlan {
+  return {
+    name: context.team_plan_organization_name ?? null,
+    about: context.team_plan_about ?? null,
+    terms: context.team_plan_terms ?? null,
+  };
+}
 
 /** What the plan gives, a row for each fact there is. */
 export function planFacts(terms: WaitingPlanTerms, hasCredits: boolean) {

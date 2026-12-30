@@ -25,14 +25,14 @@ interface Args {
   /** It is created only together with the team plan that waits. */
   isForPlan: boolean;
   /** No plan can start with it, so nothing was created. */
-  onPlanRefused: (name: string) => Promise<void>;
+  onPlanRefused: (name: string, error: unknown) => Promise<void>;
   onBusyChange?: (isBusy: boolean) => void;
 }
 
 /** Names an organization, creates it and opens it. */
 export function useNewOrganization({
   lockedName,
-  about,
+  about: latestAbout,
   isForPlan,
   onPlanRefused,
   onBusyChange,
@@ -40,6 +40,8 @@ export function useNewOrganization({
   const { openOrganization } = useOrganizationNavigation();
   const create = usePostV2CreateOrganization();
   const [isCreating, setIsCreatingState] = useState(false);
+  // A text AutoGPT writes later never takes the place of what is being typed.
+  const [about] = useState(latestAbout);
   const form = useForm<NewOrganizationValues>({
     resolver: zodResolver(newOrganizationSchema),
     defaultValues: { name: lockedName ?? "", about: about ?? "" },
@@ -85,8 +87,9 @@ export function useNewOrganization({
       setOrgs([...orgs, normalizeOrg(org)]);
       await openOrganization(org.id);
     } catch (error) {
-      if (isForPlan && isPlanRefusal(error)) await onPlanRefused(values.name);
-      else form.setError("name", { message: creationError(error) });
+      if (isForPlan && isPlanRefusal(error)) {
+        await onPlanRefused(values.name, error);
+      } else form.setError("name", { message: creationError(error) });
     } finally {
       setIsCreating(false);
     }

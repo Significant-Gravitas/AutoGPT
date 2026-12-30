@@ -2,6 +2,8 @@ import {
   type getV2GetPersonalOrganizationContextResponse,
   useGetV2GetPersonalOrganizationContext,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
+import { toWaitingPlan } from "@/components/contextual/StartOrganization/helpers";
 import { useLastKnown } from "./useLastKnown";
 
 // How soon a page that waits on a team plan notices that an admin changed or
@@ -26,22 +28,24 @@ export function getTeamPlanRefresh(
  * waited at first: an admin may set one up any time. Null while not `enabled`.
  */
 export function useWaitingTeamPlan(watch?: { enabled: boolean }) {
+  const isAnswering = useIsAnsweringInvitation();
   const { data } = useGetV2GetPersonalOrganizationContext({
     query: {
       ...(watch && { enabled: watch.enabled, staleTime: 0 }),
-      refetchInterval: ({ state }) =>
-        watch ? TEAM_PLAN_REFRESH_MS : getTeamPlanRefresh(state.data),
+      refetchInterval: ({ state }) => {
+        if (isAnswering) return false;
+        return watch ? TEAM_PLAN_REFRESH_MS : getTeamPlanRefresh(state.data);
+      },
       select: (res) =>
         res.status === 200
           ? {
               isWaiting: res.data.team_plan_waiting,
-              organizationName: res.data.team_plan_organization_name ?? null,
-              about: res.data.team_plan_about ?? null,
+              plan: toWaitingPlan(res.data),
             }
           : null,
     },
   });
-  const plan = useLastKnown(data, data?.isWaiting !== null);
+  const known = useLastKnown(data, data?.isWaiting !== null);
   if (watch && !watch.enabled) return null;
-  return plan?.isWaiting ? plan : null;
+  return known?.isWaiting ? known.plan : null;
 }

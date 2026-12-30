@@ -25,9 +25,7 @@ export function useOnboardingPage() {
   const goToStep = useOnboardingWizardStore((s) => s.goToStep);
 
   const {
-    teamPlanWaiting,
-    teamPlanOrganizationName,
-    teamPlanAbout,
+    teamPlan,
     steps,
     preparingStep,
     totalSteps,
@@ -176,13 +174,7 @@ export function useOnboardingPage() {
     progressError: progress.error,
     progressConflict: progress.conflict,
     retryProgress: progress.retry,
-    teamPlanWaiting: teamPlanWaiting || laterTeamPlan !== null,
-    teamPlanOrganizationName: teamPlanWaiting
-      ? teamPlanOrganizationName
-      : (laterTeamPlan?.organizationName ?? null),
-    teamPlanAbout: teamPlanWaiting
-      ? teamPlanAbout
-      : (laterTeamPlan?.about ?? null),
+    teamPlan: teamPlan ?? laterTeamPlan,
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),

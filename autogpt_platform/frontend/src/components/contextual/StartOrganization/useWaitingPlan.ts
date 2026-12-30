@@ -2,6 +2,8 @@ import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/
 import { okData } from "@/app/api/helpers";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 
+import { toWaitingPlan } from "./helpers";
+
 /**
  * The team plan AutoGPT set up for the person, which starts with their
  * organization. The server's "unknown" and an answer that never came count as
@@ -15,12 +17,7 @@ export function useWaitingPlan() {
       retry: 1,
       select: (response) => {
         const context = okData(response);
-        if (!context?.team_plan_ready) return null;
-        return {
-          name: context.team_plan_organization_name ?? null,
-          about: context.team_plan_about ?? null,
-          terms: context.team_plan_terms ?? null,
-        };
+        return context?.team_plan_ready ? toWaitingPlan(context) : null;
       },
     },
   });
@@ -30,7 +27,3 @@ export function useWaitingPlan() {
     refetch,
   };
 }
-
-export type WaitingPlan = NonNullable<
-  ReturnType<typeof useWaitingPlan>["plan"]
->;

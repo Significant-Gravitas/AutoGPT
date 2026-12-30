@@ -1,15 +1,16 @@
 import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { useLastKnown } from "@/app/(platform)/PaywallGate/useLastKnown";
 import { getTeamPlanRefresh } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
+import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
+import { toWaitingPlan } from "@/components/contextual/StartOrganization/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useState } from "react";
 import { useFrozenPerUser } from "./useFrozenPerUser";
 
 const NO_COVER = {
   coveringOrgID: null,
-  teamPlanWaiting: false,
-  teamPlanOrganizationName: null,
-  teamPlanAbout: null,
+  isPlanWaiting: false,
+  plan: null,
 };
 
 /**
@@ -25,11 +26,9 @@ const NO_COVER = {
  * such a switch, and remounts the page, which reads it once more. `hasPayment`
  * is null until the payment setting is known.
  *
- * `teamPlanWaiting`: a team plan is ready for them and starts with the
- * organization they create, which comes before the wizard. It would otherwise
- * ask them to buy a plan of their own first. `teamPlanOrganizationName` is the
- * name that organization has to have, when the plan was set up for one, and
- * `teamPlanAbout` what AutoGPT wrote about the company.
+ * `teamPlan`: one is ready for them and starts with the organization they
+ * create, which comes before the wizard. It would otherwise ask them to buy a
+ * plan of their own first.
  */
 export function useCoveringOrganization(
   userID: string | null,
@@ -37,6 +36,7 @@ export function useCoveringOrganization(
 ) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const asking = !!hasPayment && !!userID;
+  const isAnswering = useIsAnsweringInvitation();
   // An answer the read updated after the wizard mounted is fresh, judged by
   // when it was updated. Opening the covering organization switches the
   // workspace, which remounts the page and resets every query, and that reset
@@ -50,15 +50,14 @@ export function useCoveringOrganization(
       // A read that fails lays the wizard out as for no cover, the plan step
       // included, rather than hold it through retries.
       retry: false,
-      refetchInterval: ({ state }) => getTeamPlanRefresh(state.data),
+      refetchInterval: ({ state }) =>
+        isAnswering ? false : getTeamPlanRefresh(state.data),
       select: (res) =>
         res.status === 200
           ? {
               coveringOrgID: res.data.covering_org_id ?? null,
-              teamPlanWaiting: res.data.team_plan_waiting,
-              teamPlanOrganizationName:
-                res.data.team_plan_organization_name ?? null,
-              teamPlanAbout: res.data.team_plan_about ?? null,
+              isPlanWaiting: res.data.team_plan_waiting,
+              plan: toWaitingPlan(res.data),
             }
           : null,
     },
@@ -66,7 +65,7 @@ export function useCoveringOrganization(
   // The waiting page isn't the wizard: it follows the plan, and once none waits
   // the wizard is laid out from a fresh answer. A look that couldn't be read
   // says nothing of the plan.
-  const latest = useLastKnown(query.data, query.data?.teamPlanWaiting !== null);
+  const latest = useLastKnown(query.data, query.data?.isPlanWaiting !== null);
   const [hasStoppedWaiting, setHasStoppedWaiting] = useState(false);
   const answer = useFrozenPerUser(
     userID && hasStoppedWaiting ? `${userID}:plan-gone` : userID,
@@ -74,8 +73,8 @@ export function useCoveringOrganization(
       (!asking || query.dataUpdatedAt >= mountedAt || query.isError),
     () => (asking ? (query.data ?? NO_COVER) : NO_COVER),
   );
-  const waiting = answer?.teamPlanWaiting ? (latest ?? answer) : null;
-  if (waiting && !waiting.teamPlanWaiting && !hasStoppedWaiting) {
+  const waiting = answer?.isPlanWaiting ? (latest ?? answer) : null;
+  if (waiting && !waiting.isPlanWaiting && !hasStoppedWaiting) {
     setHasStoppedWaiting(true);
   }
   const coveringOrgID = answer?.coveringOrgID ?? null;
@@ -92,8 +91,6 @@ export function useCoveringOrganization(
   return {
     isReady: answer !== null && (!coveringOrgID || !!hasOpened),
     coversOpenOrg: isOpen,
-    teamPlanWaiting: waiting?.teamPlanWaiting ?? false,
-    teamPlanOrganizationName: waiting?.teamPlanOrganizationName ?? null,
-    teamPlanAbout: waiting?.teamPlanAbout ?? null,
+    teamPlan: waiting?.isPlanWaiting ? waiting.plan : null,
   };
 }

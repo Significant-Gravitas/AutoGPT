@@ -206,34 +206,24 @@ describe("Choose your plan, in the personal organization of someone a company's 
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
   });
 
-  it("opens the organization form, under the plan's name, for a buyer whose team plan waits", async () => {
+  it("shows the plan and its organization's form, under the name it was set up for, to a buyer whose team plan waits", async () => {
     covering(null, true);
     render(<PaywallGate>protected</PaywallGate>);
 
     expect(
       await screen.findByRole("dialog", { name: "Your team plan is ready" }),
     ).toBeDefined();
-    const notice = screen.getByText(
-      "Create your organization to start using it.",
-    );
     // Nothing to buy beside it.
     expect(screen.queryByText("Choose your plan")).toBeNull();
     expect(screen.queryByRole("button", { name: "Start Pro" })).toBeNull();
+    expect(screen.getByText("Acme")).toBeDefined();
     expect(
-      screen.queryByRole("dialog", { name: "Create organization" }),
-    ).toBeNull();
-    fireEvent.click(
-      within(notice.parentElement!).getByRole("button", {
-        name: "Create organization",
-      }),
-    );
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Create organization" }),
-    );
-    const name = dialog.getByLabelText("Name");
-    expect(name).toHaveProperty("value", "Acme");
-    expect(name).toHaveProperty("readOnly", true);
-    expect(dialog.getByLabelText("URL slug")).toHaveProperty("value", "acme");
+      screen.getByText("AutoGPT set this name. You can rename it afterwards."),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Create Acme" })).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Back to billing" }),
+    ).toBeDefined();
   });
 
   it("creates the organization of a plan whose name has no Latin letters", async () => {
@@ -255,17 +245,8 @@ describe("Choose your plan, in the personal organization of someone a company's 
       }),
     );
     render(<PaywallGate>protected</PaywallGate>);
-    const notice = await screen.findByText(/Create your organization to start/);
     fireEvent.click(
-      within(notice.parentElement!).getByRole("button", {
-        name: "Create organization",
-      }),
-    );
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Create organization" }),
-    );
-    fireEvent.click(
-      dialog.getByRole("button", { name: "Create organization" }),
+      await screen.findByRole("button", { name: "Create 東京商事" }),
     );
 
     await waitFor(() =>
@@ -283,19 +264,15 @@ describe("Choose your plan, in the personal organization of someone a company's 
     try {
       covering(null, true, "Acme");
       render(<PaywallGate>protected</PaywallGate>);
-      const notice = await screen.findByText(
-        /Create your organization to start/,
-      );
-      fireEvent.click(
-        within(notice.parentElement!).getByRole("button", {
-          name: "Create organization",
-        }),
-      );
-      expect(await screen.findByDisplayValue("Acme")).toBeDefined();
+      expect(
+        await screen.findByRole("button", { name: "Create Acme" }),
+      ).toBeDefined();
 
       covering(null, true, "Globex");
       await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
-      expect(await screen.findByDisplayValue("Globex")).toBeDefined();
+      expect(
+        await screen.findByRole("button", { name: "Create Globex" }),
+      ).toBeDefined();
 
       let failed = 0;
       for (const answer of [
@@ -321,7 +298,9 @@ describe("Choose your plan, in the personal organization of someone a company's 
         await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
         await waitFor(() => expect(failed).toBeGreaterThan(before));
         await vi.advanceTimersByTimeAsync(1_000);
-        expect(screen.getByDisplayValue("Globex")).toBeDefined();
+        expect(
+          screen.getByRole("button", { name: "Create Globex" }),
+        ).toBeDefined();
       }
 
       covering(null);

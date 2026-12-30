@@ -1,9 +1,7 @@
 import { useState } from "react";
 
-import {
-  useWaitingPlan,
-  type WaitingPlan,
-} from "@/components/contextual/StartOrganization/useWaitingPlan";
+import type { WaitingPlan } from "@/components/contextual/StartOrganization/helpers";
+import { useWaitingPlan } from "@/components/contextual/StartOrganization/useWaitingPlan";
 import { Key, storage } from "@/services/storage/local-storage";
 
 export function usePlanBar() {

@@ -5,6 +5,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useCanDeleteAccount } from "@/components/organisms/DeleteAccountFlow/useCanDeleteAccount";
+import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
 import { SubscriptionPlans } from "@/components/organisms/SubscriptionPlans/SubscriptionPlans";
 import { TrialCardContent } from "@/components/organisms/TrialCard/TrialCard";
 import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/PaymentRecoveryCard";
@@ -17,13 +18,17 @@ import { DeleteAccountButton } from "./components/DeleteAccountButton/DeleteAcco
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
 import { PaywallPlanChoices } from "./components/PaywallPlanChoices";
 import { PaywallHeader } from "./components/PaywallHeader";
-import { TeamPlanNotice } from "./components/TeamPlanNotice";
 import { usePaywallModal } from "./usePaywallModal";
 import { useWaitingTeamPlan } from "./useWaitingTeamPlan";
 
 function getTitle(paymentFailed: boolean, hasTeamPlan: boolean) {
   if (paymentFailed) return "Your plan";
   return hasTeamPlan ? "Your team plan is ready" : "Choose your plan";
+}
+
+function getMaxWidth(hasTrialOffer: boolean, hasTeamPlan: boolean) {
+  if (hasTeamPlan) return "576px";
+  return hasTrialOffer ? "1120px" : "700px";
 }
 
 export function PaywallModal() {
@@ -59,10 +64,10 @@ export function PaywallModal() {
       variant="compact"
       title={getTitle(recovery.paymentFailed, !!teamPlan)}
       styling={{
-        maxWidth:
-          trialOffer && !recovery.paymentFailed && !teamPlan
-            ? "1120px"
-            : "700px",
+        maxWidth: getMaxWidth(
+          !!trialOffer && !recovery.paymentFailed,
+          !!teamPlan,
+        ),
       }}
       controlled={{
         isOpen: true,
@@ -100,11 +105,8 @@ export function PaywallModal() {
             </>
           ) : teamPlan ? (
             <>
-              <TeamPlanNotice
-                organizationName={teamPlan.organizationName}
-                about={teamPlan.about}
-              />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
+              <TeamPlanForm plan={teamPlan} />
             </>
           ) : (
             <>

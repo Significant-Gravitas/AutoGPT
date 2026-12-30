@@ -358,15 +358,10 @@ describe("onboarding for someone a team organization's plan covers", () => {
         });
       }),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create your organization" }),
-    );
-    fireEvent.change(await screen.findByLabelText("Name"), {
+    fireEvent.change(screen.getByLabelText("Organization name"), {
       target: { value: "Acme" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create organization" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
 
     await waitFor(() =>
       expect(created).toMatchObject({ name: "Acme", for_team_plan: true }),
@@ -400,9 +395,6 @@ describe("onboarding for someone a team organization's plan covers", () => {
         }),
       );
       render(<OnboardingPage />);
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Create your organization" }),
-      );
       const box = await screen.findByRole<HTMLTextAreaElement>("textbox", {
         name: "About Acme (optional)",
         description: /AutoGPT wrote this when it set up your plan/,
@@ -411,9 +403,7 @@ describe("onboarding for someone a team organization's plan covers", () => {
 
       if (typed) await expectTypingKept(box, typed);
       else fireEvent.change(box, { target: { value: "" } });
-      fireEvent.click(
-        screen.getByRole("button", { name: "Create organization" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
 
       await waitFor(() =>
         expect(created).toMatchObject({ name: "Acme", description: sent }),
@@ -441,12 +431,7 @@ describe("onboarding for someone a team organization's plan covers", () => {
       }),
     );
     render(<OnboardingPage />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Create your organization" }),
-    );
-    const create = await screen.findByRole("button", {
-      name: "Create organization",
-    });
+    const create = await screen.findByRole("button", { name: "Create Acme" });
     const looks = readsOfTheAccount;
     fireEvent.click(create);
     await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
@@ -459,16 +444,12 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(screen.queryByText(/AutoGPT wrote this/)).toBeNull();
 
     await waitFor(() => expect(create).toHaveProperty("disabled", false));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Create your organization" }),
-    );
+    cleanup();
+    render(<OnboardingPage />);
     expect(
       await screen.findByLabelText("About Acme (optional)"),
     ).toHaveProperty("value", "We bake bread.");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create organization" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Create Acme" }));
     await waitFor(() => expect(sent).toHaveLength(3));
     expect(sent[2]).toMatchObject({ description: "We bake bread." });
   });
@@ -476,41 +457,41 @@ describe("onboarding for someone a team organization's plan covers", () => {
   it("follows the plan while they wait: a new name, a look that fails, then no plan, which lays out the wizard", async () => {
     serveAccount({ covered: false, teamPlanWaiting: true });
     render(<OnboardingPage />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Create your organization" }),
-    );
-    fireEvent.change(await screen.findByLabelText("Name"), {
+    fireEvent.change(await screen.findByLabelText("Organization name"), {
       target: { value: "Acme" },
     });
-    function refuse(next: Parameters<typeof serveAccount>[0]) {
+    function refuse(name: string, next: Parameters<typeof serveAccount>[0]) {
       server.use(
         http.post("*/api/orgs", () => {
           serveAccount(next);
           return HttpResponse.json({ detail: "Not ready" }, { status: 409 });
         }),
       );
-      fireEvent.click(
-        screen.getByRole("button", { name: "Create organization" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name }));
     }
 
-    refuse({ covered: false, teamPlanWaiting: true, teamPlanName: "Globex" });
-    expect(await screen.findByText(/^Create Globex to start\./)).toBeDefined();
-    await waitFor(() =>
-      expect(screen.getByLabelText("Name")).toHaveProperty("value", "Globex"),
-    );
+    refuse("Create Acme", {
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Globex",
+    });
+    const globex = { name: "Create Globex" };
+    expect(await screen.findByRole("button", globex)).toBeDefined();
+    expect(
+      screen.getByText("AutoGPT set this name. You can rename it afterwards."),
+    ).toBeDefined();
 
     const looks = readsOfTheAccount;
-    refuse({ covered: false, teamPlanWaiting: null });
+    refuse(globex.name, { covered: false, teamPlanWaiting: null });
     await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Create organization" }),
-      ).toHaveProperty("disabled", false),
+      expect(screen.getByRole("button", globex)).toHaveProperty(
+        "disabled",
+        false,
+      ),
     );
-    expect(screen.getByText(/^Create Globex to start\./)).toBeDefined();
 
-    refuse({ covered: false });
+    refuse(globex.name, { covered: false });
     expect(await screen.findByTestId("step-team")).toBeDefined();
     expect(screen.queryByText("Your team plan is ready")).toBeNull();
   });
@@ -545,7 +526,9 @@ describe("onboarding for someone a team organization's plan covers", () => {
       teamPlanName: "Acme",
     });
     await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
-    expect(await screen.findByText(/^Create Acme to start\./)).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Create Acme" }),
+    ).toBeDefined();
     expect(screen.queryByTestId("step-subscription")).toBeNull();
 
     serveAccount({ covered: false });

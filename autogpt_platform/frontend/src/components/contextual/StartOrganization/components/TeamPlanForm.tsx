@@ -1,0 +1,53 @@
+import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
+
+import { createLabel, type WaitingPlan } from "../helpers";
+import { useNewOrganization } from "../useNewOrganization";
+import { useTeamPlanRefusal } from "../useTeamPlanRefusal";
+import { OrganizationFields } from "./OrganizationFields";
+import { PlanFacts } from "./PlanFacts";
+
+interface Props {
+  plan: WaitingPlan;
+}
+
+/**
+ * The same form as the dialog's, for the buyer's first page and the paywall,
+ * which show it as long as the plan waits.
+ */
+export function TeamPlanForm({ plan }: Props) {
+  // A plan for another name is another form.
+  return <Form key={plan.name} plan={plan} />;
+}
+
+function Form({ plan }: Props) {
+  const { handlePlanRefused } = useTeamPlanRefusal();
+  const organization = useNewOrganization({
+    lockedName: plan.name,
+    about: plan.about,
+    isForPlan: true,
+    onPlanRefused: handlePlanRefused,
+  });
+  const { isCreating, lockedName, name } = organization;
+
+  return (
+    <form
+      noValidate
+      className="flex w-full flex-col gap-5 text-left"
+      onSubmit={organization.handleSubmit}
+    >
+      <PlanFacts terms={plan.terms} isLoading={false} hasCredits />
+      <OrganizationFields organization={organization} />
+      <div className="flex flex-col gap-3">
+        <Button type="submit" className="w-full" loading={isCreating}>
+          {createLabel(lockedName ?? name)}
+        </Button>
+        {lockedName ? null : (
+          <Text variant="small" tone="muted" className="text-center">
+            You can rename it later.
+          </Text>
+        )}
+      </div>
+    </form>
+  );
+}
