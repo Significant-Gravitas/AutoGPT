@@ -86,11 +86,20 @@ export function PanelCharges({ scope, days }: Props) {
           </ul>
           {history.view === "billing" && !scope.person?.isYou ? (
             <Text variant="small" tone="secondary" className="mt-1">
-              {`Which workflow it was is shown to the person who ran it, ${scope.team?.id ? `${scope.team.name}'s` : "their"} team admins, the owner and admins.`}
+              {detailsShownTo(scope)}
             </Text>
           ) : null}
         </>
       )}
     </section>
   );
+}
+
+function detailsShownTo({ team }: ChargesScope) {
+  const admins = team
+    ? team.id
+      ? `${team.name}'s team admins, `
+      : ""
+    : "their team's admins, ";
+  return `Which workflow it was is shown to the person who ran it, ${admins}the owner and admins.`;
 }
