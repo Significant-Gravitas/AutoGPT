@@ -138,6 +138,7 @@ INTEGRATION_PAGES: dict[str, tuple[str, str] | None] = {
     "allquiet/": ("All Quiet", "allquiet"),
     "anysearch/": ("AnySearch", "anysearch"),
     "apollo/": ("Apollo.io", "apollo"),
+    "automatio/": None,
     "ayrshare/post_to_instagram.md": ("Instagram", "instagram"),
     "ayrshare/post_to_linkedin.md": ("LinkedIn", "linkedin"),
     "ayrshare/post_to_tiktok.md": ("TikTok", "tiktok"),
