@@ -1,5 +1,6 @@
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { AgentOutputs } from "./components/AgentOutputs/AgentOutputs";
 import { BuilderPlanNotice } from "./components/BuilderPlanNotice/BuilderPlanNotice";
@@ -19,15 +20,15 @@ export const BuilderActions = memo(({ isShared = false }: Props) => {
     flowID: parseAsString,
     flowVersion: parseAsInteger,
   });
-  // The workflow's own organization's plan, as its banner tells of it: the
-  // warning before the end date and the grace days only say so, and once the
-  // plan has ended the workflow stays open to read and edit but can't run or
-  // be scheduled.
+  // The workflow's own organization's plan: the warning before the end date
+  // and the grace days only say so. Once it has stopped, the workflow stays
+  // open to read, and what the server would refuse is off.
   const { organizationId } = useBuilderTenantScope();
-  const { status, readOnlyReason } = useOrgPlanStatus(organizationId);
+  const { status } = useOrgPlanStatus(organizationId);
+  const { offReason } = useOrgWork(organizationId);
   return (
     <div className="absolute bottom-4 left-[50%] z-canvas-toolbar flex -translate-x-1/2 flex-col items-center gap-2">
-      <BuilderPlanNotice status={status} />
+      <BuilderPlanNotice organizationID={organizationId} status={status} />
       <div
         data-id="builder-actions"
         className="flex items-center gap-4 rounded-pill bg-surface p-2 px-2 shadow-lg"
@@ -35,13 +36,17 @@ export const BuilderActions = memo(({ isShared = false }: Props) => {
         <AgentOutputs flowID={flowID} />
         <RunGraph
           flowID={flowID}
-          blockedReason={readOnlyReason}
+          blockedReason={offReason}
           isShared={isShared}
         />
         {isShared ? null : (
           <>
-            <ScheduleGraph flowID={flowID} blockedReason={readOnlyReason} />
-            <PublishToMarketplace flowID={flowID} flowVersion={flowVersion} />
+            <ScheduleGraph flowID={flowID} blockedReason={offReason} />
+            <PublishToMarketplace
+              flowID={flowID}
+              flowVersion={flowVersion}
+              blockedReason={offReason}
+            />
           </>
         )}
       </div>

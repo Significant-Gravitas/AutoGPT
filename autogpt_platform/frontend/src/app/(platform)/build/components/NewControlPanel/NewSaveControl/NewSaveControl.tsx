@@ -21,8 +21,15 @@ import { FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
 export const NewSaveControl = () => {
-  const { form, isSaving, graphVersion, handleSave, teamSelection, isReady } =
-    useNewSaveControl();
+  const {
+    form,
+    isSaving,
+    graphVersion,
+    handleSave,
+    teamSelection,
+    isReady,
+    offReason,
+  } = useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
     useControlPanelStore();
 
@@ -44,12 +51,14 @@ export const NewSaveControl = () => {
               data-testid="save-control-save-button"
               selected={saveControlOpen}
               className="rounded-none"
+              title={offReason ?? undefined}
+              disabled={offReason !== null}
             >
               <Icon icon={FloppyDiskIcon} className="size-5" aria-hidden />
             </ControlPanelButton>
           </PopoverTrigger>
         </TooltipTrigger>
-        <TooltipContent side="right">Save</TooltipContent>
+        <TooltipContent side="right">{offReason ?? "Save"}</TooltipContent>
       </Tooltip>
       <PopoverContent
         side="right"

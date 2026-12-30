@@ -4,6 +4,7 @@ import {
   getGetV1GetSpecificGraphResponseMock200,
   getGetV1ListUserGraphsMockHandler200,
 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
@@ -13,11 +14,18 @@ import { RENEW_PLAN_URL } from "@/services/org-team/plan-status";
 import {
   PlanStateProbe,
   planStatus,
-  READ_ONLY_REASON,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { http, HttpResponse, type RequestHandler } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { setTabIntroSeen } from "../../components/TabIntroCard/helpers";
@@ -27,8 +35,8 @@ import { useGraphStore } from "../stores/graphStore";
 import { useHistoryStore } from "../stores/historyStore";
 import { useNodeStore } from "../stores/nodeStore";
 
-// Once the plan of a workflow's organization has ended, the builder still
-// opens it, says it is read-only, and turns off Run, Simulate and Schedule.
+// Once the plan of a workflow's organization has stopped, the builder still
+// opens it, says why in one line, and turns off what the server refuses.
 
 const USER_ID = "user-1";
 const GRAPH_ID = "graph-1";
@@ -132,12 +140,16 @@ afterEach(() => {
 
 // Acme, whose plan is where `status` says, is the open organization, so the
 // builder works in it. The person can't renew it unless `status` says so.
-function openWorkflowInAcme(status: Partial<OrgPlanStatus>) {
+function openWorkflowInAcme(
+  status: Partial<OrgPlanStatus>,
+  answer?: () => RequestHandler,
+) {
   workInAcme(planStatus(status));
   server.use(
     getGetV1GetSpecificGraphMockHandler200(SAVED_WORKFLOW),
     getGetV2GetSpecificBlocksMockHandler200([STORE_VALUE_BLOCK]),
     getGetV1ListUserGraphsMockHandler200([]),
+    ...(answer ? [answer()] : []),
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -167,7 +179,15 @@ function button(name: string) {
   return screen.getByRole("button", { name }) as HTMLButtonElement;
 }
 
-test("once the plan ended, the builder says so, and Run, Simulate and Schedule are off", async () => {
+const REFUSED = [
+  "Save",
+  "Run workflow",
+  "Simulate workflow",
+  "Schedule Workflow",
+  "Publish to Marketplace",
+];
+
+test("once the plan ended, the builder says so, and what the server refuses is off", async () => {
   openWorkflowInAcme({ state: "ended" });
 
   const notice = await screen.findByTestId(
@@ -176,11 +196,84 @@ test("once the plan ended, the builder says so, and Run, Simulate and Schedule a
     LOAD_WAIT,
   );
 
-  expect(notice.textContent).toBe(`${READ_ONLY_REASON} Ask Dana to renew.`);
-  expect(button("Run workflow").disabled).toBe(true);
-  expect(button("Simulate workflow").disabled).toBe(true);
-  expect(button("Schedule Workflow").disabled).toBe(true);
+  await waitFor(() =>
+    expect(notice.textContent).toBe(
+      "Acme's plan ended on Jan 15. It's read-only for now, and everything is saved. Ask Dana to renew",
+    ),
+  );
+  for (const name of REFUSED) expect(button(name).disabled).toBe(true);
+
+  // The reason stands where the button's name would, for a pointer and a key.
+  act(() => button("Schedule Workflow").parentElement?.focus());
+  expect((await screen.findByRole("tooltip")).textContent).toBe(
+    "Read-only until Acme's plan is renewed",
+  );
 });
+
+test.each([
+  ["none", "Acme has no plan yet. Chats and workflows start when it has one."],
+  [
+    "canceled",
+    "Acme's plan was canceled. Chats and workflows start again with a new plan.",
+  ],
+] as const)("says the same of a plan that is %s", async (state, sentence) => {
+  openWorkflowInAcme({ state: "none" }, () =>
+    getGetV2GetOrganizationPlanMockHandler({
+      org_id: "org-acme",
+      state,
+      tier: null,
+      ends_at: null,
+      full_access_until: null,
+      seats: null,
+      seats_in_use: null,
+      owner_name: "Dana",
+      can_renew: false,
+    }),
+  );
+
+  const notice = await screen.findByTestId(
+    "builder-plan-notice",
+    undefined,
+    LOAD_WAIT,
+  );
+  await waitFor(() => expect(notice.textContent).toBe(`${sentence} Ask Dana`));
+  for (const name of REFUSED) expect(button(name).disabled).toBe(true);
+});
+
+test.each([
+  ["ending", 1],
+  ["ended", 0],
+] as const)(
+  "with a plan that is %s, the save shortcut sends %s saves",
+  async (state, saves) => {
+    let sent = 0;
+    openWorkflowInAcme({ state }, () =>
+      http.put("*/api/graphs/:graphId", () => {
+        sent += 1;
+        return HttpResponse.json(SAVED_WORKFLOW);
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("plan-state").textContent).toBe(state);
+      expect(button("Save").disabled).toBe(state === "ended");
+      expect(useNodeStore.getState().nodes).toHaveLength(1);
+    }, LOAD_WAIT);
+    act(() => {
+      useNodeStore
+        .getState()
+        .updateNodeData(useNodeStore.getState().nodes[0].id, {
+          hardcodedValues: { input: "changed" },
+        });
+    });
+
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    if (saves > 0) await waitFor(() => expect(sent).toBe(saves));
+    else {
+      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      expect(sent).toBe(0);
+    }
+  },
+);
 
 test("a run already going when the plan ends can still be stopped", async () => {
   openWorkflowInAcme({ state: "ended" });
@@ -206,7 +299,7 @@ test("before the end date a member's builder runs as usual, with no notice", asy
 
 // The banner's notice, as the banner gives it to each reader (its helpers'
 // own tests cover the words): the warning to those who can renew, the grace
-// days to everyone, then the reason, with Renew for those who can renew.
+// days to everyone.
 const GRACE_UNTIL = new Date("2027-01-23T00:00:00Z");
 test.each([
   {
@@ -229,13 +322,6 @@ test.each([
     says: "The plan ended on Jan 15. Full access until Jan 22.",
     link: null,
     runs: true,
-  },
-  {
-    state: "ended",
-    can_renew: true,
-    says: `${READ_ONLY_REASON} Renew`,
-    link: "Renew",
-    runs: false,
   },
 ] as const)(
   "the builder shows the banner's notice: $state, can renew: $can_renew",

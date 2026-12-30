@@ -76,6 +76,7 @@ function setupMock(overrides: {
         }
       : null,
     isReady: true,
+    offReason: null,
   });
 
   return form;
