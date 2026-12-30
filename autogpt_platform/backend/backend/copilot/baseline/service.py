@@ -49,6 +49,7 @@ from backend.copilot.builder_context import (
     build_builder_system_prompt_suffix,
 )
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
+from backend.copilot.company_context import company_context_now
 from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.constants import BUDGET_EXHAUSTED_NOTICE, EMPTY_COMPLETION_NOTICE
 from backend.copilot.context import (
@@ -171,6 +172,7 @@ from backend.copilot.service import (
     _get_main_client,
     _set_expert_kickoff_title,
     _update_title_async,
+    company_context_after_kickoff,
     config,
     inject_user_context,
     strip_user_context_tags,
@@ -193,11 +195,11 @@ from backend.copilot.tool_display import tool_calls_for_provider, tool_display_c
 from backend.copilot.tools import (
     ToolGroup,
     execute_tool,
-    expert_tool_disabled_groups,
     get_available_tools,
     interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
+    session_expert_groups_disabled,
     tool_names_in_groups,
 )
 from backend.copilot.tools.e2b_sandbox import (
@@ -983,6 +985,13 @@ def _prepend_skills_notice_to_current_message(
         if msg["role"] == "user":
             _add_message_text(msg, notice, prepend=True)
             break
+
+
+def _message_text(msg: dict[str, Any]) -> str:
+    content = msg.get("content") or ""
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content)
 
 
 def _add_message_text(msg: dict[str, Any], text: str, *, prepend: bool) -> None:
@@ -2603,6 +2612,7 @@ async def stream_chat_completion_baseline(
                 user_id=user_id,
                 expert_id=session.expert_id,
                 organization_id=session.organization_id,
+                company_organization_id=session.company_organization_id,
                 team_id=session.team_id,
                 others_read=own_team_only(session, envelope),
             )
@@ -2618,6 +2628,23 @@ async def stream_chat_completion_baseline(
                 )
             else:
                 logger.warning("[Baseline] No user message found for context injection")
+        elif is_user_message and persisted_invocation is None:
+            transcript_context_prefix = await company_context_after_kickoff(
+                session_id,
+                session.messages,
+                user_id=user_id,
+                company_organization_id=session.company_organization_id,
+            )
+            if transcript_context_prefix:
+                user_message_for_transcript = strip_user_context_tags(turn_text)
+                for msg in reversed(openai_messages):
+                    if msg["role"] == "user":
+                        # A turn that runs again reads it on the row already.
+                        if not _message_text(msg).startswith(transcript_context_prefix):
+                            _add_message_text(
+                                msg, transcript_context_prefix, prepend=True
+                            )
+                        break
         # A ``/skill-name arguments`` send carries the skill's instructions into
         # this turn and every later one; same row, and same ordering reason, as
         # the injection above.
@@ -2704,6 +2731,20 @@ async def stream_chat_completion_baseline(
                 )
                 if matched_skills_notice:
                     _add_message_text(msg, matched_skills_notice, prepend=False)
+                break
+
+    # What the company says about itself now, when that changed since the chat began
+    # or a compaction dropped the message that has it. For this turn's model input
+    # only.
+    company_now = await company_context_now(
+        user_id,
+        session,
+        [_message_text(msg) for msg in openai_messages if msg["role"] == "user"],
+    )
+    if company_now:
+        for msg in reversed(openai_messages):
+            if msg["role"] == "user":
+                _add_message_text(msg, company_now, prepend=True)
                 break
 
     # Live budget, every turn — the first-turn ``<budget_context>`` above is
@@ -2926,13 +2967,7 @@ async def stream_chat_completion_baseline(
     disabled_tool_groups: list[ToolGroup] = []
     if not graphiti_enabled:
         disabled_tool_groups.append("graphiti")
-    # ``experts_enabled`` was resolved with the system-prompt supplements
-    # above; the role split lives in the shared helper.
-    disabled_tool_groups.extend(
-        expert_tool_disabled_groups(
-            experts_enabled=experts_enabled, expert_id=session.expert_id
-        )
-    )
+    disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
     # A hire's kickoff turn is a server-sent control message, so nothing on
     # it was asked for: narrow it to the onboarding card and nothing else.
     # Otherwise hide what the origin gate would refuse anyway. The onboarding

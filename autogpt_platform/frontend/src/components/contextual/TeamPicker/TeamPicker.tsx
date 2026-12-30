@@ -1,10 +1,11 @@
 "use client";
 
+import { useId } from "react";
+
 import { Select } from "@/components/atoms/Select/Select";
 import { useTeamPicker } from "./useTeamPicker";
 
 interface Props {
-  surfaceKey: string;
   // Whether the screen offers a team: `hasTeams` from its
   // `useCreateTeamSelection`, which also checks the organization the work
   // goes to, plus any rule of the screen's own.
@@ -22,7 +23,6 @@ interface Props {
 // a team, so a screen can't show another organization's teams by leaving out
 // a check of its own.
 export function TeamPicker({
-  surfaceKey,
   hasTeams,
   value,
   onChange,
@@ -31,6 +31,7 @@ export function TeamPicker({
   className,
   wrapperClassName,
 }: Props) {
+  const id = useId();
   const { options, selectValue, handleChange } = useTeamPicker({
     value,
     onChange,
@@ -40,7 +41,7 @@ export function TeamPicker({
 
   return (
     <Select
-      id={`team-picker-${surfaceKey}`}
+      id={id}
       label={label}
       hideLabel={hideLabel}
       value={selectValue}

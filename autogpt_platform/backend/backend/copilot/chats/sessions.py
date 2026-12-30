@@ -71,7 +71,8 @@ async def get_writable_chat(
 
     A chat of a reset expert is archived and closed. An expert's chat is
     writable only while the user still owns the expert and has it hired. A chat
-    on someone's computer is writable by the person who started it only.
+    on someone's computer is writable by the person who started it only, and a
+    run of a team expert's routine by nobody.
     *scope* and *participants* as in :func:`get_owned_chat`; sending needs
     ``execute`` access.
     """
@@ -81,6 +82,7 @@ async def get_writable_chat(
     _refuse_archived(session)
     if session.is_on_someone_elses_computer(user_id):
         raise HTTPException(status_code=409, detail=ANOTHER_PERSONS_COMPUTER)
+    _refuse_a_routines_run(session)
     await _refuse_unwritable_expert(session, user_id)
     return session
 
@@ -109,6 +111,18 @@ def _refuse_archived(session: ChatSessionInfo) -> None:
     """A reset expert's archived chat cannot be continued."""
     if session.archived_at is not None:
         raise NotFoundError(f"Session {session.session_id} not found.")
+
+
+A_ROUTINES_RUN = (
+    "This chat is a run of a routine, so nobody can write in it. Start a chat of your "
+    "own with the expert instead."
+)
+
+
+def _refuse_a_routines_run(session: ChatSessionInfo) -> None:
+    metadata = session.metadata
+    if metadata.team_expert and metadata.team_routine_id is not None:
+        raise HTTPException(status_code=409, detail=A_ROUTINES_RUN)
 
 
 async def _refuse_unwritable_expert(session: ChatSessionInfo, user_id: str) -> None:

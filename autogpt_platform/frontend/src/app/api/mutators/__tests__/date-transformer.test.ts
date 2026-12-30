@@ -26,6 +26,8 @@ describe("transformDates", () => {
     "org_name",
     "named",
     "team_plan_organization_name",
+    "team_plan_about",
+    "about",
   ])("leaves a typed %s that looks like a time as text", (key) => {
     const at = "2024-03-10T09:30:00Z";
     const [item] = transformDates<Record<string, unknown>[]>([

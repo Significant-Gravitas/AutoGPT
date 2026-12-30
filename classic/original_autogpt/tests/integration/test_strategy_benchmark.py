@@ -5,14 +5,14 @@ allowing it to be run as part of the pytest suite.
 
 Usage:
     # Run tests that don't need an agent (--help, invalid args, etc.)
-    poetry run pytest tests/integration/test_strategy_benchmark.py \
+    uv run pytest tests/integration/test_strategy_benchmark.py \
         -v -k "help or invalid"
 
     # Run full tests (requires API keys and agent to be configured)
-    poetry run pytest tests/integration/test_strategy_benchmark.py -v
+    uv run pytest tests/integration/test_strategy_benchmark.py -v
 
     # Run only specific test functions
-    poetry run pytest tests/integration/test_strategy_benchmark.py::test_harness_help -v
+    uv run pytest tests/integration/test_strategy_benchmark.py::test_harness_help -v
 """
 
 import os

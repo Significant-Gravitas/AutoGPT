@@ -5,13 +5,17 @@ import {
 } from "@/components/molecules/Popover/Popover";
 import { environment } from "@/services/environment";
 import * as React from "react";
+import { cn } from "@/lib/utils";
 import { MenuItemGroup } from "../../helpers";
+import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
 import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
+import { AccountMenuPlaces } from "./components/AccountMenuPlaces";
 import { AccountMenuRow } from "./components/AccountMenuRow";
 import { AccountMenuTourRow } from "./components/AccountMenuTourRow";
+import { AccountMenuYourLine } from "./components/AccountMenuYourLine";
 import { InitialAvatar } from "./components/InitialAvatar";
 import { getAccountMenuIcon } from "./helpers";
 
@@ -37,9 +41,16 @@ export function AccountMenu({
   align = "start",
 }: Props) {
   const popupId = React.useId();
+  const [isOpen, setIsOpen] = React.useState(false);
+  const { isAlone } = useOrganizationPlaces();
+  const person = {
+    name: isLoading ? undefined : userName,
+    handle: userHandle,
+    avatarSrc,
+  };
 
   return (
-    <Popover>
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -63,20 +74,32 @@ export function AccountMenu({
         side={side}
         align={align}
         sideOffset={8}
+        collisionPadding={{ top: 16 }}
         variant="menu"
-        className="w-72 overflow-hidden"
+        className={cn(
+          isAlone
+            ? "w-72 overflow-hidden"
+            : "max-h-[var(--radix-popover-content-available-height)] w-80 overflow-y-auto",
+        )}
         data-testid="account-menu-popover"
       >
         <div className="py-2">
-          <div className="px-2">
-            <AccountMenuHeader
-              userName={userName}
-              userHandle={userHandle}
-              userEmail={userEmail}
-              avatarSrc={avatarSrc}
-              isLoading={isLoading}
+          {isAlone ? (
+            <div className="px-2">
+              <AccountMenuHeader
+                userName={userName}
+                userHandle={userHandle}
+                userEmail={userEmail}
+                avatarSrc={avatarSrc}
+                isLoading={isLoading}
+              />
+            </div>
+          ) : (
+            <AccountMenuPlaces
+              person={person}
+              onSwitch={() => setIsOpen(false)}
             />
-          </div>
+          )}
 
           {menuItemGroups.map((group, groupIndex) => {
             const isLogoutGroup = group.items.some(
@@ -88,6 +111,9 @@ export function AccountMenu({
               <React.Fragment key={`group-${groupIndex}`}>
                 {showDivider && (
                   <div className="mx-3 my-1 h-px bg-surface-active" />
+                )}
+                {groupIndex === 0 && !isAlone && (
+                  <AccountMenuYourLine person={person} email={userEmail} />
                 )}
                 <div className="px-2 py-1">
                   <ul className="flex flex-col gap-0.5">

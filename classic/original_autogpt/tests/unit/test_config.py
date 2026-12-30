@@ -169,7 +169,7 @@ async def test_claude_without_a_credential_says_what_to_set(
 def test_missing_azure_config(config: AppConfig) -> None:
     assert config.openai_credentials is not None
 
-    config_file = config.app_data_dir / "azure_config.yaml"
+    config_file = config.workspace / "azure_config.yaml"
     with pytest.raises(FileNotFoundError):
         config.openai_credentials.load_azure_config(config_file)
 
@@ -184,7 +184,7 @@ def test_missing_azure_config(config: AppConfig) -> None:
 
 @pytest.fixture
 def config_with_azure(config: AppConfig):
-    config_file = config.app_data_dir / "azure_config.yaml"
+    config_file = config.workspace / "azure_config.yaml"
     config_file.write_text(f"""
 azure_api_type: azure
 azure_api_version: 2023-06-01-preview

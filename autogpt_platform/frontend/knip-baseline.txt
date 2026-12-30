@@ -50,10 +50,10 @@ src/app/(platform)/library/hooks/useAgentStatus.ts: exports useFleetSummary
 src/app/(platform)/profile/(user)/credits/components/SubscriptionTierSection/useSubscriptionTierSection.ts: types SubscriptionStatus
 src/app/(platform)/settings/creator-dashboard/helpers.ts: exports FILTER_EMPTY_ICON
 src/app/(platform)/settings/memory/helpers.ts: exports AUTOPILOT_SCOPE
-src/app/(platform)/team/components/NewPodDialog/NewPodDialog.tsx: files NewPodDialog.tsx
-src/app/(platform)/team/components/PodBoard/PodBoard.tsx: files PodBoard.tsx
-src/app/(platform)/team/helpers.ts: exports POD_NAME_MAX_LENGTH
-src/app/(platform)/team/helpers.ts: exports SECTION_INSET_CLASS
+src/app/(platform)/experts/components/NewPodDialog/NewPodDialog.tsx: files NewPodDialog.tsx
+src/app/(platform)/experts/components/PodBoard/PodBoard.tsx: files PodBoard.tsx
+src/app/(platform)/experts/helpers.ts: exports POD_NAME_MAX_LENGTH
+src/app/(platform)/experts/helpers.ts: exports SECTION_INSET_CLASS
 src/components/atoms/Avatar/Avatar.tsx: duplicates Avatar|default
 src/components/atoms/Icon/drawnIcons.ts: exports DashboardLayoutGlyph
 src/components/contextual/CredentialsInput/helpers.ts: types OAuthPopupResultMessage

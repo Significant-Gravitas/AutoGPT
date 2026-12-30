@@ -8,8 +8,7 @@
 
 ### Linux / macOS
 
-- Python 3.12 or later
-- Poetry ([instructions](https://python-poetry.org/docs/#installation))
+- uv ([instructions](https://docs.astral.sh/uv/getting-started/installation/)), which also gets a suitable Python (3.12 or 3.13) if you don't have one
 
 ### Windows (WSL)
 
@@ -24,8 +23,7 @@ We recommend setting up AutoGPT with WSL. Some things don't work exactly the sam
 Windows and we currently can't provide specialized instructions for all those cases.
 {% endhint %}
 
-- Python 3.12 or later ([instructions](https://www.tutorialspoint.com/article/how-to-install-python-in-windows))
-- Poetry ([instructions](https://python-poetry.org/docs/#installation))
+- uv ([instructions](https://docs.astral.sh/uv/getting-started/installation/)), which also gets a suitable Python (3.12 or 3.13) if you don't have one
 - [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
 
 
@@ -75,12 +73,12 @@ See the [Configuration](configuration/options.md) reference for a list of availa
     {% endhint %}
 
 6. Save and close the `.env` file.
-7. _Run `poetry install` in the `classic` folder to install all required dependencies._
+7. _Run `uv sync` in the `classic` folder to install all required dependencies._
 8. _Optional: configure the JSON file (e.g. `config.json`) with your desired settings._
     The application will use default settings if you don't provide a JSON configuration file.
     Learn how to [set up the JSON configuration file](../forge/component-agent-introduction/components.md#json-configuration)
 
-You should now be able to explore the CLI (`poetry run autogpt --help`) and run the application.
+You should now be able to explore the CLI (`uv run autogpt --help`) and run the application.
 
 See the [user guide](usage.md) for further instructions.
 
