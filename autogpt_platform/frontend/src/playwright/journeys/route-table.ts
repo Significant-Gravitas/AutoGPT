@@ -111,7 +111,6 @@ function cutOffByTheShell(controls: RegExp) {
 // than their classes, so a restyle doesn't break it: `\S*` stands for any
 // selector.
 const ADMIN_CUT_OFF = 17502;
-const HOME_COMPOSER_WIDE = 17517;
 
 // The admin pages' filters, and their tables' row actions in every state a
 // row can be in, with the pager. Which ones a page loses depends on its data.
@@ -133,17 +132,6 @@ export const KNOWN_BUGS: KnownBug[] = [
       atPhoneWidth: true,
     }),
   ),
-  {
-    route: "/home",
-    issue: HOME_COMPOSER_WIDE,
-    who: "user",
-    what: "on a phone, the composer runs past Home's chat pane and its left edge is cut off",
-    // The pane is the box Otto's greeting ("Hey, <name>…") is in.
-    problem: phoneProblem(
-      /its (textarea\S* "Chat message input"|button\S* "Add files and more") is cut off on the left, by div\S* "Hey, [^"]*": it spans /,
-    ),
-    atPhoneWidth: true,
-  },
 ];
 
 /** Whether the page has a known bug pinned for `who`: that visit is crawled
@@ -242,6 +230,18 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "an OAuth app's integrations setup: opened without the app's request, it says what's missing",
     ...MISSING_OAUTH_PARAMETERS,
   },
+  "/admin": {
+    reason: "the admin index has no page of its own and opens Users",
+    landsOn: "/admin/users",
+  },
+  "/admin/settings": {
+    reason: "the empty settings stub redirects to Users",
+    landsOn: "/admin/users",
+  },
+  "/admin/dashboard": {
+    reason: "the empty dashboard stub redirects to Users",
+    landsOn: "/admin/users",
+  },
   "/admin/impersonation": {
     reason: "opens Users, where an admin starts impersonating",
     landsOn: "/admin/users",
@@ -318,6 +318,11 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     showsErrorCard: true,
     shows: "Error code: bad_oauth_callback",
   },
+  "/auth/other-account": {
+    reason:
+      "where an emailed link for another account leads: it names the account that's signed in, and once signed out says to open the link again",
+    access: "public",
+  },
 };
 
 /** What a page's tab says when the page doesn't name itself. */
@@ -391,7 +396,7 @@ export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
     sampledIn: "own data",
     sample: "a workflow the journey makes",
   },
-  "/team/[expertId]": {
+  "/experts/[expertId]": {
     sampledIn: "own data",
     sample: "an expert the journey hires",
   },

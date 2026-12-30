@@ -45,6 +45,19 @@ async def test_track_event_records_bot_event():
 
 
 @pytest.mark.asyncio
+async def test_track_event_carries_a_dms_server_apart_from_server_id():
+    backend, client = _backend()
+    backend.track_event(
+        platform="slack", event_type="message_received", dm_server_id="T1"
+    )
+    await _drain(backend)
+
+    event = client.record_bot_event.await_args.kwargs["event"]
+    assert event.server_id is None
+    assert event.dm_server_id == "T1"
+
+
+@pytest.mark.asyncio
 async def test_track_guild_joined_and_left():
     backend, client = _backend()
     backend.track_guild_joined("discord", "7", "Cool Server")

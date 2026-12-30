@@ -15,7 +15,10 @@ import {
   type UsageExperience,
 } from "@/services/usageExperience/helpers";
 import { formatPaymentDue } from "@/services/usageExperience/payment";
-import { usagePresentation } from "@/services/usageExperience/presentation";
+import {
+  LOST_ORGANIZATION_NOTE,
+  usagePresentation,
+} from "@/services/usageExperience/presentation";
 import {
   budgetOutTitle,
   budgetResetSentence,
@@ -36,6 +39,8 @@ interface Props {
   unavailable?: boolean;
   checking?: boolean;
   failureWindow?: string;
+  /** Why the chat's organization won't answer, when the person has lost it. */
+  lostOrganizationMessage?: string;
   onRetry?: () => void;
   isBillingEnabled?: boolean;
   alternative?: { display_name: string } | null;
@@ -59,6 +64,7 @@ export function RateLimitResetDialog({
   unavailable = false,
   checking = false,
   failureWindow,
+  lostOrganizationMessage,
   onRetry,
   isBillingEnabled = true,
   alternative,
@@ -97,6 +103,29 @@ export function RateLimitResetDialog({
         : failureWindow === "daily"
           ? "You’ve hit today’s limit"
           : "We couldn’t check your usage.";
+  if (lostOrganizationMessage && !checking)
+    return (
+      <Dialog
+        variant="compact"
+        title={lostOrganizationMessage}
+        styling={{ maxWidth: "35rem", minWidth: "auto" }}
+        controlled={{
+          isOpen,
+          set: (open) => {
+            if (!open) onClose();
+          },
+        }}
+      >
+        <Dialog.Content>
+          <Text tone="muted" variant="body" leading="6">
+            {LOST_ORGANIZATION_NOTE}
+          </Text>
+          <Button variant="ghost" className="mt-3 w-full" onClick={onClose}>
+            Back to my work
+          </Button>
+        </Dialog.Content>
+      </Dialog>
+    );
   function upgrade() {
     if (onUpgrade) onUpgrade();
     else {

@@ -37,7 +37,7 @@ from backend.copilot.response_model import (
 )
 
 from .compaction import compaction_events
-from .response_adapter import SDKResponseAdapter
+from .response_adapter import INTERRUPTED_TOOL_OUTPUT, SDKResponseAdapter
 from .tool_adapter import MCP_TOOL_PREFIX
 from .tool_adapter import _pending_tool_outputs as _pto
 from .tool_adapter import _stash_event
@@ -1027,6 +1027,32 @@ def test_flush_unresolved_at_result_message():
     assert output_event.toolCallId == "ws-1"
     assert output_event.toolName == "WebSearch"
     assert output_event.output == ""
+
+
+@pytest.mark.parametrize(
+    "subtype, output",
+    [
+        ("success", ""),
+        ("error_during_execution", INTERRUPTED_TOOL_OUTPUT),
+        ("error_max_turns", INTERRUPTED_TOOL_OUTPUT),
+    ],
+)
+def test_a_call_without_a_result_is_interrupted_when_the_turn_failed(
+    subtype: str, output: str | dict[str, Any]
+):
+    adapter = _adapter()
+    adapter.convert_message(SystemMessage(subtype="init", data={}))
+    adapter.convert_message(
+        AssistantMessage(
+            content=[ToolUseBlock(id="ws-1", name="WebSearch", input={"query": "x"})],
+            model="test",
+        )
+    )
+
+    responses = adapter.convert_message(_result(subtype=subtype))
+
+    [result] = [r for r in responses if isinstance(r, StreamToolOutputAvailable)]
+    assert (result.output, result.success) == (output, subtype == "success")
 
 
 def test_flush_unresolved_at_next_assistant_message():

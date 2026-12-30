@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 import stripe
@@ -50,7 +50,7 @@ from backend.data.notifications import PassWorkEvent, PassWorkKind
 from backend.data.pro_activation import get_usage_activation_state
 from backend.data.redis_client import get_redis_async
 from backend.data.stripe_authentication import requires_authentication
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_activation_events import recover_claimed_billing_event
 from backend.data.subscription_checkout import AnotherPlanLive
 from backend.data.subscription_payment_failure import (
@@ -980,16 +980,17 @@ async def stripe_webhook(request: Request):
     # AFTER signature verification — which Stripe interprets as a delivery
     # failure and retries forever, while spamming Sentry with no useful info.
     # Acknowledge with 200 and a warning so Stripe stops retrying.
-    event_id = event.get("id", "")
-    event_type = event.get("type", "")
+    event_fields = stripe_dict(event)
+    event_id = event_fields.get("id", "")
+    event_type = event_fields.get("type", "")
 
     if event_type in TRIAL_BILLING_EVENTS:
         # This idempotent path only reconciles current Stripe state. Do not let
         # a claim left by a crashed delivery suppress card removal/restoration.
-        await sync_trials_for_billing_event(event_type, event.get("data"))
+        await sync_trials_for_billing_event(event_type, event_fields.get("data"))
         return Response(status_code=200)
 
-    event_data = event.get("data") or {}
+    event_data = event_fields.get("data") or {}
     data_object = event_data.get("object") if isinstance(event_data, dict) else None
     if not isinstance(data_object, dict):
         logger.warning(
@@ -1009,9 +1010,7 @@ async def stripe_webhook(request: Request):
             # A delivery that stopped part-way keeps its claim. These steps
             # are keyed in the ledger and write nothing to Stripe, so the
             # redelivery finishes whatever the first one left.
-            await UserCredit().deduct_credits(
-                cast("stripe.Refund | stripe.Dispute", data_object)
-            )
+            await UserCredit().deduct_credits(event["data"]["object"])
         else:
             await recover_claimed_billing_event(event_type, data_object)
         logger.info(
@@ -1091,7 +1090,7 @@ async def stripe_webhook(request: Request):
             if outcome == PaymentFailureOutcome.NEEDS_ACTION:
                 if not await on_trial_invoice(data_object, paid=False):
                     await lifecycle.on_payment_failed(
-                        data_object, attempted_at=event.get("created")
+                        data_object, attempted_at=event_fields.get("created")
                     )
 
         # New Stripe API (≥2025-04-01) split the per-payment events off the
@@ -1104,8 +1103,12 @@ async def stripe_webhook(request: Request):
         if event_type in ("invoice_payment.paid", "invoice_payment.payment_failed"):
             invoice_id = data_object.get("invoice")
             if invoice_id:
-                invoice = await stripe_call(stripe.Invoice.retrieve_async, invoice_id)
-                invoice_payload = cast(dict, invoice)
+                # With its payments, which say whether it was paid out of band.
+                invoice_payload = stripe_dict(
+                    await stripe_call(
+                        stripe.Invoice.retrieve_async, invoice_id, expand=["payments"]
+                    )
+                )
                 if event_type == "invoice_payment.paid":
                     await reconcile_wallet_payment_on_paid_invoice(invoice_payload)
                     await handle_subscription_payment_success(invoice_payload)
@@ -1115,20 +1118,18 @@ async def stripe_webhook(request: Request):
                     if outcome == PaymentFailureOutcome.NEEDS_ACTION:
                         if not await on_trial_invoice(invoice_payload, paid=False):
                             await lifecycle.on_payment_failed(
-                                invoice_payload, attempted_at=event.get("created")
+                                invoice_payload,
+                                attempted_at=event_fields.get("created"),
                             )
 
         # `handle_dispute` and `deduct_credits` expect Stripe SDK typed objects
-        # (Dispute/Refund). The Stripe webhook payload's `data.object` is a
-        # StripeObject (a dict subclass) carrying that runtime shape, so we
-        # cast to satisfy the type checker without changing runtime behaviour.
+        # (Dispute/Refund), which the event's own `data.object` is; the plain
+        # dict the other handlers read is not.
         if event_type == "charge.dispute.created":
-            await UserCredit().handle_dispute(cast(stripe.Dispute, data_object))
+            await UserCredit().handle_dispute(event["data"]["object"])
 
         if _settles_credits(event_type, event_data):
-            await UserCredit().deduct_credits(
-                cast("stripe.Refund | stripe.Dispute", data_object)
-            )
+            await UserCredit().deduct_credits(event["data"]["object"])
     except Exception:
         # Release the dedup claim so Stripe's retry isn't no-op'd. Re-raise
         # so the webhook returns 500 and Stripe retries (the normal contract).

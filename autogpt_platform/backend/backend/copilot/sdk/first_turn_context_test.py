@@ -9,10 +9,13 @@ import pytest
 
 from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.rate_limit import SubscriptionTier
+from backend.copilot.tree import root_envelope
 
+from .cli_prelaunch_turn_test import _patched_turn, _turns
 from .first_turn_context import AFTER_COMPACTION_LEAD, FirstTurnContext
 from .retry_scenarios_test import TestFirstTurnWarmContextIsEphemeral as _FirstTurn
 from .retry_scenarios_test import TestFollowUpWarmContextCallSite as _FollowUp
+from .service import stream_chat_completion_sdk
 
 _SVC = "backend.copilot.sdk.service"
 _FTC = "backend.copilot.sdk.first_turn_context"
@@ -382,3 +385,31 @@ async def test_a_compaction_on_a_later_turn_gets_the_blocks_back() -> None:
     assert part.startswith(AFTER_COMPACTION_LEAD)
     for text in ("<env_context>\nworking_dir: ", _SESSION_BLOCK, "weekly-report"):
         assert text in part
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limited", [False, True])
+async def test_the_first_turn_reads_the_roster_under_the_turns_limit(limited: bool):
+    session = _turns._make_session()
+    roster = AsyncMock(return_value=[])
+    envelope = root_envelope("t-1").model_copy(update={"own_team_only": limited})
+
+    def client(*_args: object, **_kwargs: object) -> MagicMock:
+        return _turns._make_client_mock(result_message=_turns._make_result_message())
+
+    with (
+        _patched_turn(client, session),
+        patch(f"{_SVC}.first_message_expert_context", roster),
+    ):
+        async for _ in stream_chat_completion_sdk(
+            session_id=session.session_id,
+            message="hello",
+            is_user_message=True,
+            user_id="test-user",
+            session=session,
+            envelope=envelope,
+        ):
+            pass
+
+    assert roster.await_args is not None
+    assert roster.await_args.kwargs["others_read"] is limited

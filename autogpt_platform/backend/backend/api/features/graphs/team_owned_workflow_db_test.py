@@ -23,13 +23,7 @@ from backend.api.model import CreateGraph
 from backend.blocks.text import FillTextTemplateBlock
 from backend.copilot.model import get_or_create_builder_session
 from backend.data import graph as graph_db
-from backend.data.account_erasure.database import delete_rows
-from backend.data.account_erasure.marketplace import delete_marketplace
-from backend.data.account_erasure.preflight import load_subject
-from backend.data.account_erasure.shared_agents import (
-    plan_transfer,
-    transfer_shared_agents,
-)
+from backend.data.account_erasure.testing import erase_account_rows
 from backend.data.graph import validate_graph_execution_permissions
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
@@ -88,7 +82,7 @@ async def test_a_teams_workflow_outlives_whoever_made_it(server: SpinTestServer)
     ]
 
     await member_removal.remove_org_member(org.id, alice, requesting_user_id=owner)
-    await _erase(alice)
+    await erase_account_rows(alice)
 
     assert await prisma.models.User.prisma().find_unique(where={"id": alice}) is None
     assert await _owners(created.id) == [
@@ -300,7 +294,7 @@ async def test_erasing_an_organizations_only_member_takes_its_workflows(
     assert [owner for _, _, owner, _ in await _owners(teams.id)] == [OwnerType.TEAM]
     assert [owner for _, _, owner, _ in await _owners(orgs.id)] == [OwnerType.ORG]
 
-    await _erase(solo)
+    await erase_account_rows(solo)
 
     assert not await prisma.models.Organization.prisma().count(where={"id": org.id})
     for graph in (teams, orgs):
@@ -340,14 +334,6 @@ async def test_teammates_keep_their_own_builder_chats(server: SpinTestServer):
     assert parse_settings(entry.settings).builder_chat_session_id is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="Release D removes this: The database checks a row's owner against its place once data step 4 "
-    "adds AgentGraph_owner_matches_placement "
-    "(data_steps/20261219160000_data_step_4); until then the graph module, "
-    "the one writer, keeps them together.",
-)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_the_database_keeps_a_rows_owner_and_place_together(
     server: SpinTestServer,
@@ -371,6 +357,82 @@ async def test_the_database_keeps_a_rows_owner_and_place_together(
             )
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_teams_row_names_a_team_of_its_own_organization(
+    server: SpinTestServer,
+):
+    """A row a team owns names no person, so no membership check reaches it:
+    the database still refuses one whose team is another organization's, and
+    takes one whose team is its own."""
+    user_id = await _user()
+    org = await orgs_db.create_org("Own team", f"own-{_hex()}", user_id)
+    other = await orgs_db.create_org("Other team", f"other-{_hex()}", user_id)
+    team = await _team(org.id, user_id)
+    elsewhere = await _team(other.id, user_id)
+    refusal = "resource team must belong to its organization"
+
+    with pytest.raises(prisma.errors.PrismaError, match=refusal):
+        await prisma.models.AgentGraph.prisma().create(
+            data={
+                "name": "Elsewhere",
+                "ownerType": OwnerType.TEAM,
+                "organizationId": org.id,
+                "teamId": elsewhere,
+            }
+        )
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "name": "At home",
+            "ownerType": OwnerType.TEAM,
+            "organizationId": org.id,
+            "teamId": team,
+        }
+    )
+    with pytest.raises(prisma.errors.PrismaError, match=refusal):
+        await prisma.models.LibraryAgent.prisma().create(
+            data={
+                "ownerType": OwnerType.TEAM,
+                "agentGraphId": graph.id,
+                "agentGraphVersion": graph.version,
+                "organizationId": org.id,
+                "teamId": elsewhere,
+            }
+        )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_restricted_keys_other_team_is_a_team_of_its_organization(
+    server: SpinTestServer,
+):
+    """An API key restricted to a team names a team twice, the same one as the
+    code writes it. The database refuses a key whose other team is another
+    organization's, and takes one that names its own team both times."""
+    user_id = await _user()
+    org = await orgs_db.create_org("Key team", f"key-{_hex()}", user_id)
+    other = await orgs_db.create_org("Key elsewhere", f"keyx-{_hex()}", user_id)
+    team = await _team(org.id, user_id)
+    elsewhere = await _team(other.id, user_id)
+    key = {
+        "name": "Restricted",
+        "head": "agpt",
+        "tail": "1234",
+        "permissions": [],
+        "userId": user_id,
+        "organizationId": org.id,
+        "teamIdRestriction": team,
+    }
+
+    with pytest.raises(
+        prisma.errors.PrismaError, match="resource team must belong to its organization"
+    ):
+        await prisma.models.APIKey.prisma().create(
+            data={**key, "hash": _hex(), "teamId": elsewhere}
+        )
+    await prisma.models.APIKey.prisma().create(
+        data={**key, "hash": _hex(), "teamId": team}
+    )
+
+
 async def _owners(
     graph_id: str,
 ) -> list[tuple[int, str | None, OwnerType, str | None]]:
@@ -382,18 +444,6 @@ async def _owners(
         (version.version, version.userId, version.ownerType, version.createdByUserId)
         for version in versions
     ]
-
-
-async def _erase(user_id: str) -> None:
-    """The erasure's steps that change rows, as account_erasure_db_test runs
-    them, without the routine's outside services."""
-    subject = await load_subject(user_id)
-    plan = await plan_transfer(user_id)
-    subject.shared_graph_ids = plan.graph_ids
-    subject.kept_listing_ids = plan.listing_ids
-    await transfer_shared_agents(subject, dry_run=False)
-    await delete_marketplace(subject, dry_run=False)
-    await delete_rows(subject, dry_run=False)
 
 
 def _ctx(user_id: str, organization_id: str, team_id: str | None) -> RequestContext:

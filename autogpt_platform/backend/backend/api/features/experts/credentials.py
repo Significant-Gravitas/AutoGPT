@@ -20,6 +20,8 @@ import prisma.models
 
 from backend.api.features.experts import scheduling
 from backend.api.features.experts.models import ExpertCredentialRef
+from backend.data import team_expert_connections
+from backend.data.expert_access import owned_rows_where
 from backend.data.model import Credentials
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.service_identity import (
@@ -35,18 +37,16 @@ from backend.util.exceptions import SubGraphsTooLargeError
 
 logger = logging.getLogger(__name__)
 
-_WORKFLOW_INCLUDE = {"Workflows": {"include": {"LibraryAgent": True}}}
-
 
 async def _owned_expert(user_id: str, expert_id: str) -> prisma.models.Expert:
+    """The expert row alone; ``_seed_if_needed`` loads workflows if it needs them."""
     row = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         },
-        include=_WORKFLOW_INCLUDE,  # type: ignore[arg-type]
     )
     if row is None:
         raise ExpertNotFoundError(expert_id)
@@ -164,6 +164,16 @@ async def _seed_if_needed(user_id: str, expert: prisma.models.Expert) -> None:
     """
     if expert.credentialsSeededAt is not None:
         return
+    # Only while still pending: once settle_credential_seed has stamped the
+    # seed, a workflow the expert installs next must not feed it.
+    if expert.Workflows is None:
+        pending = await prisma.models.Expert.prisma().find_first(
+            where={"id": expert.id, "credentialsSeededAt": None},
+            include={"Workflows": {"include": {"LibraryAgent": True}}},
+        )
+        if pending is None:
+            return
+        expert = pending
     derived, is_complete = await _derive_from_workflows(user_id, expert)
     if derived:
         await prisma.models.ExpertCredential.prisma().create_many(
@@ -328,10 +338,20 @@ async def settle_credential_seed(user_id: str, expert_id: str) -> None:
 async def expert_allowed_credential_ids(user_id: str, expert_id: str) -> list[str]:
     """The credential ids *expert_id* may use. Enforcement's source of truth.
 
-    Raises ``ExpertNotFoundError`` for an expert the user does not own, so a
-    bad scope fails the run rather than falling through to unrestricted access.
+    For an expert a team owns, those of its grants that still name a live
+    connection of the team's or its organization's, while *user_id* is in that
+    team.
+
+    Raises ``ExpertNotFoundError`` for an expert the user may not work with, so
+    a bad scope fails the run rather than falling through to unrestricted access.
     """
-    expert = await _owned_expert(user_id, expert_id)
+    try:
+        expert = await _owned_expert(user_id, expert_id)
+    except ExpertNotFoundError:
+        granted = await team_expert_connections.list_team_expert_connections(
+            user_id, expert_id
+        )
+        return [shared.credentials.id for shared in granted]
     await _seed_if_needed(user_id, expert)
     return [grant.credentialId for grant in await _grants(expert_id)]
 

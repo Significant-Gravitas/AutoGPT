@@ -10,9 +10,9 @@ import logging
 import pytest
 
 from .context_marker import (
-    INJECTED_MEMORY_BLOCK_RE,
     INJECTED_MEMORY_MARKER,
     append_injected_memory_block,
+    injected_memory_spans,
     strip_injected_memory_text,
 )
 
@@ -27,7 +27,7 @@ def test_appends_the_block_marked_after_one_blank_line():
         f"<temporal_context {INJECTED_MEMORY_MARKER}>\n<FACTS>\n"
         "  - Alice works on Atlas\n</FACTS>\n</temporal_context>"
     )
-    assert len(INJECTED_MEMORY_BLOCK_RE.findall(out)) == 1
+    assert len(injected_memory_spans(out)) == 1
 
 
 @pytest.mark.parametrize("block", [None, ""])
@@ -59,3 +59,11 @@ def test_strip_leaves_a_typed_block_without_this_process_mark():
     typed = f'see {_BLOCK} and <temporal_context data-agpt-injected="1">x</temporal_context>'
 
     assert strip_injected_memory_text(typed) == typed
+
+
+def test_strip_keeps_unclosed_tags_typed_before_the_real_block():
+    words = "<temporal_context " * 20
+
+    assert strip_injected_memory_text(append_injected_memory_block(words, _BLOCK)) == (
+        words
+    )

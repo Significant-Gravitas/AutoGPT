@@ -4,8 +4,11 @@ import {
   getDeleteV2DisableChatSharingMockHandler204,
   getGetV2GetChatShareStateMockHandler200,
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetV2GetChatShareStateQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { ChatShareStateResponse } from "@/app/api/__generated__/models/chatShareStateResponse";
 import { server } from "@/mocks/mock-server";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import {
   cleanup,
@@ -125,6 +128,160 @@ describe("ShareChatDialog", () => {
     expect(
       await screen.findByRole("button", { name: /stop sharing/i }),
     ).toBeDefined();
+  });
+
+  const SHARED = {
+    is_shared: true,
+    share_token: "11111111-2222-3333-4444-555555555555",
+    auto_share_executions: false,
+    message_count: 7,
+    linked_run_count: 0,
+    file_count: 0,
+  };
+
+  /** The dialog, over an earlier answer the chat's notice left. */
+  function openOver(earlier: { is_shared: boolean }) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+    });
+    client.setQueryData(
+      getTeamScopedQueryKey(
+        getGetV2GetChatShareStateQueryKey(SESSION_ID),
+        "org-a",
+        "team-a",
+      ),
+      { status: 200, data: { ...SHARED, share_token: null, ...earlier } },
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <ShareChatDialog
+          sessionId={SESSION_ID}
+          organizationId="org-a"
+          teamId="team-a"
+          open
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+  }
+
+  test.each([
+    ["not shared", { is_shared: false }, "Enable sharing"],
+    ["shared", { is_shared: true }, "Stop sharing"],
+  ])(
+    "waits for its own read, not an earlier answer that it is %s",
+    async (_answer, earlier, action) => {
+      let answer = () => {};
+      const read = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      server.use(
+        http.get("*/api/chat/sessions/:sessionId/share/state", async () => {
+          await read;
+          return HttpResponse.json(SHARED);
+        }),
+      );
+      try {
+        openOver(earlier);
+
+        const button = await screen.findByRole("button", { name: action });
+        expect(button).toHaveProperty("disabled", true);
+        fireEvent.click(button);
+        expect(
+          screen.queryByRole("button", { name: "Confirm stop sharing" }),
+        ).toBeNull();
+      } finally {
+        answer();
+      }
+
+      // Shared meanwhile, in another tab say.
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Stop sharing" }),
+        ).toHaveProperty("disabled", false),
+      );
+    },
+  );
+
+  test("offers another try when the read fails, and then stops sharing", async () => {
+    let isDown = true;
+    const stopped = vi.fn();
+    server.use(
+      http.get("*/api/chat/sessions/:sessionId/share/state", () =>
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json(SHARED),
+      ),
+      http.delete("*/api/chat/sessions/:sessionId/share", () => {
+        stopped();
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    openOver({ is_shared: true });
+
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.queryByRole("button", { name: "Stop sharing" })).toBeNull();
+    isDown = false;
+    fireEvent.click(retry);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop sharing" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Confirm stop sharing" }),
+    );
+    await waitFor(() => expect(stopped).toHaveBeenCalledOnce());
+  });
+
+  test("stops sharing in the chat's own organization and team", async () => {
+    const asked: (string | null)[][] = [];
+    function note(request: Request) {
+      asked.push([
+        request.method,
+        request.headers.get("X-Org-Id"),
+        request.headers.get("X-Team-Id"),
+      ]);
+    }
+    server.use(
+      http.get("*/api/chat/sessions/:sessionId/share/state", ({ request }) => {
+        note(request);
+        return HttpResponse.json({
+          is_shared: true,
+          share_token: "11111111-2222-3333-4444-555555555555",
+          auto_share_executions: false,
+          message_count: 1,
+          linked_run_count: 0,
+          file_count: 0,
+        });
+      }),
+      http.delete("*/api/chat/sessions/:sessionId/share", ({ request }) => {
+        note(request);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    render(
+      <ShareChatDialog
+        sessionId={SESSION_ID}
+        organizationId="org-a"
+        teamId="team-a"
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^stop sharing$/i }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Confirm stop sharing" }),
+    );
+
+    await waitFor(() =>
+      expect(asked).toContainEqual(["DELETE", "org-a", "team-a"]),
+    );
+    expect(
+      asked.every(([, org, team]) => org === "org-a" && team === "team-a"),
+    ).toBe(true);
   });
 
   test("opens in 'Stop sharing' mode and shows the share URL for an already-shared chat", async () => {

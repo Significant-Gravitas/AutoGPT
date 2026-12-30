@@ -27,6 +27,7 @@ from prisma.models import Organization
 
 from backend.data.db import prisma, transaction
 from backend.data.team_names import PERSONAL_DEFAULT_TEAM_NAME
+from backend.util.exceptions import UnreadableIntegrationsError
 from backend.util.json import SafeJson
 
 if TYPE_CHECKING:
@@ -78,8 +79,10 @@ def _sanitize_slug(raw: str) -> str:
     return slug or "user"
 
 
-async def _resolve_unique_slug(desired: str) -> str:
-    """Return *desired* if no Organization or alias uses it yet, else a suffixed one."""
+async def _resolve_unique_slug(desired: str, client: Prisma | None = None) -> str:
+    """Return *desired* if no Organization or alias uses it yet, else a suffixed
+    one. Inside a transaction, give it the transaction's *client*."""
+    db = client or prisma
     candidates = [
         desired,
         *(f"{desired}-{i}" for i in range(1, _NUMBERED_SLUG_ATTEMPTS + 1)),
@@ -87,10 +90,8 @@ async def _resolve_unique_slug(desired: str) -> str:
         f"{desired}-{uuid4().hex[:8]}",
     ]
     for candidate in candidates:
-        org = await prisma.organization.find_unique(where={"slug": candidate})
-        alias = await prisma.organizationalias.find_unique(
-            where={"aliasSlug": candidate}
-        )
+        org = await db.organization.find_unique(where={"slug": candidate})
+        alias = await db.organizationalias.find_unique(where={"aliasSlug": candidate})
         if org is None and alias is None:
             return candidate
 
@@ -1075,7 +1076,7 @@ async def migrate_credentials_to_table(
 
     Returns the number of credential rows created.
     """
-    from backend.data.model import UserIntegrations
+    from backend.data.user import read_integrations_record
     from backend.util.encryption import JSONCryptor
 
     cryptor = JSONCryptor()
@@ -1088,14 +1089,11 @@ async def migrate_credentials_to_table(
         if renew_lock is not None and processed % _LOCK_RENEW_EVERY == 0:
             await renew_lock()
         try:
-            integrations = UserIntegrations.model_validate(
-                cryptor.decrypt(user.integrations)
-            )
-        except Exception:
+            integrations = read_integrations_record(user.id, user.integrations)
+        except UnreadableIntegrationsError:
             logger.error(
                 f"Credential migration: cannot decrypt blob for user {user.id}; "
-                "skipping (blob left untouched)",
-                exc_info=True,
+                "skipping (blob left untouched)"
             )
             continue
 

@@ -5,7 +5,7 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import { getTimezoneDisplayName } from "@/lib/timezone-utils";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
-import { scheduleCreateErrorToast } from "@/services/schedules/schedule-create-error";
+import { describeScheduleCreateError } from "@/services/schedules/schedule-create-error";
 import {
   forgetScheduleCreateKey,
   withScheduleCreateKey,
@@ -14,10 +14,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useEffect, useState } from "react";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import {
-  CreateSurface,
-  getTenantRequestInit,
-} from "@/components/contextual/TeamPicker/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
 export function useCronSchedulerDialog({
@@ -50,10 +47,7 @@ export function useCronSchedulerDialog({
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
   const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
-    useCreateTeamSelection(
-      CreateSurface.BuilderSchedule,
-      tenantScope.organizationId,
-    );
+    useCreateTeamSelection(tenantScope.organizationId);
 
   const { mutateAsync: createSchedule, isPending: isCreatingSchedule } =
     usePostV1CreateExecutionSchedule({
@@ -78,10 +72,15 @@ export function useCronSchedulerDialog({
         },
         onError: (error, create) => {
           forgetScheduleCreateKey({ userId, create, error });
+          const { shouldRefresh, toast: errorToast } =
+            describeScheduleCreateError(error);
+          if (shouldRefresh) {
+            invalidateAllScheduleQueries(queryClient, create.graphId);
+          }
           toast({
             variant: "destructive",
             title: "Failed to create schedule",
-            ...scheduleCreateErrorToast(error),
+            ...errorToast,
           });
         },
       },

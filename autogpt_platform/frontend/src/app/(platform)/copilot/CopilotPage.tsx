@@ -3,6 +3,7 @@
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { cn } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { parseAsString, useQueryState } from "nuqs";
 import { useState } from "react";
@@ -12,7 +13,13 @@ import { CopilotModals } from "./components/CopilotModals/CopilotModals";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
 import { ScaleLoader } from "./components/ScaleLoader/ScaleLoader";
+import {
+  FLOATING_CONTROLS_BAND_CLASS,
+  FLOATING_CONTROLS_BAND_ID,
+} from "./helpers/floatingControlsBand";
 import { useIsMobile } from "./useIsMobile";
+import { useMayBeRoutineRun } from "./useMayBeRoutineRun";
+import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 
 const ArtifactPanel = dynamic(
   () =>
@@ -40,6 +47,7 @@ export function CopilotPage() {
   // lives in a per-session registry so live streams can continue in
   // background JS state while another chat is on screen.
   const [sessionId] = useQueryState("sessionId", parseAsString);
+  const mayBeRoutineRun = useMayBeRoutineRun(sessionId);
 
   if (isUserLoading || !isLoggedIn) {
     return (
@@ -70,8 +78,10 @@ export function CopilotPage() {
         droppedFiles={droppedFiles}
         setDroppedFiles={setDroppedFiles}
       />
-      {isMobile && sessionId && <ContextPanel sessionId={sessionId} mobile />}
-      {isMobile && <ArtifactPanel mobile />}
+      <RoutineRunMedia isRun={mayBeRoutineRun}>
+        {isMobile && sessionId && <ContextPanel sessionId={sessionId} mobile />}
+        {isMobile && <ArtifactPanel key={sessionId} mobile />}
+      </RoutineRunMedia>
 
       <CopilotModals />
     </SidebarProvider>
@@ -91,6 +101,8 @@ function MainArea({
   droppedFiles,
   setDroppedFiles,
 }: MainAreaProps) {
+  const mayBeRoutineRun = useMayBeRoutineRun(sessionId);
+
   return (
     <div className="flex h-full w-full flex-row overflow-hidden">
       <div className="relative flex min-w-0 flex-1 overflow-hidden bg-canvas">
@@ -112,6 +124,19 @@ function MainArea({
             onDroppedFilesConsumed={() => setDroppedFiles([])}
             floatingControls="newLayout"
           />
+          {/* A phone's menu button floats over a new chat's page, which
+              scrolls: what scrolls up goes under this band, not under the
+              button. An open chat's thread header has its own. */}
+          {!sessionId && (
+            <div
+              aria-hidden
+              id={FLOATING_CONTROLS_BAND_ID}
+              className={cn(
+                "absolute inset-x-0 top-0 z-raised bg-canvas",
+                FLOATING_CONTROLS_BAND_CLASS,
+              )}
+            />
+          )}
           {/* Owns the session-entry reset that forgets the previous chat's
               artifact. */}
           <ContextPanelAutoOpen
@@ -120,8 +145,14 @@ function MainArea({
           />
         </FileDropZone>
       </div>
-      {!isMobile && sessionId && <ContextPanel sessionId={sessionId} />}
-      {!isMobile && sessionId && <ArtifactPanel sessionId={sessionId} />}
+      <RoutineRunMedia isRun={mayBeRoutineRun}>
+        {!isMobile && sessionId && <ContextPanel sessionId={sessionId} />}
+        {/* Keyed, as it goes on showing its last file while it closes: that of
+            another chat would get this one's rules. */}
+        {!isMobile && sessionId && (
+          <ArtifactPanel key={sessionId} sessionId={sessionId} />
+        )}
+      </RoutineRunMedia>
     </div>
   );
 }

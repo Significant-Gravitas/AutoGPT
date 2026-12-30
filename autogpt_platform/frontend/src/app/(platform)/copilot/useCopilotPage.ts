@@ -43,6 +43,7 @@ import { queueFollowUpMessage } from "./helpers/queueFollowUpMessage";
 import { startReplyTiming } from "./helpers/replyTiming";
 import { stripReplayPrefix } from "./helpers/stripReplayPrefix";
 import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
+import { useChatConnections } from "./components/ChatInput/components/ConnectionPicker/useChatConnections";
 import { useCopilotUIStore } from "./store";
 import { useChatDraftAccess } from "./components/ChatInput/useChatDraft";
 import { restoreFailedDraft } from "./components/ChatInput/useChatInput";
@@ -54,6 +55,7 @@ import { useCopilotRuntimeStream } from "./useCopilotRuntimeStream";
 import { useCopilotStream } from "./useCopilotStream";
 import { useExpertKickoff } from "./useExpertKickoff";
 import { resolveExpertIdentity, useExpertMap } from "./useExpertMap";
+import { useDispatchTracking } from "./useDispatchTracking";
 import { useLoadMoreMessages } from "./useLoadMoreMessages";
 import { useReplyTiming } from "./useReplyTiming";
 import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
@@ -61,7 +63,6 @@ import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { canPickCreateTeam } from "./helpers/createTeamPicker";
 
@@ -118,7 +119,6 @@ function useCopilotPageSession() {
     "kickoff",
     parseAsString,
   );
-  const copilotLlmModel = useCopilotUIStore((s) => s.copilotLlmModel);
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
   const setArtifactTenantScope = useCopilotUIStore(
@@ -131,7 +131,7 @@ function useCopilotPageSession() {
     setTeamId: setCreateTeamId,
     hasTeams: hasCreateTeams,
     isReady: isSelectedTeamContextReady,
-  } = useCreateTeamSelection(CreateSurface.Copilot);
+  } = useCreateTeamSelection();
   const searchParams = useSearchParams();
   const explicitCreateScope = decodeBuilderTenantScope(
     searchParams.get("organizationId"),
@@ -140,9 +140,16 @@ function useCopilotPageSession() {
   const createOrganizationId = explicitCreateScope
     ? explicitCreateScope.organizationId
     : activeOrgID;
-  const createTeamId = explicitCreateScope
-    ? explicitCreateScope.teamId
-    : selectedCreateTeamId;
+  // From a new chat's send until its create succeeds or fails, the chat's
+  // team is the one it was sent to, whatever is picked meanwhile.
+  const [startingChat, setStartingChat] = useState<{
+    teamId: string | null;
+  } | null>(null);
+  const createTeamId = startingChat
+    ? startingChat.teamId
+    : explicitCreateScope
+      ? explicitCreateScope.teamId
+      : selectedCreateTeamId;
   const isTeamContextReady =
     explicitCreateScope !== null || isSelectedTeamContextReady;
   const teamRequestInit = getTenantRequestInit(
@@ -159,7 +166,8 @@ function useCopilotPageSession() {
     sessionLlmCredentialId,
     chatLlmAuthProvider,
     sessionExpertId,
-    sessionOrganizationId,
+    chatOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId,
     sessionTenantScope,
     isAdoptingExpertSession,
@@ -186,6 +194,8 @@ function useCopilotPageSession() {
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
   } = useChatSession({
     dryRun: isDryRun,
     executionTarget: isLocalPCEnabled ? newChatExecutionTarget : undefined,
@@ -194,13 +204,46 @@ function useCopilotPageSession() {
     createRequestInit: teamRequestInit,
   });
 
+  async function startChat(...args: Parameters<typeof createSession>) {
+    setStartingChat({ teamId: createTeamId });
+    return await createSession(...args).finally(() => setStartingChat(null));
+  }
+
+  // Where the page reads and creates: the loaded chat's own organization as
+  // the server gave it, null for an old chat with none. It differs from the
+  // organization the chat runs in only for such a chat, and for a new chat with
+  // an expert hired in another one.
+  const pageOrganizationId = sessionTenantScope
+    ? sessionTenantScope.organizationId
+    : createOrganizationId;
+  const {
+    tier: chatTier,
+    isTierKnown,
+    refetch: refetchConnections,
+  } = useChatConnections(
+    chatOrganizationId,
+    sessionLlmAuthProvider,
+    sessionLlmCredentialId,
+  );
+  const wasQueuedRef = useRef(false);
+  useEffect(() => {
+    // Not known while the chat is fetched again, which says nothing about the
+    // queue.
+    if (sessionChatStatus === undefined) return;
+    const isQueued = sessionChatStatus === "queued";
+    // A turn that leaves the queue may have been sent back because the plan
+    // changed, so ask again what the picker may offer.
+    if (wasQueuedRef.current && !isQueued) void refetchConnections();
+    wasQueuedRef.current = isQueued;
+  }, [sessionChatStatus, refetchConnections]);
+
   const {
     expertsById,
     isLoadingExperts,
     hasExpertsSettled,
     hasExpertsErrored,
   } = useExpertMap({
-    organizationId: sessionId ? sessionOrganizationId : createOrganizationId,
+    organizationId: pageOrganizationId,
     teamId: sessionId ? sessionTeamId : createTeamId,
     isReady: sessionId ? sessionTenantScope !== undefined : isTeamContextReady,
   });
@@ -271,7 +314,7 @@ function useCopilotPageSession() {
     // CHAT_MODE_OPTION -- it renders from the server's connection offer --
     // so gating the value on that flag silently ran the turn on the tier the
     // user had not chosen. Entitlement is the server's call, not the flag's.
-    copilotModel: copilotLlmModel,
+    copilotModel: chatTier,
   };
   return {
     user,
@@ -298,8 +341,8 @@ function useCopilotPageSession() {
     isSessionError,
     isSessionNotFound,
     removedChat,
-    createSession,
-    isCreatingSession,
+    createSession: startChat,
+    isCreatingSession: isCreatingSession || startingChat !== null,
     sessionDryRun,
     sessionExecutionTarget,
     sessionChatStatus,
@@ -307,16 +350,21 @@ function useCopilotPageSession() {
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
     isExpertSendLocked,
     streamArgs,
     expertId,
-    sessionOrganizationId,
+    chatOrganizationId,
+    pageOrganizationId,
+    isUsageOrganizationPending,
+    isTierKnown,
+    sessionLlmCredentialId,
     sessionTeamId,
     sessionTenantScope,
-    createOrganizationId,
     createTeamId,
     setCreateTeamId,
     hasCreateTeams,
@@ -368,15 +416,20 @@ function useCopilotPageChat(
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
     isExpertSendLocked,
     expertId,
-    sessionOrganizationId,
+    chatOrganizationId,
+    pageOrganizationId,
+    isUsageOrganizationPending,
+    isTierKnown,
+    sessionLlmCredentialId,
     sessionTeamId,
     sessionTenantScope,
-    createOrganizationId,
     createTeamId,
     setCreateTeamId,
     hasCreateTeams,
@@ -430,8 +483,10 @@ function useCopilotPageChat(
   // Setting it to true *before* calling sendMessage prevents rapid
   // double-presses from both routing to /stream before React can re-render
   // with status="submitted".
-  const isInflight =
+  const isTurnActive =
     !isUserStopping && (status === "streaming" || status === "submitted");
+  const { isDispatching, trackDispatch } = useDispatchTracking(isTurnActive);
+  const isInflight = isTurnActive || isDispatching;
   const isInflightRef = useRef(isInflight);
   useInsertionEffect(() => {
     isInflightRef.current = isInflight;
@@ -573,21 +628,31 @@ function useCopilotPageChat(
     sendMessage,
   });
 
+  function markTurnStarted() {
+    isInflightRef.current = true;
+    markUnsettled();
+  }
+
   const {
     onSend: sendNewMessage,
+    waitUntilTierKnown,
     isUploadingFiles,
     pendingSend,
     setPendingFileParts,
   } = useSendMessage({
     sessionId,
     isSessionScopeReady: sessionTenantScope !== undefined,
-    sessionOrganizationId: sessionId
-      ? sessionOrganizationId
-      : createOrganizationId,
+    isTierKnown,
+    sessionOrganizationId: pageOrganizationId,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
+    chatOrganizationId,
     sendMessage: sendTimedMessage,
     createSession,
     isUserStoppingRef,
+    trackDispatch(send) {
+      markTurnStarted();
+      return trackDispatch(send);
+    },
   });
 
   // Wrap sendNewMessage with queue-in-flight routing: if a session is active
@@ -671,10 +736,7 @@ function useCopilotPageChat(
     // Mark in-flight synchronously before dispatching so a rapid second
     // press sees isInflightRef.current=true and routes to the queue path
     // instead of triggering a duplicate /stream POST.
-    if (sessionId) {
-      isInflightRef.current = true;
-      markUnsettled();
-    }
+    if (sessionId) markTurnStarted();
     if (heldForLocalSettle && sessionId) {
       releaseFollowUp(sessionId, trimmed);
       // Resolve once dispatched, not when the whole answer has streamed:
@@ -686,7 +748,9 @@ function useCopilotPageChat(
         workspaceFiles,
         metadata,
         timing,
-      ).catch((err: unknown) => recoverFailedDeferredSend(trimmed, [], err));
+      ).catch((err: unknown) =>
+        recoverFailedDeferredSend(trimmed, [], err, chatOrganizationId),
+      );
       return;
     }
     return await sendNewMessage(
@@ -697,16 +761,32 @@ function useCopilotPageChat(
       timing,
     );
   }
-  // One function for the host's lifetime that runs the latest `sendOrQueue`,
+  const sendOrQueueLatest = useStableCallback(sendOrQueue);
+
+  // A send waits for the chat's model tier before it is routed: by then an
+  // earlier one that waited too has gone out, and this one queues behind it.
+  async function sendInOrder(...args: Parameters<typeof sendOrQueue>) {
+    if (!sessionId || isTierKnown) return await sendOrQueue(...args);
+    if (!(await waitUntilTierKnown()))
+      throw new Error("The chat was closed before the message was sent");
+    const [, files, workspaceFiles] = args;
+    // Files can't queue; throwing gives them back to the composer.
+    if (isInflightRef.current && (files?.length || workspaceFiles?.length))
+      throw new Error(
+        "Files can't be sent until the current response finishes",
+      );
+    return await sendOrQueueLatest(...args);
+  }
+  // One function for the host's lifetime that runs the latest `sendInOrder`,
   // so the chat actions and the composer keep their props across flushes.
   const onSend = useStableCallback(
     async (...args: Parameters<typeof sendOrQueue>) => {
-      await sendOrQueue(...args);
+      await sendInOrder(...args);
     },
   );
   // A suggested task records which chat its message started.
   const onStartTask = useStableCallback((message: string) =>
-    sendOrQueue(message),
+    sendInOrder(message),
   );
 
   // Only the runtime's sends go unconfirmed; one sent again starts a turn.
@@ -719,19 +799,18 @@ function useCopilotPageChat(
       });
       return;
     }
-    isInflightRef.current = true;
-    markUnsettled();
+    markTurnStarted();
   }
 
   useWorkflowImportAutoSubmit({
-    onSend: sendOrQueue,
+    onSend: sendInOrder,
     setPendingFileParts,
     isSendLocked:
       isExpertSendLocked || isChatTransportPending || !isTeamContextReady,
   });
 
   const { isKickoffStarting } = useExpertKickoff({
-    organizationId: sessionId ? sessionOrganizationId : createOrganizationId,
+    organizationId: pageOrganizationId,
     userId: user?.id ?? null,
     expertId: kickoffExpertId,
     kickoff: kickoffParam === "1",
@@ -763,9 +842,9 @@ function useCopilotPageChat(
 
   return {
     sessionId,
-    sessionOrganizationId: sessionId
-      ? sessionOrganizationId
-      : createOrganizationId,
+    sessionOrganizationId: pageOrganizationId,
+    chatOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
     messages: displayMessages,
     status,
@@ -778,6 +857,7 @@ function useCopilotPageChat(
     activeStreamStartedAt,
     isUserStopping,
     isLoadingSession,
+    isSessionLoaded: sessionTenantScope !== undefined,
     isSessionError,
     isSessionNotFound,
     removedChat,
@@ -816,7 +896,10 @@ function useCopilotPageChat(
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
     chatLlmAuthProvider,
+    sessionLlmCredentialId,
     expertIdentity,
     isResolvingExpertIdentity,
     isAdoptingExpertSession,

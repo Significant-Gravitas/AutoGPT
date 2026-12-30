@@ -484,12 +484,19 @@ async def get_shared_chat_messages_paginated(
     session = await _shared_session(share_token)
     if not session:
         return None
+    # The share token already authorises the read.
+    return await messages_for_readers(
+        session.id, limit=limit, before_sequence=before_sequence
+    )
 
+
+async def messages_for_readers(
+    session_id: str, *, limit: int, before_sequence: int | None
+) -> SharedChatMessagesPage | None:
+    """A chat's messages as people other than its owner read them, or None when it's
+    gone. The caller has checked that they may."""
     page = await get_chat_messages_paginated(
-        session_id=session.id,
-        limit=limit,
-        before_sequence=before_sequence,
-        # No user scoping — the share token already authorises the read.
+        session_id=session_id, limit=limit, before_sequence=before_sequence
     )
     if page is None:
         return None

@@ -4,6 +4,7 @@ import type { OwnedOrganizationAccess } from "@/app/api/__generated__/models/own
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { describeOwnedOrganizations } from "./helpers";
 import { useDisableAccessDialog } from "./useDisableAccessDialog";
@@ -45,6 +46,11 @@ export function DisableAccessDialog({
             owned={dialog.owned}
             isLoading={dialog.isLoadingOwned}
           />
+          {dialog.waitingSetup ? (
+            <Alert variant="warning">
+              <AlertDescription>{dialog.waitingSetup}</AlertDescription>
+            </Alert>
+          ) : null}
         </div>
         <Dialog.Footer>
           <Button

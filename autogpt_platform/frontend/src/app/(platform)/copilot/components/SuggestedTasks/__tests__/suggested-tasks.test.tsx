@@ -24,7 +24,20 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { withNuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import { ChatUsageOrganizationContext } from "../../../ChatUsageOrganizationContext";
 import { EmptySession } from "../../EmptySession/EmptySession";
 import {
   getAutopilotModeChoice,
@@ -215,6 +228,8 @@ function renderHome(
   args: {
     searchParams?: string;
     onStartTask?: (message: string) => Promise<string | undefined>;
+    /** The organization the new chat is for, when not the open one. */
+    organizationId?: string;
   } = {},
 ) {
   const Wrapper = withNuqsTestingAdapter({
@@ -223,16 +238,18 @@ function renderHome(
   });
   return render(
     <Wrapper>
-      <EmptySession
-        createTeamId={null}
-        onCreateTeamChange={() => {}}
-        isTeamContextReady
-        canSelectCreateTeam={false}
-        isCreatingSession={false}
-        onCreateSession={() => {}}
-        onSend={vi.fn()}
-        onStartTask={args.onStartTask ?? vi.fn(async () => "session-1")}
-      />
+      <ChatUsageOrganizationContext value={args.organizationId}>
+        <EmptySession
+          createTeamId={null}
+          onCreateTeamChange={() => {}}
+          isTeamContextReady
+          canSelectCreateTeam={false}
+          isCreatingSession={false}
+          onCreateSession={() => {}}
+          onSend={vi.fn()}
+          onStartTask={args.onStartTask ?? vi.fn(async () => "session-1")}
+        />
+      </ChatUsageOrganizationContext>
       <Toaster />
     </Wrapper>,
   );
@@ -1189,6 +1206,35 @@ describe("Suggested first tasks — the greeting page", () => {
     expect(
       screen.getByRole("link", { name: chatName("Otto", TASKS[1]) }),
     ).toBeDefined();
+  });
+
+  it("refused for want of a team plan, names the chat's organization's, not a personal one", async () => {
+    useOrgTeamStore.setState({
+      activeOrgID: PERSONAL.id,
+      orgs: [PERSONAL, ACME],
+      isLoaded: true,
+    });
+    onTestFinished(() =>
+      useOrgTeamStore.setState({ activeOrgID: null, orgs: [] }),
+    );
+    server.use(getGetPlatformConfigMockHandler({ payment_enabled: true }));
+    const reason = "This organization needs an active plan.";
+    withGreeting();
+    renderHome({
+      organizationId: ACME.id,
+      onStartTask: vi.fn(async () => {
+        throw new ApiError(reason, 402, { detail: reason });
+      }),
+    });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: startName("Otto", TASKS[1]) }),
+    );
+
+    expect(
+      await screen.findByText(`${reason} It is still in your suggestions.`),
+    ).toBeDefined();
+    expect(screen.queryByText("See plans")).toBeNull();
   });
 
   it("keeps a row open when its send never started a chat", async () => {

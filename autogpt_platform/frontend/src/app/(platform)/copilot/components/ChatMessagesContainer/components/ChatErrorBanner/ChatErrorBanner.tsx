@@ -1,7 +1,9 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
-import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { BillingLink } from "@/services/usageExperience/BillingLink";
+import { useBillingOrg } from "@/services/usageExperience/useBillingOrg";
 
+import { useChatUsageOrganization } from "../../../../ChatUsageOrganizationContext";
 import {
   describeChatError,
   type ChatErrorAction,
@@ -15,7 +17,8 @@ interface Props {
 }
 
 export function ChatErrorBanner({ error, onResend }: Props) {
-  const { isTeamOrg } = useActiveOrgWallet();
+  const organizationId = useChatUsageOrganization();
+  const { isTeamOrg } = useBillingOrg(organizationId);
   const guidance = describeChatError(error, { isTeamOrg });
   const isBillingEnabled = useIsBillingEnabled();
   // Without billing (most self-hosted installs) there are no plans to pick
@@ -51,6 +54,15 @@ export function ChatErrorBanner({ error, onResend }: Props) {
         >
           {ACTION_LABELS.resend}
         </Button>
+      ) : action === "plans" ? (
+        <BillingLink
+          organizationId={organizationId}
+          variant="secondary"
+          size="small"
+          className="mt-3"
+        >
+          {ACTION_LABELS.plans}
+        </BillingLink>
       ) : action && action !== "resend" ? (
         <Button
           as="NextLink"
@@ -73,9 +85,8 @@ const ACTION_LABELS: Record<ChatErrorAction, string> = {
   resend: "Send again",
 };
 
-function hrefFor(action: Exclude<ChatErrorAction, "resend">) {
+function hrefFor(action: Exclude<ChatErrorAction, "resend" | "plans">) {
   if (action === "new-chat") return "/copilot";
-  if (action === "plans") return "/settings/billing";
   const here =
     typeof window === "undefined"
       ? "/copilot"

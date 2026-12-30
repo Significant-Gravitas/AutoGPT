@@ -49,7 +49,7 @@ from backend.data.redis_helpers import (
 from backend.util import tracing
 
 from .config import ChatConfig
-from .constants import STREAM_LOCK_PREFIX
+from .constants import CANCELLED_MESSAGE, STREAM_LOCK_PREFIX
 from .dream_events import StreamDreamOperations
 from .executor.utils import COPILOT_CONSUMER_TIMEOUT_SECONDS, get_session_lock_key
 from .response_model import (
@@ -85,12 +85,16 @@ from .response_model import (
 
 logger = logging.getLogger(__name__)
 
-# The error a turn ends with when the user stopped it.
-CANCELLED_MESSAGE = "Operation cancelled"
+# Session meta field: "1" once the turn ended because the person stopped it.
+CANCELLED_FIELD = "cancelled"
 # Set on a running turn's meta by the user's Stop to a unix time: until then the
 # pending-message gate refuses its follow-ups, so a message sent after Stop
 # starts the next turn.
 STOP_HOLD_FIELD = "stop_held_until"
+# A turn that ends sooner than this after it started is never trimmed: a reader
+# that subscribes as the turn starts (the send's own response, a bot, a parent
+# waiting on a subtask) can get there after a quick turn has already ended.
+WHOLE_STREAM_SECONDS = 60
 config = ChatConfig()
 _notification_bus = AsyncRedisNotificationEventBus()
 
@@ -176,6 +180,8 @@ class ActiveSession:
     status: Literal["running", "completed", "failed"] = "running"
     stop_held_until: float = 0.0
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    # The person pressed Stop; a stopped turn still reads as "failed".
+    cancelled: bool = False
     checkpoint: TurnCheckpoint | None = None
     # Who sent the turn's message, when that isn't ``user_id``: in a
     # multiplayer chat the turn runs as its sender while ``user_id`` stays
@@ -208,7 +214,8 @@ def _get_turn_stream_key(turn_id: str) -> str:
     return f"{config.turn_stream_prefix}{turn_id}"
 
 
-def _get_turn_terminal_key(session_id: str, turn_id: str) -> str:
+def get_turn_terminal_key(session_id: str, turn_id: str) -> str:
+    """Redis key of the record ``mark_session_completed`` writes as it ends a turn."""
     return terminal_key(_get_session_meta_key(session_id), turn_id)
 
 
@@ -247,6 +254,7 @@ def _parse_session_meta(meta: dict[Any, Any], session_id: str = "") -> ActiveSes
         stop_held_until=float(meta.get(STOP_HOLD_FIELD) or 0),
         actor_user_id=meta.get("actor_user_id", "") or None,
         created_at=created_at,
+        cancelled=meta.get(CANCELLED_FIELD) == "1",
     )
 
 
@@ -325,6 +333,7 @@ async def create_session(
             STOP_HOLD_FIELD: "",
             "error_message": "",
             "error_code": "",
+            CANCELLED_FIELD: "",
             "created_at": session.created_at.isoformat(),
         },
     )
@@ -1219,9 +1228,11 @@ async def mark_session_completed(
         updates={
             "error_message": terminal.error_message,
             "error_code": terminal.error_code,
+            # A stop publishes no error, so the cause is kept on its own.
+            CANCELLED_FIELD: "1" if error_message == CANCELLED_MESSAGE else "",
         },
         record=(
-            _get_turn_terminal_key(session_id, turn_id),
+            get_turn_terminal_key(session_id, turn_id),
             terminal.model_dump_json(),
             config.stream_ttl,
         ),
@@ -1341,7 +1352,9 @@ async def mark_session_completed(
             f"Failed to publish StreamFinish for session {session_id}: {e}. "
             "The _stream_listener will detect completion via status polling."
         )
-    await _trim_to_last_checkpoint(redis, turn_id)
+    await _trim_to_last_checkpoint(
+        redis, turn_id, _parse_session_meta(meta, session_id).created_at
+    )
 
     # Clean up local session reference if exists
     _local_sessions.pop(session_id, None)
@@ -1373,14 +1386,20 @@ async def mark_session_completed(
     return True
 
 
-async def _trim_to_last_checkpoint(redis: Any, turn_id: str) -> None:
+async def _trim_to_last_checkpoint(
+    redis: Any, turn_id: str, started_at: datetime
+) -> None:
     """Drop a finished turn's entries before its last checkpoint.
 
     The tail from a checkpoint is self-contained, so a late resume either
-    finds its cursor or gets that checkpoint to seed from.
+    finds its cursor or gets that checkpoint to seed from. A turn that just
+    started keeps them all (``WHOLE_STREAM_SECONDS``) until the stream expires.
     """
+    age = datetime.now(timezone.utc) - started_at
     try:
         await redis.expire(_get_turn_meta_key(turn_id), config.stream_ttl)
+        if age.total_seconds() < WHOLE_STREAM_SECONDS:
+            return
         checkpoint = await _read_checkpoint(redis, turn_id)
         if checkpoint is not None:
             await redis.xtrim(

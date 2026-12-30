@@ -1,5 +1,6 @@
+import re
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from typing_extensions import TypedDict
 
@@ -21,6 +22,43 @@ from ._auth import (
     GithubCredentialsField,
     GithubCredentialsInput,
 )
+
+
+def _issue_labels_url(issue_url: str) -> str:
+    """Labels endpoint of an issue or pull request URL.
+
+    GitHub serves labels only under `issues/{number}`, also for pull requests.
+    A query, fragment or anything after the number is dropped.
+    Raises ValueError for any other URL, one on another host included: the
+    request always goes to GitHub, so it would change a repository the URL
+    doesn't name.
+    """
+    text = issue_url.strip()
+    url = urlparse(text if "://" in text else f"https://{text.lstrip('/')}")
+    prefix = _ISSUE_PATH_PREFIXES.get(url.hostname or "")
+    dots = {".", ".."} & {unquote(part) for part in url.path.split("/")}
+    # Requests reads a backslash as a slash, so it could hide a dot segment.
+    if prefix is None or dots or "\\" in text:
+        found = None
+    else:
+        found = re.match(
+            rf"({prefix}/[^/]+/[^/]+)/(?:pulls?|issues)/([0-9]+)(?:/|$)", url.path
+        )
+    if not found:
+        # Without any user name, password or query, which could hold a secret.
+        raise ValueError(
+            f"Not a GitHub issue or pull request URL: {url.hostname or ''}{url.path}"
+        )
+    host = (url.hostname or "").removeprefix("www.")
+    return f"https://{host}{found[1]}/issues/{found[2]}/labels"
+
+
+# Where an issue's path starts on each host.
+_ISSUE_PATH_PREFIXES = {
+    "github.com": "",
+    "www.github.com": "",
+    "api.github.com": "/repos",
+}
 
 
 class GithubCommentBlock(Block):
@@ -193,6 +231,9 @@ class GithubUpdateCommentBlock(Block):
             and input_data.comment_id
             and input_data.issue_url
         ):
+            comment_id = input_data.comment_id
+            if not (comment_id.isascii() and comment_id.isdigit()):
+                raise ValueError("comment_id must be a number")
             parsed_url = urlparse(input_data.issue_url)
             path_parts = parsed_url.path.strip("/").split("/")
             owner, repo = path_parts[0], path_parts[1]
@@ -717,8 +758,7 @@ class GithubAddLabelBlock(Block):
     ) -> str:
         api = get_api(credentials)
         data = {"labels": [label]}
-        labels_url = issue_url + "/labels"
-        await api.post(labels_url, json=data)
+        await api.post(_issue_labels_url(issue_url), json=data)
         return "Label added successfully"
 
     async def run(
@@ -778,8 +818,12 @@ class GithubRemoveLabelBlock(Block):
     async def remove_label(
         credentials: GithubCredentials, issue_url: str, label: str
     ) -> str:
+        # An empty name, "." and ".." would address the labels collection, and
+        # deleting that removes every label.
+        if label in ("", ".", ".."):
+            raise ValueError(f"Invalid label name: {label!r}")
         api = get_api(credentials)
-        label_url = issue_url + f"/labels/{label}"
+        label_url = f"{_issue_labels_url(issue_url)}/{quote(label, safe='')}"
         await api.delete(label_url)
         return "Label removed successfully"
 
