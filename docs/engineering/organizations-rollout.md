@@ -89,12 +89,14 @@ address is kept after it. The applying code locks the account, then the row
   doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
   password sign-up as "Email not verified" and gives it nothing. An
   admin cancels the setup there and uses the steps below on the account.
-- **An account that exists already.** When the email belongs to an account that
-  signs in with a password only, the form shows when it was created and last
-  signed in, and nothing is saved until the admin confirms it is the customer's
-  (`confirmed_account_id`). If another account has the address by the time it is
-  saved, nothing is, and the admin is asked again. One that also signs in with Google or another
-  provider goes straight through.
+- **An account that exists already.** When the email belongs to an account,
+  whatever it signs in with, the form shows when it was created and last signed
+  in, and nothing is saved until the admin confirms it is the customer's
+  (`confirmed_account_id`): saved, the plan and the credits are theirs at once.
+  Changing a waiting setup, or giving it again, asks the same, also about an
+  account that claimed it. If another account has the address by the time it is
+  saved, nothing is, and the admin is asked again. A buyer who signs up or signs
+  in later is asked nothing: they have to prove the address.
 - **A payment reference adds its credits once,** whichever organization they are
   for. Saving a setup with one that an organization's credits or another waiting
   setup has is refused, saying where it is; so is adding it by hand to a second
