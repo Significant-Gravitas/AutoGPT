@@ -147,6 +147,7 @@ KEEPS_WHAT_IS_THE_TEAMS = frozenset(
         "database",
         "deputy",
         "discord",
+        "facebook",
         "generic_webhook",
         "github",
         "google",
