@@ -1,6 +1,10 @@
 import { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import { getHostFromUrl } from "@/lib/utils/url";
-import { filterSystemCredentials, getSystemCredentials } from "../../helpers";
+import {
+  filterSystemCredentials,
+  getSystemCredentials,
+  ownBeforeShared,
+} from "../../helpers";
 
 export type CredentialField = [string, any];
 
@@ -208,7 +212,9 @@ export function findSavedCredentialByProviderAndType(
     }
 
     if (matchingCredentials.length === 0) {
-      const allCredentials = providerData.savedCredentials ?? [];
+      const allCredentials = ownBeforeShared(
+        providerData.savedCredentials ?? [],
+      );
       for (const credential of allCredentials) {
         const typeMatches =
           credentialTypes.length === 0 ||
@@ -249,8 +255,8 @@ export function findSavedUserCredentialByProviderAndType(
     const providerData = allProviders?.[providerName];
     if (!providerData) continue;
 
-    const userCredentials = filterSystemCredentials(
-      providerData.savedCredentials ?? [],
+    const userCredentials = ownBeforeShared(
+      filterSystemCredentials(providerData.savedCredentials ?? []),
     );
 
     const matchingCredentials: SavedCredential[] = [];

@@ -301,6 +301,15 @@ export function isSystemCredential(credential: {
   );
 }
 
+/** What a field may start on by itself: the team's or the organization's
+ *  connections only where there is nothing else. */
+export function ownBeforeShared<T extends { owner_type?: string }>(
+  credentials: T[],
+): T[] {
+  const own = credentials.filter((credential) => !credential.owner_type);
+  return own.length > 0 ? own : credentials;
+}
+
 export function filterSystemCredentials<
   T extends { title?: string | null; is_system?: boolean },
 >(credentials: T[]): T[] {

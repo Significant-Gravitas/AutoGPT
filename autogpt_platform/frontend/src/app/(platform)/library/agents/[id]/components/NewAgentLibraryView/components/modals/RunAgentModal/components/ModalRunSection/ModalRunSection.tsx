@@ -1,6 +1,7 @@
 import { Input } from "@/components/atoms/Input/Input";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { CredentialsGroupedView } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
+import { useRunPlace } from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
 import { useMemo } from "react";
 import { RunAgentInputs } from "../../../RunAgentInputs/RunAgentInputs";
@@ -35,6 +36,7 @@ export function ModalRunSection() {
     isRetryingNodeCredentials,
     retryNodeCredentials,
   } = useRunAgentModalContext();
+  const place = useRunPlace();
 
   const triggerConfigFieldEntries = Object.entries(triggerConfigFields || {});
   const inputFields = Object.entries(agentInputFields || {});
@@ -132,8 +134,12 @@ export function ModalRunSection() {
 
       {credentialFields.length > 0 ? (
         <ModalSection
-          title="Task Credentials"
-          subtitle="These are the credentials the workflow will use to perform this task"
+          title={place ? "Connections" : "Task Credentials"}
+          subtitle={
+            place
+              ? "This run uses these connections."
+              : "These are the credentials the workflow will use to perform this task"
+          }
         >
           {isResolvingCredentials ? (
             <Skeleton

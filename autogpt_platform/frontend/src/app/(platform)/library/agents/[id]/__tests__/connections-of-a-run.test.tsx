@@ -1,0 +1,276 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  getGetV1GetExecutionDetailsMockHandler,
+  getGetV1GetSpecificGraphMockHandler,
+  getGetV1GetSpecificGraphResponseMock,
+  getGetV1ListGraphExecutionsMockHandler,
+  getPostV1ExecuteGraphAgentMockHandler,
+  getPostV1ExecuteGraphAgentResponseMock,
+} from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import {
+  getGetV2GetLibraryAgentMockHandler,
+  getGetV2GetLibraryAgentResponseMock,
+} from "@/app/api/__generated__/endpoints/library/library.msw";
+import { getGetV2ListPresetsMockHandler } from "@/app/api/__generated__/endpoints/presets/presets.msw";
+import { getGetV1ListExecutionSchedulesForAGraphMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import { DESIGN, ORG_ID } from "@/app/(platform)/teams/__tests__/fixtures";
+import {
+  GOOGLE,
+  SLACK,
+  STRIPE,
+} from "@/app/(platform)/teams/[teamId]/__tests__/experts";
+import {
+  GRACE,
+  serveTeam,
+  signInAs,
+  signOut,
+} from "@/app/(platform)/teams/[teamId]/__tests__/place";
+import { server } from "@/mocks/mock-server";
+import CredentialsProvider from "@/providers/agent-credentials/credentials-provider";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+
+import { NewAgentLibraryView } from "../components/NewAgentLibraryView/NewAgentLibraryView";
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useParams: () => ({ id: "library-agent" }),
+  usePathname: () => "/library/agents/library-agent",
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/feature-flags/use-get-flag")
+  >()),
+  useGetFlag: () => false,
+  useFlagStatus: () => ({ enabled: false, ready: true }),
+}));
+
+const NO_PAGE = {
+  total_items: 0,
+  total_pages: 0,
+  current_page: 1,
+  page_size: 20,
+};
+
+const MY_GOOGLE = {
+  id: "mine-1",
+  provider: "google",
+  type: "oauth2",
+  title: GRACE.email,
+  username: GRACE.email,
+  scopes: [],
+  is_system: false,
+};
+
+function field(provider: string, type: string) {
+  return {
+    credentials_provider: [provider],
+    credentials_types: [type],
+    title: "Credentials",
+    type: "object",
+    properties: {
+      id: { title: "Id", type: "string" },
+      provider: { const: provider, type: "string" },
+      type: { const: type, type: "string" },
+    },
+    required: ["id", "provider", "type"],
+  };
+}
+
+interface Workflow {
+  needs: Record<string, ReturnType<typeof field>>;
+  mine?: unknown[];
+  shared?: SharedCredentialMeta[];
+}
+
+/** One of Design's workflows, with its run form open. */
+async function openRunForm({ needs, mine = [], shared = [] }: Workflow) {
+  serveTeam();
+  const started: { credentials_inputs?: Record<string, { id: string }> }[] = [];
+  const graph = getGetV1GetSpecificGraphResponseMock({
+    id: "graph-1",
+    version: 1,
+    links: [],
+    nodes: [],
+    sub_graphs: [],
+  });
+  const run = getPostV1ExecuteGraphAgentResponseMock({
+    id: "new-run",
+    graph_id: "graph-1",
+  });
+  server.use(
+    getGetV2GetLibraryAgentMockHandler(
+      getGetV2GetLibraryAgentResponseMock({
+        id: "library-agent",
+        graph_id: "graph-1",
+        graph_version: 1,
+        organization_id: ORG_ID,
+        team_id: DESIGN.id,
+        can_access_graph: true,
+        input_schema: { type: "object", properties: {} },
+        credentials_input_schema: {
+          type: "object",
+          properties: needs,
+          required: Object.keys(needs),
+        },
+        has_external_trigger: false,
+        trigger_setup_info: null,
+        has_human_in_the_loop: false,
+        recommended_schedule_cron: null,
+      }),
+    ),
+    http.get("*/api/integrations/providers", () =>
+      HttpResponse.json(
+        ["google", "stripe", "slack", "webflow"].map((name) => ({
+          name,
+          description: name,
+        })),
+      ),
+    ),
+    http.get("*/api/integrations/providers/system", () =>
+      HttpResponse.json([]),
+    ),
+    http.get("*/api/integrations/credentials", () => HttpResponse.json(mine)),
+    http.get("*/api/integrations/shared-credentials", () =>
+      HttpResponse.json(shared),
+    ),
+    getGetV1ListGraphExecutionsMockHandler({
+      executions: [],
+      pagination: NO_PAGE,
+    }),
+    getGetV1ListExecutionSchedulesForAGraphMockHandler([]),
+    getGetV2ListPresetsMockHandler({ presets: [], pagination: NO_PAGE }),
+    getGetV1GetSpecificGraphMockHandler(graph),
+    getGetV1GetExecutionDetailsMockHandler(),
+    getPostV1ExecuteGraphAgentMockHandler(async ({ request }) => {
+      started.push((await request.json()) as (typeof started)[number]);
+      return run;
+    }),
+  );
+  render(
+    <CredentialsProvider>
+      <NuqsTestingAdapter hasMemory>
+        <NewAgentLibraryView />
+      </NuqsTestingAdapter>
+    </CredentialsProvider>,
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Setup your task" }),
+  );
+  await screen.findByText("This run uses these connections.");
+  return started;
+}
+
+describe("Whose connection a run uses", () => {
+  beforeEach(() => signInAs(GRACE));
+  afterEach(signOut);
+
+  it("starts on the team's where it is the only one, and says so", async () => {
+    const started = await openRunForm({
+      needs: {
+        stripe: field("stripe", "api_key"),
+        google: field("google", "oauth2"),
+      },
+      mine: [MY_GOOGLE],
+      shared: [STRIPE, SLACK],
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: "Stripe: Design's, Acme payments",
+      }),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("button", {
+        name: `Google: Yours, ${GRACE.email}`,
+      }),
+    ).toBeDefined();
+
+    const start = await screen.findByRole("button", { name: "Start Task" });
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(start);
+    await waitFor(() => expect(started).toHaveLength(1));
+    expect(started[0].credentials_inputs?.stripe.id).toBe(STRIPE.id);
+    expect(started[0].credentials_inputs?.google.id).toBe(MY_GOOGLE.id);
+  });
+
+  it("keeps to the person's own, and offers the team's and the organization's", async () => {
+    const acmes = { ...GOOGLE, id: "google-2", username: "all@acme.test" };
+    await openRunForm({
+      needs: { google: field("google", "oauth2") },
+      mine: [MY_GOOGLE],
+      shared: [GOOGLE, { ...acmes, owner_type: "ORG", team_id: null }],
+    });
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: `Google: Yours, ${GRACE.email}`,
+      }),
+    );
+    const menu = within(await screen.findByRole("menu"));
+    expect(
+      menu.getAllByRole("group").map((group) => group.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Yours.*grace@acme\.test$/),
+      expect.stringMatching(
+        /^Design's.*design@acme\.testEveryone in Design acts as this account$/,
+      ),
+      expect.stringMatching(
+        /^Acme's.*all@acme\.testEveryone at Acme acts as this account$/,
+      ),
+    ]);
+    expect(
+      menu.getByRole("menuitem", { name: "Connect another of mine" }),
+    ).toBeDefined();
+
+    await userEvent.click(
+      menu.getByRole("menuitem", { name: /design@acme\.test/ }),
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: "Google: Design's, design@acme.test",
+      }),
+    ).toBeDefined();
+  });
+
+  it("says who could connect one for the team", async () => {
+    await openRunForm({
+      needs: { google: field("google", "oauth2") },
+      mine: [MY_GOOGLE],
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Google: Yours/ }),
+    );
+    expect(
+      await within(await screen.findByRole("menu")).findByText(
+        "Design has none. Nadia can connect it.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says what is missing, and whom to ask", async () => {
+    await openRunForm({ needs: { webflow: field("webflow", "api_key") } });
+    const missing = within(
+      await screen.findByRole("region", { name: "Webflow" }),
+    );
+    expect(missing.getByText("Missing")).toBeDefined();
+    expect(
+      await missing.findByText("Design hasn't connected it. Nadia Rahman can."),
+    ).toBeDefined();
+    expect(missing.getByText("Only you could use it.")).toBeDefined();
+    await userEvent.click(
+      missing.getByRole("button", { name: "Connect my own Webflow" }),
+    );
+    expect(await screen.findByLabelText("API key")).toBeDefined();
+  });
+});
