@@ -1,5 +1,6 @@
 "use client";
 
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -100,6 +101,7 @@ export default function ArtifactsPage() {
 
   return (
     <main className={MAIN_CLASS_NAME}>
+      <OrganizationTabTitle page="Files" otherwise="Files" />
       {/* The chrome's inset header owns the title row and shows storage usage
           beside it (see InsetHeaderActions). */}
       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">

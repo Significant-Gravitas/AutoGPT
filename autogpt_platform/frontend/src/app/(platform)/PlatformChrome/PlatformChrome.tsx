@@ -29,6 +29,7 @@ import { BuilderSidebarAutoClose } from "./components/BuilderSidebarAutoClose/Bu
 import { InsetHeaderActions } from "./components/InsetHeaderActions/InsetHeaderActions";
 import { InsetHeaderSidebarTrigger } from "./components/InsetHeaderSidebarTrigger/InsetHeaderSidebarTrigger";
 import { InsetHeaderTitle } from "./components/InsetHeaderTitle/InsetHeaderTitle";
+import { PlaceChip } from "./components/PlaceChip/PlaceChip";
 import { usePlatformChrome } from "./usePlatformChrome";
 
 interface Props {
@@ -141,6 +142,7 @@ function PlatformShell({
             <div className="mx-auto flex w-full max-w-7xl items-center gap-2 px-6 md:px-8">
               <InsetHeaderSidebarTrigger />
               <InsetHeaderTitle />
+              <PlaceChip />
               <InsetHeaderActions />
             </div>
           </header>
