@@ -1,3 +1,4 @@
+import { BlockUIType } from "@/app/(platform)/build/components/types";
 import { FormRenderer } from "@/components/renderers/InputRenderer/FormRenderer";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
@@ -28,7 +29,11 @@ function Form({ onChange }: { onChange: (days: unknown) => void }) {
         jsonSchema={SCHEMA}
         initialValues={values}
         uiSchema={{}}
-        formContext={{ nodeId: "node", uiType: "agent", showHandles: false }}
+        formContext={{
+          nodeId: "node",
+          uiType: BlockUIType.AGENT,
+          showHandles: false,
+        }}
         handleChange={({ formData }: { formData?: typeof values }) => {
           if (!formData) return;
           setValues(formData);

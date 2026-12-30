@@ -89,7 +89,12 @@ function TeamField({ initial }: { initial: string[] }) {
             label: name,
             content: (
               <>
-                <TeamTile teamId={id} name={name} isDefault={false} size="row" />
+                <TeamTile
+                  teamId={id}
+                  name={name}
+                  isDefault={false}
+                  size="row"
+                />
                 <bdi className="truncate">{name}</bdi>
               </>
             ),

@@ -16,7 +16,7 @@ import {
   type ChosenValue,
 } from "./components/multi-select-context";
 import { useFieldBehaviour } from "./components/useFieldBehaviour";
-import { matchText } from "./helpers";
+import { matchesText } from "./helpers";
 import { cn } from "@/lib/utils";
 import { Command as CommandPrimitive } from "cmdk";
 import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
@@ -139,7 +139,9 @@ const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
       isRightToLeft: dir === "rtl",
     });
     const behaviour = isField
-      ? { ...fieldBehaviour, filter: matchText }
+      ? // Each row decides for itself: cmdk's own filter also sorts, and puts
+        // the rows that can't be picked first.
+        { ...fieldBehaviour, shouldFilter: false }
       : { onKeyDown: handleKeyDown };
 
     return (
@@ -388,6 +390,7 @@ const MultiSelectorItem = forwardRef<
   const {
     value: Options,
     onValueChange,
+    inputValue,
     setInputValue,
     isField,
   } = useMultiSelect();
@@ -400,12 +403,12 @@ const MultiSelectorItem = forwardRef<
   const isIncluded = Options.includes(value);
 
   if (isField) {
+    if (!matchesText(searchText ?? value, inputValue)) return null;
     return (
       <FieldItem
         ref={ref}
         {...props}
         value={value}
-        keywords={[searchText ?? value]}
         isPicked={isIncluded}
         onSelect={() => {
           onValueChange(value);
