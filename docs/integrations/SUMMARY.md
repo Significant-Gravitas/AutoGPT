@@ -37,6 +37,8 @@
 * [Asana Task Lists](block-integrations/asana/task_lists.md)
 * [Asana Tasks](block-integrations/asana/tasks.md)
 * [Asana Workspaces](block-integrations/asana/workspaces.md)
+* [Automatio Read](block-integrations/automatio/read.md)
+* [Automatio Search](block-integrations/automatio/search.md)
 * [Ayrshare Post To Bluesky](block-integrations/ayrshare/post_to_bluesky.md)
 * [Ayrshare Post To Facebook](block-integrations/ayrshare/post_to_facebook.md)
 * [Ayrshare Post To GMB](block-integrations/ayrshare/post_to_gmb.md)
