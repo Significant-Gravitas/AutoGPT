@@ -162,6 +162,9 @@ beforeEach(() => {
         ? HttpResponse.json({ expert, permissions })
         : HttpResponse.json({ detail: "Expert not found" }, { status }),
     ),
+    http.get(`${EXPERT_URL}/routines`, () =>
+      HttpResponse.json({ routines: [], permissions }),
+    ),
     http.get(TEAM_URL, () =>
       HttpResponse.json({
         id: "design",
@@ -208,6 +211,7 @@ describe("A team's expert's page", () => {
     // Only what is built.
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Overview",
+      "Routines",
       "Workflows",
       "Limits",
     ]);

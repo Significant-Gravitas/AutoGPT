@@ -3,6 +3,7 @@
 import {
   CoinsDollarIcon,
   DashboardSquare01Icon,
+  RepeatIcon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -37,6 +38,7 @@ import { BackLink, useWayBack } from "../BackLink";
 import { LimitsTab } from "../LimitsTab";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
+import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab";
 import { useTeamExpertView } from "./useTeamExpertView";
@@ -46,23 +48,32 @@ const MAIN_CLASS =
 
 const TABS: Record<TeamExpertTab, { label: string; icon: IconSvgElement }> = {
   basics: { label: "Overview", icon: DashboardSquare01Icon },
+  routines: { label: "Routines", icon: RepeatIcon },
   workflows: { label: "Workflows", icon: WorkflowSquare01Icon },
   limits: { label: "Limits", icon: CoinsDollarIcon },
 };
 
 interface Props {
   orgID: string;
+  orgName: string;
   teamID: string;
   expertID: string;
 }
 
 /** A team's expert: what stands on every tab, and the open tab. */
-export function TeamExpertView({ orgID, teamID, expertID }: Props) {
+export function TeamExpertView({ orgID, orgName, teamID, expertID }: Props) {
   const { expert, permissions, team, isHidden, isError, refetch } =
     useTeamExpertView({ orgID, teamID, expertID });
   if (isHidden) notFound();
   if (expert && permissions && team) {
-    return <Shown expert={expert} permissions={permissions} team={team} />;
+    return (
+      <Shown
+        orgName={orgName}
+        expert={expert}
+        permissions={permissions}
+        team={team}
+      />
+    );
   }
   if (isError) {
     return (
@@ -90,12 +101,13 @@ export function TeamExpertSkeleton() {
 }
 
 interface ShownProps {
+  orgName: string;
   expert: TeamExpert;
   permissions: TeamExpertPermissions;
   team: TeamResponse;
 }
 
-function Shown({ expert, permissions, team }: ShownProps) {
+function Shown({ orgName, expert, permissions, team }: ShownProps) {
   const router = useRouter();
   const { tab, openTab } = useTeamExpertTab();
   const isInTeam = permissions.access !== "view";
@@ -107,6 +119,7 @@ function Shown({ expert, permissions, team }: ShownProps) {
       team={team}
       canManage={permissions.can_manage}
       onReadSoul={() => setIsSoulOpen(true)}
+      onOpenTab={isInTeam ? openTab : undefined}
     />
   );
 
@@ -143,6 +156,14 @@ function Shown({ expert, permissions, team }: ShownProps) {
               ))}
             </TabsLineList>
             <TabsLineContent value="basics">{overview}</TabsLineContent>
+            <TabsLineContent value="routines">
+              <RoutinesTab
+                expert={expert}
+                team={team}
+                orgName={orgName}
+                canManage={permissions.can_manage}
+              />
+            </TabsLineContent>
             <TabsLineContent value="workflows">
               <WorkflowsTab expert={expert} />
             </TabsLineContent>

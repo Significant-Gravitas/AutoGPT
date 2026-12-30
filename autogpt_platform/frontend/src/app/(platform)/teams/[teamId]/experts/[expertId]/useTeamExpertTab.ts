@@ -1,7 +1,12 @@
 import { parseAsStringLiteral, useQueryState } from "nuqs";
 
 /** The tabs that are built, in their order. */
-export const TEAM_EXPERT_TABS = ["basics", "workflows", "limits"] as const;
+export const TEAM_EXPERT_TABS = [
+  "basics",
+  "routines",
+  "workflows",
+  "limits",
+] as const;
 export type TeamExpertTab = (typeof TEAM_EXPERT_TABS)[number];
 
 const tabParser = parseAsStringLiteral(TEAM_EXPERT_TABS)
@@ -14,7 +19,7 @@ export function useTeamExpertTab() {
   const [tab, setTab] = useQueryState("tab", tabParser);
 
   function openTab(value: string) {
-    void setTab(tabParser.parse(value));
+    void setTab(tabParser.parse(value) ?? "basics");
   }
 
   return { tab, openTab };

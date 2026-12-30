@@ -20,6 +20,7 @@ export default function TeamExpertPage() {
     <TeamExpertView
       key={`${gate.orgID}:${teamId}:${expertId}`}
       orgID={gate.orgID}
+      orgName={gate.orgName}
       teamID={teamId}
       expertID={expertId}
     />

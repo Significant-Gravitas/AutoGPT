@@ -1,12 +1,16 @@
-import { AiBrain01Icon } from "@hugeicons/core-free-icons";
+import { AiBrain01Icon, RepeatIcon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { StatTile } from "@/app/(platform)/experts/[expertId]/components/ExpertOverview/components/StatTile";
 import { getBioLead } from "@/app/(platform)/experts/[expertId]/components/ExpertOverview/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { useTeamRoutines } from "../../useTeamRoutines";
+import type { TeamExpertTab } from "../../useTeamExpertTab";
+import { describeRoutineTile } from "../RoutinesTab/helpers";
 import { useOverviewLine } from "./useOverviewLine";
 
 interface Props {
@@ -14,34 +18,75 @@ interface Props {
   team: TeamResponse;
   canManage: boolean;
   onReadSoul: () => void;
+  /** Left out for somebody outside the team, who has no tabs. */
+  onOpenTab?: (tab: TeamExpertTab) => void;
 }
 
 /** What the expert says of itself, and who brought it or who to ask. */
-export function OverviewTab({ expert, team, canManage, onReadSoul }: Props) {
+export function OverviewTab({
+  expert,
+  team,
+  canManage,
+  onReadSoul,
+  onOpenTab,
+}: Props) {
   const line = useOverviewLine({ expert, team, canManage });
 
   return (
-    <div className="flex max-w-4xl flex-col gap-2">
-      {expert.bio ? <OwnWords text={getBioLead(expert.bio)} /> : null}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        {line ? (
-          <Text variant="small" tone="muted">
-            {line}
-          </Text>
-        ) : null}
-        {/* Who manages the expert has "Edit Soul" over the tabs. */}
-        {canManage ? null : (
-          <Button
-            variant="link"
-            size="inline-xs"
-            leadingIcon={AiBrain01Icon}
-            onClick={onReadSoul}
-          >
-            Read {expert.name}&apos;s Soul
-          </Button>
-        )}
+    <div className="flex flex-col gap-5">
+      <div className="flex max-w-4xl flex-col gap-2">
+        {expert.bio ? <OwnWords text={getBioLead(expert.bio)} /> : null}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {line ? (
+            <Text variant="small" tone="muted">
+              {line}
+            </Text>
+          ) : null}
+          {/* Who manages the expert has "Edit Soul" over the tabs. */}
+          {canManage ? null : (
+            <Button
+              variant="link"
+              size="inline-xs"
+              leadingIcon={AiBrain01Icon}
+              onClick={onReadSoul}
+            >
+              Read {expert.name}&apos;s Soul
+            </Button>
+          )}
+        </div>
       </div>
+      {onOpenTab ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <RoutinesTile expert={expert} onOpen={() => onOpenTab("routines")} />
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+interface TileProps {
+  expert: TeamExpert;
+  onOpen: () => void;
+}
+
+function RoutinesTile({ expert, onOpen }: TileProps) {
+  const { routines, isError } = useTeamRoutines(expert);
+  const { value, detail } = routines
+    ? describeRoutineTile({
+        routines,
+        expertName: expert.name,
+        isPaused: expert.paused_at !== null,
+      })
+    : { value: null, detail: isError ? "Unavailable" : undefined };
+  return (
+    <StatTile
+      label="Routines"
+      icon={RepeatIcon}
+      value={value}
+      detail={detail}
+      isLoading={routines === null && !isError}
+      onOpen={onOpen}
+    />
   );
 }
 
