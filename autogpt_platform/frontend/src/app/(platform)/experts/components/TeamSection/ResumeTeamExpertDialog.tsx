@@ -4,15 +4,17 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 interface Props {
   expertName: string;
-  whoPausedIt: string;
+  /** A sentence. Null when it isn't known. */
+  whoPausedIt: string | null;
   isOpen: boolean;
   isPending: boolean;
   onOpenChange: (open: boolean) => void;
   onResume: () => void;
 }
 
-/** Asks before a pause that somebody wanted is ended. */
-export function ResumeDialog({
+/** Asks before a pause that somebody wanted is ended: the same on Home, on the
+ *  expert's page and from its dots. */
+export function ResumeTeamExpertDialog({
   expertName,
   whoPausedIt,
   isOpen,
@@ -28,8 +30,9 @@ export function ResumeDialog({
     >
       <Dialog.Content>
         <Text variant="body">
-          {whoPausedIt} Once resumed, its routines, workflows and paid tools run
-          again for everyone in the team, and its limits count from zero.
+          {whoPausedIt ? `${whoPausedIt} ` : ""}Once resumed, its routines,
+          workflows and paid tools run again for everyone in the team, and its
+          limits count from zero.
         </Text>
         <Dialog.Footer>
           <Button

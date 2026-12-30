@@ -16,6 +16,7 @@ import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { type Team, useOrgTeamStore } from "@/services/org-team/store";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import { mariaNeeds, serveNeeds } from "@/tests/integrations/team-expert-needs";
 import {
   render,
   screen,
@@ -313,6 +314,56 @@ describe("One team's experts on the Experts page", () => {
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual(["Resume", "Edit budget", "Fire Maria"]);
   });
+
+  it.each([
+    ["its weekly budget", false, "Weekly budget reached.", null],
+    ["a person", true, "Nadia paused it.", "Nadia paused it. Once resumed,"],
+  ])(
+    "resumes from the dots after a pause by %s",
+    async (_, paused_by_a_person, description, asks) => {
+      let resumed = 0;
+      experts.design = [
+        teamExpert("Maria", { paused_at: new Date("2026-12-29T00:00:00Z") }),
+      ];
+      serveNeeds(() => [
+        mariaNeeds("resume", "Maria is paused", description, {
+          expert_id: "expert-maria",
+          paused_by_a_person,
+        }),
+      ]);
+      server.use(
+        http.post(`${EXPERTS_URL}/:expertID/resume`, () => {
+          resumed += 1;
+          experts.design = [teamExpert("Maria")];
+          return HttpResponse.json({ expert: experts.design[0], permissions });
+        }),
+      );
+      renderPage();
+      const section = await findSection("Design");
+      await userEvent.click(
+        within(section).getByRole("button", { name: "Maria actions" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: "Resume" }),
+      );
+      if (asks) {
+        const dialog = await screen.findByRole("dialog", {
+          name: "Resume Maria?",
+        });
+        expect(dialog.textContent).toContain(asks);
+        expect(resumed).toBe(0);
+        await userEvent.click(
+          within(dialog).getByRole("button", { name: "Resume" }),
+        );
+      }
+      expect(await screen.findByText("Resumed")).toBeDefined();
+      expect(resumed).toBe(1);
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(within(section).queryByText("Paused")).toBeNull();
+      });
+    },
+  );
 
   it("changes the limits the team shares", async () => {
     const saved: unknown[] = [];

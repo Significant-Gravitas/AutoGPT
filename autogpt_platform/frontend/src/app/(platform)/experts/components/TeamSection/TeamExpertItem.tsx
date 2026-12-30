@@ -17,6 +17,7 @@ import { IntegrationIcons } from "../ExpertTeamCard/components/IntegrationIcons"
 import { SetupStatus } from "../ExpertTeamCard/components/SetupStatus";
 import { describeShare } from "./helpers";
 import { FireTeamExpertDialog } from "./FireTeamExpertDialog";
+import { ResumeTeamExpertDialog } from "./ResumeTeamExpertDialog";
 import { TeamExpertMenu } from "./TeamExpertMenu";
 import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
@@ -78,6 +79,10 @@ export function TeamExpertItem({
           onClose={actions.closeBudget}
         />
       ) : null}
+      <ResumeTeamExpertDialog
+        expertName={expert.name}
+        {...actions.resumeQuestion}
+      />
       <FireTeamExpertDialog expert={expert} team={team} actions={actions} />
     </>
   );

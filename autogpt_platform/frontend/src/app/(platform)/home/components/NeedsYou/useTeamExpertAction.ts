@@ -3,13 +3,14 @@ import { useState } from "react";
 import {
   approveTeamExpertSpending,
   enableTeamExpertRoutine,
+  getListTeamExpertRoutinesQueryKey,
   resumeTeamExpert,
 } from "@/app/api/__generated__/endpoints/experts/experts";
-import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { HomeTeamExpertAction } from "@/app/api/__generated__/models/homeTeamExpertAction";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { trackFunnel } from "@/services/experts/experts-analytics";
+import { invalidateTeamExpert } from "@/services/experts/invalidate-team-experts";
 
 export const TEAM_EXPERT_LABELS: Record<
   HomeTeamExpertAction["action"],
@@ -49,8 +50,18 @@ export function useTeamExpertAction(item: HomeAttentionItem) {
     } finally {
       setIsPending(false);
       // Also after a failure: someone else may have seen to it. Nothing here waits.
+      const place = {
+        id: action.expert_id,
+        organization_id: action.organization_id,
+        team_id: action.team_id,
+      };
+      void invalidateTeamExpert(queryClient, place);
       void queryClient.invalidateQueries({
-        queryKey: getGetHomeDashboardQueryKey(),
+        queryKey: getListTeamExpertRoutinesQueryKey(
+          place.organization_id,
+          place.team_id,
+          place.id,
+        ),
       });
     }
   }

@@ -21,6 +21,10 @@ interface Props {
   item: HomeAttentionItem;
   isProcessing: boolean;
   onDecision: (item: HomeAttentionItem, approved: boolean) => void;
+  /** In the face's place, where the page already shows whose it is. */
+  icon?: IconSvgElement;
+  /** Under the sentence. */
+  note?: string | null;
 }
 
 const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
@@ -33,7 +37,13 @@ const ICONS: Record<HomeAttentionItem["kind"], IconSvgElement> = {
 
 /** Compact card version of the home page's AttentionRow, styled like the
  *  chat sidebar's mini cards. */
-export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
+export function ExpertAttentionCard({
+  item,
+  isProcessing,
+  onDecision,
+  icon,
+  note,
+}: Props) {
   const [confirmDecline, setConfirmDecline] = useState(false);
   const reason = attentionReason(item.review);
 
@@ -49,7 +59,11 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
   return (
     <article className="flex flex-col gap-3 rounded-2xl bg-surface px-3.5 py-2.5 smooth-shadow-ring-sm sm:flex-row sm:items-center">
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        {item.expert ? (
+        {icon ? (
+          <span className="inline-flex shrink-0 self-start pt-0.5">
+            <Icon icon={icon} size={18} tone="warning" aria-hidden="true" />
+          </span>
+        ) : item.expert ? (
           <ExpertAvatar
             name={item.expert.name}
             avatarUrl={item.expert.avatar_url}
@@ -82,6 +96,16 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
           <Text variant="small" as="span" tone="subtle" className="break-words">
             {reason?.line ?? item.description}
           </Text>
+          {note ? (
+            <Text
+              variant="small"
+              as="span"
+              tone="subtle"
+              className="break-words"
+            >
+              {note}
+            </Text>
+          ) : null}
           {reason?.passage ? (
             <HeldPassageQuote passage={reason.passage} />
           ) : null}

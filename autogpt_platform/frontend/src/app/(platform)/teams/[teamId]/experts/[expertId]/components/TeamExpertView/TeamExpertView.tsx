@@ -37,6 +37,7 @@ import {
 } from "../../useTeamExpertTab";
 import { BackLink, useWayBack } from "../BackLink";
 import { LimitsTab } from "../LimitsTab";
+import { NeedsYou } from "../NeedsYou";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
 import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
@@ -137,6 +138,13 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
           onEditSoul={() => setIsSoulOpen(!isSoulOpen)}
           onFired={() => router.push(back.href)}
         />
+        {isInTeam ? (
+          <NeedsYou
+            expert={expert}
+            team={team}
+            canManage={permissions.can_manage}
+          />
+        ) : null}
         {isInTeam ? (
           <TabsLine variant="compact" value={tab} onValueChange={openTab}>
             <TabsLineList

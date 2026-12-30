@@ -13,6 +13,7 @@ import {
   invalidateTeamExpert,
   invalidateTeamExpertLists,
 } from "./invalidate-team-experts";
+import { useResumeQuestion } from "./useResumeQuestion";
 
 interface Options {
   /** Its own page has nothing left to show then. */
@@ -56,6 +57,18 @@ export function useTeamExpertActions(
 
   const pause = usePauseTeamExpert(change("pause"));
   const resume = useResumeTeamExpert(change("resume"));
+  const resumeQuestion = useResumeQuestion({
+    expertID: expert.id,
+    isPending: resume.isPending,
+    resume: () =>
+      resume.mutateAsync(target).then(
+        () => {
+          toast({ title: "Resumed" });
+          return true;
+        },
+        () => false,
+      ),
+  });
   const archive = useArchiveTeamExpert(
     change("fire", invalidateTeamExpertLists),
   );
@@ -72,8 +85,9 @@ export function useTeamExpertActions(
           });
         },
       }),
-    resume: () => resume.mutate(target),
-    isChanging: pause.isPending || resume.isPending,
+    resume: () => void resumeQuestion.press(),
+    resumeQuestion: resumeQuestion.question,
+    isChanging: pause.isPending || resume.isPending || resumeQuestion.isReading,
     retrySetup: () => {
       if (!expert.source_template_id) return;
       setup.mutate({
