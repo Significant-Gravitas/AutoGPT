@@ -11,6 +11,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from prisma.enums import (
+    APIKeyPermission,
     GrantCapability,
     GrantPrincipalType,
     OwnerType,
@@ -23,10 +24,12 @@ from backend.api.features.library import db as library_db
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.google import sheets
+from backend.blocks.google._drive import GoogleDriveFile
 from backend.blocks.io import AgentGoogleDriveFileInputBlock, AgentInputBlock
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data import tenancy
+from backend.data.auth.api_key import create_api_key
 from backend.data.db import prisma
 from backend.data.execution import GraphExecution
 from backend.data.model import OAuth2Credentials
@@ -38,10 +41,7 @@ from backend.integrations import picked_files
 from backend.integrations.credential_scope import TeamExpertActor, acting_as
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.clients import get_database_manager_async_client
-from backend.util.exceptions import (
-    PICKED_FILES_UNAVAILABLE_MESSAGE,
-    NotAuthorizedError,
-)
+from backend.util.exceptions import PICKED_FILES_UNAVAILABLE_MESSAGE
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -64,6 +64,15 @@ class Scene(BaseModel):
 
     def headers(self, person: Account) -> dict[str, str]:
         return person.headers(self.org_id, self.team_id)
+
+    def expert(self) -> TeamExpertActor:
+        """An expert of the team's, at work for the member."""
+        return TeamExpertActor(
+            expert_id="expert",
+            organization_id=self.org_id,
+            team_id=self.team_id,
+            user_id=self.member.user_id,
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -141,6 +150,10 @@ async def test_its_file_is_for_those_who_may_use_its_sign_in(
         where={"teamId": scene.team_id, "userId": scene.maker.user_id}
     )
     assert await seen(scene.member) == shown
+    left = await api.get(
+        f"/api/graphs/{scene.graph_id}", headers=scene.maker.signed_in()
+    )
+    assert left.status_code == 404, left.text
 
 
 async def test_a_member_runs_it_with_the_sign_in_their_team_was_given(
@@ -188,9 +201,9 @@ async def test_while_a_sign_in_cannot_be_checked_no_file_is_lost(
         (503, PICKED_FILES_UNAVAILABLE_MESSAGE)
     }
     assert "default" not in entry.json()["input_schema"]["properties"][INPUT]
-    assert await _stored(scene.graph_id, 2) == []
+    assert not await prisma.agentgraph.count(where={"id": scene.graph_id, "version": 2})
 
-    opened = (await api.get(path, headers=headers)).json()
+    opened = await _opened(api, scene, scene.member)
     saved = await _member_saves(api, scene, {**opened, "name": "Another name"})
 
     assert saved.status_code == 200, saved.text
@@ -337,12 +350,6 @@ async def test_a_teams_expert_is_shown_no_picked_file_from_another_process(
 ) -> None:
     """Otto's process reads through the database manager."""
     await _give(api, scene)
-    expert = TeamExpertActor(
-        expert_id="expert",
-        organization_id=scene.org_id,
-        team_id=scene.team_id,
-        user_id=scene.member.user_id,
-    )
 
     async def shown() -> set[str | None]:
         db = get_database_manager_async_client()
@@ -354,12 +361,8 @@ async def test_a_teams_expert_is_shown_no_picked_file_from_another_process(
         return {_default(read.model_dump(mode="json")) for read in (graph, entry)}
 
     assert await shown() == {scene.sign_in}
-    with acting_as(expert):
+    with acting_as(scene.expert()):
         assert await shown() == {None}
-        with pytest.raises(NotAuthorizedError):
-            await picked_files.usable_sign_ins(
-                scene.member.user_id, scene.org_id, [scene.sign_in]
-            )
 
 
 @pytest.mark.parametrize("given", [True, False])
@@ -421,18 +424,130 @@ async def test_a_marketplace_readers_run_takes_no_file_its_publisher_picked(
         await prisma.storelisting.delete_many(where={"agentGraphId": graph_id})
 
 
+@pytest.mark.parametrize("saver", ["member", "a team's expert"])
+@pytest.mark.parametrize("way", ["builder", "API key", "Otto"])
+async def test_a_save_keeps_the_files_its_saver_is_not_shown(
+    api: httpx.AsyncClient, scene: Scene, way: str, saver: str
+) -> None:
+    """They change the range and the name, and are not shown the files after it either."""
+    if saver == "a team's expert":
+        await _give(api, scene)
+    actor = scene.expert() if saver == "a team's expert" else None
+
+    async def opened(version: int) -> dict[str, Any]:
+        with acting_as(actor):
+            graph = await graph_db.get_graph(
+                scene.graph_id,
+                version,
+                scene.member.user_id,
+                organization_id=scene.org_id,
+                team_id=scene.team_id,
+            )
+        assert graph is not None
+        return graph.model_dump(mode="json")
+
+    workflow = await opened(1)
+    assert "file-1" not in str(workflow)
+    [reads] = [n for n in workflow["nodes"] if "spreadsheet" in n["input_default"]]
+    reads["input_default"]["range"] = "C3:D4"
+
+    with acting_as(actor):
+        await _saves(api, scene, {**workflow, "name": "Another name"}, way)
+
+    assert await _stored(scene.graph_id, 2) == [_file(scene.sign_in)] * 2
+    after = await opened(2)
+    assert after["name"] == "Another name"
+    assert "C3:D4" in str(after) and "file-1" not in str(after)
+
+
+async def test_a_save_takes_the_saver_at_their_word_about_what_they_see(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """A member puts a file of their own in one place, and one with a sign-in they may
+    not use in the other. Then the maker empties both, and was shown only theirs."""
+    theirs = await _connect_google(scene.member, scene.org_id)
+    workflow = await _opened(api, scene, scene.member)
+    [asks, reads] = sorted(workflow["nodes"], key=lambda n: "range" in str(n))
+    asks["input_default"]["value"] = _file(theirs)
+    reads["input_default"]["spreadsheet"] = {**_file("somebody's"), "id": "file-2"}
+
+    saved = await _member_saves(api, scene, workflow)
+    assert saved.status_code == 200, saved.text
+    assert await _stored(scene.graph_id, 2) == [_file(theirs), _file(scene.sign_in)]
+
+    workflow = await _opened(api, scene, scene.maker, version=2)
+    for node in workflow["nodes"]:
+        for field in ("value", "spreadsheet"):
+            if field in node["input_default"]:
+                node["input_default"][field] = None
+    saved = await api.put(
+        f"/api/graphs/{scene.graph_id}",
+        json={**workflow, "version": 3},
+        headers=scene.headers(scene.maker),
+    )
+    assert saved.status_code == 200, saved.text
+    assert await _stored(scene.graph_id, 3) == [_file(theirs), None]
+
+
+async def test_a_default_given_as_a_model_keeps_its_sign_in() -> None:
+    asks = AgentGoogleDriveFileInputBlock.Input(
+        name=INPUT, value=GoogleDriveFile.model_validate(_file("a-sign-in"))
+    )
+
+    default = asks.generate_schema()["default"]
+
+    assert {key: default[key] for key in _file("")} == _file("a-sign-in")
+
+
 @pytest.mark.parametrize("given", [True, False])
-async def test_a_members_save_keeps_the_file_they_see(
+async def test_a_file_in_a_sub_workflow_goes_by_the_same_rule(
     api: httpx.AsyncClient, scene: Scene, given: bool
 ) -> None:
     if given:
         await _give(api, scene)
+    runs_it = graph_db.Node(
+        block_id=AgentExecutorBlock().id,
+        input_default={
+            "user_id": "",
+            "graph_id": scene.graph_id,
+            "graph_version": 1,
+            "inputs": {},
+            "input_schema": {},
+            "output_schema": {},
+        },
+    )
+    outer = graph_db.Graph(name="Outer", description="", nodes=[runs_it])
+    outer_id = await _save(
+        api, scene.headers(scene.maker), outer.model_dump(mode="json")
+    )
 
-    saved = await _member_saves(api, scene, _workflow(scene.sign_in))
+    async def files(person: Account) -> list[Any]:
+        read = await graph_db.get_graph(
+            outer_id,
+            None,
+            person.user_id,
+            organization_id=scene.org_id,
+            team_id=scene.team_id,
+            include_subgraphs=True,
+        )
+        versions = await graph_db.get_graph_all_versions(
+            outer_id,
+            person.user_id,
+            organization_id=scene.org_id,
+            team_id=scene.team_id,
+            include_subgraphs=True,
+        )
+        assert read is not None
+        return [
+            node.input_default.get("value", node.input_default.get("spreadsheet"))
+            for graph in (read, *versions)
+            for sub_graph in graph.sub_graphs
+            for node in sub_graph.nodes
+        ]
 
-    assert saved.status_code == 200, saved.text
-    kept = _file(scene.sign_in) if given else None
-    assert await _stored(scene.graph_id, 2) == [kept, kept]
+    assert await files(scene.maker) == [_file(scene.sign_in)] * 4
+    shown = _file(scene.sign_in) if given else None
+    assert await files(scene.member) == [shown] * 4
 
 
 # --------------------------------------------------------------------- helpers
@@ -488,6 +603,47 @@ def _default(shown: dict[str, Any]) -> str | None:
     """The sign-in of the file it shows as the input's default."""
     file = shown["input_schema"]["properties"][INPUT].get("default")
     return file and file["_credentials_id"]
+
+
+async def _opened(
+    api: httpx.AsyncClient, scene: Scene, person: Account, version: int = 1
+) -> dict[str, Any]:
+    read = await api.get(
+        f"/api/graphs/{scene.graph_id}/versions/{version}",
+        headers=scene.headers(person),
+    )
+    assert read.status_code == 200, read.text
+    return read.json()
+
+
+async def _saves(
+    api: httpx.AsyncClient, scene: Scene, workflow: dict[str, Any], way: str
+) -> None:
+    """The member saves it as the next version."""
+    if way == "builder":
+        saved = await _member_saves(api, scene, workflow)
+        assert saved.status_code == 200, saved.text
+    elif way == "API key":
+        _, key = await create_api_key(
+            name="saves",
+            user_id=scene.member.user_id,
+            permissions=list(APIKeyPermission),
+            organization_id=scene.org_id,
+            team_id_restriction=scene.team_id,
+        )
+        saved = await api.put(
+            f"/api/v2/graphs/{scene.graph_id}",
+            json=workflow,
+            headers={"X-API-Key": key},
+        )
+        assert saved.status_code == 200, saved.text
+    else:
+        await library_db.update_graph_in_library(
+            graph_db.Graph.model_validate(workflow),
+            scene.member.user_id,
+            organization_id=scene.org_id,
+            team_id=scene.team_id,
+        )
 
 
 async def _member_saves(
@@ -590,6 +746,8 @@ async def _stored(graph_id: str, version: int) -> list[Any]:
         where={"agentGraphId": graph_id, "agentGraphVersion": version}
     )
     values = [dict(node.constantInput) for node in nodes]
+    # The input's default first, then the step's.
+    values.sort(key=lambda value: "range" in value)
     return [value.get("value", value.get("spreadsheet")) for value in values]
 
 

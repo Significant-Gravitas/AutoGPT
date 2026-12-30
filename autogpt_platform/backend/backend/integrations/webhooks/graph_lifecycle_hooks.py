@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Optional, cast
 from backend.blocks._base import BlockSchema
 from backend.blocks.autopilot import AutoPilotTransport
 from backend.copilot.constants import AUTOPILOT_BLOCK_ID
-from backend.data.graph import set_node_webhook
+from backend.data.graph import files_it_comes_with, set_node_webhook
 from backend.data.integrations import get_webhook
 from backend.data.user import connected_credential_ids
 from backend.integrations.credential_scope import credential_scope
@@ -70,13 +70,24 @@ async def clear_unowned_auto_credentials(
     from someone else's export still embeds their `_credentials_id`, which the
     executor can't resolve for this user.
 
+    No save loses a file its saver wasn't shown: a new version of a team's workflow
+    gets it back, in the same step and input, where they left the field empty.
+
     `before_graph_activate` runs this; a save that skips activation (an inactive
     version) must call it itself.
     """
-    if not graph.auto_credentials_refs():
+    came_with = await files_it_comes_with(graph)
+    if not came_with and not graph.auto_credentials_refs():
         return
     usable_ids = await usable_sign_ins(
-        user_id, organization_id, graph.picked_sign_ins(), credentials_manager
+        user_id,
+        organization_id,
+        graph.picked_sign_ins().union(
+            file["_credentials_id"]
+            for files in came_with.values()
+            for file in files.values()
+        ),
+        credentials_manager,
     )
     for node, field_name, credentials_id in graph.clear_auto_credentials(
         keep_ids=usable_ids
@@ -85,6 +96,11 @@ async def clear_unowned_auto_credentials(
             f"Node #{node.id}: cleared the file picked for '{field_name}' because "
             f"user #{user_id} may not use its credentials #{credentials_id}"
         )
+    for node in graph.nodes:
+        for field_name, file in came_with.get(node.id, {}).items():
+            unseen = file["_credentials_id"] not in usable_ids
+            if unseen and not node.input_default.get(field_name):
+                node.input_default[field_name] = file
 
 
 async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphModel":

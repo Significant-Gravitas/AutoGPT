@@ -81,7 +81,7 @@ from backend.data.tenancy import (
     tenancy_for_new_row,
     visibility_filter,
 )
-from backend.integrations.picked_files import shown_sign_ins
+from backend.integrations.picked_files import usable_sign_ins
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
 from backend.util.cron import normalize_recommended_schedule
@@ -820,6 +820,7 @@ class GraphModel(Graph, GraphMeta):
     """
 
     nodes: list[NodeModel] = Field(default_factory=list)  # type: ignore
+    _replaced_node_ids: dict[str, str] = PrivateAttr(default_factory=dict)
 
     @property
     def starting_nodes(self) -> list[NodeModel]:
@@ -1059,6 +1060,7 @@ class GraphModel(Graph, GraphMeta):
         replaced_node_ids = self._reassign_ids(self, user_id, graph_id_map)
         for sub_graph in self.sub_graphs:
             replaced_node_ids |= self._reassign_ids(sub_graph, user_id, graph_id_map)
+        self._replaced_node_ids = replaced_node_ids
         return replaced_node_ids
 
     @staticmethod
@@ -1095,6 +1097,12 @@ class GraphModel(Graph, GraphMeta):
                 node.input_default["graph_id"] = graph_id_map[graph_id]
 
         return {new_id: old_id for old_id, new_id in id_map.items()}
+
+    @property
+    def replaced_node_ids(self) -> Mapping[str, str]:
+        """What the last `reassign_ids` answered: each step's id, mapped to that of
+        the step it was made from."""
+        return self._replaced_node_ids
 
     def clear_auto_credentials(
         self, keep_ids: Container[str] = frozenset()
@@ -2100,26 +2108,18 @@ async def get_graph(
     else:
         graph_model = GraphModel.from_db(graph, for_export)
 
-    if user_id is not None and not skip_access_check and not _picked_by(graph, user_id):
-        # The files picked in a version, and the credentials embedded in them, are
-        # for whoever picked them and whoever may use the sign-in they were picked
-        # with. Marketplace readers and other teammates pick their own.
+    if user_id is not None and not skip_access_check and graph.userId != user_id:
+        # The files picked in a workflow, and the credentials embedded in them, are
+        # for its owner and whoever may use the sign-in they were picked with, not for
+        # whoever saved the version: a save keeps files its saver isn't shown.
+        # Marketplace readers and other teammates pick their own.
         # A failed check fails the read: the builder saves back what it was given.
         graph_model.clear_auto_credentials(
-            keep_ids=await shown_sign_ins(
+            keep_ids=await usable_sign_ins(
                 user_id, organization_id, graph_model.picked_sign_ins()
             )
         )
     return graph_model
-
-
-def _picked_by(graph: AgentGraph, user_id: str) -> bool:
-    """Whether the files picked in this version, and the credentials they
-    carry, are *user_id*'s: they own it, or saved this version of a graph its
-    team or organization owns."""
-    if ownership.is_shared(graph.ownerType):
-        return graph.createdByUserId == user_id
-    return graph.userId == user_id
 
 
 # PENDING is included so admin review can open a not-yet-approved submission
@@ -2800,24 +2800,51 @@ def picked_sign_ins(graphs: Iterable[AgentGraph], user_id: str | None) -> set[st
     }
 
 
+async def files_it_comes_with(graph: GraphModel) -> dict[str, dict[str, Any]]:
+    """For a new version of a workflow that a team or the organization owns: the files
+    picked in the steps it was made from, by its own step's id and the input's name.
+    None for a person's own workflow, which shows its owner every file."""
+    made_from = graph.replaced_node_ids
+    if not made_from:
+        return {}
+    stored = await AgentNode.prisma().find_many(
+        where={
+            "id": {"in": list(made_from.values())},
+            "agentGraphId": graph.id,
+            "AgentGraph": {"is": {"NOT": [{"ownerType": OwnerType.USER}]}},
+        }
+    )
+    steps = {(row.id, row.agentBlockId): row for row in stored}
+    return {
+        node.id: _picked_files(
+            row.agentBlockId, type_utils.convert(row.constantInput, dict[str, Any])
+        )
+        for node in graph.nodes
+        if (row := steps.get((made_from.get(node.id, ""), node.block_id)))
+    }
+
+
 def picked_with(node: Node) -> list[str]:
     """The sign-ins the files picked in a step were picked with."""
     return _sign_ins_of(node.block_id, node.input_default)
 
 
 def _sign_ins_of(block_id: str, input_default: Mapping[str, Any]) -> list[str]:
-    if not any(
-        isinstance(value, dict) and "_credentials_id" in value
-        for value in input_default.values()
-    ):
-        return []
-    files = [input_default.get(f) for f in _picked_file_fields(block_id, input_default)]
-    return [
-        sign_in
-        for file in files
-        if isinstance(file, dict)
-        and isinstance(sign_in := file.get("_credentials_id"), str)
-    ]
+    files = _picked_files(block_id, input_default)
+    return [file["_credentials_id"] for file in files.values()]
+
+
+def _picked_files(block_id: str, input_default: Mapping[str, Any]) -> dict[str, Any]:
+    """The files picked in a step, by input name."""
+    picked = {
+        name: value
+        for name, value in input_default.items()
+        if isinstance(value, dict) and isinstance(value.get("_credentials_id"), str)
+    }
+    if not picked:
+        return {}
+    fields = _picked_file_fields(block_id, input_default)
+    return {name: file for name, file in picked.items() if name in fields}
 
 
 def _graph_model_seen_by(
@@ -3058,7 +3085,7 @@ async def get_graph_all_versions(
         return []
 
     async def usable(graphs: Iterable[AgentGraph]) -> frozenset[str]:
-        return await shown_sign_ins(
+        return await usable_sign_ins(
             user_id, organization_id, picked_sign_ins(graphs, user_id)
         )
 
