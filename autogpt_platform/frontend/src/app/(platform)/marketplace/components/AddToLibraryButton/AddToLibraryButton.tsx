@@ -18,9 +18,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { sortTeams } from "@/components/contextual/TeamPicker/listedTeams";
 import {
-  getCompanyWideDetail,
   getDoneMessage,
-  WORKFLOW_LIST_NOTE,
 } from "@/components/contextual/TeamPicker/teamActions";
 import { TeamMenu } from "@/components/contextual/TeamPicker/TeamMenu";
 import { getWorkPlace } from "@/components/contextual/TeamPicker/workPlace";
@@ -357,9 +355,8 @@ export function AddToLibraryButton({
             selectedId={primaryTeamId}
             organizationName={orgName}
             organizationDetail={
-              canAddTo(null) ? getCompanyWideDetail(orgName) : undefined
+              canAddTo(null) ? "Not kept in one team." : undefined
             }
-            note={WORKFLOW_LIST_NOTE}
             onSelect={(teamId) => void handleAdd(teamId, { isPick: true })}
             trigger={caret}
           />

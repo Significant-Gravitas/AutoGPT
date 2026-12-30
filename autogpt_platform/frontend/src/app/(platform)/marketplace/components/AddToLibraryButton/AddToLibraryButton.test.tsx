@@ -388,7 +388,7 @@ describe("AddToLibraryButton", () => {
       ]);
       if (!offered) return;
       expect(rows[2].textContent).toContain(
-        "Company-wide. For all of Acme, not one team.",
+        "Not kept in one team.",
       );
 
       fireEvent.click(rows[2]);
