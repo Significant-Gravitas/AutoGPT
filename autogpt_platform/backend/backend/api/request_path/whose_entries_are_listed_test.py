@@ -11,14 +11,15 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import OwnerType
+from prisma.enums import APIKeyPermission, OwnerType
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from backend.api.features.library import db as library_db
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.conftest import USER_HEADER, Account, Accounts
 from backend.api.request_path.team_experts_test import _listing
 from backend.data import graph as graph_db
+from backend.data.auth.api_key import create_api_key
 from backend.data.db import prisma
 from backend.data.profile import ensure_profile
 
@@ -47,7 +48,11 @@ class Seen(BaseModel):
 
     listed: list[str]
     total: int
+    # In the library's search, and in the one at the top of every page.
     found: list[str]
+    found_from_the_top: list[str]
+    # By an API key of theirs for the same place.
+    by_key: list[str]
     favorites: list[str]
     counted: int
 
@@ -94,7 +99,15 @@ async def company(accounts: Accounts) -> AsyncIterator[Company]:
     await prisma.storelisting.delete_many(where={"owningUserId": publisher.user_id})
 
 
-NOTHING = Seen(listed=[], total=0, found=[], favorites=[], counted=0)
+NOTHING = Seen(
+    listed=[],
+    total=0,
+    found=[],
+    found_from_the_top=[],
+    by_key=[],
+    favorites=[],
+    counted=0,
+)
 
 
 @pytest.mark.parametrize("where", ["the team", "the organization's home"])
@@ -107,7 +120,13 @@ async def test_a_marketplace_workflow_somebody_added_is_listed_to_them_alone(
 
     mine = ["Zebra finder"]
     assert await _seen(api, here(company.adder)) == Seen(
-        listed=mine, total=1, found=mine, favorites=mine, counted=1
+        listed=mine,
+        total=1,
+        found=mine,
+        found_from_the_top=mine,
+        by_key=mine,
+        favorites=mine,
+        counted=1,
     )
     for person in (company.colleague, company.lead, company.owner):
         opened = await api.get(f"/api/library/agents/{entry}", headers=here(person))
@@ -141,6 +160,7 @@ async def test_what_the_team_keeps_is_listed_to_everyone_in_it(
     for person in (company.colleague, company.lead):
         seen = await _seen(api, company.in_design(person))
         assert (seen.listed, seen.total, seen.counted) == (teams, 3, 3)
+        assert (seen.by_key, seen.found_from_the_top) == (teams, ["Zebra finder"])
         assert await _workflow_count(api, company, person) == 3
     makers = await _seen(api, company.in_design(company.adder))
     assert (makers.listed, makers.counted) == (sorted([*teams, "Older work"]), 4)
@@ -244,13 +264,29 @@ async def _seen(api: httpx.AsyncClient, headers: dict[str, str]) -> Seen:
         return sorted(entry["name"] for entry in answer["agents"])
 
     whole = await read("/api/library/agents")
+    from_the_top = await read("/api/search/global", q="zebra")
     return Seen(
+        found_from_the_top=[found["title"] for found in from_the_top["agents"]],
+        by_key=await _listed_by_key(api, headers),
         listed=names(whole),
         total=whole["pagination"]["total_items"],
         found=names(await read("/api/library/agents", search_term="zebra")),
         favorites=names(await read("/api/library/agents/favorites")),
         counted=(await read("/api/builder/counts"))["my_agents"],
     )
+
+
+async def _listed_by_key(api: httpx.AsyncClient, headers: dict[str, str]) -> list[str]:
+    _, key = await create_api_key(
+        name="whose entries",
+        user_id=headers[USER_HEADER],
+        permissions=[APIKeyPermission.READ_LIBRARY],
+        organization_id=headers["X-Org-Id"],
+        team_id_restriction=headers.get("X-Team-Id"),
+    )
+    answered = await api.get("/api/v2/library/agents", headers={"X-API-Key": key})
+    assert answered.status_code == 200, answered.text
+    return sorted(entry["name"] for entry in answered.json()["items"])
 
 
 async def _workflow_count(
