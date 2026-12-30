@@ -394,6 +394,7 @@ beforeEach(() => {
   // The member had the team organization open when they last used the app.
   storage.set(Key.ACTIVE_ORG, TEAM_ORG.id);
   serveTheMember();
+  router.replace.mockClear();
 });
 
 afterEach(() => {
@@ -491,6 +492,44 @@ describe("an organization the server stops letting the member use", () => {
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
     },
   );
+
+  describe("a link pressed just before", () => {
+    // Its page opens in place of Home, as Next writes it to the URL.
+    function openPage(path: string) {
+      window.history.pushState({}, "", path);
+      return passTime(200);
+    }
+
+    beforeEach(async () => {
+      const href = window.location.href;
+      onTestFinished(() => window.history.replaceState(null, "", href));
+      openTheApp();
+      expect(await screen.findByText("Acme launch plan")).toBeDefined();
+      await loseTheTeamOrg();
+      await waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1));
+    });
+
+    it("doesn't keep the person from Home", async () => {
+      await openPage("/artifacts");
+      expect(router.replace.mock.calls).toEqual([["/home"], ["/home"]]);
+
+      // That page writes a filter to the URL, which cancels the way Home.
+      window.history.replaceState({}, "", "/artifacts?kind=image");
+      await passTime(200);
+      expect(router.replace).toHaveBeenCalledTimes(3);
+
+      await openPage("/home");
+      await openPage("/library");
+      expect(router.replace).toHaveBeenCalledTimes(3);
+    });
+
+    it("is told from one pressed since, which is followed", async () => {
+      fireEvent.click(document.body);
+      await openPage("/library");
+
+      expect(router.replace).toHaveBeenCalledTimes(1);
+    });
+  });
 
   // The page's requests go out beside the team list, not after it, so several
   // can be refused at once: each is asked once, and none is asked there again.

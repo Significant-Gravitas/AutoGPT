@@ -7,36 +7,29 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
-import {
-  type Org,
-  type Team,
-  useOrgTeamStore,
-} from "@/services/org-team/store";
+import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 import { useRouter } from "next/navigation";
+import { whenTeamsLoad } from "@/services/org-team/when-organization-opens";
+import { useExpertsLabels } from "@/services/experts/experts-label";
+import { getPageName } from "@/app/(platform)/PlatformChrome/components/PlaceChip/helpers";
 import { roleOf } from "./helpers";
-
-// The pages every organization has, by the words that open one again.
-const PAGES_EVERYWHERE: Record<string, string> = {
-  "/library": "Open Workflows",
-  "/artifacts": "Open Files",
-  "/experts": "Open Experts",
-  "/teams": "Open All teams",
-};
 
 /** Switches to a place from a list of them: its Home opens, and a message says
  *  where the person is and offers the page they left. */
 export function useSwitchPlace() {
   const router = useRouter();
   const { openOrganization } = useOrganizationNavigation();
+  const expertsLabels = useExpertsLabels();
 
   function say(path: string, title: string, description: string) {
-    const label = PAGES_EVERYWHERE[path];
+    // Only the pages every organization has are named.
+    const page = getPageName(path, expertsLabels.name);
     const message = toast({
       title,
       description,
       replaceKey: "place",
-      action: label ? (
+      action: page ? (
         <Button
           variant="secondary"
           size="xs"
@@ -46,7 +39,7 @@ export function useSwitchPlace() {
             router.push(path);
           }}
         >
-          {label}
+          Open {page}
         </Button>
       ) : undefined,
     });
@@ -56,10 +49,11 @@ export function useSwitchPlace() {
     const { id, name } = org;
     const { pathname } = window.location;
     if (!(await openOrganization(id))) return;
-    const [role, destination] = await Promise.all([
-      readRole(id),
-      readDestination(org),
-    ]);
+    const isStillThere = watchPlace(id);
+    const [role] = await Promise.all([readRole(id), whenTeamsLoad(id)]);
+    // They have switched again, or lost it: a newer message says so.
+    if (!isStillThere()) return;
+    const destination = readDestination(org);
     say(
       pathname,
       `You're in ${name} now`,
@@ -86,28 +80,24 @@ export function useSwitchPlace() {
   return { switchToOrganization, switchToOwnPlace };
 }
 
-// Where new work goes there: the team last picked, if the person is still in
-// it, else the organization. Null when their teams couldn't be loaded, as
-// nothing is saved until they are.
-async function readDestination({ id, name }: Org) {
-  const teamID = getLastUsedTeam(id);
-  if (!teamID) return name;
-  const teams = await whenTeamsLoad(id);
-  if (teams.length === 0) return null;
-  return teams.find((team) => team.id === teamID)?.name ?? name;
+// Answers whether the organization is still the one opened now: not once
+// another has taken its place, even if the person has come back since.
+function watchPlace(orgID: string) {
+  const { switchCount } = useOrgTeamStore.getState();
+  return () => {
+    const state = useOrgTeamStore.getState();
+    return state.activeOrgID === orgID && state.switchCount === switchCount;
+  };
 }
 
-function whenTeamsLoad(orgID: string) {
-  return new Promise<Team[]>((resolve) => {
-    function check() {
-      const { activeOrgID, isLoaded, teams } = useOrgTeamStore.getState();
-      if (activeOrgID === orgID && !isLoaded) return;
-      unsubscribe();
-      resolve(activeOrgID === orgID ? teams : []);
-    }
-    const unsubscribe = useOrgTeamStore.subscribe(check);
-    check();
-  });
+// Where new work goes there: the team last picked, if the person is still in
+// it, else the organization. Null while its teams are missing, as nothing is
+// saved until they have loaded.
+function readDestination({ id, name, isPersonal }: Org) {
+  const { isLoaded, teams } = useOrgTeamStore.getState();
+  if (!isLoaded || (!isPersonal && teams.length === 0)) return null;
+  const teamID = getLastUsedTeam(id);
+  return teams.find((team) => team.id === teamID)?.name ?? name;
 }
 
 async function readRole(orgID: string) {
