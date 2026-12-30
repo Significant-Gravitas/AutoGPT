@@ -25,7 +25,7 @@ export function InvitationList({
             <Text
               variant="body"
               weight="medium"
-              className={isAside ? "line-clamp-2 break-words" : "truncate"}
+              className="line-clamp-2 break-words"
             >
               {invitation.org_name} invited you
             </Text>
