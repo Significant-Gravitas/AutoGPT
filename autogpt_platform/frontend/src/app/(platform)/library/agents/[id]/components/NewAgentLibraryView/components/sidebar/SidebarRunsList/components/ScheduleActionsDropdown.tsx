@@ -26,10 +26,12 @@ import {
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { refetchSchedulesAfterDelete } from "../../../../helpers";
+
+import { OffMenuItem } from "./OffMenuItem";
 
 interface Props {
   agent: LibraryAgent;
@@ -54,7 +56,6 @@ export function ScheduleActionsDropdown({
   const teamId = schedule.team_id ?? agent.team_id ?? null;
   // Run now runs in the schedule's organization, so its plan decides.
   const { offReason } = useOrgWork(organizationId);
-  const offReasonID = useId();
 
   const [isDeleting, setIsDeleting] = useState(false);
   const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule({
@@ -153,23 +154,7 @@ export function ScheduleActionsDropdown({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {offReason ? (
-            // Off, but kept in the menu's arrow-key order, unlike a disabled
-            // item, so the reason is heard as well as seen.
-            <DropdownMenuItem
-              aria-disabled
-              aria-describedby={offReasonID}
-              onClick={(e) => e.stopPropagation()}
-              onSelect={(e) => e.preventDefault()}
-            >
-              <div className="flex max-w-64 flex-col gap-0.5">
-                <Text variant="body" tone="disabled">
-                  Run now
-                </Text>
-                <Text id={offReasonID} variant="small" tone="muted">
-                  {offReason}
-                </Text>
-              </div>
-            </DropdownMenuItem>
+            <OffMenuItem label="Run now" reason={offReason} />
           ) : (
             <DropdownMenuItem onClick={handleRunNow} disabled={isRunning}>
               {isRunning ? "Running..." : "Run now"}

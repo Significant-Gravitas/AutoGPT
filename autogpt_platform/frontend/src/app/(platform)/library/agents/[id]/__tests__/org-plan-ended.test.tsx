@@ -2,6 +2,7 @@ import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endp
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
 import {
@@ -27,8 +28,11 @@ import { SelectedRunActions } from "../components/NewAgentLibraryView/components
 import type { useSelectedRunActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedRunView/components/SelectedRunActions/useSelectedRunActions";
 import { SelectedScheduleActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/components/SelectedScheduleActions/SelectedScheduleActions";
 import { SelectedScheduleView } from "../components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/SelectedScheduleView";
+import { SelectedTemplateActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedTemplateView/components/SelectedTemplateActions";
+import { SelectedTriggerActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedTriggerView/components/SelectedTriggerActions";
 import { ScheduleActionsDropdown } from "../components/NewAgentLibraryView/components/sidebar/SidebarRunsList/components/ScheduleActionsDropdown";
 import { ScheduleListItem } from "../components/NewAgentLibraryView/components/sidebar/SidebarRunsList/components/ScheduleListItem";
+import { TaskActionsDropdown } from "../components/NewAgentLibraryView/components/sidebar/SidebarRunsList/components/TaskActionsDropdown";
 
 // Acme's plan has ended, so its workflows are read-only: they still open,
 // and Run, Simulate, Schedule, Run now and Rerun say why they're off. Its
@@ -316,7 +320,7 @@ function rerunActions() {
 // The reason an action is off, as its tooltip says it once the action is
 // focused.
 async function reasonOnFocus() {
-  const trigger = await screen.findByTestId("read-only-reason");
+  const [trigger] = await screen.findAllByTestId("read-only-reason");
   act(() => trigger.focus());
   return (await screen.findByRole("tooltip")).textContent;
 }
@@ -396,6 +400,7 @@ describe("running a workflow again once its organization's plan ended", () => {
 
     expect(await reasonOnFocus()).toBe(OFF_REASON);
     expect(isDisabled("Rerun task")).toBe(true);
+    expect(isDisabled("Save task as template")).toBe(true);
   });
 
   test("before the end date Run now and Rerun stay on", async () => {
@@ -423,6 +428,97 @@ describe("running a workflow again once its organization's plan ended", () => {
     expect(isDisabled("Run now")).toBe(false);
     expect(isDisabled("Rerun task")).toBe(false);
     expect(screen.queryByTestId("read-only-reason")).toBeNull();
+  });
+});
+
+describe("templates and triggers once the plan ended", () => {
+  const actions = [
+    [
+      "a template",
+      ["Save changes", "Start task from template"],
+      "Delete template",
+      <SelectedTemplateActions
+        key="template"
+        agent={agent}
+        templateId="preset-1"
+        onSaveChanges={vi.fn()}
+        onStartTask={vi.fn()}
+      />,
+    ],
+    [
+      "a trigger",
+      ["Save changes"],
+      "Delete trigger",
+      <SelectedTriggerActions
+        key="trigger"
+        agent={agent}
+        triggerId="preset-1"
+        onSaveChanges={vi.fn()}
+      />,
+    ],
+  ] as const;
+
+  test.each(actions)(
+    "%s can't be saved or run, but still deleted",
+    async (_, off, remove, shown) => {
+      workInAcme(planStatus({ state: "ended" }));
+      render(shown);
+
+      expect(await reasonOnFocus()).toBe(OFF_REASON);
+      for (const name of off) expect(isDisabled(name)).toBe(true);
+      expect(isDisabled(remove)).toBe(false);
+    },
+  );
+
+  test.each(actions)(
+    "%s is on before the end date",
+    async (_, off, _remove, shown) => {
+      workInAcme(planStatus({ state: "ending" }));
+      render(
+        <>
+          {shown}
+          <PlanStateProbe />
+        </>,
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("plan-state").textContent).toBe("ending"),
+      );
+      for (const name of off) expect(isDisabled(name)).toBe(false);
+      expect(screen.queryByTestId("read-only-reason")).toBeNull();
+    },
+  );
+
+  test("a task in the list can't be saved as a template, and says why", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    render(
+      <>
+        <TaskActionsDropdown
+          agent={agent}
+          run={finishedRun as unknown as GraphExecutionMeta}
+        />
+        <PlanStateProbe />
+      </>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    fireEvent.pointerDown(screen.getByLabelText("More actions"), {
+      button: 0,
+    });
+
+    const save = await screen.findByRole("menuitem", {
+      name: /^Save as template/,
+    });
+    await waitFor(() =>
+      expect(save.getAttribute("aria-disabled")).toBe("true"),
+    );
+    const reason = save.getAttribute("aria-describedby");
+    expect(document.getElementById(reason ?? "")?.textContent).toBe(OFF_REASON);
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Delete task" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
   });
 });
 

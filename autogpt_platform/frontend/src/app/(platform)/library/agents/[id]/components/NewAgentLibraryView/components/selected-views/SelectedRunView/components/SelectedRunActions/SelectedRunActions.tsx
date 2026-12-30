@@ -113,15 +113,19 @@ export function SelectedRunActions({
         teamId={run.team_id ?? agent.team_id ?? null}
       />
       {canRunManually && (
-        <Button
-          variant="icon"
-          size="icon"
-          aria-label="Save task as template"
-          onClick={() => setIsCreateTemplateModalOpen(true)}
-          title="Create template"
-        >
-          <Icon icon={Album01Icon} size={18} />
-        </Button>
+        <ReadOnlyReasonTooltip reason={offReason}>
+          <Button
+            variant="icon"
+            size="icon"
+            aria-label="Save task as template"
+            withTooltip={!offReason}
+            onClick={() => setIsCreateTemplateModalOpen(true)}
+            title={offReason ? undefined : "Create template"}
+            disabled={offReason !== null}
+          >
+            <Icon icon={Album01Icon} size={18} />
+          </Button>
+        </ReadOnlyReasonTooltip>
       )}
       <AgentActionsDropdown
         agent={agent}

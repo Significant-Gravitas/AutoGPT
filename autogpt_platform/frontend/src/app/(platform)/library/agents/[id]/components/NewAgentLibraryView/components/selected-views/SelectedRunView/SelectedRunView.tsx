@@ -1,5 +1,6 @@
 "use client";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
@@ -102,6 +103,11 @@ export function SelectedRunView({
         <SelectedViewLayout agent={agent} banner={banner}>
           <div className="flex flex-col gap-4">
             <RunDetailHeader agent={agent} run={run} />
+            <PlanLine
+              organizationID={
+                run?.organization_id ?? agent.organization_id ?? null
+              }
+            />
 
             {!isLgScreenUp ? (
               <SelectedRunActions
