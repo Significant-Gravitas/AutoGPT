@@ -50,6 +50,14 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
       isSending={back.isSending}
       onAction={back.takeBack}
       onClose={onClose}
+      needed={
+        <TypedName
+          name={org.name}
+          label={`Type ${org.name} to take it back`}
+          disabled={back.isSending}
+          onChange={setIsNameTyped}
+        />
+      }
     >
       <OrganizationHead org={org} />
       <Effects title="It does this">
@@ -89,7 +97,7 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
       {org.balance > 0 ? (
         <Effects title="It can't do this">
           <EffectLine isNot>
-            {`Take back the ${formatDollars(org.balance)} of credits. They stay in ${possessive(org.name)} balance.`}
+            {`Take back the credits it gave. ${possessive(org.name)} balance stays as it is, ${formatDollars(org.balance)}.`}
           </EffectLine>
           <EffectLine isNot>
             {`Free ${invoice ?? "the invoice they were for"}. It stays used, so it can't add credits for the right customer.`}
@@ -99,12 +107,6 @@ export function TakeBackDialog({ org, plan, setups, invoice, onClose }: Props) {
       <Text variant="body" tone="secondary" className="break-words">
         {`${org.name}, its ${pluralize(org.members, "member")} and their work are kept. Setting it up again brings everything back.`}
       </Text>
-      <TypedName
-        name={org.name}
-        label={`Type ${org.name} to take it back`}
-        disabled={back.isSending}
-        onChange={setIsNameTyped}
-      />
     </StaffDialog>
   );
 }

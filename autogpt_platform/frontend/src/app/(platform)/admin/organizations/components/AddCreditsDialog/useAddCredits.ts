@@ -6,7 +6,7 @@ import { okData } from "@/app/api/helpers";
 import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { formatCreditCount, formatDollars, parseDollars } from "../../dollars";
+import { formatDollars, parseDollars } from "../../dollars";
 import { describeFailure, isRefusal } from "../../failures";
 import { refreshOrganizations } from "../../refresh";
 import { useSending } from "../../useSending";
@@ -61,7 +61,7 @@ export function useAddCredits({ org, onClose }: Args) {
         }
         toast({
           title: `Added ${formatDollars(credits)} to ${org.name}`,
-          description: `The balance is now ${formatCreditCount(grant.balance)} (${formatDollars(grant.balance)}).`,
+          description: `${org.name} has ${formatDollars(grant.balance)} now.`,
           variant: "success",
         });
         onClose();

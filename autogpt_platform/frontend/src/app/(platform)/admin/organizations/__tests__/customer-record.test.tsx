@@ -11,9 +11,12 @@ import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
   accounts,
   answers,
+  customers,
   EMAIL,
   expectPrivate,
   findDialog,
+  listed,
+  openRecord,
   ORGANIZATION,
   press,
   SETUP,
@@ -84,8 +87,9 @@ function renderPage(account?: string) {
 
 async function openAcme(org = acme(), setups: (typeof SETUP)[] = []) {
   serve(() => org, setups);
+  accounts({ email: EMAIL, organizations: [org] });
   renderPage(EMAIL);
-  const record = await findDialog("Acme");
+  const record = await openRecord("Acme");
   await record.findByText("Balance");
   return record;
 }
@@ -122,68 +126,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-});
-
-describe("Find a customer", () => {
-  it("opens the record of the only organization, and keeps the address out of the page's own", async () => {
-    serve(() => acme());
-    renderPage();
-    fireEvent.change(screen.getByLabelText("Owner or member email"), {
-      target: { value: EMAIL },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Look up" }));
-
-    const record = await findDialog("Acme");
-    expect(await record.findByText(`Owner: ${EMAIL}`)).toBeDefined();
-    expect(window.location.href).not.toContain("acme");
-  });
-
-  it("looks up the address it was opened with, and takes it out of the page's own", async () => {
-    serve(() => acme());
-    renderPage(EMAIL);
-
-    expect(await findDialog("Acme")).toBeDefined();
-    expect(window.location.pathname).toBe("/admin/organizations");
-    expect(window.location.search).toBe("");
-  });
-
-  it("lists several organizations, and opens the one that is chosen", async () => {
-    serve(() => acme());
-    server.use(
-      http.get(ORGS, () =>
-        HttpResponse.json([
-          { ...acme(), org_id: "org-lab", name: "Acme Lab" },
-          acme(),
-        ]),
-      ),
-    );
-    renderPage(EMAIL);
-    expect(
-      await screen.findByText(`${EMAIL} is in 2 team organizations.`),
-    ).toBeDefined();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open Acme" }));
-
-    expect(await findDialog("Acme")).toBeDefined();
-  });
-
-  it.each([
-    [
-      { status: 404, body: { detail: "No" } },
-      `No account signs in with ${EMAIL}.`,
-    ],
-    [{ body: [] }, `${EMAIL} isn't in any team organization.`],
-    [
-      { status: 500, body: {} },
-      `Couldn't load the team organizations of ${EMAIL}.`,
-    ],
-  ])("says when there is nothing to open", async (answer, sentence) => {
-    waiting(() => []);
-    server.use(http.get(ORGS, answers(answer).handler));
-    renderPage(EMAIL);
-
-    expect(await screen.findByText(sentence)).toBeDefined();
-  });
 });
 
 describe("A customer's record", () => {
@@ -265,8 +207,9 @@ describe("A customer's record", () => {
   it("says when the record can't be loaded", async () => {
     serve(() => acme());
     server.use(http.get(ACME, answers({ status: 500, body: {} }).handler));
-    renderPage(EMAIL);
-    const record = await findDialog("Acme");
+    customers(() => [listed("Acme")]);
+    renderPage();
+    const record = await openRecord("Acme");
 
     expect(
       await record.findByText("Couldn't load this customer."),
@@ -444,7 +387,7 @@ describe("Adding credits", () => {
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith({
         title: "Added $500.00 to Acme",
-        description: "The balance is now 267,440 credits ($2,674.40).",
+        description: "Acme has $2,674.40 now.",
         variant: "success",
       }),
     );
@@ -589,7 +532,7 @@ describe("Taking a setup back", () => {
     ).toBeDefined();
     expect(
       dialog.getByText(
-        "Take back the $2,174.40 of credits. They stay in Acme's balance.",
+        "Take back the credits it gave. Acme's balance stays as it is, $2,174.40.",
       ),
     ).toBeDefined();
     await takeBack(dialog);
@@ -622,7 +565,7 @@ describe("Taking a setup back", () => {
     [
       "has another setup waiting",
       status(FROM_SETUP),
-      [SETUP],
+      [{ ...SETUP, organization_name: "Acme Two" }],
       `${EMAIL} keeps organizations: another setup is waiting for them.`,
     ],
   ])(
@@ -702,8 +645,9 @@ describe("Turning an organization off and on", () => {
         return HttpResponse.json({});
       }),
     );
-    renderPage(EMAIL);
-    const record = await findDialog("Acme");
+    customers(() => [listed("Acme")]);
+    renderPage();
+    const record = await openRecord("Acme");
     await record.findByText("Balance");
     await choose(record, "Turn organizations off…");
     const dialog = await findDialog("Turn organizations off for Acme?");

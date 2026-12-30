@@ -74,6 +74,14 @@ export function CancelPlanDialog({ org, plan, onClose }: Props) {
         )
       }
       onClose={onClose}
+      needed={
+        <TypedName
+          name={org.name}
+          label={`Type ${org.name} to cancel its plan`}
+          disabled={saving.isSending}
+          onChange={setIsNameTyped}
+        />
+      }
     >
       <OrganizationHead org={org} />
       <div className="flex flex-col">
@@ -93,12 +101,6 @@ export function CancelPlanDialog({ org, plan, onClose }: Props) {
           ))}
         </div>
       </div>
-      <TypedName
-        name={org.name}
-        label={`Type ${org.name} to cancel its plan`}
-        disabled={saving.isSending}
-        onChange={setIsNameTyped}
-      />
     </StaffDialog>
   );
 }

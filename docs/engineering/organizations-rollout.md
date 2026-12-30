@@ -15,9 +15,10 @@ Shared memory and shared chats stay off even then (see
    for development and tests only: it shows or hides the organization screens
    without asking the backend, so with it on and the backend's gate off for an
    account, those screens show and their requests fail with a 403.
-2. **An admin's grant.** **Admin → Team customers** turns organizations on
-   for one account, found by its sign-in email, with an optional note such as the
-   plan. The Users page shows the same switch for the account being looked up.
+2. **An admin's grant.** **Admin → Team customers → No plan → Turn on without a
+   plan** turns organizations on for one account, found by its sign-in email,
+   with a reason that is kept as the grant's note. The Users page asks the same
+   for the account being looked up. A buyer gets the grant with their plan.
    The account may then create team organizations. Each one it creates, or
    converts from its personal organization, is switched on
    (`OrganizationAccess`) and passes access on to its active members and to
@@ -348,15 +349,16 @@ and converting a personal organization, drop the cached copy at once.
   features to everyone in the organization at once. Memberships, data and the
   wallet are kept, and the organization stays visible: the plan decides paid
   features, the switch below decides who sees organizations.
-- Turning an account off (**Admin → Team customers**, or
+- Turning an account off (**Admin → Users**, the tab **No plan**, or
   `DELETE /api/admin/org-access/users/{user_id}`) hides organizations for that
   account and switches off the team organizations it owns at that moment, for
   everyone whose only access came through them. Organizations it only belongs
   to, or has handed to someone else, stay on. Turning it back on switches the
   ones it owns then back on.
 - To turn one organization off whoever owns it, for example after its buyer
-  handed it to a colleague, find it under **Find a customer** and choose
-  **More → Turn organizations off** in its record
+  handed it to a colleague, search the list on **Admin → Team customers** for
+  its name or for somebody's address in it, and choose **More → Turn
+  organizations off** in its record
   (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and
   `GET` reads it).
 - A transfer of ownership changes nobody's access. The organization stays on
