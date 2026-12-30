@@ -4,9 +4,10 @@ import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
-import { useEffect, useId } from "react";
+import { useId } from "react";
 import { InitialAvatar } from "../../AccountMenu/components/InitialAvatar";
 import { JUST_YOU, type Person, rowLine } from "../helpers";
+import { useAskForOwnPlace } from "../useAskForOwnPlace";
 import { useOrganizationPlaces } from "../useOrganizationPlaces";
 import { useSwitchPlace } from "../useSwitchPlace";
 import { CreateOrganizationRow } from "./CreateOrganizationRow";
@@ -24,12 +25,9 @@ interface Props {
 export function SwitchToList({ person, onSwitch }: Props) {
   const labelID = useId();
   const { switchToOrganization, switchToOwnPlace } = useSwitchPlace();
-  const { organizations, ownPlace, isOwnPlaceMissing, active, listState } =
+  const { organizations, ownPlace, active, listState } =
     useOrganizationPlaces();
-  const missPersonalOrg = useOrgTeamStore((state) => state.missPersonalOrg);
-  useEffect(() => {
-    if (isOwnPlaceMissing) missPersonalOrg();
-  }, [isOwnPlaceMissing, missPersonalOrg]);
+  useAskForOwnPlace();
   const names = organizations.map(({ name }) => name);
 
   function handleSwitch(switchPlace: (org: Org) => Promise<void>, org: Org) {

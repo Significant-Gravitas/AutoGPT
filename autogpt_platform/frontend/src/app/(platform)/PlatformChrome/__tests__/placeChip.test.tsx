@@ -356,3 +356,28 @@ test("a waiting invitation puts a dot on the chip and comes first in its sheet",
     "false",
   );
 });
+
+test("somebody in two personal organizations isn't taken to be on their own, and the server is asked which is theirs", () => {
+  const theirs = { ...OWN, id: "org-theirs", name: "Priya's organization" };
+  openPage("/library", { active: theirs, orgs: [theirs, OWN] });
+  act(() => useOrgTeamStore.setState({ personalOrgID: null }));
+
+  expect(
+    screen.getByRole("button", { name: /Priya's organization$/ }),
+  ).toBeDefined();
+  expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
+
+  act(() => useOrgTeamStore.getState().setPersonalOrgID(theirs.id));
+  expect(screen.getByRole("button", { name: /Personal$/ })).toBeDefined();
+});
+
+test("the chip isn't there on a Home that is already scrolled when the organizations load", () => {
+  const scroller = document.createElement("div");
+  scroller.dataset.slot = HOME_SCROLLER;
+  document.body.append(scroller);
+  scroller.scrollTop = 200;
+  openPage("/home");
+
+  expect(screen.queryByTestId("place-chip")).toBeNull();
+  scroller.remove();
+});
