@@ -44,6 +44,7 @@ export function useArtifactsPage({
     organizationId,
     teamId,
     team,
+    isEveryTeam,
     isReady: isTenantReady,
   } = useFilesScope();
   const isLeaving = useOrgTeamStore((state) => state.leavingPath !== null);
@@ -155,6 +156,7 @@ export function useArtifactsPage({
     setOriginFilter,
     selectedFolderId,
     team,
+    isEveryTeam,
     showEveryTeam: () => {
       const params = new URLSearchParams(currentSearch);
       params.set(FILES_TEAM_PARAM, EVERY_TEAM);

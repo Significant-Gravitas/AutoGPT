@@ -37,7 +37,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
     isError,
     refetch,
   } = useTeamWorkflows({ orgID, teamID });
-  const statusMap = useAgentStatusMap(workflows);
+  const statusMap = useAgentStatusMap(workflows, { orgID, teamID });
 
   return (
     <div className="flex flex-col gap-3">

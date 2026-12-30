@@ -27,6 +27,8 @@ export function useFilesScope() {
     teamId: asked === EVERY_TEAM ? null : (team?.id ?? activeTeamID),
     // The team the address names, null without one.
     team,
+    // The address asks for every team's.
+    isEveryTeam: asked === EVERY_TEAM,
     isReady: asked && asked !== EVERY_TEAM ? isLoaded : isOpen,
   };
 }
