@@ -19,6 +19,8 @@ interface Props {
   organizationName: string;
   /** Whether they may share and change a share, beside stopping one. */
   mayShare: boolean;
+  /** For someone who can't undo a stop: who can. */
+  whoCanShareAgain: string | null;
   actions: ShareActions;
 }
 
@@ -29,6 +31,7 @@ export function SharedWith({
   versions,
   organizationName,
   mayShare,
+  whoCanShareAgain,
   actions,
 }: Props) {
   const having = rows.filter((row) => !row.isStopped).length;
@@ -58,6 +61,7 @@ export function SharedWith({
             versions={versions}
             organizationName={organizationName}
             mayShare={mayShare}
+            whoCanShareAgain={whoCanShareAgain}
             actions={actions}
           />
         ))}

@@ -25,6 +25,7 @@ interface Props {
   versions: GraphModel[];
   organizationName: string;
   mayShare: boolean;
+  whoCanShareAgain: string | null;
   actions: ShareActions;
 }
 
@@ -37,6 +38,7 @@ export function GrantRow({
   versions,
   organizationName,
   mayShare,
+  whoCanShareAgain,
   actions,
 }: Props) {
   const now = new Date();
@@ -54,7 +56,7 @@ export function GrantRow({
     return (
       <SharedTeamRow
         team={team}
-        detail="No longer has this workflow"
+        detail={joined("No longer has this workflow", whoCanShareAgain)}
         isGone
         failure={failure}
         action={

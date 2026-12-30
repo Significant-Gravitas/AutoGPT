@@ -290,8 +290,21 @@ describe("someone who may stop a share but not make one", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Stop sharing with Sales" }),
     );
-    await salesSays("No longer has this workflow");
+    await salesSays(
+      "No longer has this workflow · A team admin of Platform can share it again.",
+    );
     expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
     expect(acme.shares).toEqual([]);
+  });
+
+  it("reads that nobody can share it again once its team was deleted", async () => {
+    acme.standing = { may_share: false, cannot_share_reason: "team_deleted" };
+    openBox();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop sharing with Sales" }),
+    );
+
+    await salesSays("No longer has this workflow · It can't be shared again.");
+    expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
   });
 });
