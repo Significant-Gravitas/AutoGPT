@@ -14,6 +14,15 @@ export function isTeamUnavailable(error: unknown) {
   return error instanceof ApiError && error.status === 404;
 }
 
+/** An organization's answer that the team isn't there for this person: hidden
+ *  or gone, or they are no longer in the organization themselves. */
+export function isTeamNotThere(error: unknown) {
+  return (
+    isTeamUnavailable(error) ||
+    (error instanceof ApiError && error.status === 403)
+  );
+}
+
 /** Under the team's name: what it is for. Someone looking in at a private team
  *  isn't told that, and reads how many people are in it. */
 export function describeTeamPlace(team: TeamResponse, orgName: string) {

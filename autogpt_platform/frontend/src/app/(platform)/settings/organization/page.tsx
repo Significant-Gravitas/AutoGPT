@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { MyInvitationsSection } from "./components/MyInvitationsSection/MyInvitationsSection";
 import { TeamOrgSettings } from "./components/TeamOrgSettings/TeamOrgSettings";
 import { useLeaveInOwnPlace } from "./useLeaveInOwnPlace";
@@ -18,8 +19,20 @@ export default function OrganizationSettingsPage() {
 }
 
 function OrganizationSettingsGate() {
-  const { isInOrganization } = useLeaveInOwnPlace();
-  if (!isInOrganization) return <OrganizationSettingsSkeleton />;
+  const { place } = useLeaveInOwnPlace();
+  const retryLookup = useOrgTeamStore((state) => state.retryLookup);
+  if (place === "failed") {
+    return (
+      <div className="py-6">
+        <ErrorCard
+          responseError={{ message: "Couldn't load your organizations." }}
+          context="organizations"
+          onRetry={retryLookup}
+        />
+      </div>
+    );
+  }
+  if (place !== "organization") return <OrganizationSettingsSkeleton />;
   return <OrganizationSettingsPageContent />;
 }
 

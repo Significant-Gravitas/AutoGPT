@@ -263,6 +263,27 @@ describe("All teams in your own place", () => {
     ).toBeDefined();
   });
 
+  it("takes a declined invitation away though the list can't be read again", async () => {
+    inOwnPlace({ invitations: [INVITATION] });
+    server.use(getPostV2DeclineInvitationByIdMockHandler());
+    render(<AllTeamsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Decline the invitation to Acme",
+      }),
+    );
+    server.use(
+      http.get("*/api/invitations/pending", () =>
+        HttpResponse.json({ detail: "error" }, { status: 500 }),
+      ),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Decline" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Acme invited you")).toBeNull(),
+    );
+  });
+
   it("says why an invitation couldn't be declined, and keeps it", async () => {
     inOwnPlace({ invitations: [INVITATION] });
     server.use(
@@ -344,8 +365,24 @@ describe("All teams in your own place", () => {
     const { lookupRetries } = useOrgTeamStore.getState();
     render(<AllTeamsPage />);
 
-    await userEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
     expect(useOrgTeamStore.getState().lookupRetries).toBe(lookupRetries + 1);
+  });
+
+  it("offers to try again when the server can't say whose personal organization is open", async () => {
+    inOwnPlace({
+      organizations: [{ ...OWN, id: "org-theirs", name: "Priya's" }],
+    });
+    render(<AllTeamsPage />);
+    act(() => useOrgTeamStore.getState().stopAwaitingPersonalOrg());
+
+    await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+    // The provider asks again for whoever misses it.
+    expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
+    expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
+    act(() => useOrgTeamStore.getState().setPersonalOrgID(OWN.id));
+    expect(await screen.findByRole("heading", { name: "Teams" })).toBeDefined();
   });
 
   it("waits, and asks, while it isn't known whose personal organization is open", () => {
@@ -355,6 +392,7 @@ describe("All teams in your own place", () => {
     render(<AllTeamsPage />);
 
     expect(screen.queryByRole("heading", { name: "Teams" })).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
     expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(true);
   });
 });
@@ -389,6 +427,48 @@ describe("A team's address in your own place", () => {
     expect(
       await screen.findByRole("button", { name: "Switch and open it" }),
     ).toBeDefined();
+  });
+
+  it("offers to try again when an organization that may have it can't answer", async () => {
+    inOwnPlace({ organizations: [NORTHWIND, ACME] });
+    let isDown = true;
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId", ({ params }) => {
+        if (params.orgId !== ACME.id) {
+          return HttpResponse.json({ detail: "Not found" }, { status: 404 });
+        }
+        return isDown
+          ? HttpResponse.json({ detail: "error" }, { status: 503 })
+          : HttpResponse.json({ ...DESIGN, org_id: ACME.id });
+      }),
+    );
+    render(<TeamPlacePage />);
+
+    const again = await screen.findByRole(
+      "button",
+      { name: "Try Again" },
+      // It is asked twice, a second apart.
+      { timeout: 4_000 },
+    );
+    expect(screen.queryByText(IN_YOUR_ACCOUNT)).toBeNull();
+    isDown = false;
+    await userEvent.click(again);
+
+    expect(
+      await screen.findByRole("heading", { name: "Design is a team in Acme" }),
+    ).toBeDefined();
+  });
+
+  it("isn't in an organization the person has left", async () => {
+    inOwnPlace({ organizations: [ACME] });
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId", () =>
+        HttpResponse.json({ detail: "Not a member" }, { status: 403 }),
+      ),
+    );
+    render(<TeamPlacePage />);
+
+    expect(await screen.findByText(IN_YOUR_ACCOUNT)).toBeDefined();
   });
 
   it("is the Teams page when none of them has the team", async () => {
