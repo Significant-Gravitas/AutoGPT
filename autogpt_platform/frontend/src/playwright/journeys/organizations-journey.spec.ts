@@ -1039,7 +1039,9 @@ test.describe("organizations journey: making one while organizations are off", (
     // The menu follows the browser's flag, which here is the journey's (off),
     // so this holds whatever the account's grant; the API below checks that.
     await expect(
-      menu.getByTestId("account-menu-org-trigger"),
+      menu
+        .locator("[data-org-id]")
+        .or(menu.getByRole("button", { name: "Create organization" })),
       "the account menu should offer no organizations while the flag is off",
     ).toHaveCount(0);
     await closeMenus(page);

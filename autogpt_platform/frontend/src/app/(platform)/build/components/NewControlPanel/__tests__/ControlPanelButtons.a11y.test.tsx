@@ -44,6 +44,7 @@ function mockSaveControl() {
     teamId: null,
     setTeamId: vi.fn(),
     showTeamPicker: false,
+    teamsFailed: false,
     isReady: true,
   });
 }
