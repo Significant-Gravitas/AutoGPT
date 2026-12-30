@@ -111,6 +111,12 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Airtable Webhook Trigger](block-integrations/airtable/triggers.md#airtable-webhook-trigger) | Starts a flow whenever Airtable emits a webhook event |
 | [Baas Bot Delete Recording](block-integrations/baas/bots.md#baas-bot-delete-recording) | Permanently delete a meeting's recorded data |
 | [Baas Bot Fetch Meeting Data](block-integrations/baas/bots.md#baas-bot-fetch-meeting-data) | Retrieve recorded meeting data |
+| [CallRail Call Summary](block-integrations/callrail/call_summary.md#callrail-call-summary) | Count a period's calls by marketing source, campaign, keyword or another group: answered, missed, first-time callers, average length and good leads |
+| [CallRail Find Calls](block-integrations/callrail/calls.md#callrail-find-calls) | Find the calls a business got or made in a period, by company, tracker, marketing source or whether anyone answered |
+| [CallRail Find Companies](block-integrations/callrail/companies.md#callrail-find-companies) | Find the companies in a CallRail account |
+| [CallRail Find Form Submissions](block-integrations/callrail/forms.md#callrail-find-form-submissions) | Find the website forms people sent in a period, with their answers, marketing source, lead status and value |
+| [CallRail Find Trackers](block-integrations/callrail/companies.md#callrail-find-trackers) | Find a CallRail account's trackers: the phone numbers shown in each ad, listing or website, and the phone they ring |
+| [CallRail Get Call](block-integrations/callrail/calls.md#callrail-get-call) | Get one CallRail call: who called, what marketing brought them, how it was scored, and optionally its transcript and a link to the recording |
 | [Clover Find Items](block-integrations/clover/items.md#clover-find-items) | Find the items a Clover business sells, with price and how many are in stock, or only those running low |
 | [Clover Find Orders](block-integrations/clover/orders.md#clover-find-orders) | Find a Clover business's orders for a day or a range of days, with line items, payments, tips, refunds and totals |
 | [Clover Get Business](block-integrations/clover/business.md#clover-get-business) | Get the connected Clover business's name, time zone and currency, e |
@@ -224,15 +230,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Retrieve Information](block-integrations/data.md#retrieve-information) | Reads back a key-value pair previously saved by PersistInformationBlock |
 | [SQL Query](block-integrations/data.md#sql-query) | Execute a SQL query |
 | [Screenshot Web Page](block-integrations/data.md#screenshot-web-page) | Takes a screenshot of a specified website using ScreenshotOne API |
-| [Ship Station Buy Label](block-integrations/shipstation/buy_label.md#ship-station-buy-label) | Buy the shipping label for a shipment in ShipStation |
-| [Ship Station Compare Rates](block-integrations/shipstation/rates.md#ship-station-compare-rates) | Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size |
-| [Ship Station Estimate Rates](block-integrations/shipstation/rates.md#ship-station-estimate-rates) | Estimate what carriers charge to send a parcel today, from its weight, size and postal codes |
-| [Ship Station List Fulfillments](block-integrations/shipstation/fulfillments.md#ship-station-list-fulfillments) | List the orders marked as shipped in ShipStation on some days, with status and tracking number |
-| [Ship Station List Inventory](block-integrations/shipstation/inventory.md#ship-station-list-inventory) | List how many of each product are on hand, promised to orders and available, for products whose stock is kept in ShipStation |
-| [Ship Station List Labels](block-integrations/shipstation/labels.md#ship-station-list-labels) | List the shipping labels bought in ShipStation on some days, with cost, tracking number and where the package is |
-| [Ship Station List Shipments](block-integrations/shipstation/shipments.md#ship-station-list-shipments) | List the shipments (orders) that came into ShipStation on some days, with their status, items and destination |
-| [Ship Station Track Package](block-integrations/shipstation/tracking.md#ship-station-track-package) | See where a package is and when it should arrive, by tracking number or label |
-| [Ship Station Void Label](block-integrations/shipstation/void_label.md#ship-station-void-label) | Void a ShipStation label that won't be used |
+| [ShipStation Buy Label](block-integrations/shipstation/buy_label.md#shipstation-buy-label) | Buy the shipping label for a shipment in ShipStation |
+| [ShipStation Compare Rates](block-integrations/shipstation/rates.md#shipstation-compare-rates) | Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size |
+| [ShipStation Estimate Rates](block-integrations/shipstation/rates.md#shipstation-estimate-rates) | Estimate what carriers charge to send a parcel today, from its weight, size and postal codes |
+| [ShipStation List Fulfillments](block-integrations/shipstation/fulfillments.md#shipstation-list-fulfillments) | List the orders marked as shipped in ShipStation on some days, with status and tracking number |
+| [ShipStation List Inventory](block-integrations/shipstation/inventory.md#shipstation-list-inventory) | List how many of each product are on hand, promised to orders and available, for products whose stock is kept in ShipStation |
+| [ShipStation List Labels](block-integrations/shipstation/labels.md#shipstation-list-labels) | List the shipping labels bought in ShipStation on some days, with cost, tracking number and where the package is |
+| [ShipStation List Shipments](block-integrations/shipstation/shipments.md#shipstation-list-shipments) | List the shipments (orders) that came into ShipStation on some days, with their status, items and destination |
+| [ShipStation Track Package](block-integrations/shipstation/tracking.md#shipstation-track-package) | See where a package is and when it should arrive, by tracking number or label |
+| [ShipStation Void Label](block-integrations/shipstation/void_label.md#shipstation-void-label) | Void a ShipStation label that won't be used |
 | [Square Create Invoice](block-integrations/square/create_invoice.md#square-create-invoice) | Draft a Square invoice for a customer from saved items or your own lines |
 | [Square Find Invoices](block-integrations/square/invoices.md#square-find-invoices) | Find a Square location's invoices that are drafts, unpaid, overdue or paid, for everyone or one customer, with what is still owed |
 | [Square Find Items](block-integrations/square/items.md#square-find-items) | Find the products and services in a Square catalog, with the price and ID of each variation, such as a size |
@@ -856,6 +862,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | Block Name | Description |
 |------------|-------------|
 | [Add Lead To Campaign](block-integrations/smartlead/campaign.md#add-lead-to-campaign) | Add a lead to a campaign in SmartLead |
+| [CallRail Mark Call As Spam](block-integrations/callrail/call_updates.md#callrail-mark-call-as-spam) | Mark a CallRail call as spam |
+| [CallRail Update Call](block-integrations/callrail/call_updates.md#callrail-update-call) | Add a note or tags to a CallRail call, or set its lead status or value |
 | [Clover Create Customer](block-integrations/clover/customers.md#clover-create-customer) | Add a customer to Clover |
 | [Clover Find Customers](block-integrations/clover/customers.md#clover-find-customers) | Find a Clover business's customers by name, email or phone, or list them all |
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |

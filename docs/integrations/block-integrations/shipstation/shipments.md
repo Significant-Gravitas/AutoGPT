@@ -10,7 +10,7 @@ layout:
 List the shipments in a ShipStation account.
 <!-- END MANUAL -->
 
-## Ship Station List Shipments
+## ShipStation List Shipments
 
 ### What it is
 List the shipments (orders) that came into ShipStation on some days, with their status, items and destination. Tracking numbers are on labels and fulfillments.

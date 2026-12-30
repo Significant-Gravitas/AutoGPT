@@ -1,9 +1,6 @@
 import { getPostV1CreateNewApiKeyMockHandler } from "@/app/api/__generated__/endpoints/api-keys/api-keys.msw";
 import type { CreateAPIKeyResponse } from "@/app/api/__generated__/models/createAPIKeyResponse";
-import {
-  CreateSurface,
-  setLastUsedTeam,
-} from "@/components/contextual/TeamPicker/helpers";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -86,7 +83,7 @@ async function createKey() {
 describe("CreateAPIKeyDialog scope", () => {
   it("creates the key at the active organization's home", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
-    setLastUsedTeam("org-team", CreateSurface.ApiKey, TEAM.id);
+    setLastUsedTeam("org-team", TEAM.id, "api-key");
     const sent = captureCreate();
 
     render(<CreateAPIKeyDialog open onOpenChange={() => {}} />);
@@ -98,7 +95,7 @@ describe("CreateAPIKeyDialog scope", () => {
 
   it("creates the key in the default team with organizations off", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");
-    setLastUsedTeam("org-team", CreateSurface.ApiKey, TEAM.id);
+    setLastUsedTeam("org-team", TEAM.id, "api-key");
     const sent = captureCreate();
 
     render(<CreateAPIKeyDialog open onOpenChange={() => {}} />);

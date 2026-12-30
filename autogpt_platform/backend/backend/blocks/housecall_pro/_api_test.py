@@ -212,3 +212,11 @@ async def test_a_reason_that_repeats_the_key_is_shown_without_it():
         with pytest.raises(HousecallProError) as caught:
             await add()
     assert str(caught.value).endswith(f"the API key may not use job_{key}")
+
+
+async def test_a_reason_that_repeats_a_key_of_any_shape_is_shown_without_it():
+    with fake_housecall_pro() as fake:
+        fake.on(ADD_CUSTOMER, reply({"message": f"Token {KEY} may not"}, 422))
+        with pytest.raises(HousecallProError) as caught:
+            await add()
+    assert str(caught.value).endswith("refused the request: Token the API key may not")

@@ -14,6 +14,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `billy.png` | [Billy site icon](https://billyforinsurance.com/wp-content/uploads/2021/12/cropped-billy-icon-180x180.png), linked from [billyforinsurance.com](https://billyforinsurance.com); resized to 128x128 to match the other logos |
 | `buffer.png` | [Buffer site icon](https://buffer.com/icons/apple-touch-icon.png), linked from [buffer.com](https://buffer.com); resized to 128x128 and rounded to match the other logos |
 | `cal_com.png` | [Cal.com site icon](https://cal.com/icon.png?cee0b79088731b46), linked from [cal.com](https://cal.com); resized to 128x128 and rounded to match the other logos |
+| `callrail.png` | [CallRail app icon](https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/1e/22/a7/1e22a75d-8a0c-3a6d-0ead-490592b563ec/AppIcon-0-0-1x_U007epad-0-0-0-1-0-0-85-220.png/512x512bb.png), from the [App Store](https://apps.apple.com/us/app/callrail/id1040169819); resized to 128x128 and rounded to match the other logos |
 | `claude.png`      | [Claude by Anthropic app icon](https://apps.apple.com/app/id6473753684), 256x256 from the App Store                                                                              |
 | `clickup.png`     | [ClickUp app icon](https://clickup.com/favicons/apple-touch-icon.png), rounded and resized to match the other logos                                                              |
 | `cloudflare.png`  | [Cloudflare developer docs favicon](https://developers.cloudflare.com/favicon.png), linked from [developers.cloudflare.com](https://developers.cloudflare.com)                   |
@@ -26,6 +27,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `depot.png` | [Depot app icon](https://depot.dev/favicon-light/apple-touch-icon.png), linked from [depot.dev](https://depot.dev); resized and placed on a white 128x128 rounded tile so it shows on dark backgrounds |
 | `deel.png` | [Deel site icon](https://www.deel.com/apple-icon.png?apple-icon.2wthf3hgqrqps.png), linked from [www.deel.com](https://www.deel.com); resized to 128x128 and rounded to match the other logos |
 | `deputy.png` | [Deputy site icon](https://www.deputy.com/apple-touch-icon.png), linked from [www.deputy.com](https://www.deputy.com); resized to 128x128 to match the other logos |
+| `dial.png` | [Dial app icon](https://getdial.ai/apple-touch-icon.png), linked from [getdial.ai](https://getdial.ai); resized to 128x128 and rounded to match the other logos |
 | `drata.png` | [Drata developer portal icon](https://developers.drata.com/icons/icon-256x256.png), linked from [developers.drata.com](https://developers.drata.com); resized to 128x128 and rounded to match the other logos |
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
 | `evernote.png` | [Evernote site icon](https://evernote.com/images/evernote-logo-ios.png), linked from [evernote.com](https://evernote.com); resized to 128x128 and rounded to match the other logos |

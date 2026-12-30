@@ -66,6 +66,7 @@ function setupMock(overrides: {
     teamId: null,
     setTeamId: vi.fn(),
     showTeamPicker: overrides.showTeamPicker ?? false,
+    teamsFailed: false,
     isReady: true,
   });
 

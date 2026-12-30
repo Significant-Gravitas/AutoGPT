@@ -10,7 +10,7 @@ layout:
 List the orders ShipStation has marked as shipped.
 <!-- END MANUAL -->
 
-## Ship Station List Fulfillments
+## ShipStation List Fulfillments
 
 ### What it is
 List the orders marked as shipped in ShipStation on some days, with status and tracking number. Labels bought in ShipStation are in List ShipStation Labels.

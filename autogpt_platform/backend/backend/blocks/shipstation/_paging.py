@@ -75,10 +75,15 @@ class PeriodInput(PageInput):
         if self.start_date and self.end_date and self.end_date < self.start_date:
             raise ValueError("The end date is before the start date.")
         params: Params = {}
-        if self.start_date:
-            params[start_name] = first_moment(self.start_date, zone)
-        if self.end_date:
-            params[end_name] = last_moment(self.end_date, zone)
+        try:
+            if self.start_date:
+                params[start_name] = first_moment(self.start_date, zone)
+            if self.end_date:
+                params[end_name] = last_moment(self.end_date, zone)
+        except OverflowError:
+            raise ValueError(
+                "A date is too far away. Leave it empty for no limit."
+            ) from None
         return params
 
 

@@ -46,7 +46,7 @@ class RateRecord(Record):
     other_amount: Money | None = None
     tax_amount: Money | None = None
     delivery_days: int | None = None
-    estimated_delivery_date: Moment | None = None
+    estimated_delivery_date: Moment = None
     guaranteed_service: bool = False
     trackable: bool = False
     validation_status: str = ""

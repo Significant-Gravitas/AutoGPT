@@ -7,7 +7,6 @@ import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useCronSchedulerDialog } from "./useCronSchedulerDialog";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 type CronSchedulerDialogProps = {
   open: boolean;
@@ -40,6 +39,7 @@ export function CronSchedulerDialog({
     teamId,
     setTeamId,
     hasTeams,
+    teamsFailed,
     isReady,
   } = useCronSchedulerDialog({
     open,
@@ -68,8 +68,8 @@ export function CronSchedulerDialog({
           />
 
           <TeamPicker
-            surfaceKey={CreateSurface.BuilderSchedule}
             hasTeams={hasTeams}
+            teamsFailed={teamsFailed}
             value={teamId}
             onChange={setTeamId}
             className="max-w-80"
