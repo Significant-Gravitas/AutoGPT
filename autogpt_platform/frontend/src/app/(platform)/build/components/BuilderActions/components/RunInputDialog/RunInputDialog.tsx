@@ -64,6 +64,10 @@ function RunInputForm({
     isExecutingGraph,
   } = useRunInputDialog({ setIsOpen, graphID, graphVersion, purpose });
 
+  const lacksConnection =
+    place !== null &&
+    [...requiredCredentials].some((field) => !credentialValues[field]?.id);
+
   // Tutorial integration - track input values for the tutorial
   const setTutorialInputValues = useTutorialStore(
     (state) => state.setTutorialInputValues,
@@ -104,7 +108,8 @@ function RunInputForm({
                     </Text>
                     {place ? (
                       <Text variant="body" tone="secondary">
-                        This run uses these connections.
+                        {purpose === "schedule" ? "Each run" : "This run"} uses
+                        these connections.
                       </Text>
                     ) : null}
                   </div>
@@ -158,6 +163,7 @@ function RunInputForm({
                   className="group h-fit min-w-0 px-10"
                   onClick={handleManualRun}
                   loading={isExecutingGraph}
+                  disabled={lacksConnection}
                   data-id="run-input-manual-run-button"
                 >
                   {!isExecutingGraph && (
@@ -184,6 +190,7 @@ function RunInputForm({
                   size="large"
                   className="group h-fit min-w-0 px-10"
                   onClick={() => setOpenCronSchedulerDialog(true)}
+                  disabled={lacksConnection}
                   data-id="run-input-schedule-button"
                 >
                   <Icon
