@@ -1,13 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const MAX_LINES = 2;
-// The count's button is 36px wide on a phone, a little more from 100 on, after
-// a gap of 6px.
-const ROOM_FOR_COUNT = 44;
 
-/** How many chips to show so that they, and the "+{n}" after them, take two
- *  lines at most. Everything is drawn once to be measured, then cut, before
- *  the browser paints. */
+/** How many chips to show so that they, and the count after them
+ *  (`data-count`), take two lines at most. Everything is drawn to be measured,
+ *  then cut, before the browser paints. */
 export function useChipsThatFit(labels: string[]) {
   const ref = useRef<HTMLDivElement>(null);
   const [resizes, setResizes] = useState(0);
@@ -17,9 +14,13 @@ export function useChipsThatFit(labels: string[]) {
   const observe = useWidthObserver(() => setResizes((count) => count + 1));
 
   useLayoutEffect(() => {
-    if (isMeasured || !ref.current) return;
-    setFit({ key, count: countThatFit(ref.current) });
-  }, [isMeasured, key]);
+    if (!ref.current) return;
+    if (!isMeasured) setFit({ key, count: countThatFit(ref.current) });
+    // Then the count is drawn too. Where it has no room, a chip gives way.
+    else if (fit.count > 1 && isCountPastLastLine(ref.current)) {
+      setFit({ key, count: fit.count - 1 });
+    }
+  });
 
   // A chip can change its size by itself, when its picture arrives.
   useEffect(() => {
@@ -72,19 +73,18 @@ function getChips(container: HTMLElement) {
 }
 
 function countThatFit(container: HTMLElement) {
-  const chips = getChips(container);
-  const tops = chips.map((chip) => chip.offsetTop);
+  const tops = getChips(container).map((chip) => chip.offsetTop);
   const lines = [...new Set(tops)];
-  if (lines.length <= MAX_LINES) return chips.length;
-  const count = tops.indexOf(lines[MAX_LINES]);
-  // Without room after it, the last one that fits gives way to "+{n}".
-  const hasRoom = getRoomAfter(chips[count - 1], container) >= ROOM_FOR_COUNT;
-  return hasRoom ? count : Math.max(1, count - 1);
+  return lines.length <= MAX_LINES
+    ? tops.length
+    : tops.indexOf(lines[MAX_LINES]);
 }
 
-function getRoomAfter(chip: HTMLElement, container: HTMLElement) {
-  const left = chip.offsetLeft - container.offsetLeft;
-  const isRightToLeft =
-    container.closest("[dir]")?.getAttribute("dir") === "rtl";
-  return isRightToLeft ? left : container.clientWidth - left - chip.offsetWidth;
+function isCountPastLastLine(container: HTMLElement) {
+  const count = container.querySelector<HTMLElement>("[data-count]");
+  if (!count) return false;
+  const tops = getChips(container).map((chip) => chip.offsetTop);
+  return (
+    new Set(tops).size === MAX_LINES && count.offsetTop > Math.max(...tops)
+  );
 }

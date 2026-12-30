@@ -378,7 +378,11 @@ const MultiSelectorList = forwardRef<
           tone="muted"
           className="block"
         >
-          {typeof emptyText === "string" ? emptyText : emptyText(inputValue)}
+          {isField && inputValue === ""
+            ? "Nothing to choose from"
+            : typeof emptyText === "string"
+              ? emptyText
+              : emptyText(inputValue)}
         </Text>
       </CommandEmpty>
     </CommandList>
@@ -418,10 +422,10 @@ const MultiSelectorItem = forwardRef<
         {...props}
         value={value}
         isPicked={isIncluded}
-        onSelect={() => {
+        onSelect={callBoth(props.onSelect, () => {
           onValueChange(value);
           setInputValue("");
-        }}
+        })}
         className={className}
       >
         {children}
