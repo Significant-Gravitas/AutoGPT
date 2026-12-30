@@ -123,5 +123,9 @@ export function useTeamCustomers() {
     act: (setup: PendingCustomerSetup, job: SetupAction) =>
       setDialog({ setup, job }),
     closeDialog: () => setDialog(null),
+    showInstead: (setupID: string) => {
+      setDialog(null);
+      setPanel({ kind: "record", setupID });
+    },
   };
 }

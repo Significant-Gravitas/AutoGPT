@@ -172,7 +172,9 @@ describe("Setting a customer up", () => {
       ],
     ]);
     expect(
-      panel.getByText("AutoGPT emails nobody. You get a message to send."),
+      panel.getByText(
+        "AutoGPT sends the buyer nothing about the plan. You get a message to send.",
+      ),
     ).toBeDefined();
     expect(sent).toEqual([]);
     press(panel, "Set up Acme");
@@ -393,8 +395,11 @@ describe("Setting a customer up", () => {
     }
     type(panel, "Last day", "");
     fireEvent.click(panel.getByRole("checkbox", { name: "No last day" }));
+    type(panel, "Credits ($)", "");
+    type(panel, "Invoice", "");
     expect(review).toHaveProperty("disabled", false);
     press(panel, "Review");
+    expect(lines(panel).at(-1)).toEqual(["Credits", "None"]);
     expect(
       panel.getByText("The plan lasts until someone cancels it."),
     ).toBeDefined();
@@ -428,6 +433,33 @@ describe("Setting a customer up", () => {
     expect(panel.getByLabelText("Seats")).toHaveProperty("value", "15");
     expect(screen.queryByText(/^Saved/)).toBeNull();
   });
+
+  it.each([
+    [
+      "Invoice",
+      "This payment reference was already used: its credits went to Pinecrest.",
+    ],
+    ["Last day", "The plan's last day has already passed"],
+  ])(
+    "puts a refusal under the field it is about: %s",
+    async (label, detail) => {
+      accounts();
+      saving({ status: 409, body: { detail } });
+      waiting(() => []);
+      const panel = await openPanel();
+      await goToReview(panel);
+      press(panel, "Set up Acme");
+
+      const field = await panel.findByLabelText(label);
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      expect(field.closest('[data-slot="input"]')?.textContent).toContain(
+        detail,
+      );
+      expect(panel.queryByRole("alert")).toBeNull();
+      type(panel, label, label === "Invoice" ? "INV-1043" : "2027-07-31");
+      expect(panel.queryByText(detail)).toBeNull();
+    },
+  );
 
   it("checks the address again when the account changed meanwhile", async () => {
     const checked = accounts();
@@ -463,8 +495,9 @@ describe("Setting a customer up", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("goes back to whose account it is when the server asks, with what the server says of it", async () => {
-    accounts();
+  it("goes back to whose account it is when the server asks, also of an account the check doesn't see", async () => {
+    // It sees nobody, before and after.
+    const checked = accounts();
     const sent = saving(
       { body: { choice: { account: ACCOUNT } } },
       {
@@ -480,13 +513,22 @@ describe("Setting a customer up", () => {
     waiting(() => []);
     const panel = await openPanel();
     await goToReview(panel);
-    accounts({ email: EMAIL });
     press(panel, "Set up Acme");
 
-    fireEvent.click(
-      await panel.findByRole("button", { name: "Yes, it's theirs" }),
-    );
-    press(panel, "Review");
+    expect(
+      await panel.findByText("Is this the buyer's account?"),
+    ).toBeDefined();
+    expect(panel.queryByText(/^No account uses/)).toBeNull();
+    expect(panel.getByText("A password")).toBeDefined();
+    expect(panel.getByText("Aug 9, 2025")).toBeDefined();
+    press(panel, "Yes, it's theirs");
+    // The sale is read back again, as it now says whose account it is.
+    expect(panel.getByText("Their account, made Mar 4, 2025.")).toBeDefined();
+    expect(
+      panel.getByText(
+        "Created now if they have verified this address, and otherwise when they sign in.",
+      ),
+    ).toBeDefined();
     press(panel, "Set up Acme");
     expect(await panel.findByText("Which organization?")).toBeDefined();
     // The name that was typed is no answer to it.
@@ -507,6 +549,7 @@ describe("Setting a customer up", () => {
       "user-1",
       "user-1",
     ]);
+    expect(checked).toEqual([EMAIL]);
     expect(sent[2]).toMatchObject({
       organization_name: "Acme",
       organization_id: null,

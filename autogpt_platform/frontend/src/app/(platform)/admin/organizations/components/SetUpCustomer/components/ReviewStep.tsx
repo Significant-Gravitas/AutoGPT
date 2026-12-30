@@ -13,14 +13,18 @@ export function ReviewStep({ customer }: { customer: SetUpCustomerState }) {
   return (
     <>
       <dl className="flex flex-col divide-y divide-separator rounded-xl border border-border-base px-4">
-        {getReviewLines(check.checked ?? "", check.account, form).map(
-          (line) => (
-            <FactLine key={line.label} {...line} />
-          ),
-        )}
+        {getReviewLines(
+          check.checked ?? "",
+          check.account,
+          customer.serverAccount,
+          form,
+        ).map((line) => (
+          <FactLine key={line.label} {...line} />
+        ))}
       </dl>
       <Text variant="small" tone="secondary">
-        AutoGPT emails nobody. You get a message to send.
+        AutoGPT sends the buyer nothing about the plan. You get a message to
+        send.
       </Text>
       <Refusal>{customer.error}</Refusal>
       <div className="flex flex-wrap gap-2">
@@ -28,7 +32,7 @@ export function ReviewStep({ customer }: { customer: SetUpCustomerState }) {
           type="button"
           size="small"
           loading={customer.isSending}
-          disabled={!check.isSettled}
+          disabled={!customer.isBuyerSettled}
           onClick={customer.save}
         >
           {name && fitsButton(name) ? `Set up ${name}` : "Set up this customer"}

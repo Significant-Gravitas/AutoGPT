@@ -32,18 +32,13 @@ export function describeCredits(
   return credits ? `${formatDollars(credits)} for ${invoice}` : "None";
 }
 
-/** The setup's terms on one line, for the box that heads a dialog. */
+/** The plan on one line, for the box that heads a dialog. */
 export function describeTerms(setup: PendingCustomerSetup) {
   return [
     describeTier(setup.tier),
     pluralize(setup.seats, "seat"),
     setup.ends_at ? `through ${formatLastDay(setup.ends_at)}` : "no last day",
-    setup.credits
-      ? describeCredits(setup.credits, setup.credit_reference)
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].join(" · ");
 }
 
 /** What a save sends to leave the setup as it is; null when this page doesn't
