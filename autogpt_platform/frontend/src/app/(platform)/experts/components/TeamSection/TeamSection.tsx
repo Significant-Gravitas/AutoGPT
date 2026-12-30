@@ -81,7 +81,7 @@ export function TeamSection({
   const emptyLine = team.isDefault
     ? `An expert for everyone at ${company.name} is not possible yet.`
     : canHire
-      ? `Hire one and everyone in ${teamName} ${permissions.can_chat ? "can use" : "will see"} it.`
+      ? `Hire one and everyone in ${teamName} will see it.`
       : managers;
 
   return (
