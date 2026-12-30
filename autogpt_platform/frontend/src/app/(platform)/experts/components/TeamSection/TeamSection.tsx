@@ -77,6 +77,11 @@ export function TeamSection({
   const isNothingHere =
     team.isDefault && permissions !== null && section.experts.length === 0;
 
+  // Whoever manages them can't hire for a team here yet.
+  const emptyLine = team.isDefault
+    ? `An expert for everyone at ${company.name} is not possible yet.`
+    : managers;
+
   return (
     <section
       aria-label={`${team.name} experts`}
@@ -131,9 +136,11 @@ export function TeamSection({
           <Text variant="large" weight="medium" tone="primary">
             {startSentence(teamName)} has no experts yet
           </Text>
-          <Text variant="body" tone="secondary" className="max-w-prose">
-            {emptyLine()}
-          </Text>
+          {emptyLine ? (
+            <Text variant="body" tone="secondary" className="max-w-prose">
+              {emptyLine}
+            </Text>
+          ) : null}
         </div>
       ) : managers ? (
         <div className={SECTION_INSET_CLASS}>
@@ -152,12 +159,5 @@ export function TeamSection({
     return isRows && section.experts.length > 0
       ? `${sees} Chat with a team's expert is not ready yet.`
       : sees;
-  }
-
-  function emptyLine() {
-    if (team.isDefault)
-      return `An expert for everyone at ${company.name} is not possible yet.`;
-    if (isReader) return managers;
-    return `Hire or create one and everyone in ${teamName} ${permissions?.can_chat ? "can use" : "will see"} it.`;
   }
 }
