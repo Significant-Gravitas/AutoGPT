@@ -89,7 +89,8 @@ function OpenForAWeek() {
       <Icon
         icon={Clock01Icon}
         size={16}
-        className="mt-0.5 shrink-0 text-foreground-secondary"
+        tone="secondary"
+        className="mt-0.5 shrink-0"
       />
       <Text variant="small" tone="secondary">
         Invitations stay open for 7 days. If your email is older than that, ask
