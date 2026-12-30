@@ -103,7 +103,10 @@ found", as their reads do.
   Neither lets them change it. The builder offers no Duplicate, whose route
   answers "not found", but they can export the workflow and import it as
   their own copy, without its owner's connections or secret inputs. Whether
-  a share should offer Duplicate is still open.
+  a share should offer Duplicate is still open. The list of what one's teams
+  received (`orgs/received_grants.py`) says who shared each, whether it starts by
+  itself, and the team that owns it, unless that is a private team the reader may
+  not see.
 - **Builder chat.** Each member keeps their own chat with Otto in the builder.
   A person's entry points at their chat (`settings.builder_chat_session_id`);
   the team's entry points at no one's, so a member's newest builder chat for
