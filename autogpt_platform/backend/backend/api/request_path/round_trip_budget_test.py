@@ -349,7 +349,7 @@ async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
             api.post(
                 f"/api/blocks/{StoreValueBlock().id}/execute",
                 headers=headers,
-                json={},
+                json={"input": "ok"},
             ),
             timeout=30,
         )
