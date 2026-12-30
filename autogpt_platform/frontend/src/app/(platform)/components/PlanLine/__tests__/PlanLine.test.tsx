@@ -158,6 +158,9 @@ describe("The line of a plan that has stopped", () => {
           name: "Email AutoGPT about Acme's plan",
         }),
       ).toBeDefined();
+      expect(
+        screen.getByText(/Acme then switches on by itself\.$/),
+      ).toBeDefined();
     },
   );
 
@@ -216,6 +219,11 @@ describe("The line of a plan that has stopped", () => {
       "checked",
       true,
     );
+    expect(
+      screen.getByText(
+        "Nothing is bought here. A person at AutoGPT replies by email and sets it up. Acme then switches back on by itself.",
+      ),
+    ).toBeDefined();
   });
 
   it("asks the owner without naming them where only an address is known", async () => {

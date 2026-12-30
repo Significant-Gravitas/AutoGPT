@@ -61,10 +61,23 @@ export function emailTitle(topic: EmailTopic, orgName: string) {
     : `Email AutoGPT about ${orgName}'s plan`;
 }
 
-export function emailNote(topic: EmailTopic) {
-  return topic === "other"
-    ? "Add your question before you send it."
-    : "Nothing is bought here. A person at AutoGPT replies by email and sets it up. This page then shows the new numbers.";
+interface NoteArgs {
+  topic: EmailTopic;
+  orgName: string;
+  // Opened from another page than Billing, where nothing runs without a plan.
+  isAway: boolean;
+}
+
+export function emailNote({ topic, orgName, isAway }: NoteArgs) {
+  if (topic === "other") return "Add your question before you send it.";
+  const note =
+    "Nothing is bought here. A person at AutoGPT replies by email and sets it up.";
+  if (!isAway) return `${note} This page then shows the new numbers.`;
+  if (topic === "time")
+    return `${note} ${orgName} then switches back on by itself.`;
+  return topic === "setup"
+    ? `${note} ${orgName} then switches on by itself.`
+    : note;
 }
 
 export function writeToAutoGPT(args: Args): Message {

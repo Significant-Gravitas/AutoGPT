@@ -47,6 +47,7 @@ function EmailLink({ plan, organizationID }: Props) {
         plan={plan}
         orgName={orgName}
         {...writer}
+        isAway
         onNeedChange={setNeed}
         onClose={() => setNeed(null)}
       />

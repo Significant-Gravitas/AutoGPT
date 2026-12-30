@@ -4,7 +4,8 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 
 import type { useOrgPeople } from "@/services/org-team/useOrgPeople";
-import { roleName, whoCanRenew } from "../../member-words";
+import { whoCanRenew } from "../../../PlanContact/owner-message";
+import { roleName } from "../../member-words";
 
 const HEADING = "Who can renew it";
 

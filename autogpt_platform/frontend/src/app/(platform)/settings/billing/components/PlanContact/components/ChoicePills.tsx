@@ -1,5 +1,7 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 
+import type { ReactNode } from "react";
+
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
@@ -9,6 +11,8 @@ interface Props<T extends string> {
   options: { value: T; label: string }[];
   value: T;
   onChange: (value: T) => void;
+  // After the pills.
+  children?: ReactNode;
 }
 
 export function ChoicePills<T extends string>({
@@ -17,6 +21,7 @@ export function ChoicePills<T extends string>({
   options,
   value,
   onChange,
+  children,
 }: Props<T>) {
   return (
     <fieldset className="flex flex-col gap-2">
@@ -44,6 +49,7 @@ export function ChoicePills<T extends string>({
             {option.label}
           </label>
         ))}
+        {children}
       </div>
     </fieldset>
   );
