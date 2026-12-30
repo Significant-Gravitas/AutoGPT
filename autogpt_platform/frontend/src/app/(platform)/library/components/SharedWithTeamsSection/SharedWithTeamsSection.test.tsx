@@ -284,6 +284,35 @@ describe("SharedWithTeamsSection", () => {
     expect(screen.queryByRole("link", { name: /^Run/ })).toBeNull();
   });
 
+  it("keeps them off the page when a refresh after the refusal only fails, until one works", async () => {
+    answerWith([RECEIVED_GRANT]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<SharedWithTeamsSection />, { queryClient });
+    await screen.findByText("Ops Copilot");
+    const statusCode = () => {
+      const { error } =
+        queryClient.getQueryState(
+          getGetV2ListGrantsSharedWithMyTeamsQueryKey("org-1"),
+        ) ?? {};
+      return (error as { status?: number } | null | undefined)?.status;
+    };
+
+    for (const status of [403, 500]) {
+      server.use(
+        http.get(RECEIVED_URL, () => HttpResponse.json({}, { status })),
+      );
+      await act(() => queryClient.invalidateQueries());
+      await waitFor(() => expect(statusCode()).toBe(status));
+      await waitFor(() => expect(screen.queryByText("Ops Copilot")).toBeNull());
+    }
+
+    answerWith([RECEIVED_GRANT]);
+    await act(() => queryClient.invalidateQueries());
+    expect(await screen.findByText("Ops Copilot")).toBeDefined();
+  });
+
   it("keeps loaded workflows when a later refresh only fails", async () => {
     answerWith([RECEIVED_GRANT]);
     const queryClient = new QueryClient({

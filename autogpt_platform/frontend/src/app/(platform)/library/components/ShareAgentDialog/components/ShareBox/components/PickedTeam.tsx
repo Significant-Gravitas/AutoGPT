@@ -17,6 +17,7 @@ import type { Team } from "@/services/org-team/store";
 
 import { GrantCapability } from "../../../helpers";
 import type { Terms } from "../useShareActions";
+import { ChoiceGroup } from "./ChoiceGroup";
 
 const LONGEST_NAME_ON_BUTTON = 24;
 
@@ -94,13 +95,10 @@ export function PickedTeam({
         >
           When this workflow changes
         </Text>
-        <div
-          role="radiogroup"
-          aria-labelledby="share-when-it-changes"
-          className="flex flex-col rounded-xl border border-border-base p-1"
-        >
+        <ChoiceGroup aria-labelledby="share-when-it-changes">
           <TeamChoice
             isSelected={!getsEveryChange}
+            tabIndex={getsEveryChange ? -1 : 0}
             isDrawer={false}
             onSelect={() => setGetsEveryChange(false)}
           >
@@ -111,6 +109,7 @@ export function PickedTeam({
           </TeamChoice>
           <TeamChoice
             isSelected={getsEveryChange}
+            tabIndex={getsEveryChange ? 0 : -1}
             isDrawer={false}
             onSelect={() => setGetsEveryChange(true)}
           >
@@ -119,7 +118,7 @@ export function PickedTeam({
               line="As soon as it is saved, even half-finished."
             />
           </TeamChoice>
-        </div>
+        </ChoiceGroup>
       </div>
 
       <div className="flex flex-col gap-2 md:items-end">

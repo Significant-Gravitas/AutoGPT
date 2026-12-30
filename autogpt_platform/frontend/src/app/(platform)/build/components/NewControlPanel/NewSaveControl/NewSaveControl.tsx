@@ -29,6 +29,7 @@ export const NewSaveControl = () => {
     teamId,
     setTeamId,
     showTeamPicker,
+    teamsFailed,
     isReady,
   } = useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
@@ -109,6 +110,7 @@ export const NewSaveControl = () => {
 
                   <TeamPicker
                     hasTeams={showTeamPicker}
+                    teamsFailed={teamsFailed}
                     value={teamId}
                     onChange={setTeamId}
                     wrapperClassName="!mb-0"

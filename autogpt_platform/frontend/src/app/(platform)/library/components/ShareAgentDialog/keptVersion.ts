@@ -9,14 +9,17 @@ type Kept = Pick<
 >;
 
 /** What a team's row says it has: "gets every change", "as it is today", "as
- *  it was on Dec 11". Null while the workflow's history isn't known. */
+ *  it was on Dec 11". Null while the workflow's history isn't known. The
+ *  server lists only the newest 50 versions, so the current one can be
+ *  missing after a return to an old one, and so can the one the team has:
+ *  then no day is named. */
 export function describeKept(kept: Kept, versions: Version[], now: Date) {
   if (kept.follow_latest) return "gets every change";
-  const current = currentVersion(versions);
-  if (!current) return null;
-  if (current.version === kept.agent_graph_version) return "as it is today";
-  const day = keptDay(kept, versions, now);
-  return day && `as it was ${day}`;
+  if (versions.length === 0) return null;
+  const version = versions.find((v) => v.version === kept.agent_graph_version);
+  if (!version) return "as it was earlier";
+  if (version.is_active) return "as it is today";
+  return `as it was ${keptDay(kept, version, versions, now)}`;
 }
 
 export function currentVersion(versions: Version[]) {
@@ -26,9 +29,7 @@ export function currentVersion(versions: Version[]) {
 /** The day to name for what a team keeps: the day it was shared, if it had
  *  that version then, else the day that version was saved. Sending a team the
  *  changes or undoing a stop leaves the two days apart. */
-function keptDay(kept: Kept, versions: Version[], now: Date) {
-  const version = versions.find((v) => v.version === kept.agent_graph_version);
-  if (!version) return null;
+function keptDay(kept: Kept, version: Version, versions: Version[], now: Date) {
   const savedAt = new Date(version.created_at).getTime();
   const sharedAt = new Date(kept.created_at).getTime();
   const replacedAt = versions
