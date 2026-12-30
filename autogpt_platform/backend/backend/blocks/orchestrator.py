@@ -1029,6 +1029,13 @@ class OrchestratorBlock(Block):
                 )
                 continue
 
+            if not isinstance(tool_args, dict):
+                validation_errors_list.append(
+                    f"Tool call '{tool_name}' arguments must be a JSON object, "
+                    f"got {type(tool_args).__name__}."
+                )
+                continue
+
             # Find the tool definition to get the expected arguments
             tool_def = next(
                 (
@@ -1492,6 +1499,16 @@ class OrchestratorBlock(Block):
                 tool_call_id=tool_call.id,
                 tool_name=tool_call.name,
                 content=f"Invalid JSON arguments: {e}",
+                is_error=True,
+            )
+        if not isinstance(tool_args, dict):
+            return ToolCallResult(
+                tool_call_id=tool_call.id,
+                tool_name=tool_call.name,
+                content=(
+                    "Tool call arguments must be a JSON object, "
+                    f"got {type(tool_args).__name__}."
+                ),
                 is_error=True,
             )
         tool_info = OrchestratorBlock._build_tool_info_from_args(
