@@ -137,13 +137,20 @@ export function answers(...given: { body?: unknown; status?: number }[]) {
   return { sent, handler };
 }
 
+// The label of a setup with no name goes on with its address.
+function findOpen(name: string) {
+  return screen.findByRole("button", {
+    name: (label) => label.split(", ")[0] === `Open ${name}`,
+  });
+}
+
 export async function findRow(name: string) {
-  const open = await screen.findByRole("button", { name: `Open ${name}` });
+  const open = await findOpen(name);
   return within(open.closest("li") as HTMLElement);
 }
 
 export async function openRecord(name: string) {
-  fireEvent.click(await screen.findByRole("button", { name: `Open ${name}` }));
+  fireEvent.click(await findOpen(name));
   return within(await screen.findByRole("dialog", { name }));
 }
 

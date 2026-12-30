@@ -89,7 +89,7 @@ describe("The list of team customers", () => {
     expect(rowNames()).toEqual([
       "Redbrick",
       "Osprey",
-      "No name yet",
+      "No name yet, omar@greylag.test",
       "Saltmarsh",
       "Marlow",
     ]);
@@ -99,7 +99,11 @@ describe("The list of team customers", () => {
     // The longest wait first.
     openTab("Waiting 3");
     await waitFor(() =>
-      expect(rowNames()).toEqual(["Saltmarsh", "Marlow", "No name yet"]),
+      expect(rowNames()).toEqual([
+        "Saltmarsh",
+        "Marlow",
+        "No name yet, omar@greylag.test",
+      ]),
     );
     expect(
       screen.getByText("A setup waits until they sign up, or you cancel it."),
@@ -138,7 +142,7 @@ describe("The list of team customers", () => {
     fireEvent.change(search, { target: { value: "SALT" } });
     expect(rowNames()).toEqual(["Saltmarsh"]);
     fireEvent.change(search, { target: { value: "greylag" } });
-    expect(rowNames()).toEqual(["No name yet"]);
+    expect(rowNames()).toEqual(["No name yet, omar@greylag.test"]);
     fireEvent.change(search, { target: { value: "Acne" } });
     expect(screen.getByText("No company matches that.")).toBeDefined();
     // The tabs keep their counts.
@@ -160,6 +164,27 @@ describe("The list of team customers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show 13 more" }));
     expect(rowNames()).toHaveLength(63);
     expect(screen.queryByRole("button", { name: /^Show/ })).toBeNull();
+  });
+
+  it("reads the setups again when one left the list while they were read", async () => {
+    const many = Array.from({ length: 53 }, (_, index) =>
+      setup(`Company ${index}`),
+    );
+    let reads = 0;
+    // The first of them goes after the first page was read, so the one that
+    // began the second page is on neither.
+    waiting(() => ((reads += 1) === 1 ? many : many.slice(1)));
+    render(<TeamCustomers />);
+    await findRow("Company 1");
+
+    expect(tab("All 52")).toBeDefined();
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Find a company" }),
+      {
+        target: { value: "Company 50" },
+      },
+    );
+    expect(rowNames()).toEqual(["Company 50"]);
   });
 
   it("says what an empty tab has nothing of, and opens the first setup", async () => {
