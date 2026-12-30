@@ -70,3 +70,26 @@ async def test_a_failure_raises_a_block_error(monkeypatch, reply, error, message
 
     with pytest.raises(BlockExecutionError, match=message):
         await _api.call_tool(automatio.get_test_credentials(), "web_search", {})
+
+
+@pytest.mark.asyncio
+async def test_search_sends_the_country_and_keeps_max_results(monkeypatch):
+    rows = [{"title": str(i), "url": f"https://example.com/{i}"} for i in range(4)]
+    post = _requests(monkeypatch, reply={"data": {"results": rows}})
+    block = AutomatioSearchBlock()
+    input_data = AutomatioSearchBlock.Input(
+        credentials=automatio.get_test_credentials().model_dump(),
+        query="deer",
+        country="de",
+        max_results=2,
+    )
+
+    outputs = [
+        output
+        async for output in block.run(
+            input_data, credentials=automatio.get_test_credentials()
+        )
+    ]
+
+    assert post.await_args.kwargs["json"] == {"query": "deer", "country": "de"}
+    assert [name for name, _ in outputs] == ["results", "result", "result"]
