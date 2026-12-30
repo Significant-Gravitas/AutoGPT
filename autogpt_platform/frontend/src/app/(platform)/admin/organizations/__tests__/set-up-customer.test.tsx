@@ -188,7 +188,7 @@ describe("Setting a customer up", () => {
     ]);
     expect(
       receipt.getByText(
-        "Saved today at 2:14 PM by Dana. Its row stays in the list until they have their plan.",
+        "Saved today at 2:14 PM by Dana. Its row stays in the list and turns to Active when they have their plan.",
       ),
     ).toBeDefined();
     expect(

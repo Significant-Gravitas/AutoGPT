@@ -33,7 +33,7 @@ export function describeWaiting(setup: PendingCustomerSetup) {
 export function describeRow(setup: PendingCustomerSetup) {
   return needsStaff(setup)
     ? "Its row is under Needs you."
-    : "Its row stays in the list until they have their plan.";
+    : "Its row stays in the list and turns to Active when they have their plan.";
 }
 
 export function describeGiven({ result, terms }: Saved) {

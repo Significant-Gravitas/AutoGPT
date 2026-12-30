@@ -78,7 +78,9 @@ export function describeCustomer({ state, endsAt, worksUntil }: Customer) {
     case ListedOrgPlanState.ending:
       return endsAt ? `Active, ends ${describeEnding(endsAt)}` : "Active";
     case ListedOrgPlanState.grace:
-      return worksUntil ? `Ended, works until ${formatShort(worksUntil)}` : "Ended";
+      return worksUntil
+        ? `Ended, works until ${formatShort(worksUntil)}`
+        : "Ended";
     case ListedOrgPlanState.ended:
       return "Ended, read-only";
     case ListedOrgPlanState.canceled:
@@ -119,7 +121,10 @@ export function mergeByLastDay(
   const rows: ListRow[] = [];
   let next = 0;
   for (const customer of customers) {
-    while (next < setups.length && isBefore(setups[next].ends_at, customer.endsAt)) {
+    while (
+      next < setups.length &&
+      isBefore(setups[next].ends_at, customer.endsAt)
+    ) {
       rows.push({ kind: "setup", setup: setups[next] });
       next += 1;
     }

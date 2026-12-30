@@ -3,12 +3,7 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { getSetupName } from "../CustomerSetups/states";
 import { type ListRow, mergeByLastDay, toSetupRows } from "./customers";
-import {
-  matchesSearch,
-  putFirst,
-  sortSetups,
-  type TabID,
-} from "./helpers";
+import { matchesSearch, putFirst, sortSetups, type TabID } from "./helpers";
 import { useCustomers } from "./useCustomers";
 
 interface Args {

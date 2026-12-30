@@ -350,8 +350,9 @@ and converting a personal organization, drop the cached copy at once.
   to, or has handed to someone else, stay on. Turning it back on switches the
   ones it owns then back on.
 - To turn one organization off whoever owns it, for example after its buyer
-  handed it to a colleague, find it under **Find a customer** and choose
-  **More → Turn organizations off** in its record
+  handed it to a colleague, search the list on **Admin → Team customers** for
+  its name or for somebody's address in it, and choose **More → Turn
+  organizations off** in its record
   (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and
   `GET` reads it).
 - A transfer of ownership changes nobody's access. The organization stays on
