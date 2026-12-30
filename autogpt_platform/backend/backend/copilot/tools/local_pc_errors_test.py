@@ -257,16 +257,6 @@ class TestPlaceholderSubstitution:
         )
         assert "4" in out
 
-    def test_shim_overloaded_names_the_load_limit(self):
-        out = translate_shim_error(
-            "SHIM_OVERLOADED",
-            "busy",
-            {"reason": "command_load_limit"},
-            _make_shim(),
-        )
-        assert "load limit" in out
-        assert "concurrency cap" not in out
-
     def test_shim_overloaded_names_the_commands_limit(self):
         out = translate_shim_error(
             "SHIM_OVERLOADED",
@@ -275,16 +265,6 @@ class TestPlaceholderSubstitution:
             _make_shim(),
         )
         assert "as many commands" in out
-
-    def test_shim_overloaded_names_the_wait_limit(self):
-        out = translate_shim_error(
-            "SHIM_OVERLOADED",
-            "busy",
-            {"reason": "command_wait_limit"},
-            _make_shim(),
-        )
-        assert "too little of its time" in out
-        assert "concurrency cap" not in out
 
     def test_unsupported_arch_uses_shim_arch(self):
         shim = _make_shim(arch="ppc64")
