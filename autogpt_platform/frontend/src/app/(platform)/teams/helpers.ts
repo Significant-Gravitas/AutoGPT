@@ -1,6 +1,7 @@
 import { FILES_TEAM_PARAM } from "@/app/(platform)/artifacts/useFilesScope";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { isPrivateTeam } from "@/components/molecules/TeamRow/helpers";
 
 import { firstName, joinNames } from "./people";
 
@@ -70,7 +71,10 @@ export function sortTeams(teams: TeamResponse[]) {
 }
 
 export function isPrivate(team: TeamResponse) {
-  return !team.is_default && team.join_policy !== "OPEN";
+  return isPrivateTeam({
+    isDefault: team.is_default,
+    joinPolicy: team.join_policy,
+  });
 }
 
 /** The list's three groups. `joined`: the teams joined on this visit, which
