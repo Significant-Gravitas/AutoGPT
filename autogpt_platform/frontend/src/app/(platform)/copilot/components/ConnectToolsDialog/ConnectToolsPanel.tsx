@@ -18,6 +18,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import Image from "next/image";
+import { getExpertWords } from "@/services/experts/experts-label";
 import { useEffect, useState, type MutableRefObject } from "react";
 import { ConnectProviderRow } from "./ConnectProviderRow";
 import type { ConnectToolsSurface } from "./connectToolsTracking";
@@ -60,16 +61,17 @@ function onboardingSubtitle({
   hasConversationPicks: boolean;
   hasInboxPicks: boolean;
 }) {
+  const { getToWork } = getExpertWords();
   if (hasConversationPicks && hasInboxPicks) {
-    return "Connect the tools from our conversation and your inbox so your team can get straight to work.";
+    return `Connect the tools from our conversation and your inbox ${getToWork}.`;
   }
   if (hasConversationPicks) {
-    return "Connect the tools from our conversation so your team can get straight to work.";
+    return `Connect the tools from our conversation ${getToWork}.`;
   }
   if (hasInboxPicks) {
-    return "Connect the tools we found in your stack so your team can get straight to work.";
+    return `Connect the tools we found in your stack ${getToWork}.`;
   }
-  return "Connect the tools you use every day so your team can get straight to work.";
+  return `Connect the tools you use every day ${getToWork}.`;
 }
 
 // The provider picker embedded in the post-paywall onboarding step and the

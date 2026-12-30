@@ -148,7 +148,7 @@ describe("AppSidebar", () => {
     useGetFlagMock.mockReturnValue(true);
     renderSidebar();
     const expertsLink = screen.getByRole("link", { name: "Experts" });
-    expect(expertsLink.getAttribute("href")).toBe("/team");
+    expect(expertsLink.getAttribute("href")).toBe("/experts");
     const workflowsLink = screen.getByRole("link", { name: "Workflows" });
     expect(workflowsLink.getAttribute("href")).toBe("/library");
   });
@@ -168,7 +168,7 @@ describe("AppSidebar", () => {
     );
     renderSidebar();
     const teamLink = screen.getByRole("link", { name: "Team" });
-    expect(teamLink.getAttribute("href")).toBe("/team");
+    expect(teamLink.getAttribute("href")).toBe("/experts");
     expect(screen.queryByRole("link", { name: "Experts" })).toBeNull();
   });
 
@@ -178,7 +178,7 @@ describe("AppSidebar", () => {
     );
     renderSidebar();
     const expertsLink = screen.getByRole("link", { name: "Experts" });
-    expect(expertsLink.getAttribute("href")).toBe("/team");
+    expect(expertsLink.getAttribute("href")).toBe("/experts");
     expect(screen.queryByRole("link", { name: "Team" })).toBeNull();
   });
 
