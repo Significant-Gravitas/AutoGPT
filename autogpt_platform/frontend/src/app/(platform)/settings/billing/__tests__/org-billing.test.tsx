@@ -482,7 +482,7 @@ describe("An organization's plan, for those who look after it", () => {
 
     const card = await planCard();
     const retry = await card.findByRole("button", {
-      name: "Try loading credits left again",
+      name: "Try again: credits left",
     });
     expect(card.getByText("Couldn't load")).toBeDefined();
     expect(card.getByText("1 of 15 free")).toBeDefined();
