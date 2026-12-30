@@ -370,7 +370,6 @@ async def test_a_save_reads_the_credential_store_once():
     ]
     graph = MagicMock(nodes=[_make_node(creds_id="oauth-0")])
     graph.auto_credentials_refs.return_value = []
-    graph.replaced_node_ids = {}
     graph.sub_graphs = [
         MagicMock(nodes=[_make_node(creds_id=f"oauth-{i}")]) for i in range(1, 4)
     ]
@@ -383,7 +382,7 @@ async def test_a_save_reads_the_credential_store_once():
         patch.object(manager, "_get_oauth_handler", AsyncMock(return_value=not_due)),
         patch.object(manager, "_locked", lambda *_, **__: contextlib.nullcontext()),
     ):
-        await before_graph_activate(graph, "user-1", organization_id=None)
+        await before_graph_activate(graph, "user-1", organization_id=None, made_from={})
 
     load.assert_awaited_once_with("user-1")
 
@@ -392,7 +391,6 @@ async def test_a_save_reads_the_credential_store_once():
 async def test_before_graph_activate_checks_sub_graph_credentials():
     graph = MagicMock(nodes=[])
     graph.auto_credentials_refs.return_value = []
-    graph.replaced_node_ids = {}
     graph.sub_graphs = [MagicMock(nodes=[_make_node()])]
 
     with patch(
@@ -400,7 +398,9 @@ async def test_before_graph_activate_checks_sub_graph_credentials():
     ) as mgr:
         mgr.cached_getter.return_value = AsyncMock(return_value=None)
         with pytest.raises(GraphActivationError, match="no longer exists"):
-            await before_graph_activate(graph, "user-1", organization_id=None)
+            await before_graph_activate(
+                graph, "user-1", organization_id=None, made_from={}
+            )
 
 
 @pytest.mark.asyncio
@@ -410,13 +410,19 @@ async def test_before_graph_activate_keeps_only_files_picked_with_own_credential
     imported from another user's export, is cleared so they pick it again."""
     graph = _graph_of(_sheets_node("own-cred"), _sheets_node("someone-elses-cred"))
 
-    with patch(
-        "backend.integrations.webhooks.graph_lifecycle_hooks.credentials_manager"
-    ) as mgr:
+    usable = AsyncMock(return_value=["own-cred"])
+    with (
+        patch(
+            "backend.integrations.webhooks.graph_lifecycle_hooks.credentials_manager"
+        ) as mgr,
+        patch(
+            "backend.integrations.picked_files.shared_credential_access_db",
+            return_value=MagicMock(usable_credential_ids=usable),
+        ),
+    ):
         mgr.scoped.return_value = mgr
-        mgr.store.get_all_creds = AsyncMock(return_value=[MagicMock(id="own-cred")])
         mgr.cached_getter.return_value = AsyncMock(return_value=None)
-        await before_graph_activate(graph, "user-1", organization_id=None)
+        await before_graph_activate(graph, "user-1", organization_id=None, made_from={})
 
     own, foreign = graph.nodes
     assert own.input_default["spreadsheet"]["_credentials_id"] == "own-cred"
@@ -439,7 +445,7 @@ async def test_before_graph_activate_skips_the_lookup_without_picked_files():
         mgr.scoped.return_value = mgr
         mgr.store.get_all_creds = AsyncMock(return_value=[])
         mgr.cached_getter.return_value = AsyncMock(return_value=None)
-        await before_graph_activate(graph, "user-1", organization_id=None)
+        await before_graph_activate(graph, "user-1", organization_id=None, made_from={})
 
     mgr.store.get_all_creds.assert_not_awaited()
     assert graph.nodes[0].input_default == {"data": data}

@@ -1351,18 +1351,19 @@ def google_sheets_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _own_credentials(mocker: pytest_mock.MockFixture, *credentials_ids: str) -> None:
-    mocker.patch(
-        "backend.integrations.webhooks.graph_lifecycle_hooks.credentials_manager.store.get_all_creds",
-        new=AsyncMock(return_value=[Mock(id=cid) for cid in credentials_ids]),
-    )
-    # A workflow of their own, and no sign-in given to a team or the organization.
+    async def usable(
+        _user: str, _organization: str | None, ids: list[str]
+    ) -> list[str]:
+        return [cid for cid in ids if cid in credentials_ids]
+
+    # A workflow of their own.
     mocker.patch(
         "backend.integrations.webhooks.graph_lifecycle_hooks.files_it_comes_with",
         new=AsyncMock(return_value={}),
     )
     mocker.patch(
         "backend.integrations.picked_files.shared_credential_access_db",
-        return_value=Mock(usable_shared_credential_ids=AsyncMock(return_value=[])),
+        return_value=Mock(usable_credential_ids=usable),
     )
 
 

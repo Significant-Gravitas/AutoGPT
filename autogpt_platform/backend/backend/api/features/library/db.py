@@ -1809,21 +1809,30 @@ async def _new_graph_model(
     graph_model.reassign_ids(
         user_id=user_id, reassign_graph_id=True, new_graph_id=new_graph_id
     )
-    return await _with_credentials_checked(graph_model, user_id, organization_id)
+    return await _with_credentials_checked(
+        graph_model, user_id, organization_id, made_from={}
+    )
 
 
 async def _with_credentials_checked(
-    graph_model: graph_db.GraphModel, user_id: str, organization_id: str | None
+    graph_model: graph_db.GraphModel,
+    user_id: str,
+    organization_id: str | None,
+    made_from: Mapping[str, str],
 ) -> graph_db.GraphModel:
     """*graph_model* with its credentials validated, and stale optional ones
     cleaned, as a save persists it: for an active graph, by the activation
-    hook, which can refresh a token with its provider."""
+    hook, which can refresh a token with its provider. *made_from* is what
+    `reassign_ids` answered for a new version, and empty for a new graph."""
     if graph_model.is_active:
         return await before_graph_activate(
-            graph_model, user_id=user_id, organization_id=organization_id
+            graph_model,
+            user_id=user_id,
+            organization_id=organization_id,
+            made_from=made_from,
         )
     await clear_unowned_auto_credentials(
-        graph_model, user_id, organization_id=organization_id
+        graph_model, user_id, organization_id=organization_id, made_from=made_from
     )
     return graph_model
 
@@ -1962,9 +1971,9 @@ async def update_graph_in_library(
     else:
         await refuse_without_access(user_id, organization_id, team_id, "create")
         graph_model = graph_db.make_graph_model(graph, user_id)
-        graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
+        made_from = graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
         graph_model = await _with_credentials_checked(
-            graph_model, user_id, organization_id
+            graph_model, user_id, organization_id, made_from
         )
 
     async def save(
@@ -5565,7 +5574,7 @@ async def _fork_checked_library_agent(
             ) from error
         raise
     new_graph = await before_graph_activate(
-        new_graph, user_id=user_id, organization_id=organization_id
+        new_graph, user_id=user_id, organization_id=organization_id, made_from={}
     )
 
     return (

@@ -807,5 +807,5 @@ async def get_agent_as_json(
         # A library copy of someone else's workflow: the file the caller gets
         # mustn't carry the owner's stored secrets or references. A team's
         # workflow reads whole to its members there.
-        graph = graph.shared_copy()
+        graph = graph.shared_copy(keep_picked_files=user_id is not None)
     return graph_to_json(graph)

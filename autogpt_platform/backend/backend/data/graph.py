@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from itertools import chain
@@ -221,7 +221,7 @@ class Node(BaseDbModel):
             return _UnknownBlockBase(self.block_id)
         return block
 
-    def stripped_for_export(self) -> Self:
+    def stripped_for_export(self, *, keep_picked_files: bool = False) -> Self:
         """
         Returns a copy of the node with non-transferable input values removed:
         - fields the block schema declares as a `CredentialsMetaInput`
@@ -232,7 +232,9 @@ class Node(BaseDbModel):
         - files picked with an auto-credentials picker (e.g. a GoogleDriveFile),
           which name the owner's file and embed their `_credentials_id`. These
           are nulled rather than removed: an explicit None tells the executor the
-          file was cleared, so importers and forks pick their own.
+          file was cleared, so importers and forks pick their own. Kept with
+          *keep_picked_files*, for a reader whose own files these are by now
+          (see `get_graph`).
         - a sub-agent node's `user_id`, which `reassign_ids` stamps with the
           owner's id on save and stamps again with the importer's. It is
           blanked rather than removed: the field is required, and the agent
@@ -255,9 +257,12 @@ class Node(BaseDbModel):
                 ):
                     stripped_node.input_default.pop(field_name, None)
 
-            for field_name in _auto_credentials_field_names(self):
-                if field_name in stripped_node.input_default:
-                    stripped_node.input_default[field_name] = None
+            if not keep_picked_files:
+                for field_name in _auto_credentials_field_names(self):
+                    if field_name in stripped_node.input_default:
+                        stripped_node.input_default[field_name] = None
+                for place in picked_files(self):
+                    put_file(stripped_node, place, None)
 
         return stripped_node
 
@@ -298,10 +303,10 @@ class NodeModel(Node):
     def is_triggered_by_event_type(self, event_type: str) -> bool:
         return self.block.is_triggered_by_event_type(self.input_default, event_type)
 
-    def stripped_for_export(self) -> Self:
+    def stripped_for_export(self, *, keep_picked_files: bool = False) -> Self:
         """`Node.stripped_for_export`, and also drops `webhook_id` (points at
         the original owner's webhook subscription)."""
-        stripped_node = super().stripped_for_export()
+        stripped_node = super().stripped_for_export(keep_picked_files=keep_picked_files)
         stripped_node.webhook_id = None
         return stripped_node
 
@@ -327,6 +332,70 @@ def _without_copied_defaults(node: Node) -> BlockInput:
         for name, field in properties.items()
     }
     return {**node.input_default, "input_schema": {**schema, "properties": kept}}
+
+
+# Where a picked file stands in a step's input: the input's name or, in a step that runs
+# another workflow, the way to that one's input.
+FilePlace = tuple[str, ...]
+
+
+def picked_files(node: Node) -> dict[FilePlace, dict[str, Any]]:
+    """The files picked in a step, by where each stands."""
+    return _files_in(node.block_id, node.input_default)
+
+
+def _files_in(
+    block_id: str, input_default: Mapping[str, Any]
+) -> dict[FilePlace, dict[str, Any]]:
+    holders: list[tuple[FilePlace, Mapping[str, Any]]] = []
+    if any(map(_is_picked_file, input_default.values())):
+        fields = _picked_file_fields(block_id, input_default)
+        holders.append(((), {name: input_default.get(name) for name in fields}))
+    if "graph_id" in input_default and block_id == AgentExecutorBlock().id:
+        # Its form is the other workflow's, so no field of its own says which of its
+        # values was picked. A run ignores masks saved in it, but they can be read.
+        masks = input_default.get("nodes_input_masks")
+        for way, holder in (
+            (("inputs",), input_default.get("inputs")),
+            *(
+                (("nodes_input_masks", str(node_id)), mask)
+                for node_id, mask in (masks if isinstance(masks, dict) else {}).items()
+            ),
+        ):
+            if isinstance(holder, dict):
+                holders.append((way, holder))
+    return {
+        (*way, name): value
+        for way, holder in holders
+        for name, value in holder.items()
+        if _is_picked_file(value)
+    }
+
+
+def _is_picked_file(value: Any) -> bool:
+    return isinstance(value, dict) and "_credentials_id" in value
+
+
+def put_file(node: Node, place: FilePlace, file: dict[str, Any] | None) -> None:
+    """Put *file* in the step's input at *place*, or take out what is there. What is
+    taken out of another workflow's input isn't given to it at all, so that one's own
+    default applies, or its run asks for a file."""
+    holder = node.input_default
+    for key in place[:-1]:
+        inner = holder.get(key)
+        holder[key] = dict(inner) if isinstance(inner, dict) else {}
+        holder = holder[key]
+    if file is None and len(place) > 1:
+        holder.pop(place[-1], None)
+    else:
+        holder[place[-1]] = file
+
+
+def value_at(node: Node, place: FilePlace) -> Any:
+    value: Any = node.input_default
+    for key in place:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
 
 
 def _auto_credentials_field_names(node: Node) -> list[str]:
@@ -820,7 +889,6 @@ class GraphModel(Graph, GraphMeta):
     """
 
     nodes: list[NodeModel] = Field(default_factory=list)  # type: ignore
-    _replaced_node_ids: dict[str, str] = PrivateAttr(default_factory=dict)
 
     @property
     def starting_nodes(self) -> list[NodeModel]:
@@ -1060,7 +1128,6 @@ class GraphModel(Graph, GraphMeta):
         replaced_node_ids = self._reassign_ids(self, user_id, graph_id_map)
         for sub_graph in self.sub_graphs:
             replaced_node_ids |= self._reassign_ids(sub_graph, user_id, graph_id_map)
-        self._replaced_node_ids = replaced_node_ids
         return replaced_node_ids
 
     @staticmethod
@@ -1098,12 +1165,6 @@ class GraphModel(Graph, GraphMeta):
 
         return {new_id: old_id for old_id, new_id in id_map.items()}
 
-    @property
-    def replaced_node_ids(self) -> Mapping[str, str]:
-        """What the last `reassign_ids` answered: each step's id, mapped to that of
-        the step it was made from."""
-        return self._replaced_node_ids
-
     def clear_auto_credentials(
         self, keep_ids: Container[str] = frozenset()
     ) -> list[tuple[Node, str, Any]]:
@@ -1120,13 +1181,13 @@ class GraphModel(Graph, GraphMeta):
         the auto-credentials check in `_validate_graph`.
         """
         cleared = [
-            (node, field_name, credentials_id)
-            for node, field_name, credentials_id in self.auto_credentials_refs()
+            (node, place, credentials_id)
+            for node, place, credentials_id in self._picked_file_refs()
             if not (isinstance(credentials_id, str) and credentials_id in keep_ids)
         ]
-        for node, field_name, _ in cleared:
-            node.input_default[field_name] = None
-        return cleared
+        for node, place, _ in cleared:
+            put_file(node, place, None)
+        return [(node, ".".join(place), id) for node, place, id in cleared]
 
     def picked_sign_ins(self) -> set[str]:
         """The sign-ins the files picked in it were picked with."""
@@ -1135,15 +1196,17 @@ class GraphModel(Graph, GraphMeta):
     def auto_credentials_refs(self) -> list[tuple[Node, str, Any]]:
         """Files picked into auto-credentials inputs (e.g. a GoogleDriveFile), in
         this graph and its sub-graphs, as (node, input name, embedded
-        `_credentials_id`). Other inputs are left alone even when they happen to
-        hold a `_credentials_id` key."""
+        `_credentials_id`), one handed to another workflow as `inputs.<name>`.
+        Other inputs are left alone even when they happen to hold a
+        `_credentials_id` key."""
+        return [(node, ".".join(p), id) for node, p, id in self._picked_file_refs()]
+
+    def _picked_file_refs(self) -> list[tuple[Node, FilePlace, Any]]:
         return [
-            (node, field_name, value["_credentials_id"])
+            (node, place, file["_credentials_id"])
             for graph in (self, *self.sub_graphs)
             for node in graph.nodes
-            for field_name in _auto_credentials_field_names(node)
-            if isinstance(value := node.input_default.get(field_name), dict)
-            and "_credentials_id" in value
+            for place, file in picked_files(node).items()
         ]
 
     def validate_graph(
@@ -1638,7 +1701,10 @@ class GraphModel(Graph, GraphMeta):
         )
 
     def shared_copy(
-        self, stripped_sub_graphs: dict[int, BaseGraph] | None = None
+        self,
+        stripped_sub_graphs: dict[int, BaseGraph] | None = None,
+        *,
+        keep_picked_files: bool = False,
     ) -> Self:
         """A copy safe to show someone who doesn't own this graph.
 
@@ -1649,6 +1715,8 @@ class GraphModel(Graph, GraphMeta):
         Internal callers that act on the owner's behalf (presets, triggers, the
         executor) keep reading the full graph. Copies of several graphs that
         share sub-graph models pass one *stripped_sub_graphs* to strip each once.
+        *keep_picked_files* is for a graph that was read for this very reader, which
+        has only the files they may see (`get_graph`).
         """
         return self.model_copy(
             update={
@@ -1656,11 +1724,16 @@ class GraphModel(Graph, GraphMeta):
                 "created_by_user_id": None,
                 "organization_id": None,
                 "team_id": None,
-                "nodes": [node.stripped_for_export() for node in self.nodes],
+                "nodes": [
+                    node.stripped_for_export(keep_picked_files=keep_picked_files)
+                    for node in self.nodes
+                ],
                 # Sub-graphs serialize without their owner's ids only because
                 # they are typed `BaseGraph`, which has no such fields.
                 "sub_graphs": [
-                    _stripped_sub_graph(sub_graph, stripped_sub_graphs)
+                    _stripped_sub_graph(
+                        sub_graph, stripped_sub_graphs, keep_picked_files
+                    )
                     for sub_graph in self.sub_graphs
                 ],
             }
@@ -1668,7 +1741,9 @@ class GraphModel(Graph, GraphMeta):
 
 
 def _stripped_sub_graph(
-    sub_graph: BaseGraph, stripped_sub_graphs: dict[int, BaseGraph] | None
+    sub_graph: BaseGraph,
+    stripped_sub_graphs: dict[int, BaseGraph] | None,
+    keep_picked_files: bool,
 ) -> BaseGraph:
     """*sub_graph* as a reader who owns none of it sees it, reusing the copy
     made for it in *stripped_sub_graphs*. That mapping is keyed by `id()`, so it
@@ -1680,7 +1755,12 @@ def _stripped_sub_graph(
     ):
         return copy
     copy = sub_graph.model_copy(
-        update={"nodes": [node.stripped_for_export() for node in sub_graph.nodes]}
+        update={
+            "nodes": [
+                node.stripped_for_export(keep_picked_files=keep_picked_files)
+                for node in sub_graph.nodes
+            ]
+        }
     )
     shared = sub_graph._shared_memo is not None
     # The memo describes the unstripped nodes, so the copy starts its own.
@@ -2800,51 +2880,58 @@ def picked_sign_ins(graphs: Iterable[AgentGraph], user_id: str | None) -> set[st
     }
 
 
-async def files_it_comes_with(graph: GraphModel) -> dict[str, dict[str, Any]]:
-    """For a new version of a workflow that a team or the organization owns: the files
-    picked in the steps it was made from, by its own step's id and the input's name.
-    None for a person's own workflow, which shows its owner every file."""
-    made_from = graph.replaced_node_ids
+async def files_it_comes_with(
+    graph: GraphModel, made_from: Mapping[str, str]
+) -> list[tuple[Node, FilePlace, dict[str, Any]]]:
+    """For a new version of a workflow that a team or the organization owns, with the
+    sub-workflows saved in it: the files picked in the steps it was made from, each by
+    its own step and place there. *made_from* maps each step to that one, as
+    `reassign_ids` answers it. None for a person's own workflow, which shows its owner
+    every file.
+
+    Of the versions a call names steps of, only the one most of them are in counts: the
+    one that was opened to make this one."""
     if not made_from:
-        return {}
+        return []
+    parts = [graph, *graph.sub_graphs]
     stored = await AgentNode.prisma().find_many(
         where={
             "id": {"in": list(made_from.values())},
-            "agentGraphId": graph.id,
+            "agentGraphId": {"in": [part.id for part in parts]},
             "AgentGraph": {"is": {"NOT": [{"ownerType": OwnerType.USER}]}},
         }
     )
-    steps = {(row.id, row.agentBlockId): row for row in stored}
-    return {
-        node.id: _picked_files(
-            row.agentBlockId, type_utils.convert(row.constantInput, dict[str, Any])
-        )
-        for node in graph.nodes
-        if (row := steps.get((made_from.get(node.id, ""), node.block_id)))
+    versions: dict[str, Counter[int]] = defaultdict(Counter)
+    for row in stored:
+        versions[row.agentGraphId][row.agentGraphVersion] += 1
+    opened = {
+        id: max(found, key=lambda v: (found[v], v)) for id, found in versions.items()
     }
-
-
-def picked_with(node: Node) -> list[str]:
-    """The sign-ins the files picked in a step were picked with."""
-    return _sign_ins_of(node.block_id, node.input_default)
+    steps = {
+        (row.agentGraphId, row.id, row.agentBlockId): row
+        for row in stored
+        if row.agentGraphVersion == opened[row.agentGraphId]
+    }
+    found: list[tuple[Node, FilePlace, dict[str, Any]]] = []
+    for part in parts:
+        for node in part.nodes:
+            row = steps.get((part.id, made_from.get(node.id, ""), node.block_id))
+            if row is None:
+                continue
+            before = type_utils.convert(row.constantInput, dict[str, Any])
+            # A file handed to another workflow is that one's, not the next one's.
+            is_same = before.get("graph_id") == node.input_default.get("graph_id")
+            found += [
+                (node, place, file)
+                for place, file in _files_in(row.agentBlockId, before).items()
+                if is_same or len(place) == 1
+            ]
+    return found
 
 
 def _sign_ins_of(block_id: str, input_default: Mapping[str, Any]) -> list[str]:
-    files = _picked_files(block_id, input_default)
-    return [file["_credentials_id"] for file in files.values()]
-
-
-def _picked_files(block_id: str, input_default: Mapping[str, Any]) -> dict[str, Any]:
-    """The files picked in a step, by input name."""
-    picked = {
-        name: value
-        for name, value in input_default.items()
-        if isinstance(value, dict) and isinstance(value.get("_credentials_id"), str)
-    }
-    if not picked:
-        return {}
-    fields = _picked_file_fields(block_id, input_default)
-    return {name: file for name, file in picked.items() if name in fields}
+    files = _files_in(block_id, input_default).values()
+    return [id for file in files if isinstance(id := file["_credentials_id"], str)]
 
 
 def _graph_model_seen_by(

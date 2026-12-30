@@ -686,9 +686,7 @@ class DatabaseManager(AppService):
     )
     # A run's lookup of a team's or the organization's connection its starter
     # may use (backend.executor.run_credentials).
-    usable_shared_credential_ids = _(
-        shared_credential_access.usable_shared_credential_ids
-    )
+    usable_credential_ids = _(shared_credential_access.usable_credential_ids)
     get_usable_shared_credential = _(
         shared_credential_access.get_usable_shared_credential
     )
@@ -1449,7 +1447,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_near_expiry_shared_oauth_credentials = (
         d.get_near_expiry_shared_oauth_credentials
     )
-    usable_shared_credential_ids = d.usable_shared_credential_ids
+    usable_credential_ids = d.usable_credential_ids
     get_usable_shared_credential = d.get_usable_shared_credential
     is_team_expert = d.is_team_expert
     team_expert_actor = d.team_expert_actor

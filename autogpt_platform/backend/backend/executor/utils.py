@@ -59,7 +59,7 @@ from backend.data.execution import (
     NodesInputMasks,
     check_node_input_counts,
 )
-from backend.data.graph import GraphModel, GraphSettings, Node
+from backend.data.graph import GraphModel, GraphSettings, Node, picked_files
 from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
     APIKeyCredentials,
@@ -1174,33 +1174,53 @@ async def validate_graph_with_credentials(
     return node_input_errors, nodes_to_skip
 
 
-async def _defaults_out_of_reach(
+async def _files_out_of_reach(
     graph: GraphModel,
     graph_inputs: GraphInput,
     nodes_input_masks: NodesInputMasks,
     user_credentials: CredentialsSnapshot,
-) -> dict[str, str]:
-    """For each input this run was given no value for, whose default is a file picked
-    with a sign-in the run can't use: why it isn't used. Whoever starts the run isn't
-    shown that file (`picked_files`), so neither may the run record it."""
-    refused: dict[str, str] = {}
-    for node in graph.starting_nodes:
-        if (
-            node.block.block_type != BlockType.INPUT
-            or node.input_default.get("name") in graph_inputs
-            or "value" in nodes_input_masks.get(node.id, {})
-        ):
-            continue
-        for sign_in in graph_db.picked_with(node):
+) -> dict[str, dict[str, str]]:
+    """For each step and input whose stored value this run would take, and that is a file
+    picked with a sign-in the run can't use: why it isn't used. Whoever starts the run
+    isn't shown that file (`picked_files`), so neither may the run record it."""
+    linked = _linked_inputs(graph)
+    refused: dict[str, dict[str, str]] = defaultdict(dict)
+    for node in graph.nodes:
+        is_given = (
+            node.block.block_type == BlockType.INPUT
+            and node.input_default.get("name") in graph_inputs
+        )
+        for (*way, name), file in picked_files(node).items():
+            sign_in = file["_credentials_id"]
+            if (
+                is_given
+                or name in nodes_input_masks.get(node.id, {})
+                or (node.id, name) in linked
+                # Masks saved in a step aren't used by a run (`execute_node`).
+                or "nodes_input_masks" in way
+                or not (isinstance(sign_in, str) and sign_in)
+            ):
+                continue
             try:
-                if await user_credentials.get(sign_in) is None:
-                    refused[node.id] = (
-                        f"{CRED_ERR_NOT_AVAILABLE_PREFIX} the default file was picked "
-                        "with an account you can't use. Please pick a file of your own."
-                    )
-            except Exception as e:
-                refused[node.id] = f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {e}"
+                if await user_credentials.get(sign_in):
+                    continue
+                error = (
+                    "the file saved here was picked with an account you can't use. "
+                    "Please pick a file of your own."
+                )
+            except Exception:
+                error = (
+                    "whether you can use the file saved here can't be checked right "
+                    "now. Try again in a moment, or pick a file of your own."
+                )
+            refused[node.id][name] = f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {error}"
     return refused
+
+
+def _left_out(out_of_reach: Mapping[str, Mapping[str, str]]) -> NodesInputMasks:
+    """The masks that keep those stored files out of a run that goes on without them: a
+    dry run, or one that skips the step."""
+    return {node_id: dict.fromkeys(names) for node_id, names in out_of_reach.items()}
 
 
 async def _construct_starting_node_execution_input(
@@ -1211,6 +1231,8 @@ async def _construct_starting_node_execution_input(
     dry_run: bool = False,
     trigger_setup: bool = False,
     organization_id: Optional[str] = None,
+    user_credentials: CredentialsSnapshot | None = None,
+    out_of_reach: Mapping[str, Mapping[str, str]] = {},
 ) -> tuple[list[tuple[str, BlockInput]], set[str]]:
     """
     Validates and prepares the input data for executing a graph.
@@ -1228,6 +1250,7 @@ async def _construct_starting_node_execution_input(
         dry_run: When True, skip credential validation errors (simulation needs no real creds).
         trigger_setup: Skip credential errors and a webhook block's payload checks,
             validating every other input as for a real run.
+        out_of_reach: What `_files_out_of_reach` found, looked up in *user_credentials*.
 
     Returns:
         tuple[
@@ -1237,23 +1260,29 @@ async def _construct_starting_node_execution_input(
         ]
     """
     # Use new validation function that includes credentials
-    user_credentials = _run_credentials(user_id, organization_id)
+    user_credentials = user_credentials or _run_credentials(user_id, organization_id)
     validation_errors, nodes_to_skip = await validate_graph_with_credentials(
         graph,
         user_id,
         nodes_input_masks,
         user_credentials=user_credentials,
     )
-    left_out = await _defaults_out_of_reach(
-        graph, graph_inputs, nodes_input_masks or {}, user_credentials
-    )
+    checks_its_own = {
+        node.id
+        for node in graph.nodes
+        if node.block.input_schema.get_auto_credentials_fields()
+    }
     validation_errors = {
         **validation_errors,
         **{
-            node_id: {**validation_errors.get(node_id, {}), "value": error}
-            for node_id, error in left_out.items()
+            node_id: {**errors, **validation_errors.get(node_id, {})}
+            for node_id, errors in out_of_reach.items()
+            if node_id not in checks_its_own
         },
     }
+    nodes_input_masks = _merge_nodes_input_masks(
+        nodes_input_masks or {}, _left_out(out_of_reach)
+    )
     # Dry runs simulate every block, and trigger setup runs before credentials are
     # picked: strip credential-only errors so the graph can proceed.
     if (dry_run or trigger_setup) and validation_errors:
@@ -1294,8 +1323,6 @@ async def _construct_starting_node_execution_input(
             input_name = cast(str | None, node.input_default.get("name"))
             if input_name and input_name in graph_inputs:
                 input_data = {"value": graph_inputs[input_name]}
-            elif node.id in left_out:
-                input_data = {"value": None}
 
         # Apply node input overrides
         if nodes_input_masks and (node_input_mask := nodes_input_masks.get(node.id)):
@@ -1415,6 +1442,10 @@ async def validate_and_construct_node_execution_input(
         graph, graph_inputs, nodes_input_masks, graph_credentials_inputs or {}
     )
 
+    user_credentials = _run_credentials(user_id, organization_id)
+    out_of_reach = await _files_out_of_reach(
+        graph, graph_inputs, nodes_input_masks, user_credentials
+    )
     (
         starting_nodes_input,
         nodes_to_skip,
@@ -1426,6 +1457,12 @@ async def validate_and_construct_node_execution_input(
         dry_run=dry_run,
         trigger_setup=trigger_setup,
         organization_id=organization_id,
+        user_credentials=user_credentials,
+        out_of_reach=out_of_reach,
+    )
+    # Every later step reads the masks too.
+    nodes_input_masks = _merge_nodes_input_masks(
+        nodes_input_masks, _left_out(out_of_reach)
     )
     validate_starting_node_input_depth(starting_nodes_input)
     # Also enforced by create_graph_execution; here a schedule or a request is
@@ -1533,6 +1570,14 @@ def _json_size(value: Any, input_name: str | None = None) -> int:
         elif "64-bit" in str(e):
             refusal += f" Whole numbers must be between {-(2**63)} and {2**64 - 1}."
         raise InvalidInputError(refusal) from e
+
+
+def _nulls_of(masks: NodesInputMasks) -> NodesInputMasks:
+    nulls = {
+        node_id: {name: None for name, value in mask.items() if value is None}
+        for node_id, mask in masks.items()
+    }
+    return {node_id: mask for node_id, mask in nulls.items() if mask}
 
 
 def _merge_nodes_input_masks(
@@ -2560,7 +2605,11 @@ async def _add_graph_execution(
             graph_version=graph.version,
             inputs=inputs or {},
             credential_inputs=graph_credentials_inputs,
-            nodes_input_masks=nodes_input_masks,
+            # With what was left out, which a run that is resumed leaves out again.
+            nodes_input_masks=_merge_nodes_input_masks(
+                nodes_input_masks or {}, _nulls_of(compiled_nodes_input_masks)
+            )
+            or nodes_input_masks,
             starting_nodes_input=starting_nodes_input,
             preset_id=preset_id,
             parent_graph_exec_id=parent_exec_id,

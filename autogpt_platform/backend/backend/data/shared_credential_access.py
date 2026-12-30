@@ -21,6 +21,7 @@ from backend.data import ownership
 from backend.data.db import transaction
 from backend.data.model import Credentials
 from backend.data.ownership import SharedAction
+from backend.data.personal_scope import personal_org_ids
 from backend.data.shared_credentials import (
     SHARED_OWNER_TYPES,
     SharedCredential,
@@ -81,25 +82,31 @@ async def get_usable_shared_credential(
     return shared
 
 
-async def usable_shared_credential_ids(
-    user_id: str, organization_id: str, credential_ids: list[str]
+async def usable_credential_ids(
+    user_id: str, organization_id: str | None, credential_ids: list[str]
 ) -> list[str]:
-    """Those of *credential_ids* that `get_usable_shared_credential` finds for
-    *user_id*, without reading what the connections hold: one query for them all, and
-    one look at the role for each team that owns any."""
+    """Those of *credential_ids* that a run of *user_id* in *organization_id* (None:
+    their personal one) could use: their own there, and those `get_usable_shared_credential`
+    finds. One query for them all, and one look at the role for each team that owns any;
+    what the connections hold isn't read."""
+    places = [organization_id] if organization_id else await personal_org_ids(user_id)
     found = await IntegrationCredential.prisma().find_many(
         where={
             "id": {"in": credential_ids},
-            "organizationId": organization_id,
-            "ownerType": {"in": SHARED_OWNER_TYPES},
+            "organizationId": {"in": places},
             "status": "active",
+            "OR": [
+                {"ownerType": CredentialOwnerType.USER, "ownerId": user_id},
+                {"ownerType": {"in": SHARED_OWNER_TYPES}},
+            ],
         }
     )
     allowed = {
-        team_id: await _may(user_id, organization_id, team_id)
-        for team_id in {row.teamId for row in found}
+        team_id: organization_id is not None
+        and await _may(user_id, organization_id, team_id)
+        for team_id in {row.teamId for row in found if row.ownerType != "USER"}
     }
-    return [row.id for row in found if allowed[row.teamId]]
+    return [row.id for row in found if row.ownerType == "USER" or allowed[row.teamId]]
 
 
 async def get_manageable_shared_credential(

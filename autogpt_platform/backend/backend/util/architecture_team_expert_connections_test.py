@@ -69,8 +69,6 @@ _PERSONS_ONLY = {
     # Triggers of a person's own workflows.
     "integrations/webhooks/graph_lifecycle_hooks.py",
     "integrations/webhooks/utils.py",
-    # Who sees a file picked in a workflow: a team's expert is told of none first.
-    "integrations/picked_files.py",
     # Holds the person's manager, which `read_run_credentials` swaps.
     "executor/auto_credentials.py",
     "executor/manager.py",

@@ -1,11 +1,17 @@
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Optional, cast
 
 from backend.blocks._base import BlockSchema
 from backend.blocks.autopilot import AutoPilotTransport
 from backend.copilot.constants import AUTOPILOT_BLOCK_ID
-from backend.data.graph import files_it_comes_with, set_node_webhook
+from backend.data.graph import (
+    files_it_comes_with,
+    put_file,
+    set_node_webhook,
+    value_at,
+)
 from backend.data.integrations import get_webhook
 from backend.data.user import connected_credential_ids
 from backend.integrations.credential_scope import credential_scope
@@ -28,7 +34,11 @@ credentials_manager = IntegrationCredentialsManager()
 
 
 async def before_graph_activate(
-    graph: "GraphModel", user_id: str, *, organization_id: str | None
+    graph: "GraphModel",
+    user_id: str,
+    *,
+    organization_id: str | None,
+    made_from: Mapping[str, str],
 ) -> "GraphModel":
     """
     Pre-activation hook: validates node credentials and clears stale optional
@@ -47,6 +57,7 @@ async def before_graph_activate(
         organization_id: Where the graph is saved, whose logins its steps may
             name; None is the user's personal organization. The graph can't
             say: one that isn't saved yet has none.
+        made_from: See `clear_unowned_auto_credentials`.
 
     Raises:
         GraphActivationError: when a required node credential is missing or
@@ -54,13 +65,17 @@ async def before_graph_activate(
     """
     with credential_scope(organization_id):
         await clear_unowned_auto_credentials(
-            graph, user_id, organization_id=organization_id
+            graph, user_id, organization_id=organization_id, made_from=made_from
         )
         return await _before_graph_activate(graph, user_id)
 
 
 async def clear_unowned_auto_credentials(
-    graph: "GraphModel", user_id: str, *, organization_id: str | None
+    graph: "GraphModel",
+    user_id: str,
+    *,
+    organization_id: str | None,
+    made_from: Mapping[str, str],
 ) -> None:
     """
     Keep picker-selected files (e.g. from the Google Drive picker) that embed
@@ -72,22 +87,23 @@ async def clear_unowned_auto_credentials(
 
     No save loses a file its saver wasn't shown: a new version of a team's workflow
     gets it back, in the same step and input, where they left the field empty.
+    *made_from*, which `reassign_ids` answers, says which step each was before; it is
+    empty for what isn't a new version.
 
     `before_graph_activate` runs this; a save that skips activation (an inactive
     version) must call it itself.
     """
-    came_with = await files_it_comes_with(graph)
+    came_with = await files_it_comes_with(graph, made_from)
     if not came_with and not graph.auto_credentials_refs():
         return
     usable_ids = await usable_sign_ins(
         user_id,
         organization_id,
         graph.picked_sign_ins().union(
-            file["_credentials_id"]
-            for files in came_with.values()
-            for file in files.values()
+            id
+            for *_, file in came_with
+            if isinstance(id := file["_credentials_id"], str)
         ),
-        credentials_manager,
     )
     for node, field_name, credentials_id in graph.clear_auto_credentials(
         keep_ids=usable_ids
@@ -96,11 +112,10 @@ async def clear_unowned_auto_credentials(
             f"Node #{node.id}: cleared the file picked for '{field_name}' because "
             f"user #{user_id} may not use its credentials #{credentials_id}"
         )
-    for node in graph.nodes:
-        for field_name, file in came_with.get(node.id, {}).items():
-            unseen = file["_credentials_id"] not in usable_ids
-            if unseen and not node.input_default.get(field_name):
-                node.input_default[field_name] = file
+    for node, place, file in came_with:
+        unseen = file["_credentials_id"] not in usable_ids
+        if unseen and not value_at(node, place):
+            put_file(node, place, file)
 
 
 async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphModel":

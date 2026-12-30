@@ -12,11 +12,9 @@ from collections.abc import Iterable
 from backend.data.db_accessors import shared_credential_access_db
 from backend.data.team_expert_call import a_teams_expert_asks
 from backend.integrations.credentials_store import is_system_credential
-from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.exceptions import PickedFilesUnavailableError
 
 logger = logging.getLogger(__name__)
-_manager = IntegrationCredentialsManager()
 
 
 async def listed_sign_ins(
@@ -27,15 +25,11 @@ async def listed_sign_ins(
     try:
         return await usable_sign_ins(user_id, organization_id, credential_ids)
     except PickedFilesUnavailableError:
-        logger.exception("Picked files show empty: their sign-ins can't be checked")
         return frozenset()
 
 
 async def usable_sign_ins(
-    user_id: str,
-    organization_id: str | None,
-    credential_ids: Iterable[str],
-    manager: IntegrationCredentialsManager = _manager,
+    user_id: str, organization_id: str | None, credential_ids: Iterable[str]
 ) -> frozenset[str]:
     """Those of *credential_ids* that a run of *user_id* in *organization_id* (None:
     their personal one) could use, as `run_credentials` finds them. None for a team's
@@ -45,18 +39,15 @@ async def usable_sign_ins(
         PickedFilesUnavailableError: they can't be checked now. Whoever opens the
             workflow to save it again, or saves it, must not take that for a no.
     """
-    wanted = {id for id in credential_ids if not is_system_credential(id)}
+    wanted = sorted({id for id in credential_ids if not is_system_credential(id)})
     if not wanted or a_teams_expert_asks():
         return frozenset()
     try:
-        stored = await manager.scoped(organization_id).store.get_all_creds(user_id)
-        own = frozenset(wanted & {credential.id for credential in stored})
-        others = sorted(wanted - own)
-        if organization_id is None or not others:
-            return own
-        shared = await shared_credential_access_db().usable_shared_credential_ids(
-            user_id, organization_id, others
+        return frozenset(
+            await shared_credential_access_db().usable_credential_ids(
+                user_id, organization_id, wanted
+            )
         )
     except Exception as error:
+        logger.error(f"Can't check picked files' sign-ins: {type(error).__name__}")
         raise PickedFilesUnavailableError() from error
-    return own | frozenset(shared)
