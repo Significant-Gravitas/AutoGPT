@@ -656,6 +656,22 @@ test("on a phone it offers to load the organizations again, as there is no chip 
   expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
 });
 
+test("on a phone it still switches when no place is open, as there is no chip then either", async () => {
+  inPlaces(null, [OWN, ACME]);
+  await openMenu({ isPhone: true });
+
+  await userEvent.click(screen.getByRole("button", { name: /Acme/ }));
+
+  expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
+});
+
+test("on a phone nothing about places shows while they load", async () => {
+  inPlaces(null, [], false);
+  await openMenu({ isPhone: true });
+
+  expect(screen.queryByText("Switch to")).toBeNull();
+});
+
 test("with organizations off, nothing about them shows", async () => {
   process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
   inPlaces(OWN, [OWN]);
