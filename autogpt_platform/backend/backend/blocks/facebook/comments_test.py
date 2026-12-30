@@ -193,6 +193,24 @@ async def test_a_comment_facebook_did_not_hide_is_not_called_hidden():
             await run(FacebookHideCommentBlock(), comment_id="1_2")
 
 
+@pytest.mark.parametrize(
+    "can_hide, says",
+    [
+        ({"id": "1_2", "can_hide": False}, "does not let your Page hide this comment"),
+        ({"id": "1_2", "can_hide": True}, "Connect Facebook again"),
+        (refusal(200, status=403), "Connect Facebook again"),
+    ],
+)
+async def test_a_refusal_to_hide_says_whether_connecting_again_helps(
+    can_hide: Any, says: str
+):
+    with fake_facebook() as facebook:
+        facebook.on("POST /1_2", refusal(200, status=403))
+        facebook.on("GET /1_2", can_hide)
+        with pytest.raises(BlockExecutionError, match=says):
+            await run(FacebookHideCommentBlock(), comment_id="1_2")
+
+
 async def test_a_deleted_comment_says_so():
     with fake_facebook() as facebook:
         facebook.on("POST /1_2/comments", refusal(100, 33))

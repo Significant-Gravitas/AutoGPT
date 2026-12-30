@@ -14,7 +14,7 @@ from backend.sdk import (
     SchemaField,
 )
 
-from ._api import ApiModel, graph_id, open_page, outgoing_text
+from ._api import ApiModel, PageClient, graph_id, open_page, outgoing_text
 from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -23,6 +23,7 @@ from ._config import (
     facebook_credentials_field,
     facebook_page_field,
 )
+from ._errors import FacebookError, FacebookUnavailableError
 from ._oauth import FacebookScope
 
 _TEST_COMMENT_ID = "122100000000000001_455000000000001"
@@ -34,6 +35,10 @@ class _Created(ApiModel):
 
 class _Done(ApiModel):
     success: bool
+
+
+class _Hideable(ApiModel):
+    can_hide: bool = True
 
 
 class FacebookReplyToCommentBlock(Block):
@@ -147,7 +152,17 @@ class FacebookHideCommentBlock(Block):
     async def set_hidden(credentials: FacebookCredentials, data: Input) -> None:
         path = graph_id(data.comment_id, "comment_id")
         page = await open_page(credentials.access_token, data.page)
-        if not (await page.post(_Done, path, {"is_hidden": data.hide})).success:
+        try:
+            answer = await page.post(_Done, path, {"is_hidden": data.hide})
+        except FacebookError as error:
+            if error.status_code == 403 and not await _can_hide(page, path):
+                raise FacebookError(
+                    "Facebook does not let your Page hide this comment. A Page can't "
+                    "hide what it wrote itself.",
+                    400,
+                ) from None
+            raise
+        if not answer.success:
             done = "hide" if data.hide else "show"
             raise ValueError(f"Facebook did not {done} this comment.")
 
@@ -157,3 +172,12 @@ class FacebookHideCommentBlock(Block):
         await self.set_hidden(credentials, input_data)
         yield "comment_id", input_data.comment_id
         yield "hidden", input_data.hide
+
+
+async def _can_hide(page: PageClient, comment_id: str) -> bool:
+    """Meta refuses a comment that can't be hidden with the same error code as a
+    missing permission. When it doesn't say, the permission is the better guess."""
+    try:
+        return (await page.get(_Hideable, comment_id, {"fields": "can_hide"})).can_hide
+    except (FacebookError, FacebookUnavailableError):
+        return True
