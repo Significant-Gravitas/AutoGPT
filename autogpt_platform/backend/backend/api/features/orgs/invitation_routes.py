@@ -313,7 +313,7 @@ async def list_invitations(
     org_id: str,
     ctx: Annotated[
         RequestContext,
-        requires_live_org_permission(OrgAction.MANAGE_MEMBERS),
+        requires_live_org_permission(OrgAction.VIEW_INVITATIONS),
     ],
     include_expired: Annotated[
         bool,
@@ -325,6 +325,8 @@ async def list_invitations(
         ),
     ] = False,
 ) -> list[InvitationResponse]:
+    """Who is invited and hasn't answered, for the owner, admins and billing
+    managers. An invitation's link and its token are never in it."""
     await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     where: OrgInvitationWhereInput = {

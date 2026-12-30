@@ -107,7 +107,11 @@ describe("Members' computers in the organization settings", () => {
     const headings = screen
       .getAllByRole("heading", { level: 2 })
       .map((heading) => heading.textContent);
-    expect(headings).toEqual(["2 members", "Members' computers"]);
+    expect(headings).toEqual([
+      "2 members",
+      "Members' computers",
+      "Danger zone",
+    ]);
     expect(switches()).toEqual({ computers: true, screens: true });
     expect(
       screen.getByText(

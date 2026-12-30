@@ -9,6 +9,7 @@ import {
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
 
+import { DangerZoneSection } from "../DangerZoneSection/DangerZoneSection";
 import { MembersComputersSection } from "../MembersComputersSection/MembersComputersSection";
 import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgHeader } from "../OrgHeader/OrgHeader";
@@ -23,6 +24,7 @@ interface Props {
   isOwner: boolean;
   isAdmin: boolean;
   onOrgChanged: () => void;
+  onMembersChanged: () => unknown;
 }
 
 export function TeamOrgSettings({
@@ -32,6 +34,7 @@ export function TeamOrgSettings({
   isOwner,
   isAdmin,
   onOrgChanged,
+  onMembersChanged,
 }: Props) {
   const { activeTab, setTab } = useTeamOrgSettings();
 
@@ -66,6 +69,15 @@ export function TeamOrgSettings({
               org={org}
               isAdmin={isAdmin}
               onSaved={onOrgChanged}
+            />
+            <DangerZoneSection
+              org={org}
+              members={members}
+              currentMember={currentMember}
+              onTransferred={() => {
+                onMembersChanged();
+                onOrgChanged();
+              }}
             />
           </div>
         </TabsLineContent>

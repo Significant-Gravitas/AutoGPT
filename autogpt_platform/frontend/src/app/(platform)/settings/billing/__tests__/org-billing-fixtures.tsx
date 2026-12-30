@@ -1,0 +1,178 @@
+import { http, HttpResponse, type RequestHandler } from "msw";
+import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
+import { vi } from "vitest";
+
+import {
+  getGetV2GetOrganizationDetailsMockHandler,
+  getGetV2GetOrganizationPlanMockHandler,
+  getGetV2ListOrganizationMembersMockHandler,
+  getGetV2SpendByTeamAndPersonMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import { cleanup, render } from "@/tests/integrations/test-utils";
+
+import SettingsBillingPage from "../page";
+
+export const TODAY = new Date("2026-12-23T18:00:00Z");
+// The plan counts until the day after its last one begins, in UTC.
+export const LAST_DAY_JUN_30 = new Date("2027-07-01T00:00:00Z");
+export const LAST_DAY_DEC_31 = new Date("2027-01-01T00:00:00Z");
+export const LAST_DAY_DEC_20 = new Date("2026-12-21T00:00:00Z");
+
+function person(
+  name: string,
+  role: Partial<OrgMemberResponse> = {},
+): OrgMemberResponse {
+  const id = name.split(" ")[0].toLowerCase();
+  return {
+    id: `member-${id}`,
+    user_id: `user-${id}`,
+    email: `${id}@acme.com`,
+    name,
+    is_owner: false,
+    is_admin: false,
+    is_billing_manager: false,
+    joined_at: new Date("2026-03-03T00:00:00Z"),
+    ...role,
+  };
+}
+
+export const NICHOLAS = person("Nicholas Reed", {
+  is_owner: true,
+  is_admin: true,
+});
+export const PRIYA = person("Priya Shah", { is_billing_manager: true });
+export const JONAS = person("Jonas Weber", {
+  is_admin: true,
+  is_billing_manager: true,
+});
+export const NADIA = person("Nadia Rahman", { is_admin: true });
+export const SAM = person("Sam Okafor");
+export const PEOPLE = [NICHOLAS, PRIYA, JONAS, NADIA, SAM];
+
+export function planOf(
+  overrides: Partial<OrgPlanResponse> = {},
+): OrgPlanResponse {
+  return {
+    org_id: ACME.id,
+    state: "active",
+    tier: "BUSINESS",
+    ends_at: LAST_DAY_JUN_30,
+    full_access_until: LAST_DAY_JUN_30,
+    seats: 15,
+    seats_in_use: 14,
+    owner_name: "Nicholas Reed",
+    can_renew: true,
+    ...overrides,
+  };
+}
+
+// What the server leaves out for someone who can't renew the plan.
+export function planForMember(
+  overrides: Partial<OrgPlanResponse> = {},
+): OrgPlanResponse {
+  return planOf({
+    ends_at: null,
+    full_access_until: null,
+    seats: null,
+    seats_in_use: null,
+    can_renew: false,
+    ...overrides,
+  });
+}
+
+const NO_SPEND: OrgSpend = {
+  view: "org",
+  total_spent: 0,
+  transaction_count: 0,
+  teams: [],
+};
+
+interface OpenArgs {
+  viewer: OrgMemberResponse;
+  plan: OrgPlanResponse;
+  people?: OrgMemberResponse[];
+  spend?: OrgSpend;
+  search?: string;
+  madeAt?: Date;
+  // Answers of the test's own, in place before the page first asks.
+  handlers?: RequestHandler[];
+}
+
+export const addressChanged = vi.fn<(event: UrlUpdateEvent) => void>();
+
+const { initialize } = useAuthStore.getState();
+
+export function openOrgBilling({
+  viewer,
+  plan,
+  people = PEOPLE,
+  spend = NO_SPEND,
+  search = "",
+  madeAt = new Date("2026-03-03T00:00:00Z"),
+  handlers = [],
+}: OpenArgs) {
+  useAuthStore.setState({
+    user: { id: viewer.user_id, email: viewer.email } as User,
+    isUserLoading: false,
+    initialize: async () => {},
+  });
+  useOrgTeamStore.setState({
+    activeOrgID: ACME.id,
+    orgs: [PERSONAL, ACME],
+    isLoaded: true,
+  });
+  server.use(
+    getGetV2GetOrganizationPlanMockHandler(plan),
+    getGetV2ListOrganizationMembersMockHandler(people),
+    getGetV2SpendByTeamAndPersonMockHandler(spend),
+    getGetV2GetOrganizationDetailsMockHandler({
+      id: ACME.id,
+      name: ACME.name,
+      slug: ACME.slug,
+      avatar_url: null,
+      description: null,
+      is_personal: false,
+      member_count: people.length,
+      created_at: madeAt,
+    }),
+    http.get("*/api/credits", () =>
+      viewer.is_owner || viewer.is_billing_manager
+        ? HttpResponse.json({ credits: 217_440 })
+        : HttpResponse.json({ detail: "Not allowed" }, { status: 403 }),
+    ),
+    http.get("*/api/chat/usage", () =>
+      HttpResponse.json({
+        tier: plan.tier,
+        daily: { percent_used: 34, resets_at: "2026-12-24T03:16:00Z" },
+        weekly: { percent_used: 21, resets_at: "2026-12-27T18:00:00Z" },
+      }),
+    ),
+  );
+  server.use(...handlers);
+  return render(
+    <NuqsTestingAdapter
+      searchParams={search}
+      onUrlUpdate={addressChanged}
+      hasMemory
+    >
+      <SettingsBillingPage />
+    </NuqsTestingAdapter>,
+  );
+}
+
+export function closeOrgBilling() {
+  // First, or resetting the stores shows the open page a personal plan.
+  cleanup();
+  addressChanged.mockClear();
+  vi.useRealTimers();
+  useAuthStore.setState({ user: null, isUserLoading: false, initialize });
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+}

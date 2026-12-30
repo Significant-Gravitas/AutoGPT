@@ -8478,7 +8478,7 @@
       "get": {
         "tags": ["v1", "credits"],
         "summary": "Get credit history",
-        "description": "The active wallet's history. In a team organization every member reads\nit, each seeing the charges their role covers, unlike its balance; a\npersonal wallet's history is its owner's.",
+        "description": "The active wallet's history. In a team organization every member reads\nit, each seeing the charges their role covers, unlike its balance; a\npersonal wallet's history is its owner's.\n\nA team or person leaves the charges that aren't theirs out, and credits\nadded, of those the caller's role covers: one whose charges the caller\ncan't see gives an empty list, as one that doesn't exist does. Only a team\norganization's charges have either.",
         "operationId": "getV1Get credit history",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -8521,6 +8521,60 @@
               "anyOf": [{ "type": "string" }, { "type": "null" }],
               "title": "Cursor"
             }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "format": "date-time" },
+                { "type": "null" }
+              ],
+              "description": "Only charges whose latest entry is from then on",
+              "title": "From"
+            },
+            "description": "Only charges whose latest entry is from then on"
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 100 },
+                { "type": "null" }
+              ],
+              "description": "Only charges for work in this team",
+              "title": "Team Id"
+            },
+            "description": "Only charges for work in this team"
+          },
+          {
+            "name": "in_no_team",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only charges for the organization's own work, in no team",
+              "default": false,
+              "title": "In No Team"
+            },
+            "description": "Only charges for the organization's own work, in no team"
+          },
+          {
+            "name": "initiated_by_user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 100 },
+                { "type": "null" }
+              ],
+              "description": "Only charges for this person's work",
+              "title": "Initiated By User Id"
+            },
+            "description": "Only charges for this person's work"
           }
         ],
         "responses": {
@@ -17683,6 +17737,7 @@
       "get": {
         "tags": ["v2", "orgs", "invitations", "orgs", "invitations"],
         "summary": "List pending invitations",
+        "description": "Who is invited and hasn't answered, for the owner, admins and billing\nmanagers. An invitation's link and its token are never in it.",
         "operationId": "getV2List pending invitations",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -43636,6 +43691,26 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "shared_by_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Shared By Name",
+            "description": "Who shared it, as the members list names them; for someone who has left, only by a name they gave."
+          },
+          "from_team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team Id",
+            "description": "The team that owns it, if the caller may see that team. Null for a person's own workflow too."
+          },
+          "from_team_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team Name"
+          },
+          "has_external_trigger": {
+            "type": "boolean",
+            "title": "Has External Trigger",
+            "description": "Whether it starts by itself, from a trigger.",
+            "default": false
           }
         },
         "type": "object",
@@ -48497,7 +48572,7 @@
             "type": "string",
             "enum": ["ADMINS", "MEMBERS"],
             "title": "Expert Managers",
-            "description": "Who may manage the team's experts: its admins, or all members.",
+            "description": "Who may manage the team's experts: its admins, or all members. The organization's owner and admins who are in the team always may.",
             "default": "ADMINS"
           },
           "last_used_at": {
@@ -50079,7 +50154,7 @@
               { "type": "null" }
             ],
             "title": "Expert Managers",
-            "description": "Who may manage the team's experts: its admins, or all members."
+            "description": "Who may manage the team's experts: its admins, or all members. The organization's owner and admins who are in the team always may."
           }
         },
         "type": "object",
