@@ -39,6 +39,7 @@ class FrontendEnvironmentTest(unittest.TestCase):
             "AUTH_CALLBACK_URL": "/auth/callback",
             "AUTH_DISCORD_CLIENT_ID": "discord-client",
             "AUTH_DISCORD_CLIENT_SECRET": "discord-secret",
+            "AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN": "true",
             "AUTH_GITHUB_CLIENT_ID": "github-client",
             "AUTH_GITHUB_CLIENT_SECRET": "github-secret",
             "AUTH_GOOGLE_CLIENT_ID": "google-client",

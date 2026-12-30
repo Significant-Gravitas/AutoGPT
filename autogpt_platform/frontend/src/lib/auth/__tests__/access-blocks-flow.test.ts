@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SIGN_IN_BLOCKED_CODE, SIGN_UP_BLOCKED_CODE } from "../access-blocks";
 import { Resolver } from "node:dns/promises";
 import { DISPOSABLE_EMAIL_CODE } from "../disposable-email";
+import { SIGN_IN_NOT_ALLOWED_CODE } from "../signup-gate";
 import { UNDELIVERABLE_EMAIL_CODE } from "../undeliverable-email";
 
 // Runs the real Better Auth handler with this app's auth options, as
@@ -341,6 +342,67 @@ describe("IP and email domain blocks", () => {
       { userId: user.id, kind: "SIGN_IN", ip: "192.0.2.1" },
       { userId: user.id, kind: "SIGN_IN", ip: "198.51.100.9" },
     ]);
+  });
+});
+
+describe("the allowlist at sign-in", () => {
+  let handler: Handler;
+
+  beforeEach(async () => {
+    blocks.ips = [];
+    blocks.domains = [];
+    bannedAddresses.clear();
+    banRecordLookups.fail = false;
+    stubBanRecordLookup();
+    vi.stubEnv("AUTH_SIGNUP_ALLOWLIST", "");
+    vi.stubEnv("AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN", "");
+    handler = await createAuthHandler();
+    await signUp(handler, "old@example.com", "192.0.2.1");
+    await signUp(handler, "listed@example.com", "192.0.2.1");
+    testDB.current.UserAuthSession.length = 0;
+    vi.stubEnv("AUTH_SIGNUP_ALLOWLIST", "listed@example.com,@team.example");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("leaves existing accounts alone by default", async () => {
+    const response = await signIn(handler, "old@example.com", "192.0.2.1");
+
+    expect(response.status).toBe(200);
+  });
+
+  it("refuses an existing account that isn't listed, and gives it no session", async () => {
+    vi.stubEnv("AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN", "true");
+
+    const response = await signIn(handler, "old@example.com", "192.0.2.1");
+
+    expect(await refusal(response)).toEqual({
+      status: 403,
+      code: SIGN_IN_NOT_ALLOWED_CODE,
+    });
+    expect(testDB.current.UserAuthSession).toHaveLength(0);
+  });
+
+  it("lets listed accounts sign in and sign up", async () => {
+    vi.stubEnv("AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN", "true");
+
+    const signedIn = await signIn(handler, "listed@example.com", "192.0.2.1");
+    const signedUp = await signUp(handler, "new@team.example", "192.0.2.1");
+
+    expect([signedIn.status, signedUp.status]).toEqual([200, 200]);
+    expect(testDB.current.UserAuthSession).toHaveLength(2);
+  });
+
+  it("refuses nobody when the allowlist is empty", async () => {
+    vi.stubEnv("AUTH_SIGNUP_ALLOWLIST", "");
+    vi.stubEnv("AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN", "true");
+
+    const response = await signIn(handler, "old@example.com", "192.0.2.1");
+
+    expect(response.status).toBe(200);
   });
 });
 

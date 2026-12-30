@@ -172,6 +172,24 @@ describe("OAuth sign-up", () => {
     expect(db.UserAuthIdentity).toEqual([]);
   });
 
+  it("sends a returning account off an enforced allowlist back to /login", async () => {
+    const { handler, db } = await createAuth();
+    answerAs("google", { email: "someone@example.com", verified: true });
+    await signInWith(handler, "google");
+    expect(db.UserAuthSession).toHaveLength(1);
+    vi.stubEnv("AUTH_SIGNUP_ALLOWLIST", "invited@example.com");
+    vi.stubEnv("AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN", "true");
+
+    const landing = new URL(
+      landingOf(await signInWith(handler, "google")),
+      baseURL,
+    );
+
+    expect(landing.pathname).toBe("/login");
+    expect(landing.searchParams.get("error")).toBe("SIGN_IN_NOT_ALLOWED");
+    expect(db.UserAuthSession).toHaveLength(1);
+  });
+
   it("still lets an admin create an unverified account", async () => {
     const { api, db } = await createAuth();
 

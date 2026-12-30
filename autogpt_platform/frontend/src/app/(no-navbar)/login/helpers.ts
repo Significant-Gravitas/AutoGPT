@@ -3,6 +3,10 @@ import { ACCOUNT_CLOSED_PATH } from "@/lib/auth/closed-account";
 import type { EmailVerificationNotice } from "@/lib/auth/email-verification";
 import { ACCOUNT_NOT_LINKED_CODE } from "@/lib/auth/microsoft-login";
 import { SIGN_IN_CODE_START_ERRORS } from "@/lib/auth/sign-in-code";
+import {
+  SIGN_IN_NOT_ALLOWED_CODE,
+  SIGN_IN_NOT_ALLOWED_MESSAGE,
+} from "@/lib/auth/signup-gate";
 
 export const ACCOUNT_BANNED_NOTICE_COPY =
   "This account has been banned. If you think this is a mistake, please contact support.";
@@ -39,6 +43,10 @@ export function getSignInErrorNotice(
   }
   if (error === ACCOUNT_NOT_LINKED_CODE && provider !== "microsoft") {
     return ACCOUNT_NOT_LINKED_NOTICE_COPY;
+  }
+  // Microsoft's opens the "not allowed" dialog instead (isWaitlistSignInError).
+  if (error === SIGN_IN_NOT_ALLOWED_CODE && provider !== "microsoft") {
+    return SIGN_IN_NOT_ALLOWED_MESSAGE;
   }
   return null;
 }
