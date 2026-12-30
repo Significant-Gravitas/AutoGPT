@@ -34,7 +34,12 @@ export function useAllTeamsView({ orgID, orgName }: Args) {
   const org = useOrgTeamStore((state) =>
     state.orgs.find((each) => each.id === orgID),
   );
-  const { isOrgAdmin, members, canChange } = useTeamRights(orgID);
+  const {
+    isOrgAdmin,
+    members,
+    canChange,
+    isLoading: areRightsLoading,
+  } = useTeamRights(orgID);
   const [isNewTeamOpen, setIsNewTeamOpen] = useArrivalMarker("new");
   const [opened, setOpened] = useState<{
     kind: TeamDialog;
@@ -117,6 +122,7 @@ export function useAllTeamsView({ orgID, orgName }: Args) {
     isJoining: (team: TeamResponse) => joiningIDs.includes(team.id),
     join: (team: TeamResponse) => void join(team),
     isOrgAdmin,
+    areRightsLoading,
     isNewTeamOpen: isOrgAdmin && isNewTeamOpen,
     newTeamName,
     openNewTeam: (name = "") => {
