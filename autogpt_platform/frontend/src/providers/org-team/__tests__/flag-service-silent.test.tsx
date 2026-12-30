@@ -94,11 +94,16 @@ function personalOf(userID: string | undefined) {
 }
 
 function Composer() {
-  const { teamId, setTeamId, hasTeams, teamRequestInit } =
+  const { teamId, setTeamId, hasTeams, teamsFailed, teamRequestInit } =
     useCreateTeamSelection();
   return (
     <>
-      <TeamPicker hasTeams={hasTeams} value={teamId} onChange={setTeamId} />
+      <TeamPicker
+        hasTeams={hasTeams}
+        teamsFailed={teamsFailed}
+        value={teamId}
+        onChange={setTeamId}
+      />
       <button onClick={() => void getV1GetUserCredits(teamRequestInit)}>
         Create here
       </button>
