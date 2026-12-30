@@ -42,6 +42,7 @@ export function MissingConnection({
     <MissingService
       provider={provider}
       mark={isOptional ? "Optional" : "Missing"}
+      isNeeded={!isOptional}
       sentence={`${owner} hasn't connected it.${who}`}
     >
       <div className="flex flex-col items-start gap-1.5">

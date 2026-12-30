@@ -9,12 +9,19 @@ interface Props {
   provider: string;
   /** Beside the name: "Quinn needs it", "Missing". */
   mark: string;
+  isNeeded?: boolean;
   sentence: string;
   children?: ReactNode;
 }
 
 /** A service that is needed and that nobody has connected yet. */
-export function MissingService({ provider, mark, sentence, children }: Props) {
+export function MissingService({
+  provider,
+  mark,
+  isNeeded = true,
+  sentence,
+  children,
+}: Props) {
   const name = serviceLabelFromIcon(provider);
   return (
     <section
@@ -33,7 +40,7 @@ export function MissingService({ provider, mark, sentence, children }: Props) {
             <Text as="span" variant="body" weight="medium" tone="primary">
               {name}
             </Text>
-            <Badge variant="warning" size="small">
+            <Badge variant={isNeeded ? "warning" : "info"} size="small">
               {mark}
             </Badge>
           </span>
