@@ -1,6 +1,7 @@
 import re
 from datetime import datetime
 
+from backend.data.credit_history.charge_filter import EVERY_CHARGE, ChargeFilter
 from backend.data.spend_view import SpendView
 
 _HISTORY_QUERY = """
@@ -38,10 +39,10 @@ WITH wallet AS (
     SELECT group_id AS id, __PAGE_KEY__ AS page_key,
         MAX("createdAt") AS transaction_time
     FROM classified
-    GROUP BY group_id
+    GROUP BY group_id__HAVING__
 ), page AS (
     SELECT * FROM heads
-    WHERE TRUE__AFTER____BEFORE__
+    WHERE TRUE__AFTER____BEFORE____SINCE__
     ORDER BY transaction_time DESC, page_key DESC
     LIMIT :limit::int
 ), selected AS MATERIALIZED (
@@ -135,7 +136,7 @@ _ORGANIZATION = {
 # those columns within the organization. The two are separate queries rather
 # than one filter that also asks "or every charge?", which a plan made for any
 # reader would have to answer by reading the whole ledger.
-_EVERY_CHARGE = ""
+_ALL_OF_THEM = ""
 _THEIR_CHARGES = """
       AND type::text = 'USAGE'
       AND ("initiatedByUserId" = :reader::text OR "teamId" = ANY(:teams::text[]))"""
@@ -151,6 +152,20 @@ _AFTER = """
           < ((:after_time::timestamptz AT TIME ZONE 'UTC'), :after_key::text)"""
 _BEFORE = """
       AND transaction_time < (:before::timestamptz AT TIME ZONE 'UTC')"""
+_SINCE = """
+      AND transaction_time >= (:since::timestamptz AT TIME ZONE 'UTC')"""
+
+# The charges a team or person filter keeps, asked of a whole charge by the team
+# and person it is shown with (`grouped`), and so after the reader's own filter:
+# one that kept some of a charge's entries would show another amount for it than
+# the list without the filter does. COALESCE is for the planner, which takes it to
+# keep half the charges; of a bare "=" it guesses that next to none are left, and
+# joins a page of them by the time of every pair.
+_KEPT = """
+    HAVING COALESCE(MAX(transaction_type) = 'USAGE'__WHOSE__, FALSE)"""
+_IN_TEAM = " AND MAX(team_id) = :team::text"
+_IN_NO_TEAM = " AND MAX(team_id) IS NULL"
+_BY_PERSON = " AND MAX(initiated_by) = :person::text"
 
 # A name in the query (`:reader`), never the second colon of a cast (`::text`).
 _NAME = re.compile(r"(?<!:):([a-z_]+)\b")
@@ -165,11 +180,13 @@ def history_query(
     transaction_type: str | None = None,
     after: tuple[datetime, str] | None = None,
     before: datetime | None = None,
+    charges: ChargeFilter = EVERY_CHARGE,
 ) -> tuple[str, list[object]]:
     """The history query of *owner*'s wallet, a personal one (no *view*) or an
     organization's read through *view*, as of *snapshot*: *limit* groups of
     *transaction_type* only if given, after the page position *after* and
-    before the time *before* if given. With the arguments it binds, each in
+    before the time *before* if given, and of those the ones *charges* keeps.
+    With the arguments it binds, each in
     the place its name holds, in the order the names first appear, and only
     those it names."""
     values: dict[str, object] = {
@@ -180,6 +197,9 @@ def history_query(
         "after_time": after[0] if after else None,
         "after_key": after[1] if after else None,
         "before": before,
+        "since": charges.since,
+        "team": charges.team_id,
+        "person": charges.person_id,
     }
     parts = dict(_PERSONAL)
     if view is not None:
@@ -190,12 +210,14 @@ def history_query(
             "detail_teams": view.detail_team_ids,
         }
         parts = _ORGANIZATION | {
-            "__READER__": _EVERY_CHARGE if view.every_charge else _THEIR_CHARGES
+            "__READER__": _ALL_OF_THEM if view.every_charge else _THEIR_CHARGES
         }
     parts |= {
         "__TYPE__": _TYPE if transaction_type is not None else "",
         "__AFTER__": _AFTER if after else "",
         "__BEFORE__": _BEFORE if before is not None else "",
+        "__SINCE__": _SINCE if charges.since is not None else "",
+        "__HAVING__": _kept(charges),
     }
     places: dict[str, str] = {}
 
@@ -204,6 +226,17 @@ def history_query(
 
     query = _NAME.sub(place, _with(parts))
     return query, [values[name] for name in places]
+
+
+def _kept(charges: ChargeFilter) -> str:
+    if not charges.by_team_or_person:
+        return ""
+    whose = (
+        (_IN_TEAM if charges.team_id is not None else "")
+        + (_IN_NO_TEAM if charges.in_no_team else "")
+        + (_BY_PERSON if charges.person_id is not None else "")
+    )
+    return _KEPT.replace("__WHOSE__", whose)
 
 
 def _with(parts: dict[str, str]) -> str:

@@ -12,7 +12,7 @@ export const READ_ONLY_TITLE =
 
 export function ReadOnlyBanner() {
   const { organizationId } = useBuilderTenantScope();
-  const { teamId, setTeamId, hasTeams, isReady } =
+  const { teamId, setTeamId, hasTeams, teamsFailed, isReady } =
     useCreateTeamSelection(organizationId);
   const { duplicate, isDuplicating, canDuplicate, isCheckingLibrary } =
     useDuplicateGraph(teamId);
@@ -34,6 +34,7 @@ export function ReadOnlyBanner() {
         <div className="flex items-center gap-2">
           <TeamPicker
             hasTeams={hasTeams}
+            teamsFailed={teamsFailed}
             value={teamId}
             onChange={setTeamId}
             hideLabel
