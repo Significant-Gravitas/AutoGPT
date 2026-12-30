@@ -44,7 +44,7 @@ export function AddCreditsDialog({ org, onClose }: Props) {
       onAction={adding.add}
       onClose={onClose}
     >
-      <div className="grid items-start gap-3 md:grid-cols-2">
+      <div className="grid items-start gap-3 md:grid-cols-2 md:gap-5">
         <Input
           id="add-credits-dollars"
           label="Credits ($)"
@@ -87,11 +87,15 @@ export function AddCreditsDialog({ org, onClose }: Props) {
       ) : null}
       <dl className="flex flex-col divide-y divide-separator rounded-xl border border-border-base px-4">
         <Sum label={`${org.name} has now`} value={formatDollars(org.balance)} />
-        <Sum label="You add" value={formatDollars(credits ?? 0)} />
-        <Sum
-          label={`${org.name} will have`}
-          value={formatDollars(org.balance + (credits ?? 0))}
-        />
+        {adding.notice ? null : (
+          <>
+            <Sum label="You add" value={formatDollars(credits ?? 0)} />
+            <Sum
+              label={`${org.name} will have`}
+              value={formatDollars(org.balance + (credits ?? 0))}
+            />
+          </>
+        )}
       </dl>
       <Text variant="small" tone="muted">
         {"Credits can't be taken back here."}

@@ -67,8 +67,9 @@ export function NoPlanRows({
         ) : null}
         <li className="px-4 py-3">
           <Text variant="small" tone="muted">
-            Organizations are on for these accounts, and none has a plan. A
-            buyer gets both from Set up a customer.{" "}
+            {found.length > 0
+              ? "Organizations are on for these accounts, and none has a plan. A buyer gets both from Set up a customer. "
+              : null}
             <Button variant="link" size="inline" onClick={onTurnOn}>
               Turn on without a plan…
             </Button>
@@ -90,7 +91,7 @@ function NoPlanRow({ account, onSetUp, onTurnOff }: NoPlanRowProps) {
   const name = grant.name?.trim() || null;
   const since = formatDay(grant.granted_at);
   const state = (
-    <StateWord kind="needs">
+    <StateWord kind="needs" isWhole>
       {owned.length > 0
         ? `Owns ${owned.join(", ")}, no plan`
         : "No organization yet"}
@@ -113,20 +114,34 @@ function NoPlanRow({ account, onSetUp, onTurnOff }: NoPlanRowProps) {
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <CustomerMark />
         <div className="flex min-w-0 flex-col items-start">
-          <Text variant="body" weight="medium" className="max-w-full truncate">
+          <Text
+            variant="body"
+            weight="medium"
+            className="max-w-full break-words"
+          >
             {name ?? grant.email}
           </Text>
           {name ? (
             <Text
               variant="small"
               tone="muted"
-              className="hidden max-w-full truncate md:block"
+              className="hidden max-w-full break-all md:block"
             >
               {grant.email}
             </Text>
           ) : null}
           <span className="flex max-w-full flex-col items-start gap-0.5 md:hidden">
             {state}
+            {grant.note ? (
+              <Text
+                variant="small"
+                as="span"
+                tone="muted"
+                className="max-w-full break-words"
+              >
+                {grant.note}
+              </Text>
+            ) : null}
             {fix}
           </span>
         </div>
@@ -135,7 +150,7 @@ function NoPlanRow({ account, onSetUp, onTurnOff }: NoPlanRowProps) {
         {state}
         <span className="ml-3.5">{fix}</span>
       </span>
-      <Text variant="body" className="line-clamp-2 break-words max-md:hidden">
+      <Text variant="body" className="break-words max-md:hidden">
         {grant.note}
       </Text>
       <Text variant="body" tone="secondary" className="hidden md:block">

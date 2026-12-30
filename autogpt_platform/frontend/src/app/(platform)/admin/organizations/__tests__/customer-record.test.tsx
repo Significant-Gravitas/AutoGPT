@@ -402,10 +402,14 @@ describe("Adding credits", () => {
 
     expect(
       await dialog.findByText(
-        "Credits for INV-1050 were already added, so nothing changed. The balance is 217,440 credits ($2,174.40).",
+        "Credits for INV-1050 were already added, so nothing changed. Acme has $2,174.40.",
       ),
     ).toBeDefined();
+    // Nothing is added now.
+    expect(facts(dialog)).toEqual([["Acme has now", "$2,174.40"]]);
     expect(mockToast).not.toHaveBeenCalled();
+    type(dialog, "Invoice", "INV-1051");
+    expect(facts(dialog)).toHaveLength(3);
   });
 
   it("says that it isn't known when no answer comes, and finds out with the same invoice and amount", async () => {
@@ -429,12 +433,16 @@ describe("Adding credits", () => {
   });
 
   it("shows why the server refuses an invoice", async () => {
-    const why =
+    const detail =
       "This payment reference was already used: its credits went to Pinecrest.";
-    const { dialog } = await openAdd({ status: 409, body: { detail: why } });
+    const { dialog } = await openAdd({ status: 409, body: { detail } });
     press(dialog, "Add $500.00 to Acme");
 
-    expect(await dialog.findByText(why)).toBeDefined();
+    expect(
+      await dialog.findByText(
+        "This invoice was already used: its credits went to Pinecrest.",
+      ),
+    ).toBeDefined();
     expect(dialog.getByLabelText("Invoice")).toHaveProperty("disabled", false);
   });
 });
@@ -596,12 +604,12 @@ describe("Taking a setup back", () => {
     [
       "organization",
       409,
-      "The plan is canceled, but organizations are still on for Acme.",
+      `The plan is canceled, but organizations are still on for Acme and for ${EMAIL}.`,
     ],
     [
       "organization",
       0,
-      "The plan is canceled, but organizations may still be on for Acme.",
+      `The plan is canceled, but organizations may still be on for Acme and for ${EMAIL}.`,
     ],
     [
       "account",
