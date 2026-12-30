@@ -44,3 +44,26 @@ export function describeForReceiver(args: {
     .filter(Boolean)
     .join(" · ");
 }
+
+/** The same on the receiving team's own page, which names whose it is instead:
+ *  "From Platform · Nicholas shared it Dec 11 · view only". The server leaves
+ *  out the name of a team the person may not see. */
+export function describeOnTeamPage(args: {
+  grant: ReceivedGrantResponse;
+  sharer: string | null | undefined;
+  now: Date;
+}) {
+  const { grant, sharer, now } = args;
+  const day = formatDayInSentence(grant.created_at, now);
+  const from = grant.from_team_name;
+  return [
+    from && `From ${from}`,
+    sharer
+      ? `${sharer} shared it ${day}`
+      : `${from ? "shared" : "Shared"} ${day}`,
+    grant.capability !== GrantCapability.Execute && "view only",
+    grant.has_external_trigger && "starts by itself",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
