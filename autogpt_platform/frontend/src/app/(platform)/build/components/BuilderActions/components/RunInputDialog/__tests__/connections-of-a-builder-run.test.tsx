@@ -21,7 +21,12 @@ import {
 import { server } from "@/mocks/mock-server";
 import CredentialsProvider from "@/providers/agent-credentials/credentials-provider";
 import { getBuilderHref } from "@/services/org-team/builder";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 
 import { RunInputDialog } from "../RunInputDialog";
 
@@ -38,9 +43,21 @@ interface Args {
   organizationId: string | null;
   teamId: string | null;
   mine?: unknown[];
+  shared?: unknown[];
+  isRequired?: boolean;
+  purpose?: "run" | "schedule";
 }
 
-function openRunDialog({ organizationId, teamId, mine = [] }: Args) {
+const IN_DESIGN = { organizationId: ORG_ID, teamId: DESIGN.id };
+
+function openRunDialog({
+  organizationId,
+  teamId,
+  mine = [],
+  shared = [STRIPE],
+  isRequired = true,
+  purpose = "run",
+}: Args) {
   serveTeam();
   const started: { credentials_inputs?: Record<string, { id: string }> }[] = [];
   const sharedAskedFor: (string | null)[] = [];
@@ -56,7 +73,7 @@ function openRunDialog({ organizationId, teamId, mine = [] }: Args) {
           type: "object",
         },
       },
-      required: [FIELD],
+      required: isRequired ? [FIELD] : [],
     },
   });
   server.use(
@@ -69,7 +86,7 @@ function openRunDialog({ organizationId, teamId, mine = [] }: Args) {
     http.get("*/api/integrations/credentials", () => HttpResponse.json(mine)),
     http.get("*/api/integrations/shared-credentials", ({ request }) => {
       sharedAskedFor.push(new URL(request.url).searchParams.get("team_id"));
-      return HttpResponse.json([STRIPE]);
+      return HttpResponse.json(shared);
     }),
     getPostV1ExecuteGraphAgentMockHandler(async ({ request }) => {
       started.push((await request.json()) as (typeof started)[number]);
@@ -90,7 +107,7 @@ function openRunDialog({ organizationId, teamId, mine = [] }: Args) {
           <RunInputDialog
             isOpen
             setIsOpen={vi.fn()}
-            purpose="run"
+            purpose={purpose}
             graphID="graph-1"
             graphVersion={1}
           />
@@ -99,6 +116,10 @@ function openRunDialog({ organizationId, teamId, mine = [] }: Args) {
     </NuqsTestingAdapter>,
   );
   return { started, sharedAskedFor };
+}
+
+function isOff(name: string) {
+  return screen.getByRole("button", { name }).hasAttribute("disabled");
 }
 
 beforeEach(() => signInAs(GRACE));
@@ -110,8 +131,7 @@ afterEach(() => {
 
 test("a run of a team's workflow starts on the team's connection, and says whose it is", async () => {
   const { started, sharedAskedFor } = openRunDialog({
-    organizationId: ORG_ID,
-    teamId: DESIGN.id,
+    ...IN_DESIGN,
   });
 
   expect(
@@ -129,8 +149,7 @@ test("a run of a team's workflow starts on the team's connection, and says whose
 
 test("a run of a team's workflow can change from the person's own connection to the team's", async () => {
   const { started } = openRunDialog({
-    organizationId: ORG_ID,
-    teamId: DESIGN.id,
+    ...IN_DESIGN,
     mine: [MY_STRIPE],
   });
 
@@ -149,6 +168,39 @@ test("a run of a team's workflow can change from the person's own connection to 
   await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
   await waitFor(() => expect(started).toHaveLength(1));
   expect(started[0].credentials_inputs?.[FIELD].id).toBe(STRIPE.id);
+});
+
+test("a schedule says that each run uses the connections", async () => {
+  openRunDialog({ ...IN_DESIGN, purpose: "schedule" });
+  expect(
+    await screen.findByText("Each run uses these connections."),
+  ).toBeDefined();
+  await waitFor(() => expect(isOff("Schedule Run")).toBe(false));
+});
+
+test.each([
+  ["run", "Manual Run"],
+  ["schedule", "Schedule Run"],
+] as const)(
+  "a %s waits for a connection it needs, not for an optional one",
+  async (purpose, button) => {
+    const missing = { ...IN_DESIGN, shared: [], purpose };
+    openRunDialog(missing);
+    await screen.findByRole("region", { name: "Stripe" });
+    expect(isOff(button)).toBe(true);
+    cleanup();
+
+    openRunDialog({ ...missing, isRequired: false });
+    await screen.findByRole("region", { name: "Stripe" });
+    expect(isOff(button)).toBe(false);
+  },
+);
+
+test("a run of the person's own workflow can start without the credential, as before", async () => {
+  openRunDialog({ organizationId: null, teamId: null });
+  await screen.findByText("Credentials");
+  await screen.findByRole("button", { name: /^(Add|Connect)/ });
+  expect(isOff("Manual Run")).toBe(false);
 });
 
 test("a run of the person's own workflow keeps to their own credentials", async () => {
