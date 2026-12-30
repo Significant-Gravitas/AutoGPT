@@ -12,12 +12,18 @@ type Kept = Pick<
  *  it was on Dec 11". Null while the workflow's history isn't known. The
  *  server lists only the newest 50 versions, so the current one can be
  *  missing after a return to an old one, and so can the one the team has:
- *  then no day is named. */
+ *  then no day is named. One newer than the list, saved since it was read, says
+ *  nothing until the list is read again. */
 export function describeKept(kept: Kept, versions: Version[], now: Date) {
   if (kept.follow_latest) return "gets every change";
   if (versions.length === 0) return null;
   const version = versions.find((v) => v.version === kept.agent_graph_version);
-  if (!version) return "as it was earlier";
+  if (!version) {
+    const isOlder = versions.every(
+      (v) => (v.version ?? 0) > kept.agent_graph_version,
+    );
+    return isOlder ? "as it was earlier" : null;
+  }
   if (version.is_active) return "as it is today";
   return `as it was ${keptDay(kept, version, versions, now)}`;
 }

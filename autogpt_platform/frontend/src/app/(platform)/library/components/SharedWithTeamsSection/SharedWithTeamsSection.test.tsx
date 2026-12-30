@@ -364,34 +364,44 @@ describe("SharedWithTeamsSection", () => {
     expect(screen.queryByRole("link", { name: /^Run/ })).toBeNull();
   });
 
-  it("keeps them off the page when a refresh after the refusal only fails, until one works", async () => {
-    answerWith([RECEIVED_GRANT]);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    render(<SharedWithTeamsSection />, { queryClient });
-    await screen.findByText("Ops Copilot");
-    const statusCode = () => {
-      const { error } =
-        queryClient.getQueryState(
-          getGetV2ListGrantsSharedWithMyTeamsQueryKey("org-1"),
-        ) ?? {};
-      return (error as { status?: number } | null | undefined)?.status;
-    };
+  it.each([
+    ["while the page stays open", false],
+    ["on coming back to the page", true],
+  ])(
+    "doesn't bring them back when a refresh after the refusal only fails, %s",
+    async (_when, comesBack) => {
+      answerWith([RECEIVED_GRANT]);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const view = render(<SharedWithTeamsSection />, { queryClient });
+      await screen.findByText("Ops Copilot");
 
-    for (const status of [403, 500]) {
       server.use(
-        http.get(RECEIVED_URL, () => HttpResponse.json({}, { status })),
+        http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 403 })),
       );
       await act(() => queryClient.invalidateQueries());
-      await waitFor(() => expect(statusCode()).toBe(status));
-      await waitFor(() => expect(screen.queryByText("Ops Copilot")).toBeNull());
-    }
+      await waitFor(() =>
+        expect(screen.queryByTestId("shared-with-teams-section")).toBeNull(),
+      );
 
-    answerWith([RECEIVED_GRANT]);
-    await act(() => queryClient.invalidateQueries());
-    expect(await screen.findByText("Ops Copilot")).toBeDefined();
-  });
+      server.use(
+        http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 500 })),
+      );
+      if (comesBack) {
+        view.unmount();
+        render(<SharedWithTeamsSection />, { queryClient });
+      } else {
+        await act(() => queryClient.invalidateQueries());
+      }
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      expect(screen.queryByText("Ops Copilot")).toBeNull();
+
+      answerWith([RECEIVED_GRANT]);
+      fireEvent.click(retry);
+      expect(await screen.findByText("Ops Copilot")).toBeDefined();
+    },
+  );
 
   it("keeps loaded workflows when a later refresh only fails", async () => {
     answerWith([RECEIVED_GRANT]);
