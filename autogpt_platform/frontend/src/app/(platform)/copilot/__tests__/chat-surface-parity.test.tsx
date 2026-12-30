@@ -7,8 +7,8 @@ import { BuilderChatPanel } from "@/app/(platform)/build/components/BuilderChatP
 import { useBuilderChatPanel } from "@/app/(platform)/build/components/BuilderChatPanel/useBuilderChatPanel";
 import { InterviewChat } from "@/app/(no-navbar)/onboarding/steps/InterviewStep/components/InterviewChat";
 import { MemoryChatPanel } from "@/app/(platform)/settings/memory/components/MemoryChatPanel/MemoryChatPanel";
-import { ExpertChatDrawer } from "@/app/(platform)/team/components/ExpertChatDrawer/ExpertChatDrawer";
-import { useExpertChatDrawer } from "@/app/(platform)/team/components/ExpertChatDrawer/useExpertChatDrawer";
+import { ExpertChatDrawer } from "@/app/(platform)/experts/components/ExpertChatDrawer/ExpertChatDrawer";
+import { useExpertChatDrawer } from "@/app/(platform)/experts/components/ExpertChatDrawer/useExpertChatDrawer";
 import {
   getGetV2GetPendingReviewsForChatSessionMockHandler,
   getGetV2GetPendingReviewsForExecutionMockHandler,
@@ -43,7 +43,7 @@ vi.mock(
 );
 
 vi.mock(
-  "@/app/(platform)/team/components/ExpertChatDrawer/useExpertChatDrawer",
+  "@/app/(platform)/experts/components/ExpertChatDrawer/useExpertChatDrawer",
   () => ({ useExpertChatDrawer: vi.fn() }),
 );
 
@@ -153,7 +153,7 @@ const OTHER_SURFACES: Surface[] = [
   },
   {
     name: "team expert chat drawer",
-    host: "app/(platform)/team/components/ExpertChatDrawer/ExpertChatDrawer.tsx",
+    host: "app/(platform)/experts/components/ExpertChatDrawer/ExpertChatDrawer.tsx",
     mount: (messages) => {
       vi.mocked(useExpertChatDrawer).mockReturnValue({
         sessionId: SESSION_ID,
