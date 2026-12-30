@@ -560,64 +560,6 @@ describe("when sharing fails", () => {
   });
 });
 
-describe("who may not share", () => {
-  it.each([
-    ["TEAM", /Only an admin of the team this workflow belongs to/],
-    ["ORG", /Only an organization owner or admin can share/],
-    ["USER", /Only this workflow's owner/],
-  ])(
-    "offers a person the server refuses nothing to press: %s",
-    async (owner, words) => {
-      acme.listing = { failsWith: 403 };
-      openBox({ ...WORKFLOW, owner_type: owner } as typeof WORKFLOW);
-
-      expect(await screen.findByText(words)).toBeDefined();
-      expect(regionsInBox()).toHaveLength(0);
-      expect(
-        within(screen.getByRole("dialog")).queryAllByRole("button"),
-      ).toHaveLength(0);
-    },
-  );
-
-  it("lets an owner or admin outside the team stop a share, not make one", async () => {
-    acme.versions = { failsWith: 404 };
-    acme.grants = [grant("sales")];
-    acme.standing = {
-      may_share: false,
-      cannot_share_reason: "join_team",
-      team_to_join: { id: "platform", name: "Platform", can_join: true },
-    };
-    openBox();
-
-    expect(
-      await screen.findByRole("button", { name: "Join Platform" }),
-    ).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
-    expect((await rows())[0]).toContain("Platform's workflow");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Stop sharing with Sales" }),
-    );
-    await waitFor(() => expect(acme.stops).toEqual(["grant-sales"]));
-  });
-
-  it("offers no team when the workflow's team was deleted", async () => {
-    acme.versions = { failsWith: 404 };
-    acme.grants = [grant("sales")];
-    acme.standing = { may_share: false, cannot_share_reason: "team_deleted" };
-    openBox();
-
-    expect(
-      await screen.findByText(
-        "This workflow's team was deleted, so it can't be shared. You can still stop sharing with the teams above.",
-      ),
-    ).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Stop sharing with Sales" }),
-    ).toBeDefined();
-  });
-});
-
 describe("with organizations off", () => {
   it("closes, shows nothing and asks the server nothing", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");

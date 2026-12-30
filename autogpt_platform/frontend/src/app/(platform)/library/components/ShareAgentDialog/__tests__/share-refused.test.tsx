@@ -1,0 +1,368 @@
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import {
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  day,
+  GENERAL,
+  grant,
+  inTeam,
+  NOW,
+  openBox,
+  PLATFORM,
+  rowOf,
+  seedPerson,
+  sharedWith,
+  ShareServer,
+  version,
+  WORKFLOW,
+} from "./share-place";
+
+vi.mock("@/components/molecules/Dialog/Dialog", async () => ({
+  Dialog: (await import("./mock-dialog")).MockDialog,
+}));
+
+let acme: ShareServer;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+  seedPerson("mo");
+  acme = new ShareServer();
+  acme.listen();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+const inBox = () => within(screen.getByRole("dialog"));
+const people = () =>
+  inBox()
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
+
+function offersNoSharing() {
+  expect(inBox().queryAllByRole("region")).toHaveLength(0);
+  expect(
+    inBox().queryByRole("button", { name: /^(Add|Share|Stop)/ }),
+  ).toBeNull();
+}
+
+describe("a member the server lets neither share nor see who has it", () => {
+  beforeEach(() => {
+    acme.listing = { failsWith: 403 };
+  });
+
+  it("reads who can, by name and why", async () => {
+    openBox();
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Lee or Nicholas can share this",
+      }),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "It is Platform's workflow, so they choose which other teams get it.",
+      ),
+    ).toBeDefined();
+    expect(people()).toEqual([
+      "Lee ChenTeam admin of Platform. Made this workflow",
+      "NicholasOwner of Acme, in Platform",
+    ]);
+    offersNoSharing();
+  });
+
+  it("isn't told that its maker can, when the maker is a plain member", async () => {
+    acme.versions = [
+      version(1, day(11, 2), { is_active: true, created_by_user_id: "mo" }),
+    ];
+    openBox();
+
+    await screen.findByRole("heading", {
+      name: "Lee or Nicholas can share this",
+    });
+    expect(people().join()).not.toContain("Mo Haddad");
+    expect(people().join()).not.toContain("Made this workflow");
+  });
+
+  it.each([
+    ["only one", [inTeam("lee", "Lee Chen", true)], "Lee can share this"],
+    [
+      "two with the same first name",
+      [inTeam("lee", "Lee Chen", true), inTeam("lee-b", "Lee Brown", true)],
+      "Lee Chen or Lee Brown can share this",
+    ],
+    [
+      "three",
+      [
+        inTeam("lee", "Lee Chen", true),
+        inTeam("nicholas", "Nicholas"),
+        inTeam("nadia", "Nadia Rahman"),
+      ],
+      "Lee, Nicholas or 1 other can share this",
+    ],
+    [
+      "four",
+      [
+        inTeam("lee", "Lee Chen", true),
+        inTeam("sam", "Sam Okafor", true),
+        inTeam("nicholas", "Nicholas"),
+        inTeam("nadia", "Nadia Rahman"),
+      ],
+      "Lee, Sam or 2 others can share this",
+    ],
+  ])("names %s", async (_who, members, words) => {
+    acme.teamMembers = members;
+    openBox();
+    expect(await screen.findByRole("heading", { name: words })).toBeDefined();
+  });
+
+  it("calls the organization's owner and admins by their role in General", async () => {
+    acme.teams = [{ ...GENERAL, id: "platform" }];
+    acme.teamMembers = [
+      inTeam("nicholas", "Nicholas", true),
+      inTeam("nadia", "Nadia Rahman", true),
+    ];
+    openBox();
+
+    await screen.findByRole("heading", {
+      name: "Nicholas or Nadia can share this",
+    });
+    expect(people()).toEqual([
+      "NicholasOwner of Acme, in General",
+      "Nadia RahmanAdmin of Acme, in General",
+    ]);
+  });
+
+  it("says a team admin can when the names can't be read", async () => {
+    acme.teamMembers = { failsWith: 403 };
+    openBox();
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "A team admin of Platform can share this",
+      }),
+    ).toBeDefined();
+    expect(inBox().queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("copies a link that opens the workflow in its team", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    openBox();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Copy a link to send them" }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Link copied" }),
+    ).toBeDefined();
+    const url = new URL(writeText.mock.calls[0][0]);
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      flowID: "graph-1",
+      organizationId: "org-1",
+      teamId: "platform",
+    });
+  });
+
+  it("says when the link couldn't be copied", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("refused"));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    openBox();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Copy a link to send them" }),
+    );
+
+    expect(await screen.findByText("Couldn't copy link")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Link copied" })).toBeNull();
+  });
+});
+
+describe("an owner or admin outside the workflow's team", () => {
+  beforeEach(() => {
+    seedPerson("nadia");
+    acme.versions = { failsWith: 404 };
+    acme.teams = [
+      GENERAL,
+      { ...PLATFORM, is_member: false },
+      ...acme.teams.slice(2),
+    ];
+    acme.grants = [grant("sales")];
+    acme.standing = {
+      may_share: false,
+      cannot_share_reason: "join_team",
+      team_to_join: { id: "platform", name: "Platform", can_join: true },
+    };
+  });
+
+  it("sees who has it, may stop a share, and joins to make one", async () => {
+    let hasJoined = false;
+    const { server } = await import("@/mocks/mock-server");
+    const { http, HttpResponse } = await import("msw");
+    server.use(
+      http.post("*/workspaces/platform/join", () => {
+        hasJoined = true;
+        acme.standing = {};
+        acme.teams = acme.teams.map((team) => ({ ...team, is_member: true }));
+        return HttpResponse.json({ ...PLATFORM, is_member: true });
+      }),
+    );
+    openBox();
+
+    expect(await screen.findByText("Platform's workflow")).toBeDefined();
+    expect((await rowOf("Sales")).textContent).toContain(
+      "4 members · can view",
+    );
+    expect(
+      screen.getByText("Join Platform to share its workflows"),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "It is Platform's workflow. You can still stop sharing with the teams above.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Join Platform" }));
+    expect(
+      await screen.findByRole("region", { name: "Add a team" }),
+    ).toBeDefined();
+    expect(hasJoined).toBe(true);
+  });
+
+  it("keeps the way to join when joining fails", async () => {
+    const { server } = await import("@/mocks/mock-server");
+    const { http, HttpResponse } = await import("msw");
+    server.use(
+      http.post("*/workspaces/platform/join", () =>
+        HttpResponse.json({ detail: "error" }, { status: 400 }),
+      ),
+    );
+    openBox();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join Platform" }),
+    );
+
+    expect(await screen.findByText("Couldn't join team")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Join Platform" })).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
+  });
+
+  it("is told a team admin needs to add them to a private team", async () => {
+    acme.standing = {
+      may_share: false,
+      cannot_share_reason: "join_team",
+      team_to_join: { id: "platform", name: "Platform", can_join: false },
+    };
+    openBox();
+
+    expect(
+      await screen.findByText(
+        "Platform is private, so one of its team admins needs to add you. You can still stop sharing with the teams above.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Join/ })).toBeNull();
+  });
+
+  it("isn't told of teams above when there are none", async () => {
+    acme.grants = [];
+    openBox();
+
+    await sharedWith();
+    expect(screen.getByText("It is Platform's workflow.")).toBeDefined();
+    expect(screen.queryByText(/still stop sharing/)).toBeNull();
+  });
+});
+
+describe("a workflow nobody can share", () => {
+  it.each([
+    [
+      [grant("sales")],
+      "This workflow's team was deleted, so it can't be shared. You can still stop sharing with the teams above.",
+    ],
+    [[], "This workflow's team was deleted, so it can't be shared."],
+  ])("says its team was deleted", async (grants, words) => {
+    acme.versions = { failsWith: 404 };
+    acme.grants = grants;
+    acme.standing = { may_share: false, cannot_share_reason: "team_deleted" };
+    openBox();
+
+    expect(await screen.findByText(words)).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
+    expect(
+      screen.queryAllByRole("button", { name: /^Stop sharing with/ }),
+    ).toHaveLength(grants.length);
+  });
+
+  it.each([
+    ["its owner, whom the server would let", null],
+    ["a member, whom it refuses", { failsWith: 403 }],
+  ])(
+    "says everyone has the organization's own, to %s",
+    async (_who, listing) => {
+      acme.listing = listing;
+      acme.versions = [
+        version(1, day(11, 2), {
+          is_active: true,
+          owner_type: "ORG",
+          team_id: null,
+        }),
+      ];
+      openBox();
+
+      expect(
+        await screen.findByText("Everyone at Acme can already use this."),
+      ).toBeDefined();
+      expect(
+        screen.getByText("It belongs to all of Acme, not to one team."),
+      ).toBeDefined();
+      offersNoSharing();
+    },
+  );
+
+  const FROM_MARKETPLACE = {
+    ...WORKFLOW,
+    owner_type: "USER",
+    can_access_graph: false,
+  } as LibraryAgent;
+
+  it.each([
+    [
+      "the person's own",
+      FROM_MARKETPLACE,
+      "It's your own copy of a Marketplace workflow, so it can't be shared. To give a team its own copy, duplicate it to that team.",
+    ],
+    [
+      "one a team keeps",
+      { ...FROM_MARKETPLACE, owner_type: "TEAM" } as LibraryAgent,
+      "It's Platform's copy of a Marketplace workflow, so it can't be shared. To give a team its own copy, duplicate it to that team.",
+    ],
+  ])("says it came from the Marketplace: %s", async (_whose, agent, words) => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    openBox(agent);
+
+    expect(await screen.findByText(words)).toBeDefined();
+    expect(screen.getByText("From the Marketplace")).toBeDefined();
+    offersNoSharing();
+  });
+
+  it("doesn't call a deleted workflow of the organization a Marketplace one", async () => {
+    acme.listing = { failsWith: 404 };
+    acme.versions = { failsWith: 404 };
+    openBox();
+
+    await waitFor(() =>
+      expect(screen.getByText("We couldn't load who has this.")).toBeDefined(),
+    );
+    expect(screen.queryByText("From the Marketplace")).toBeNull();
+  });
+});

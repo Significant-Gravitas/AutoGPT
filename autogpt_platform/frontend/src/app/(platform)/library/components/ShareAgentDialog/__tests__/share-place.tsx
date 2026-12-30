@@ -97,22 +97,35 @@ const HISTORY = [
   version(1, day(11, 2)),
 ];
 
-function member(id: string, name: string) {
+function member(id: string, name: string, isAdmin = false) {
   return {
     id: `m-${id}`,
     user_id: id,
     email: `${id}@acme.com`,
     name,
     is_owner: id === "nicholas",
-    is_admin: false,
+    is_admin: isAdmin,
     is_billing_manager: false,
     joined_at: day(3, 3),
   };
 }
 
+/** Somebody in a team, who may be one of its admins. */
+export const inTeam = (id: string, name: string | null, isAdmin = false) => ({
+  id: `tm-${id}`,
+  user_id: id,
+  email: `${id}@acme.com`,
+  name,
+  is_admin: isAdmin,
+  is_billing_manager: false,
+  joined_at: day(3, 3),
+});
+
 export const MEMBERS = [
   member("nicholas", "Nicholas"),
   member("lee", "Lee Chen"),
+  member("nadia", "Nadia Rahman", true),
+  member("mo", "Mo Haddad"),
 ];
 
 type Failure = { failsWith: number; detail?: string };
@@ -131,6 +144,12 @@ export class ShareServer {
   grants: ReturnType<typeof grant>[] = [];
   teams = TEAMS;
   versions: unknown = HISTORY;
+  /** Who is in the workflow's team. */
+  teamMembers: unknown = [
+    inTeam("mo", "Mo Haddad"),
+    inTeam("nicholas", "Nicholas"),
+    inTeam("lee", "Lee Chen", true),
+  ];
   /** What it says beside the list, when they may not share. */
   standing: Record<string, unknown> = {};
   listing: Failure | null = null;
@@ -147,6 +166,9 @@ export class ShareServer {
     server.use(
       http.get(`${API}/orgs/org-1/workspaces`, () => reply(this.teams)),
       http.get(`${API}/orgs/org-1/members`, () => reply(MEMBERS)),
+      http.get(`${API}/orgs/org-1/workspaces/platform/members`, () =>
+        reply(this.teamMembers),
+      ),
       http.get(`${API}/graphs/graph-1/versions`, () => reply(this.versions)),
       http.get(GRANTS_URL, async () => {
         await this.holdListing;

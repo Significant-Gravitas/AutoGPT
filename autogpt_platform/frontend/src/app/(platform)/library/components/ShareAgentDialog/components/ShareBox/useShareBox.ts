@@ -30,6 +30,7 @@ import { normalizeTeam } from "@/services/org-team/normalize";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { describeOwner, shareView } from "../../helpers";
+import { currentVersion } from "../../keptVersion";
 
 /** What the box shows: who has the workflow, whose it is, and who may still
  *  get it. */
@@ -65,7 +66,10 @@ export function useShareBox(orgId: string, agent: LibraryAgent) {
     request: getTenantRequestInit(orgId, null),
   });
   const membersQuery = useGetV2ListOrganizationMembers(orgId, {
-    query: { select: (res) => res.data as OrgMemberResponse[] },
+    query: {
+      select: (res) => res.data as OrgMemberResponse[],
+      retry: false,
+    },
   });
 
   // The server lets only the people who may share a workflow see its shares,
