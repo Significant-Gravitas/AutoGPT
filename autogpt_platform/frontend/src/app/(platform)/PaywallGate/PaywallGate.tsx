@@ -4,8 +4,6 @@ import { ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useGetSubscriptionStatus } from "@/app/api/__generated__/endpoints/credits/credits";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
-import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
-import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 import { environment } from "@/services/environment";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -34,7 +32,6 @@ const PAYWALL_EXEMPT_PREFIXES = [
 
 export function PaywallGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const isAnswering = useIsAnsweringInvitation();
   const { isLoggedIn } = useAuth();
   const { isPaymentEnabled } = usePlatformPayment();
   const { isOnboardingComplete } = useOnboarding();
@@ -81,9 +78,6 @@ export function PaywallGate({ children }: { children: ReactNode }) {
     !environment.isLocal() &&
     !!subscription &&
     subscription.tier === "NO_TIER";
-  // An invitation is answered over Home. Joining may end the need for a plan;
-  // when the sheet closes without that, the paywall is back.
-  const isAnsweringOnHome = isAnswering && pathname.startsWith(HOME_PATH);
   // The notice waits until the paywall is decided, so it can't open and then
   // be replaced by the paywall.
   const isGateDecided =
@@ -96,7 +90,7 @@ export function PaywallGate({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
-      {shouldGate && !isAnsweringOnHome && <PaywallModal />}
+      {shouldGate && <PaywallModal />}
       {!shouldGate && isGateDecided && <WorkflowsMovedNotice />}
     </>
   );

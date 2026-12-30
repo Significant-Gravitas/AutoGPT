@@ -3,11 +3,14 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
 import { SubscriptionPlans } from "@/components/organisms/SubscriptionPlans/SubscriptionPlans";
 import { TrialCardContent } from "@/components/organisms/TrialCard/TrialCard";
 import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/PaymentRecoveryCard";
+import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 import { usePaymentRecovery } from "@/services/usageExperience/usePaymentRecovery";
+import { usePathname } from "next/navigation";
 import { SwitchTierDialog } from "../settings/billing/components/SubscriptionTab/YourPlanCard/SwitchTierDialog";
 import { CoveringOrgNotice } from "./components/CoveringOrgNotice/CoveringOrgNotice";
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
@@ -24,7 +27,15 @@ function getMaxWidth(hasTrialOffer: boolean, hasTeamPlan: boolean) {
   return hasTrialOffer ? "1120px" : "700px";
 }
 
+// An invitation is answered over Home. Joining may end the need for a plan;
+// when the sheet closes without that, the paywall is back.
 export function PaywallModal() {
+  const isAnswering = useIsAnsweringInvitation();
+  const pathname = usePathname();
+  return isAnswering && pathname === HOME_PATH ? null : <Paywall />;
+}
+
+function Paywall() {
   const {
     isLoading,
     plans,
