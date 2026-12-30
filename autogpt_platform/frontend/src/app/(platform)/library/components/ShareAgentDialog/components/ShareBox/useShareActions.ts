@@ -120,10 +120,15 @@ export function useShareActions({
   /** Its row stays, greyed, until the dialog closes. Remembered before the
    *  answer, which can get lost: the row greys once the list lacks it. */
   async function stop(grant: GrantResponse) {
-    setStopped((all) => [
-      ...all.filter((old) => old.principal_id !== grant.principal_id),
-      grant,
-    ]);
+    const teamId = grant.principal_id;
+    setStopped((all) => {
+      const before = all.find((old) => old.principal_id === teamId);
+      return [
+        ...all.filter((old) => old !== before),
+        // Its place in the list is the one it had when the box opened.
+        { ...grant, created_at: before?.created_at ?? grant.created_at },
+      ];
+    });
     if (
       await act({ teamId: grant.principal_id, action: "stop" }, () =>
         remove(grant),
