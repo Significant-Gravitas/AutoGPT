@@ -166,9 +166,11 @@ function holdRequests() {
 }
 
 let scopes: { org: string | null; team: string | null }[] = [];
+let experts: unknown[] = [];
 
 beforeEach(() => {
   scopes = [];
+  experts = [];
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
@@ -188,7 +190,9 @@ beforeEach(() => {
     ),
     http.get("*/api/experts/identities", () => HttpResponse.json([MARIA])),
     getGetV2ListChatTransportsMockHandler200(TRANSPORTS),
-    http.post("*/api/chat/sessions", ({ request }) => {
+    http.post("*/api/chat/sessions", async ({ request }) => {
+      const { expert_id } = (await request.json()) as { expert_id?: string };
+      experts.push(expert_id);
       scopes.push({
         org: request.headers.get("X-Org-Id"),
         team: request.headers.get("X-Team-Id"),
@@ -315,6 +319,8 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(composer.value).toBe("plan the launch");
 
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(useOrgTeamStore.getState().teamRetries).toBe(1);
+    act(() => useOrgTeamStore.getState().setLoaded(false));
     await screen.findByRole("status", { name: "Loading teams" });
     act(() => {
       useOrgTeamStore.getState().setTeams(TEAMS);
@@ -367,6 +373,20 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
     await waitFor(() => expect(scopes).toHaveLength(1));
     expect(scopes[0].org).toBe("org-1");
+    expect(experts).toEqual([MARIA.id]);
+  });
+
+  it("waits for the teams when the address names no expert after all", async () => {
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true, searchParams: "?expertId=" });
+    await screen.findByText("We couldn't load your teams.");
+    await typeAndSend("send the invoices");
+
+    expect(
+      (screen.getByLabelText("Chat message input") as HTMLTextAreaElement)
+        .value,
+    ).toBe("send the invoices");
+    expect(scopes).toEqual([]);
   });
 
   it("offers and sends no team in the person's own organization", async () => {
