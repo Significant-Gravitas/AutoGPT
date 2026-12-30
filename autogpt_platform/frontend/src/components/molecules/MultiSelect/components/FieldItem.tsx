@@ -1,7 +1,8 @@
+import { Tick02Icon } from "@hugeicons/core-free-icons";
 import type { Command as CommandPrimitive } from "cmdk";
 import { forwardRef, type ComponentPropsWithoutRef } from "react";
 
-import { Checkbox } from "@/components/atoms/Checkbox/Checkbox";
+import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 
@@ -37,13 +38,22 @@ export const FieldItem = forwardRef<HTMLDivElement, Props>(function FieldItem(
       ) : (
         children
       )}
-      <Checkbox
-        aria-hidden
-        tabIndex={-1}
-        checked={isPicked}
-        disabled={props.disabled}
-        className="pointer-events-none"
-      />
+      <TickBox isTicked={isPicked} />
     </CommandItem>
   );
 });
+
+// Looks like `Checkbox` and only shows the state: inside a form, a live one
+// would add a field of its own to it.
+function TickBox({ isTicked }: { isTicked: boolean }) {
+  return (
+    <span
+      aria-hidden
+      data-slot="multi-select-tick"
+      data-state={isTicked ? "checked" : "unchecked"}
+      className="flex size-4 shrink-0 items-center justify-center rounded-sm border border-action-hover shadow group-aria-disabled:opacity-50 data-[state=checked]:border-action data-[state=checked]:bg-action data-[state=checked]:text-action-foreground"
+    >
+      {isTicked ? <Icon icon={Tick02Icon} size={16} /> : null}
+    </span>
+  );
+}

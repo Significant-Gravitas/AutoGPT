@@ -33,9 +33,17 @@ export function useFieldBehaviour({
   // A press outside takes the focus before it is a click. Closing right then
   // would move the pressed button away, and the click would miss it: the list
   // closes once the press is over.
+  // The same goes for a marked chip: with the mark, the chips past two lines
+  // go too.
+  const isWatching = isField && (open || activeIndex !== -1);
   useEffect(() => {
-    if (!isField || !open) return;
+    if (!isWatching) return;
     let closing: ReturnType<typeof setTimeout> | undefined;
+
+    function leave() {
+      setActiveIndex(-1);
+      setOpen(false);
+    }
 
     function startPress() {
       isPressing.current = true;
@@ -44,7 +52,7 @@ export function useFieldBehaviour({
     function endPress() {
       isPressing.current = false;
       closing = setTimeout(() => {
-        if (hasLeft.current) setOpen(false);
+        if (hasLeft.current) leave();
       });
     }
 
@@ -58,7 +66,7 @@ export function useFieldBehaviour({
       document.removeEventListener("mouseup", endPress, true);
       document.removeEventListener("dragend", endPress, true);
     };
-  }, [isField, open, setOpen]);
+  }, [isWatching, setActiveIndex, setOpen]);
 
   function handleFocus() {
     hasLeft.current = false;
@@ -67,8 +75,9 @@ export function useFieldBehaviour({
   function handleBlur(event: FocusEvent<HTMLElement>) {
     if (event.currentTarget.contains(event.relatedTarget)) return;
     hasLeft.current = true;
+    if (isPressing.current) return;
     setActiveIndex(-1);
-    if (!isPressing.current) setOpen(false);
+    setOpen(false);
   }
 
   function removeActive() {
