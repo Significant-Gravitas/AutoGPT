@@ -84,7 +84,7 @@ Once the trigger is created, you'll see a status panel:
 Copy this webhook URL and provide it to the external platform or code that will be sending events to trigger your agent.
 
 {% hint style="info" %}
-Trigger-based agents cannot be started manually. Configure them through **New workflow task** and **Set up Trigger**, then send data to the webhook URL to execute them.
+Trigger-based agents cannot be started manually. Configure them through **Setup your task** (or **New workflow task**) and **Set up Trigger**, then send data to the webhook URL to execute them.
 {% endhint %}
 
 To start a workflow from Zapier, Make or n8n, see [Start Workflows from Zapier, Make or n8n](zapier-make-n8n.md).
