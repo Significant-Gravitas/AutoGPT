@@ -31267,6 +31267,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Name"
           },
+          "team_is_private": {
+            "type": "boolean",
+            "title": "Team Is Private",
+            "description": "Whether that team is private. Its name is null for a reader who can't see it.",
+            "default": false
+          },
           "details_hidden": {
             "type": "boolean",
             "title": "Details Hidden",
@@ -48970,7 +48976,7 @@
           "team_is_private": {
             "type": "boolean",
             "title": "Team Is Private",
-            "description": "Whether the team it names is private, also for a reader who isn't in it and finds it in no list of teams.",
+            "description": "Whether the team is private. Its name is null for a reader who can't see it.",
             "default": false
           },
           "includes_everyone": {
