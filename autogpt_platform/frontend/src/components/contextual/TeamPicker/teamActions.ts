@@ -133,5 +133,8 @@ export function getDoneMessage(
   verb: "Saved" | "Imported" | "Uploaded" | "Added",
   { name, team }: WorkPlace,
 ) {
-  return team ? `${verb} to ${name}` : `${verb} for all of ${name}`;
+  // What is added from the marketplace is the person's own, there too.
+  return team || verb === "Added"
+    ? `${verb} to ${name}`
+    : `${verb} for all of ${name}`;
 }

@@ -392,7 +392,11 @@ describe("AddToLibraryButton", () => {
       fireEvent.click(rows[2]);
       await waitFor(() => expect(add.called).toBe(1));
       expect(add.teamHeader).toBeNull();
-      await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(toastMocks.toast).toHaveBeenCalledWith(
+          expect.objectContaining({ title: "Added to Acme" }),
+        ),
+      );
       // Used this once: the button still says General.
       expect(getLastUsedTeam("org-1")).toBeNull();
       expect(
