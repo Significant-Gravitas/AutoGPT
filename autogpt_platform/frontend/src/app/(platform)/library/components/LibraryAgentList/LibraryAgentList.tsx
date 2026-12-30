@@ -184,7 +184,7 @@ export function LibraryAgentList({
         )}
 
       {!selectedFolderId && (
-        <div ref={tabsRef} data-slot="library-tabs" className="scroll-mt-20">
+        <div ref={tabsRef} data-slot="library-tabs" className="scroll-mt-4">
           <LibrarySubSection
             tabs={tabs}
             activeTab={activeTab}
@@ -242,7 +242,7 @@ export function LibraryAgentList({
           <ErrorCard
             context="workflows"
             responseError={{
-              message: "We couldn't load the company-wide workflows.",
+              message: "Couldn't load the company-wide workflows.",
             }}
             onRetry={() => void refetchCompanyWide()}
           />

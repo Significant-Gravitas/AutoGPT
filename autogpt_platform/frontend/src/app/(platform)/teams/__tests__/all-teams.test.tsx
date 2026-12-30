@@ -131,7 +131,7 @@ describe("All teams", () => {
     await group("Your teams");
     expect(
       screen.getByText(
-        "Workflows that belong to all of Acme, not to one team. Anyone here can run them.",
+        "Workflows that belong to all of Acme, not to one team. Anyone here can run and change them.",
       ),
     ).toBeDefined();
     // One is for a phone, where the whole band is the link.
@@ -263,9 +263,7 @@ describe("All teams", () => {
     );
     openPage();
 
-    expect(
-      await screen.findByText("Couldn't load the teams."),
-    ).toBeDefined();
+    expect(await screen.findByText("Couldn't load the teams.")).toBeDefined();
     expect(
       screen.getByRole("heading", { level: 1, name: "Acme" }),
     ).toBeDefined();

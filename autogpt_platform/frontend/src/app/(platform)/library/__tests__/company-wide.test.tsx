@@ -157,12 +157,12 @@ describe("The Company-wide tab", () => {
     [
       "the owner",
       NICHOLAS,
-      'Nothing company-wide yet. Save a workflow to "Acme · Company-wide" and everyone here can run it.',
+      'Nothing company-wide yet. Save a workflow to "Acme · Company-wide" and everyone here can run and change it.',
     ],
     [
       "an admin",
       ELENA,
-      'Nothing company-wide yet. Save a workflow to "Acme · Company-wide" and everyone here can run it.',
+      'Nothing company-wide yet. Save a workflow to "Acme · Company-wide" and everyone here can run and change it.',
     ],
     [
       "a member",
@@ -176,6 +176,32 @@ describe("The Company-wide tab", () => {
 
     expect(await screen.findByText(line)).toBeDefined();
     expect(screen.queryByText("Your library is empty")).toBeNull();
+  });
+
+  test("a search that finds nothing isn't an empty shelf", async () => {
+    serve([CHECKLIST]);
+    server.use(
+      http.get("/api/proxy/api/library/agents", ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const agents = params.has("search_term") ? [] : [CHECKLIST];
+        return HttpResponse.json({
+          agents,
+          pagination: { ...PAGE, total_items: agents.length },
+        });
+      }),
+    );
+    openPage("?tab=company-wide");
+    expect(await screen.findByText("New starter checklist")).toBeDefined();
+
+    await userEvent.type(
+      screen.getByPlaceholderText("Search workflows"),
+      "invoices",
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText("New starter checklist")).toBeNull(),
+    );
+    expect(screen.queryByText(/Nothing company-wide yet/)).toBeNull();
   });
 
   test("never says there is nothing when the list can't be read", async () => {
@@ -196,7 +222,7 @@ describe("The Company-wide tab", () => {
     openPage("?tab=company-wide");
 
     expect(
-      await screen.findByText("We couldn't load the company-wide workflows."),
+      await screen.findByText("Couldn't load the company-wide workflows."),
     ).toBeDefined();
     expect(screen.queryByText(/Nothing company-wide yet/)).toBeNull();
 

@@ -22,7 +22,7 @@ export function CompanyWideEmpty() {
         <Text variant="body" tone="muted" className="max-w-md text-balance">
           Nothing company-wide yet.{" "}
           {isOrgAdmin
-            ? `Save a workflow to "${orgName} · Company-wide" and everyone here can run it.`
+            ? `Save a workflow to "${orgName} · Company-wide" and everyone here can run and change it.`
             : `Workflows that belong to all of ${orgName}, not to one team, show here.`}
         </Text>
       )}
