@@ -110,6 +110,10 @@ function describeJoined(expertName: string, joined: HireTargets) {
   return `You and ${countTeams(joined.teams)} each have a ${expertName} now`;
 }
 
+function listFailures(outcomes: HireOutcome[]) {
+  return [...new Set(outcomes.flatMap(({ failures }) => failures))].join(", ");
+}
+
 /** What to say after a hire that includes a team, and who to try again for. */
 export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
   const joined = pickTargets(outcomes, ["joined", "unfinished"]);
@@ -126,24 +130,27 @@ export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
       isYou: failed.isYou,
       teams: [...failed.teams, ...full.teams],
     };
+    const again = pickTargets(outcomes, ["failed", "unfinished"]);
+    const details = [
+      first &&
+        `A team can have 20 experts at work. Fire one on ${fullName}'s Experts tab first.`,
+      isAnyone(unfinished) &&
+        `Some workflows didn't install: ${listFailures(outcomes)}.`,
+    ].filter(Boolean);
     const problem = isOnlyFull
       ? `${startSentence(fullName)} can't add another expert yet`
       : `Hiring for ${nameHired(refused)} didn't work.`;
     return {
       title: names ? `${names}. ${problem}` : problem,
-      detail: first
-        ? `A team can have 20 experts at work. Fire one on ${fullName}'s Experts tab first.`
-        : undefined,
+      detail: details.join(" ") || undefined,
       isGood: false,
-      retry: isAnyone(failed) ? failed : null,
+      retry: isAnyone(again) ? again : null,
     };
   }
   if (isAnyone(unfinished)) {
     return {
       title: `${names}, but some workflows didn't install`,
-      detail: [...new Set(outcomes.flatMap(({ failures }) => failures))].join(
-        ", ",
-      ),
+      detail: listFailures(outcomes),
       isGood: false,
       retry: unfinished,
     };

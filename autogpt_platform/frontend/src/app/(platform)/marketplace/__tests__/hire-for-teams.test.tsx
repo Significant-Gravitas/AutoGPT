@@ -28,6 +28,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExpertsSection } from "../components/ExpertsSection/ExpertsSection";
 import { ExpertPage } from "../experts/[expertId]/components/ExpertPage";
+import MarketplaceLayout from "../layout";
 
 const EXPERTS_URL = "*/api/orgs/org-acme/workspaces/:teamID/experts";
 
@@ -328,18 +329,22 @@ describe("Hiring for teams, from a card in the Marketplace", () => {
     useHireTargetStore
       .getState()
       .choose({ orgID: "org-acme", ids: ["Finance"] });
-    const { unmount } = renderList();
+    const { rerender, unmount } = render(
+      <MarketplaceLayout>
+        <ExpertsSection />
+      </MarketplaceLayout>,
+    );
     expect(
       await screen.findAllByRole("button", { name: "Hire for Finance" }),
     ).toHaveLength(2);
 
-    window.history.replaceState({}, "", "/marketplace/experts/template-remy");
-    unmount();
+    // Any other page of the Marketplace is no leaving.
+    window.history.replaceState({}, "", "/marketplace/skills");
+    rerender(<MarketplaceLayout>Skills</MarketplaceLayout>);
     expect(useHireTargetStore.getState().chosen).not.toBeNull();
 
-    const again = renderList();
     window.history.replaceState({}, "", "/home");
-    again.unmount();
+    unmount();
     expect(useHireTargetStore.getState().chosen).toBeNull();
   });
 

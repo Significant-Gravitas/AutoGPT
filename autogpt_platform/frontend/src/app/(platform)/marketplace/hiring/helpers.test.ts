@@ -164,4 +164,21 @@ describe("describeOutcome", () => {
     expect(detail).toBe("Calendar, Digest");
     expect(retry).toEqual(who(false, DESIGN));
   });
+
+  it.each([
+    ["failed" as const, who(false, DESIGN, PLATFORM), /^Some workflows/],
+    ["full" as const, who(false, DESIGN), /^A team can have 20 .* Some/],
+  ])(
+    "also finishes a setup beside a team that %s",
+    (status, again, sentences) => {
+      const { title, detail, retry } = describeOutcome("Remy", [
+        outcome(who(false, DESIGN), "unfinished", ["Calendar"]),
+        outcome(who(false, PLATFORM), status),
+      ]);
+      expect(title).toMatch(/^Remy joined Design\. /);
+      expect(detail).toMatch(sentences);
+      expect(detail).toContain("Some workflows didn't install: Calendar.");
+      expect(retry).toEqual(again);
+    },
+  );
 });

@@ -4,7 +4,6 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Button } from "@/components/atoms/Button/Button";
 import { useExpertsLabels } from "@/services/experts/experts-label";
 import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
-import { ForgetHireTarget } from "../../hiring/ForgetHireTarget";
 import { SectionHeader } from "../SectionHeader";
 import { ExpertCard } from "./components/ExpertCard";
 import { useExpertsSection } from "./useExpertsSection";
@@ -51,7 +50,6 @@ export function ExpertsSection({ category }: Props) {
 
   return (
     <section id="experts" className="mb-20 scroll-mt-24">
-      <ForgetHireTarget />
       <SectionHeader
         title={labels.meetTitle}
         subtitle={labels.meetLine}
