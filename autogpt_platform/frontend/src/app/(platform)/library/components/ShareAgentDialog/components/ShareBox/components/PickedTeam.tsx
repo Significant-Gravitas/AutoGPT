@@ -16,7 +16,8 @@ import { TeamRow } from "@/components/molecules/TeamRow/TeamRow";
 import type { Team } from "@/services/org-team/store";
 
 import { GrantCapability } from "../../../helpers";
-import type { Terms } from "../useShareActions";
+import type { Terms } from "../useShareRequests";
+import { ChoiceWords } from "./ChoiceWords";
 
 const LONGEST_NAME_ON_BUTTON = 24;
 
@@ -26,7 +27,7 @@ interface Props {
   isSharing: boolean;
   hasFailed: boolean;
   onChangeTeam: () => void;
-  onShare: (terms: Terms) => void;
+  onShare: (terms: Omit<Terms, "version">) => void;
 }
 
 /** What a team will get, checked before it gets it. */
@@ -148,23 +149,5 @@ export function ShareFailed() {
     >
       We couldn&apos;t share it. Try again.
     </Text>
-  );
-}
-
-interface ChoiceWordsProps {
-  title: string;
-  line: string;
-}
-
-function ChoiceWords({ title, line }: ChoiceWordsProps) {
-  return (
-    <span className="flex min-w-0 flex-1 flex-col">
-      <Text as="span" variant="body" weight="medium" className="break-words">
-        {title}
-      </Text>
-      <Text as="span" variant="small" tone="muted">
-        {line}
-      </Text>
-    </span>
   );
 }

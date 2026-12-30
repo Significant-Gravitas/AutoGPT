@@ -166,13 +166,13 @@ export function describeOwner(args: {
   return { teamId, team, isTeams, isYours, line };
 }
 
-/** The teams that can still get it: not those that have it, nor its own. */
+/** The teams that can still get it: not those with a row, nor its own. */
 export function teamsWithoutIt(args: {
   teams: Team[];
-  grants: GrantResponse[];
+  rows: SharedRow[];
   ownTeamId: string | null;
 }) {
-  const having = new Set(args.grants.map((grant) => grant.principal_id));
+  const having = new Set(args.rows.map(({ grant }) => grant.principal_id));
   return args.teams.filter(
     ({ id }) => id !== args.ownTeamId && !having.has(id),
   );
@@ -186,6 +186,32 @@ export function sortForSharing(teams: Team[]) {
       (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) ||
       a.name.localeCompare(b.name),
   );
+}
+
+export interface SharedRow {
+  grant: GrantResponse;
+  isStopped: boolean;
+}
+
+/** The teams that have the workflow, oldest first, and in their old places
+ *  those that lost it since the box opened. */
+export function shareRows(
+  grants: GrantResponse[],
+  stopped: GrantResponse[],
+): SharedRow[] {
+  const placeOf = (grant: GrantResponse) =>
+    new Date(
+      (
+        stopped.find((old) => old.principal_id === grant.principal_id) ?? grant
+      ).created_at,
+    ).getTime();
+  const gone = stopped.filter(
+    (old) => !grants.some((grant) => grant.principal_id === old.principal_id),
+  );
+  return [
+    ...grants.map((grant) => ({ grant, isStopped: false })),
+    ...gone.map((grant) => ({ grant, isStopped: true })),
+  ].sort((a, b) => placeOf(a.grant) - placeOf(b.grant));
 }
 
 const MOST_PILLS = 6;

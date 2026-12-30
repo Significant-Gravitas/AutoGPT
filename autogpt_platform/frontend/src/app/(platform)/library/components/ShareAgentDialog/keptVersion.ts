@@ -3,43 +3,66 @@ import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse
 import { formatDayInSentence } from "@/lib/utils/time";
 
 type Version = Pick<GraphModel, "version" | "is_active" | "created_at">;
-type Kept = Pick<
+type Terms = Pick<
   GrantResponse,
   "agent_graph_version" | "follow_latest" | "created_at"
 >;
 
-/** What a team's row says it has: "gets every change", "as it is today", "as
- *  it was on Dec 11". Null while the workflow's history isn't known. */
-export function describeKept(kept: Kept, versions: Version[], now: Date) {
-  if (kept.follow_latest) return "gets every change";
+/** What a team has of a workflow. `words` say it: "gets every change", "as it
+ *  is today", "as it was on Dec 11"; `since` is that day alone, "Dec 11". */
+export type Kept =
+  | { kind: "every-change"; words: string }
+  | { kind: "today"; words: string }
+  | { kind: "older"; words: string; since: string }
+  /** The workflow's history isn't known. */
+  | { kind: "unknown"; words: null };
+
+export function describeKept(
+  terms: Terms,
+  versions: Version[],
+  now: Date,
+): Kept {
+  if (terms.follow_latest)
+    return { kind: "every-change", words: "gets every change" };
   const current = currentVersion(versions);
-  if (!current) return null;
-  if (current.version === kept.agent_graph_version) return "as it is today";
-  const day = keptDay(kept, versions, now);
-  return day && `as it was ${day}`;
+  const kept = versions.find((v) => v.version === terms.agent_graph_version);
+  if (!current || !kept) return { kind: "unknown", words: null };
+  if (current.version === kept.version)
+    return { kind: "today", words: "as it is today" };
+  const day = formatDayInSentence(dayToName(terms, kept, versions), now);
+  if (day === "today")
+    return {
+      kind: "older",
+      words: "as it was earlier today",
+      since: "earlier today",
+    };
+  return {
+    kind: "older",
+    words: day === "yesterday" ? "as it was yesterday" : `as it was on ${day}`,
+    since: day,
+  };
+}
+
+/** What "keeps it" stands for in the choice against every change: what the
+ *  team has, or coming from every change, the workflow as it is today. */
+export function keptIfNotEveryChange(kept: Kept) {
+  return kept.kind === "older" ? kept.words : "as it is today";
 }
 
 export function currentVersion(versions: Version[]) {
   return versions.find((version) => version.is_active) ?? versions[0];
 }
 
-/** The day to name for what a team keeps: the day it was shared, if it had
- *  that version then, else the day that version was saved. Sending a team the
- *  changes or undoing a stop leaves the two days apart. */
-function keptDay(kept: Kept, versions: Version[], now: Date) {
-  const version = versions.find((v) => v.version === kept.agent_graph_version);
-  if (!version) return null;
-  const savedAt = new Date(version.created_at).getTime();
-  const sharedAt = new Date(kept.created_at).getTime();
-  const replacedAt = versions
-    .filter((v) => (v.version ?? 0) > kept.agent_graph_version)
-    .map((v) => new Date(v.created_at).getTime());
-  const wasCurrentWhenShared =
-    sharedAt >= savedAt && replacedAt.every((time) => sharedAt < time);
-  const day = formatDayInSentence(
-    new Date(wasCurrentWhenShared ? sharedAt : savedAt),
-    now,
+/** The day it was shared, if it had that version then, else the day that
+ *  version was saved. Sending a team the changes or undoing a stop leaves the
+ *  two days apart. */
+function dayToName(terms: Terms, kept: Version, versions: Version[]) {
+  const savedAt = new Date(kept.created_at);
+  const sharedAt = new Date(terms.created_at);
+  const wasReplaced = versions.some(
+    (v) =>
+      (v.version ?? 0) > terms.agent_graph_version &&
+      new Date(v.created_at) <= sharedAt,
   );
-  if (day === "today") return "earlier today";
-  return day === "yesterday" ? day : `on ${day}`;
+  return sharedAt >= savedAt && !wasReplaced ? sharedAt : savedAt;
 }

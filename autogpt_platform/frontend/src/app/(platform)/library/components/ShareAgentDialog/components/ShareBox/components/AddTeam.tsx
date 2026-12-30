@@ -7,7 +7,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import type { Team } from "@/services/org-team/store";
 
 import { pickPills } from "../../../helpers";
-import type { Terms } from "../useShareActions";
+import type { Terms } from "../useShareRequests";
 import { BoxLabel } from "./BoxLabel";
 import { PickedTeam, ShareFailed } from "./PickedTeam";
 import { TeamPill } from "./TeamPill";
@@ -20,7 +20,7 @@ interface Props {
   isSharing: boolean;
   hasFailed: boolean;
   onPickAnother: () => void;
-  onShare: (teamId: string, terms: Terms) => Promise<boolean>;
+  onShare: (teamId: string, terms: Omit<Terms, "version">) => Promise<boolean>;
 }
 
 export function AddTeam({
@@ -45,7 +45,7 @@ export function AddTeam({
     onPickAnother();
   }
 
-  async function handleShare(teamId: string, terms: Terms) {
+  async function handleShare(teamId: string, terms: Omit<Terms, "version">) {
     if (await onShare(teamId, terms)) setPickedId(null);
   }
 

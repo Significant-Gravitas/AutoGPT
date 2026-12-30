@@ -27,12 +27,7 @@ import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeTeam } from "@/services/org-team/normalize";
 import { useQueryClient } from "@tanstack/react-query";
 
-import {
-  describeOwner,
-  sortForSharing,
-  shareView,
-  teamsWithoutIt,
-} from "../../helpers";
+import { describeOwner, shareView } from "../../helpers";
 
 /** What the box shows: who has the workflow, whose it is, and who may still
  *  get it. */
@@ -122,9 +117,6 @@ export function useShareBox(orgId: string, graphId: string) {
     teams,
     versions,
     owner,
-    addableTeams: sortForSharing(
-      teamsWithoutIt({ teams, grants, ownTeamId: owner.teamId }),
-    ),
     isRetrying: grantsQuery.isFetching || teamsQuery.isFetching,
     retry: () => {
       void grantsQuery.refetch();
