@@ -43,6 +43,7 @@ export function ChooseOrganizationDialog({
   // Read, not asked for with a save: that would give the plan at once if only
   // one of theirs were left.
   const accountQuery = useCheckedAccount(setup.email);
+  const owned = accountQuery.data ? getOwned(accountQuery.data) : [];
   const organizations = accountQuery.data
     ? getOwnedWithoutPlan(accountQuery.data).map((org) => ({
         id: org.org_id,
@@ -52,9 +53,7 @@ export function ChooseOrganizationDialog({
   const whose = possessive(nameInTitle(setup.organization_name));
   // With one of theirs there, the server would take a setup without a name to
   // be for that one.
-  const canLeaveToThem =
-    isAnother &&
-    (!accountQuery.data || getOwned(accountQuery.data).length === 0);
+  const canLeaveToThem = isAnother && owned.length === 0;
   const isReady =
     destination !== null &&
     (destination.kind === "theirs" ||
@@ -127,7 +126,7 @@ export function ChooseOrganizationDialog({
               ? canLeaveToThem
                 ? "You name it, or leave it to them."
                 : "You name it."
-              : describeNewOne(organizations.length)
+              : describeNewOne(owned.length)
           }
           disabled={saving.isSending}
         />

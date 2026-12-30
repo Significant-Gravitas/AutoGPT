@@ -90,6 +90,8 @@ function writeMessage(step: NextStep, terms: MessageTerms, staff: User | null) {
 
 function writeBody(step: NextStep, terms: MessageTerms) {
   const { email, organizationName } = terms;
+  // Where the setup was saved, which is where the buyer has to go.
+  const site = window.location.host;
   const plan = getBuyerPlanName(terms.tier);
   const seats = pluralize(terms.seats, "seat");
   const credits = terms.credits
@@ -105,7 +107,7 @@ function writeBody(step: NextStep, terms: MessageTerms) {
   switch (step) {
     case "sign-up": {
       const steps = [
-        `1. Sign up at platform.agpt.co with exactly this address: ${email}`,
+        `1. Sign up at ${site} with exactly this address: ${email}`,
         "2. Verify it from the email we send you.",
       ];
       const terms = [seats, until, credits ? `with ${credits}` : null];
@@ -133,11 +135,11 @@ function writeBody(step: NextStep, terms: MessageTerms) {
       ];
     case "create":
       return [
-        `Your AutoGPT ${plan} is waiting. Sign in at platform.agpt.co with ${email} and press "Create organization". It starts with ${all}.`,
+        `Your AutoGPT ${plan} is waiting. Sign in at ${site} with ${email} and press "Create organization". It starts with ${all}.`,
       ];
     case "sign-in":
       return [
-        `Your AutoGPT ${plan} is ready. Sign in at platform.agpt.co with ${email}.`,
+        `Your AutoGPT ${plan} is ready. Sign in at ${site} with ${email}.`,
         `${organizationName} is there, with ${all}, ${until}.${terms.isNewOrganization ? " Home asks who is joining you." : ""}`,
       ];
   }

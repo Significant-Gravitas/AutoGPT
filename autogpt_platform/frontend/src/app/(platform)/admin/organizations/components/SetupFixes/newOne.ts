@@ -1,7 +1,6 @@
-/** Under "A new one", by how many of theirs have no plan. */
-export function describeNewOne(count: number) {
-  if (count === 1) return "They keep the one they made, and get a second.";
-  return count === 2
+/** Under "A new one", by how many they own already, if that is known. */
+export function describeNewOne(owned?: number) {
+  return owned === 2
     ? "They keep both, and get a third."
-    : "They keep those they made, and get another.";
+    : "They keep what they have, and get another.";
 }

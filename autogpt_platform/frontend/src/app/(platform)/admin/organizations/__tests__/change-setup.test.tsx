@@ -163,7 +163,7 @@ describe("Change this setup", () => {
         ).toHaveProperty("disabled", true),
       );
       fireEvent.keyDown(document.body, { key: "Escape" });
-      expect(dialog.getByLabelText("Seats")).toBeDefined();
+      expect(await findDialog("Change this setup")).toBeDefined();
     } finally {
       release();
     }

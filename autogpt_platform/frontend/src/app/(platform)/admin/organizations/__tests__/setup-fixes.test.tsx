@@ -118,7 +118,7 @@ describe("Fixing a stuck setup", () => {
     ).toEqual([
       "RedbrickThey made this one. It has no plan.",
       "Redbrick HomesThey made this one too. It has no plan.",
-      "A new oneThey keep both, and get a third.",
+      "A new oneThey keep what they have, and get another.",
     ]);
     expect(sent).toEqual([]);
     press(dialog, "Give it to Redbrick Homes");
@@ -226,6 +226,20 @@ describe("Fixing a stuck setup", () => {
     expect(
       await dialog.findByText(
         "They have signed up. Acme is created now, with everything above.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("doesn't promise an organization whose name they use by now", async () => {
+    accounts({ email: EMAIL, organizations: [owned("ACME", PLANNED)] });
+    await openFix("ended", "Change last day", {
+      ends_at: "2026-12-01T00:00:00Z",
+    });
+    const dialog = await findDialog("Move Acme's last day");
+
+    expect(
+      await dialog.findByText(
+        "They have signed up. They have an organization called Acme already, so this needs another name next.",
       ),
     ).toBeDefined();
   });

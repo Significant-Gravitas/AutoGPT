@@ -3,6 +3,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { type FormEvent, useEffect } from "react";
+import { getOwned } from "../../AddressCheck/checkAddress";
 import { OrganizationField } from "../../PlanFields/OrganizationField";
 import { PlanFields } from "../../PlanFields/PlanFields";
 import { DestinationPicker } from "../../SetupFixes/components/DestinationPicker";
@@ -15,6 +16,8 @@ const ID_PREFIX = "set-up";
 
 export function PlanStep({ customer }: { customer: SetUpCustomerState }) {
   const { form, theirs, focus } = customer;
+  const { account } = customer.check;
+  const owned = account ? getOwned(account).length : undefined;
 
   // A refusal opens the step at the field it is about.
   useEffect(() => {
@@ -47,7 +50,7 @@ export function PlanStep({ customer }: { customer: SetUpCustomerState }) {
                 organizations={theirs}
                 value={customer.destination}
                 onChange={customer.choose}
-                newNote={describeNewOne(theirs.length)}
+                newNote={describeNewOne(owned)}
               />
             </div>
           ) : (

@@ -59,8 +59,8 @@ export function CustomerPanel({
         aria-describedby={undefined}
         className={
           isWide
-            ? "w-[34rem] overflow-y-auto sm:max-w-[34rem]"
-            : "w-[30rem] overflow-y-auto sm:max-w-[30rem]"
+            ? "w-[34rem] max-w-full overflow-y-auto sm:max-w-[34rem]"
+            : "w-[30rem] max-w-full overflow-y-auto sm:max-w-[30rem]"
         }
       >
         {/* Keeps the customer's address out of what clicks and replays record. */}
