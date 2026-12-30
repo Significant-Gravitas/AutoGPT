@@ -21,7 +21,7 @@ export function ExpertHireCard({ expert, firstName, actions }: Props) {
 
   return (
     <aside className="rounded-2xl bg-surface p-5 smooth-shadow-ring-sm">
-      <div className="[&_a]:w-full [&_button]:w-full">{actions}</div>
+      {actions}
 
       <ul className="mt-5 flex flex-col gap-2.5">
         <Perk icon={CheckmarkCircle02Icon}>No extra cost</Perk>
@@ -42,7 +42,7 @@ export function ExpertHireCard({ expert, firstName, actions }: Props) {
           Included with your plan
         </h2>
         <p className="mt-1.5 text-body leading-6 text-foreground-secondary">
-          {`Hiring ${firstName} costs nothing extra. Their work draws on your existing balance`}
+          {`Hiring ${firstName} costs nothing extra. ${words.drawsOn(firstName)}`}
           {weeklyBudget
             ? `, capped at ${creditsToUsdLabel(weeklyBudget)} a week${words.changeLimitLater}`
             : "."}

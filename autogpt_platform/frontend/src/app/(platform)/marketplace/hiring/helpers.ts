@@ -1,0 +1,148 @@
+import {
+  nameInSentence,
+  startSentence,
+} from "@/components/molecules/TeamRow/helpers";
+import { listNames } from "@/services/experts/team-managers";
+import type { Team } from "@/services/org-team/store";
+import type { HireTargets } from "./useHireFor";
+
+/** The green mark: "Yours", "Platform's", "Yours and Platform's". */
+export function describeOwners(teams: Team[], isYours: boolean) {
+  const [team] = teams;
+  const owners =
+    teams.length > 1
+      ? `${teams.length} teams'`
+      : team
+        ? `${team.name}'s`
+        : null;
+  return [isYours ? "Yours" : null, owners].filter(Boolean).join(" and ");
+}
+
+/** "Hire", "Hire for Platform", "Hire for you and 2 teams". */
+export function hireLabel({ isYou, teams }: HireTargets) {
+  if (teams.length === 0) return "Hire";
+  const name = teams[0].team.name;
+  const who =
+    teams.length > 1
+      ? `${teams.length} teams`
+      : nameInSentence(name) === name
+        ? name
+        : "this team";
+  return isYou ? `Hire for you and ${who}` : `Hire for ${who}`;
+}
+
+/** Who a sentence about several is about. A long name is said in full there:
+ *  "the team" wouldn't say which one. */
+export function nameHired({ isYou, teams }: HireTargets) {
+  if (!isYou && teams.length === 1) return nameInSentence(teams[0].team.name);
+  return listNames([
+    ...(isYou ? ["you"] : []),
+    ...teams.map(({ team }) => team.name),
+  ]);
+}
+
+/** Who will have the expert, and whose connections it uses. */
+export function describeHire(expertName: string, targets: HireTargets) {
+  const { isYou, teams } = targets;
+  if (isYou && teams.length > 0) {
+    const others =
+      teams.length === 1 ? teams[0].team.name : `${teams.length} teams`;
+    return `You and ${others} each get your own ${expertName}, with your own connections and weekly limit.`;
+  }
+  if (isYou) {
+    return `Only you can use ${expertName}. ${expertName} uses your connections.`;
+  }
+  if (teams.length > 2) {
+    return `Each team gets its own ${expertName}, with its own connections and weekly limit.`;
+  }
+  if (teams.length === 2) {
+    return `${nameHired(targets)} each get their own ${expertName}, with their own connections and weekly limit.`;
+  }
+  return teams.length === 1 ? describeOneTeam(expertName, teams[0]) : null;
+}
+
+function describeOneTeam(
+  expertName: string,
+  { team, canChat }: HireTargets["teams"][number],
+) {
+  const name = nameInSentence(team.name);
+  const count = team.memberCount ?? 0;
+  const everyone =
+    count > 1 ? `All ${count} members of ${name}` : `Everyone in ${name}`;
+  const uses = `${expertName} uses ${name}'s connections.`;
+  return canChat
+    ? `${everyone} can use ${expertName}. ${uses}`
+    : `${everyone} will see ${expertName}. Chat with a team's expert is not ready yet. ${uses}`;
+}
+
+export type HireStatus = "joined" | "unfinished" | "failed" | "full";
+
+export interface HireOutcome {
+  /** The part of the hire this is about: the person, or one team. */
+  targets: HireTargets;
+  status: HireStatus;
+  /** Workflows that didn't install. */
+  failures: string[];
+}
+
+function pickTargets(outcomes: HireOutcome[], statuses: HireStatus[]) {
+  const some = outcomes.filter(({ status }) => statuses.includes(status));
+  return {
+    isYou: some.some(({ targets }) => targets.isYou),
+    teams: some.flatMap(({ targets }) => targets.teams),
+  };
+}
+
+function isAnyone({ isYou, teams }: HireTargets) {
+  return isYou || teams.length > 0;
+}
+
+/** What to say after a hire that includes a team, and who to try again for. */
+export function describeOutcome(expertName: string, outcomes: HireOutcome[]) {
+  const joined = pickTargets(outcomes, ["joined", "unfinished"]);
+  const failed = pickTargets(outcomes, ["failed"]);
+  const full = pickTargets(outcomes, ["full"]);
+  const unfinished = pickTargets(outcomes, ["unfinished"]);
+  const names = isAnyone(joined)
+    ? `${expertName} joined ${nameHired(joined)}`
+    : "";
+
+  if (isAnyone(failed) || full.teams.length > 0) {
+    const [first] = full.teams;
+    const isOnlyFull = full.teams.length === 1 && !isAnyone(failed);
+    const fullName = first ? nameInSentence(first.team.name) : "";
+    const refused = {
+      isYou: failed.isYou,
+      teams: [...failed.teams, ...full.teams],
+    };
+    const problem = isOnlyFull
+      ? `${startSentence(fullName)} can't add another expert yet`
+      : `Hiring for ${nameHired(refused)} didn't work.`;
+    return {
+      title: names ? `${names}. ${problem}` : problem,
+      detail: first
+        ? `A team can have 20 experts at work. Fire one on ${fullName}'s Experts tab first.`
+        : undefined,
+      isGood: false,
+      retry: isAnyone(failed) ? failed : null,
+    };
+  }
+  if (isAnyone(unfinished)) {
+    return {
+      title: `${names}, but some workflows didn't install`,
+      detail: [...new Set(outcomes.flatMap(({ failures }) => failures))].join(
+        ", ",
+      ),
+      isGood: false,
+      retry: unfinished,
+    };
+  }
+  return {
+    title: names,
+    detail: joined.teams.some(({ canChat }) => !canChat)
+      ? "Chat with a team's expert is not ready yet."
+      : undefined,
+    isGood: true,
+    retry: null,
+  };
+}

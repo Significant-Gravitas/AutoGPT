@@ -114,6 +114,7 @@ export default function TeamPage() {
           actions={
             <TeamHeaderActions
               isReadOnly={isReadOnly}
+              onHire={teamSection.chooseHire}
               search={
                 searchToggle && {
                   isOpen: searchToggle.isOpen,

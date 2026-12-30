@@ -1,4 +1,5 @@
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import { JUST_YOU, useHireTargetStore } from "@/services/experts/hire-target";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import {
   type Org,
@@ -13,6 +14,7 @@ import { useState } from "react";
 export function useTeamSection(company: Org | null) {
   const allTeams = useOrgTeamStore((state) => state.teams);
   const listedTeamIDs = useOrgTeamStore((state) => state.listedTeamIDs);
+  const chooseTarget = useHireTargetStore((state) => state.choose);
   const [pickedID, setPickedID] = useState<string | null>(null);
 
   const teams = company
@@ -42,6 +44,13 @@ export function useTeamSection(company: Org | null) {
     // where another team is picked.
     team: !isClosed && (experts || isError || pickedID) ? team : null,
     pick: setPickedID,
+    /** The Marketplace then hires for the team shown here, if the person may. */
+    chooseHire: () => {
+      if (!company || !team || !rest.permissions) return;
+      const id =
+        rest.permissions.can_manage && !team.isDefault ? team.id : JUST_YOU;
+      chooseTarget({ orgID: company.id, ids: [id] });
+    },
   };
 }
 

@@ -1,0 +1,136 @@
+import {
+  getListTeamExpertsQueryKey,
+  useHireTeamExpert,
+} from "@/app/api/__generated__/endpoints/experts/experts";
+import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
+import { okData } from "@/app/api/helpers";
+import { getExpertLimitCode } from "@/app/(platform)/raise/helpers";
+import { Button } from "@/components/atoms/Button/Button";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { toast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { trackFunnel } from "@/services/experts/experts-analytics";
+import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
+import { useHireExpert } from "@/services/experts/scoped-mutations";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { describeOutcome, type HireOutcome } from "./helpers";
+import { type HireTargets, type HiringTeam, useHireFor } from "./useHireFor";
+
+interface Args {
+  expert: { id: string; name: string };
+  isYours: boolean;
+  /** Today's hire for the person alone, which ends in the expert's chat. */
+  hireForYou: () => void;
+}
+
+/** Hires an expert for whoever is ticked: each of them gets their own, by a
+ *  request of their own. */
+export function useHiring({ expert, isYours, hireForYou }: Args) {
+  const queryClient = useQueryClient();
+  const hireFor = useHireFor({ templateID: expert.id, isYours });
+  const [isHiring, setIsHiring] = useState(false);
+  const { mutateAsync: hireForTeam } = useHireTeamExpert({
+    request: getTenantRequestInit(hireFor.company?.id ?? null, null),
+  });
+  const { mutateAsync: hireOwn } = useHireExpert();
+
+  async function askForTeam(option: HiringTeam): Promise<HireOutcome> {
+    const targets = { isYou: false, teams: [option] };
+    const { team } = option;
+    try {
+      const response = await hireForTeam({
+        orgId: team.orgId,
+        wsId: team.id,
+        data: { template_id: expert.id },
+      });
+      const hired = okData(response)?.expert;
+      const isUnfinished = hired?.setup_status === "failed";
+      return {
+        targets,
+        status: isUnfinished ? "unfinished" : "joined",
+        failures: hired?.setup_failures ?? [],
+      };
+    } catch (error) {
+      const isFull =
+        error instanceof ApiError &&
+        getExpertLimitCode(error.response) === "active_expert_limit";
+      return { targets, status: isFull ? "full" : "failed", failures: [] };
+    }
+  }
+
+  async function askForYou(): Promise<HireOutcome> {
+    const targets = { isYou: true, teams: [] };
+    trackFunnel("hire_started", {
+      template_id: expert.id,
+      surface: "expert_page",
+    });
+    try {
+      await hireOwn({
+        data: { template_id: expert.id, surface: "expert_page" },
+      });
+      return { targets, status: "joined", failures: [] };
+    } catch {
+      return { targets, status: "failed", failures: [] };
+    }
+  }
+
+  async function hireForAll(targets: HireTargets): Promise<boolean> {
+    setIsHiring(true);
+    const outcomes = await Promise.all([
+      ...(targets.isYou ? [askForYou()] : []),
+      ...targets.teams.map(askForTeam),
+    ]);
+    await Promise.all([
+      targets.isYou ? invalidateExpertRosterQueries(queryClient) : null,
+      ...targets.teams.map(({ team }) =>
+        queryClient.invalidateQueries({
+          queryKey: getListTeamExpertsQueryKey(team.orgId, team.id),
+        }),
+      ),
+      queryClient.invalidateQueries({
+        queryKey: getGetHomeDashboardQueryKey(),
+      }),
+    ]);
+    setIsHiring(false);
+    return endHire(expert.name, outcomes, (again) => void hireForAll(again));
+  }
+
+  return {
+    hireFor,
+    isHiring,
+    /** True once nobody is left to hire for: the list may close. */
+    hire: async () => {
+      const { targets } = hireFor;
+      if (targets.teams.length > 0) return hireForAll(targets);
+      if (targets.isYou) hireForYou();
+      return true;
+    },
+  };
+}
+
+export type Hiring = ReturnType<typeof useHiring>;
+
+// The ending of a hire for teams. It goes to the first team's Experts tab, with
+// what the expert may use open over it, once that tab is there.
+function endHire(
+  expertName: string,
+  outcomes: HireOutcome[],
+  onRetry: (targets: HireTargets) => void,
+) {
+  const { title, detail, isGood, retry } = describeOutcome(
+    expertName,
+    outcomes,
+  );
+  toast({
+    title,
+    description: detail,
+    variant: isGood ? "success" : "destructive",
+    action: retry ? (
+      <Button variant="secondary" size="small" onClick={() => onRetry(retry)}>
+        Try again
+      </Button>
+    ) : undefined,
+  });
+  return isGood;
+}

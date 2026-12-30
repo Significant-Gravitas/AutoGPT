@@ -21,6 +21,7 @@ import { useExpertPage } from "../useExpertPage";
 import { ExpertAbout } from "./ExpertAbout";
 import { ExpertAccess } from "./ExpertAccess";
 import { ExpertDayOne } from "./ExpertDayOne";
+import { ForgetHireTarget } from "../../../hiring/ForgetHireTarget";
 import { ExpertHireActions } from "./ExpertHireActions";
 import { ExpertHireCard } from "./ExpertHireCard";
 import { ExpertHeroBand, ExpertHeroIdentity } from "./ExpertPageHeader";
@@ -129,6 +130,7 @@ export function ExpertPage() {
 
   return (
     <main className={MAIN_CLASS}>
+      <ForgetHireTarget />
       <BackToMarketplaceLink />
       <ExpertHeroBand expert={expert} />
       {/* One grid for the hero's text, the hire card and the story. On wide
