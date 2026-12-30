@@ -7,7 +7,7 @@ import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { formatCreditCount, formatDollars, parseDollars } from "../../dollars";
-import { isRefusal } from "../../failures";
+import { describeFailure, isRefusal } from "../../failures";
 import { refreshOrganizations } from "../../refresh";
 import { useSending } from "../../useSending";
 
@@ -53,23 +53,22 @@ export function useAddCredits({ org, onClose }: Args) {
         );
         if (!grant) throw new Error("The credits' answer has no result");
         setIsUnknown(false);
-        const balance = `${formatCreditCount(grant.balance)} (${formatDollars(grant.balance)})`;
         if (!grant.granted) {
           setNotice(
-            `Credits for ${grant.reference} were already added, so nothing changed. The balance is ${balance}.`,
+            `Credits for ${grant.reference} were already added, so nothing changed. ${org.name} has ${formatDollars(grant.balance)}.`,
           );
           return;
         }
         toast({
           title: `Added ${formatDollars(credits)} to ${org.name}`,
-          description: `The balance is now ${balance}.`,
+          description: `The balance is now ${formatCreditCount(grant.balance)} (${formatDollars(grant.balance)}).`,
           variant: "success",
         });
         onClose();
       } catch (addError) {
         if (isRefusal(addError)) {
           setIsUnknown(false);
-          setError(addError.message);
+          setError(describeFailure(addError, ""));
           return;
         }
         setIsUnknown(true);
