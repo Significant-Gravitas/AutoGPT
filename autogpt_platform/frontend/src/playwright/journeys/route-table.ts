@@ -396,7 +396,7 @@ export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
     sampledIn: "own data",
     sample: "a workflow the journey makes",
   },
-  "/team/[expertId]": {
+  "/experts/[expertId]": {
     sampledIn: "own data",
     sample: "an expert the journey hires",
   },

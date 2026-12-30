@@ -29,7 +29,7 @@ describe("SkillLoadedCard", () => {
     ).toBeDefined();
     const link = screen.getByRole("link", { name: "View change" });
     expect(link.getAttribute("href")).toBe(
-      "/team/expert-1?tab=skills&skill=csv-import-checks&version=ver-3",
+      "/experts/expert-1?tab=skills&skill=csv-import-checks&version=ver-3",
     );
   });
 
