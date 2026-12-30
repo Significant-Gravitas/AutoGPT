@@ -40,6 +40,22 @@ export function isTeamOrg(state: ActiveOrgScope): boolean {
   );
 }
 
+export function activeOrganizationName(state: {
+  activeOrgID: string | null;
+  orgs: { id: string; name: string }[];
+}) {
+  return state.orgs.find((org) => org.id === state.activeOrgID)?.name ?? "";
+}
+
+const LONGEST_NAME_IN_SENTENCE = 24;
+
+/** Whose connections the organization's are, in a sentence: "Acme's". */
+export function organizationPossessive(name: string) {
+  return name && name.length <= LONGEST_NAME_IN_SENTENCE
+    ? `${name}'s`
+    : "the organization's";
+}
+
 // Offered in a team organization where the person is in a team; a personal
 // workspace has no one to share with. The store lists the teams the person
 // belongs to, and the dialog offers every team they can see. Whether they may

@@ -34,9 +34,11 @@ export function TeamSearch({ teams, organizationName, onPick }: Props) {
         placeholder="Search teams"
       />
       {found.length === 0 ? (
-        <Text variant="small" tone="muted" role="status" className="py-2">
-          No team matches “{query.trim()}”.
-        </Text>
+        <div className="py-2">
+          <Text variant="small" tone="muted" role="status">
+            No team matches “{query.trim()}”.
+          </Text>
+        </div>
       ) : (
         <ul className="flex max-h-96 flex-col divide-y divide-separator overflow-y-auto">
           {found.map((team) => (

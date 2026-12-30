@@ -38,9 +38,11 @@ export function OwnerRow({ owner, organizationName }: Props) {
         />
       )}
       {isTeams || !team ? (
-        <Text variant="small" tone="muted" className="shrink-0 px-2">
-          Can change it
-        </Text>
+        <div className="shrink-0 px-2">
+          <Text variant="small" tone="muted">
+            Can change it
+          </Text>
+        </div>
       ) : null}
     </li>
   );

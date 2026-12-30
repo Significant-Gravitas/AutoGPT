@@ -8,7 +8,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
-import { isTeamOrg } from "../ShareAgentDialog/helpers";
+import { activeOrganizationName, isTeamOrg } from "../ShareAgentDialog/helpers";
 
 const SHOWN_AT_FIRST = 6;
 
@@ -16,6 +16,7 @@ export function useSharedWithTeamsSection() {
   const orgId = useOrgTeamStore((s) => s.activeOrgID);
   const allTeams = useOrgTeamStore((s) => s.teams);
   const inTeamOrg = useOrgTeamStore(isTeamOrg);
+  const organizationName = useOrgTeamStore(activeOrganizationName);
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const [isExpanded, setIsExpanded] = useState(false);
   const teams = allTeams.filter((team) => team.orgId === orgId);
@@ -35,6 +36,7 @@ export function useSharedWithTeamsSection() {
 
   return {
     orgId,
+    organizationName,
     grants,
     shownGrants: isExpanded ? grants : grants.slice(0, SHOWN_AT_FIRST),
     teamOf: (grant: ReceivedGrantResponse) =>

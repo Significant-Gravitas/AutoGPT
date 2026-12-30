@@ -5,7 +5,11 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { cannotShareCopy, whoMayShare } from "../../helpers";
+import {
+  activeOrganizationName,
+  cannotShareCopy,
+  whoMayShare,
+} from "../../helpers";
 import { JoinTeamToShare } from "../JoinTeamToShare/JoinTeamToShare";
 import { AddTeam } from "./components/AddTeam";
 import { OwnConnections } from "./components/OwnConnections";
@@ -29,9 +33,7 @@ export function ShareBox({ agent, orgId }: Props) {
     refresh: box.refresh,
     refreshTeams: box.refreshTeams,
   });
-  const organizationName = useOrgTeamStore(
-    (state) => state.orgs.find((org) => org.id === orgId)?.name ?? "",
-  );
+  const organizationName = useOrgTeamStore(activeOrganizationName);
   const { view, grants } = box;
   const failedTeamHasIt = grants.some(
     (grant) => grant.principal_id === actions.failedTeamId,
@@ -111,7 +113,7 @@ export function ShareBox({ agent, orgId }: Props) {
           })}
         </Text>
       ) : null}
-      <OwnConnections />
+      <OwnConnections organizationName={organizationName} />
     </div>
   );
 }

@@ -41,9 +41,11 @@ export function SharedTeamRow({
           />
         )}
         <div className="flex shrink-0 items-center gap-1 max-md:flex-col max-md:items-end">
-          <Text variant="small" tone="muted" className="px-2">
-            {level}
-          </Text>
+          <div className="px-2">
+            <Text variant="small" tone="muted">
+              {level}
+            </Text>
+          </div>
           <Button
             variant="ghost"
             size="row"
@@ -57,9 +59,11 @@ export function SharedTeamRow({
         </div>
       </div>
       {hasFailed ? (
-        <Text variant="small" tone="error-strong" role="alert" className="pl-9">
-          We couldn&apos;t stop sharing. Try again.
-        </Text>
+        <div className="pl-9">
+          <Text variant="small" tone="error-strong" role="alert">
+            We couldn&apos;t stop sharing. Try again.
+          </Text>
+        </div>
       ) : null}
       {children}
     </li>
