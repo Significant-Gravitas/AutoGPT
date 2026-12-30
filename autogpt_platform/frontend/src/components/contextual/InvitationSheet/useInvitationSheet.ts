@@ -16,7 +16,11 @@ import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations
 
 import { ANY_INVITATION, INVITATION_PARAM } from "./helpers";
 
-export function useInvitationSheet() {
+interface Args {
+  onDone?: () => void;
+}
+
+export function useInvitationSheet({ onDone }: Args) {
   const [param, setParam] = useQueryState(INVITATION_PARAM, parseAsString);
   const { invitations, isLoading, refetch } = useWaitingInvitations();
   const accept = usePostV2AcceptInvitationById();
@@ -65,7 +69,9 @@ export function useInvitationSheet() {
   }
 
   function handleClose() {
-    if (!isBusy) close();
+    if (isBusy) return;
+    close();
+    if (joined) onDone?.();
   }
 
   async function handleJoin() {
@@ -99,6 +105,7 @@ export function useInvitationSheet() {
     });
     close();
     void refetch();
+    if (invitations.length === 1) onDone?.();
   }
 
   async function handleEnter(path?: string) {
