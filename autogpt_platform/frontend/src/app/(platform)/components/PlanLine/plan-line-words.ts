@@ -2,7 +2,14 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import { formatPlanDay } from "@/services/org-team/plan-status";
 
 // Where the line stands, which decides what it says of an ended plan.
-export type PlanLinePlace = "page" | "run" | "schedule" | "chat" | "connect";
+export type PlanLinePlace =
+  | "page"
+  | "run"
+  | "schedule"
+  | "chat"
+  | "connect"
+  // Under the switches for what an expert may use.
+  | "switches";
 
 interface Args {
   plan: OrgPlanResponse;
@@ -16,6 +23,8 @@ export function planLineSentence({ plan, orgName, place, doChatsWork }: Args) {
   const stopped = whatStopped(plan, orgName);
   if (place === "connect")
     return `${stopped}, so nothing new can be connected until ${WHEN_BACK[plan.state]}. Removing still works.`;
+  if (place === "switches")
+    return `${stopped}, so nothing new can be turned on until ${WHEN_BACK[plan.state]}. Turning one off still works.`;
 
   const what = doChatsWork ? "Workflows" : "Chats and workflows";
   if (plan.state === "none")
