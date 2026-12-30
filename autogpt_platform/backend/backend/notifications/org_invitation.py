@@ -64,7 +64,7 @@ def render_org_invitation_email(invitation: OrgInvitationEmail) -> RenderedEmail
         "role": _role(invitation),
         "org": org,
         "inviter": _inviter_line(invitation.inviter_name, invitation.inviter_email)
-        or "Someone",
+        or f"Someone at {org}",
         "recipient": invitation.recipient,
         "join_url": invitation.join_url,
         "last_day": last_day,

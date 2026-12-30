@@ -342,9 +342,13 @@ describe("the invitation's page, signed out", () => {
       email: "sam@example.com",
     });
     openPage();
+    const lifetime =
+      "Invitations stay open for 7 days. If your email is older than that, ask the person who invited you for a new one first.";
+    expect(screen.getByText(lifetime)).toBeDefined();
     await fillAndSend();
 
     expect(await heading("Check your inbox")).toBeDefined();
+    expect(screen.queryByText(lifetime)).toBeNull();
     expect(
       screen.getByText(
         /you'll come back here, signed in, to see your invitation/,
@@ -622,11 +626,9 @@ describe("the page when the invitation can't be answered", () => {
     expect(
       await heading("This invitation is for s•••@example.com"),
     ).toBeDefined();
-    expect(
-      screen.getByText(
-        "You're signed in as bob@other.test, so it won't open from here.",
-      ),
-    ).toBeDefined();
+    expect(screen.getByText(/^You're signed in as/).textContent).toBe(
+      "You're signed in as bob@other.test, so it won't open from here.",
+    );
     fireEvent.click(button("Switch to s•••@example.com"));
 
     await waitFor(() =>
