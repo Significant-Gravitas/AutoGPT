@@ -6,10 +6,7 @@ import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/
 import type { ChatTransportsResponse } from "@/app/api/__generated__/models/chatTransportsResponse";
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
-import {
-  CreateSurface,
-  setLastUsedTeam,
-} from "@/components/contextual/TeamPicker/helpers";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
@@ -289,8 +286,91 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     expect(scopes[0].team || null).toBeNull();
   });
 
+  it("starts in the organization when the picked team no longer exists", async () => {
+    setLastUsedTeam("org-1", "team-gone");
+    renderHost({ newChat: true });
+    await screen.findByRole("button", startingIn("Acme"));
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].org).toBe("org-1");
+    expect(scopes[0].team || null).toBeNull();
+  });
+
+  it("keeps the draft and sends nothing while the teams can't be loaded", async () => {
+    setLastUsedTeam("org-1", "team-b");
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true });
+
+    await screen.findByText("We couldn't load your teams.");
+    expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading teams" })).toBeNull();
+    expect(ownerLine()).toBe("Only you see this chat.");
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    expect(composer.disabled).toBe(false);
+    fireEvent.change(composer, { target: { value: "plan the launch" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(composer.value).toBe("plan the launch");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("status", { name: "Loading teams" });
+    act(() => {
+      useOrgTeamStore.getState().setTeams(TEAMS);
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await screen.findByRole("button", startingIn("Research"));
+    expect(scopes).toEqual([]);
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("plan the launch");
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() =>
+      expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
+    );
+  });
+
+  it("keeps what was typed over a prompt from the address once the teams are back", async () => {
+    useOrgTeamStore.setState({ teams: [] });
+    window.history.replaceState({}, "", "/copilot#prompt=Original");
+    renderHost({ newChat: true });
+
+    await screen.findByText("We couldn't load your teams.");
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.value).toBe("Original"));
+    fireEvent.change(composer, { target: { value: "Original, my way" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    act(() => {
+      useOrgTeamStore.getState().setTeams(TEAMS);
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await screen.findByRole("button", { name: /^Starting in/ });
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("Original, my way");
+    expect(scopes).toEqual([]);
+  });
+
+  it("starts a chat with an expert without the teams, as the expert has its own", async () => {
+    const user = userEvent.setup();
+    useOrgTeamStore.setState({ teams: [] });
+    renderHost({ newChat: true });
+    await screen.findByText("We couldn't load your teams.");
+
+    await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Maria/ }));
+    await screen.findByRole("button", { name: /^Sending to Maria/ });
+    expect(screen.queryByText("We couldn't load your teams.")).toBeNull();
+    await typeAndSend("send the invoices");
+
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].org).toBe("org-1");
+  });
+
   it("goes back to no team when the organization is picked", async () => {
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true });
     const list = await openMenu("Research");
     fireEvent.click(
@@ -359,7 +439,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     server.use(http.get(`*/api/experts/${MARIA.id}`, saved));
     const queryClient = createTestQueryClient();
     // What the page has picked for Otto must not be said of the expert.
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true, queryClient });
     await screen.findByRole("button", startingIn("Research"));
     await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
@@ -441,7 +521,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   });
 
   it("drops a team the person was taken out of while the menu is open", async () => {
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true });
     const list = await openMenu("Research");
     act(() => useOrgTeamStore.getState().setTeams([TEAMS[0], TEAMS[2]]));
@@ -455,8 +535,8 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   });
 
   it("closes the menu and shows the new organization's place on a switch", async () => {
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
-    setLastUsedTeam("org-2", CreateSurface.Copilot, "team-x");
+    setLastUsedTeam("org-1", "team-b");
+    setLastUsedTeam("org-2", "team-x");
     renderHost({ newChat: true });
     await openMenu("Research");
     act(() => useOrgTeamStore.getState().setActiveOrg("org-2"));
@@ -492,7 +572,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
         return answer();
       }),
     );
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true });
     await screen.findByRole("button", startingIn("Research"));
     await typeAndSend("plan the launch");
@@ -539,7 +619,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
         return HttpResponse.json(TRANSPORTS);
       }),
     );
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-1", "team-b");
     renderHost({ newChat: true });
     await screen.findByRole("button", startingIn("Research"));
     await typeAndSend("plan the launch");
@@ -590,7 +670,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       teams: [TEAMS[0], ...many],
       listedTeamIDs: ["team-3", "team-1"],
     });
-    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-10");
+    setLastUsedTeam("org-1", "team-10");
     renderHost({ newChat: true });
     const list = await openMenu("Team K");
     // The first five, the picked one and the organization.

@@ -95,12 +95,14 @@ address is kept after it. The applying code locks the account, then the row
   doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
   password sign-up as "Email not verified" and gives it nothing. An
   admin cancels the setup there and uses the steps below on the account.
-- **An account that exists already.** When the email belongs to an account that
-  signs in with a password only, the form shows when it was created and last
-  signed in, and nothing is saved until the admin confirms it is the customer's
-  (`confirmed_account_id`). If another account has the address by the time it is
-  saved, nothing is, and the admin is asked again. One that also signs in with Google or another
-  provider goes straight through.
+- **An account that exists already.** When the email belongs to an account,
+  whatever it signs in with, the form shows when it was created and last signed
+  in, and nothing is saved until the admin confirms it is the customer's
+  (`confirmed_account_id`): saved, the plan and the credits are theirs at once.
+  Changing a waiting setup, or giving it again, asks the same, also about an
+  account that claimed it. If another account has the address by the time it is
+  saved, nothing is, and the admin is asked again. A buyer who signs up or signs
+  in later is asked nothing: they have to prove the address.
 - **A payment reference adds its credits once,** whichever organization they are
   for. Saving a setup with one that an organization's credits or another waiting
   setup has is refused, saying where it is; so is adding it by hand to a second
@@ -222,8 +224,8 @@ The organization never disappears, and nothing in it is removed
   are one installation setting, `ORG_PLAN_GRACE_DAYS` (0 by default). During
   them everyone keeps full access under a banner: "The plan ended on Jan 15.
   Full access until Jan 22."
-- **Read-only:** everything stays visible, so workflows, chats and past results
-  still open. Runs, Otto turns (on any AI connection, onboarding interview
+- **Read-only:** everything stays visible, so workflows, chats, files and past
+  results still open. Runs, Otto turns (on any AI connection, onboarding interview
   turns included) and scheduled runs are refused with the `org_plan_ended`
   message, which ends "Contact AutoGPT to renew it." for owners, admins and
   billing managers and "Ask its owner to renew it." for everyone else. In
@@ -286,6 +288,15 @@ connection; once the plan has ended, everything.
 
 The plan's note is staff's, so nobody in the organization sees it.
 
+Its charges (`GET /api/credits/transactions`) are the ones the reader's role
+covers (`backend/data/spend_view.py`). They can be narrowed to a team
+(`team_id`, or `in_no_team` for the organization's own), to a person
+(`initiated_by_user_id`) and from a first day (`from`). A filter only leaves
+charges out of that list: a team or person the reader may not see gives an empty
+one, as one that doesn't exist does. A run counts whole, by its last entry, so
+its cost isn't cut at the first day, while `GET /api/orgs/{org_id}/spend` counts
+each entry by its own time.
+
 ### Where the plan lives
 
 `OrganizationSubscription`: `planTier`, `status`, and the `seats`, `endsAt` and
@@ -305,10 +316,10 @@ and converting a personal organization, drop the cached copy at once.
   expired invitation takes a seat again, since expiring gave its seat back.
 - Only the owner makes someone an admin or billing manager, or takes that away,
   on a member or on an invitation. Admins still invite and remove plain members.
-- The owner, admins and billing managers list who is invited, expired
-  invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting, sending an
-  invitation again and taking it back stay with the owner and admins, and the
-  list never carries an invitation's link or token.
+- The owner, admins and billing managers list who is invited, and to which
+  teams, expired invitations included (`OrgAction.VIEW_INVITATIONS`). Inviting,
+  sending an invitation again and taking it back stay with the owner and admins,
+  and the list never carries an invitation's link or token.
 - One invitation to an address is pending at a time; creating another is
   refused. The exception: the owner's invitation of a plain member revokes a
   pending one that makes the same address an admin or billing manager, and takes
@@ -329,11 +340,17 @@ and converting a personal organization, drop the cached copy at once.
   or resending an invitation drops the cached access answers of the accounts
   it reaches, and the join page and Accept ask the database again before a
   cached "no" stands.
+- A refused answer to an invitation carries a `code` beside its sentence
+  (`orgs/invitation_refusal.py`), so a page can say it in words of its own:
+  `no_plan` when the organization's plan has ended or is missing, `no_free_seat`
+  when its seats are taken, and one for each other reason. One that isn't found
+  is a plain 404. Inviting without a free seat is refused with the same two.
 - "My invitations" in organization settings accepts or declines by id
   (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
   end of it. Without the link's token, the account must have proved its email
   address is its own (its sign-in is marked verified, and is for that address);
-  until it has, its list (`GET /api/invitations/pending`) is empty.
+  until it has, its list (`GET /api/invitations/pending`) is empty. The list says
+  who sent each one, as the email and its link do.
 
 ### Turning it off
 

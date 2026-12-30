@@ -511,11 +511,18 @@ class UserInvitationResponse(BaseModel):
     org_slug: str
     is_admin: bool
     is_billing_manager: bool
+    invited_by: str | None = Field(
+        default=None,
+        description=(
+            "Who sent it, as its email and its link name them: name, else email. "
+            "None once their account is gone."
+        ),
+    )
     expires_at: datetime
     created_at: datetime
 
     @staticmethod
-    def from_db(inv) -> "UserInvitationResponse":
+    def from_db(inv, invited_by: str | None) -> "UserInvitationResponse":
         return UserInvitationResponse(
             id=inv.id,
             org_id=inv.orgId,
@@ -523,6 +530,7 @@ class UserInvitationResponse(BaseModel):
             org_slug=inv.Org.slug if inv.Org else "",
             is_admin=inv.isAdmin,
             is_billing_manager=inv.isBillingManager,
+            invited_by=invited_by,
             expires_at=inv.expiresAt,
             created_at=inv.createdAt,
         )
