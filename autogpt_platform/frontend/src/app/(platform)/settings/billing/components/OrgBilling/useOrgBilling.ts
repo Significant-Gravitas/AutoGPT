@@ -37,7 +37,7 @@ export function useOrgBilling() {
     managesTeams: month.data?.view === "teams",
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
-    // The old address of the charges.
+    // `?tab=automation-credits` links land on the charges.
     opensAtCharges: tab === "automation-credits",
   };
 }
