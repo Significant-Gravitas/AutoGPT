@@ -51,9 +51,7 @@ async def test_sends_the_request_and_returns_data(
     assert data == {"title": "Deer"}
     post.assert_awaited_once_with(
         f"https://automatio.ai/api/v1/tools/{tool}",
-        headers={
-            "Authorization": f"Bearer {credentials.api_key.get_secret_value()}"
-        },
+        headers={"Authorization": f"Bearer {credentials.api_key.get_secret_value()}"},
         json=body,
     )
 
