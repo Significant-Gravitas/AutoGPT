@@ -69,11 +69,11 @@ export function GroupRow({
               </NextLink>
             )}
             {isPrivate(team) ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-foreground-secondary">
+              <span className="inline-flex shrink-0 items-baseline gap-1 text-foreground-secondary">
                 <Icon
                   icon={SquareLock01Icon}
                   size={14}
-                  className="translate-y-0.5"
+                  className="self-center"
                 />
                 <Text as="span" variant="small" tone="secondary">
                   Private
