@@ -22,7 +22,11 @@ export function InvitationList({
         <li key={invitation.id} className="flex items-center gap-3 px-3 py-2.5">
           <OrgTile name={invitation.org_name} size="large" />
           <div className="flex min-w-0 flex-1 flex-col">
-            <Text variant="body" weight="medium" className="truncate">
+            <Text
+              variant="body"
+              weight="medium"
+              className={isAside ? "line-clamp-2 break-words" : "truncate"}
+            >
               {invitation.org_name} invited you
             </Text>
             <Text variant="small" tone="muted">
