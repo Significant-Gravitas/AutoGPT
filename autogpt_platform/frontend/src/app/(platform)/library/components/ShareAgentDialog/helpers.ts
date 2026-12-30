@@ -173,9 +173,8 @@ export function describeOwner(args: {
     current?.owner_type === OwnerType.USER &&
     userId !== null &&
     current.user_id === userId;
-  const makerId = versions.find(
-    ({ version }) => version === 1,
-  )?.created_by_user_id;
+  const makerId =
+    versions.find(({ version }) => version === 1)?.created_by_user_id ?? null;
   const maker = members.find(({ user_id }) => user_id === makerId)?.name;
 
   const whose = isYours
