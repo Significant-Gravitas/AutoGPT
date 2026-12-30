@@ -12,7 +12,7 @@ import { firstName, memberRowId, personName } from "../../helpers";
 import { leaveMail, mailtoHref } from "../../mail";
 import { Outcomes } from "../Outcomes";
 import { ReturnFocusTo } from "../ReturnFocusTo";
-import { leavingOutcomes, whoCanRemove } from "./helpers";
+import { leavingOutcomes, stayWords, whoCanRemove } from "./helpers";
 
 interface Props {
   org: OrgResponse;
@@ -43,7 +43,8 @@ export function LeaveDialog({
 
   return (
     <Dialog
-      title={`Leaving ${org.name}`}
+      // On a computer the button to close lies over the end of the title.
+      title={<span className="block lg:pr-10">Leaving {org.name}</span>}
       styling={{ maxWidth: "35rem" }}
       controlled={{
         isOpen,
@@ -65,7 +66,8 @@ export function LeaveDialog({
             {ownerName} does it.
           </Text>
         </div>
-        <div className="flex flex-col gap-2 pt-6 lg:flex-row-reverse">
+        {/* On a phone the list is longer than the screen. */}
+        <div className="sticky bottom-0 flex flex-col gap-2 bg-surface pt-4 lg:static lg:flex-row-reverse lg:pt-6">
           <Button
             as="NextLink"
             href={mailtoHref(mail)}
@@ -74,7 +76,7 @@ export function LeaveDialog({
             Ask {ownerName} to remove you
           </Button>
           <Button variant="secondary" onClick={onClose}>
-            Stay at {org.name}
+            {stayWords(org.name).button}
           </Button>
         </div>
       </Dialog.Content>

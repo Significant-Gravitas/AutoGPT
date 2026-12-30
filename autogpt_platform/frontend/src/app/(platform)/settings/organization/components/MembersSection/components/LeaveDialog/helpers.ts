@@ -15,6 +15,14 @@ import { anyOfNames, firstName, sortMembers } from "../../helpers";
 import type { Outcome } from "../Outcomes";
 
 const NAMED_ADMINS = 3;
+const LONGEST_NAME_SHOWN = 16;
+
+// Where they stay, said without the name when that is too long for a button.
+export function stayWords(orgName: string) {
+  return orgName.length > LONGEST_NAME_SHOWN
+    ? { button: "Stay", badge: "Stay there" }
+    : { button: `Stay at ${orgName}`, badge: `Stay at ${orgName}` };
+}
 
 export function whoCanRemove(
   leaver: OrgMemberResponse,
@@ -49,6 +57,7 @@ export function leavingOutcomes(
     {
       icon: BubbleChatIcon,
       title: `Your chats, files and experts in ${orgName}`,
+      detail: "With what Otto remembers of you there.",
       ...deleted,
     },
     {
@@ -63,13 +72,18 @@ export function leavingOutcomes(
       ...deleted,
     },
     ...(leaver.is_admin ? [invitations] : []),
-    { icon: UserLock01Icon, title: "Workflows only you can open", ...deleted },
+    {
+      icon: UserLock01Icon,
+      title: "Workflows only you can open",
+      detail: "Their Marketplace listings go too.",
+      ...deleted,
+    },
     {
       icon: FlowConnectionIcon,
       title: "Workflows other people use",
       detail: "They go to the owner or a teammate",
       fate: "kept",
-      badge: `Stay at ${orgName}`,
+      badge: stayWords(orgName).badge,
     },
     {
       icon: UserIcon,
