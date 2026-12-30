@@ -17683,6 +17683,7 @@
       "get": {
         "tags": ["v2", "orgs", "invitations", "orgs", "invitations"],
         "summary": "List pending invitations",
+        "description": "Who is invited and hasn't answered, for the owner, admins and billing\nmanagers. An invitation's link and its token are never in it.",
         "operationId": "getV2List pending invitations",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -48497,7 +48498,7 @@
             "type": "string",
             "enum": ["ADMINS", "MEMBERS"],
             "title": "Expert Managers",
-            "description": "Who may manage the team's experts: its admins, or all members.",
+            "description": "Who may manage the team's experts: its admins, or all members. The organization's owner and admins who are in the team always may.",
             "default": "ADMINS"
           },
           "last_used_at": {
@@ -50079,7 +50080,7 @@
               { "type": "null" }
             ],
             "title": "Expert Managers",
-            "description": "Who may manage the team's experts: its admins, or all members."
+            "description": "Who may manage the team's experts: its admins, or all members. The organization's owner and admins who are in the team always may."
           }
         },
         "type": "object",
