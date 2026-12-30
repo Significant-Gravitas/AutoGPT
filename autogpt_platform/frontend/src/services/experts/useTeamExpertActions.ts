@@ -31,7 +31,12 @@ export function useTeamExpertActions(
   const target = { ...place, expertId: expert.id };
   const request = getTenantRequestInit(expert.organization_id, null);
 
-  function change(whatFailed: string, invalidate = invalidateTeamExpert) {
+  function change(
+    whatFailed: string,
+    invalidate:
+      | typeof invalidateTeamExpertLists
+      | typeof invalidateTeamExpert = invalidateTeamExpert,
+  ) {
     return {
       request,
       mutation: {
