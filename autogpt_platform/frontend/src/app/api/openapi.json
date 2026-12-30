@@ -47987,6 +47987,11 @@
             "type": "array",
             "title": "Setup Failures",
             "description": "Workflows and routines the hire couldn't install; hiring again retries them."
+          },
+          "needs_someone_responsible": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Needs Someone Responsible",
+            "description": "One of its routines is on and doesn't run until somebody who manages the team's experts takes it over. Null for someone who only looks at the team."
           }
         },
         "type": "object",
