@@ -124,11 +124,10 @@ describe("The Company-wide tab", () => {
     serve([CHECKLIST]);
     server.use(
       http.get("/api/proxy/api/library/agents", async ({ request }) => {
-        if (new URL(request.url).searchParams.has("company_wide")) {
-          await isAsked;
-        }
+        const isShelf = new URL(request.url).searchParams.has("company_wide");
+        if (isShelf) await isAsked;
         return HttpResponse.json({
-          agents: [CHECKLIST],
+          agents: isShelf ? [CHECKLIST] : [BANNERS],
           pagination: { ...PAGE, total_items: 1 },
         });
       }),
@@ -148,6 +147,7 @@ describe("The Company-wide tab", () => {
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
 
     await userEvent.click(screen.getByRole("tab", { name: /^All/ }));
+    expect(await screen.findByText("Banner resizer")).toBeDefined();
     await userEvent.click(screen.getByRole("tab", { name: "Company-wide" }));
     expect(await screen.findByText("New starter checklist")).toBeDefined();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
