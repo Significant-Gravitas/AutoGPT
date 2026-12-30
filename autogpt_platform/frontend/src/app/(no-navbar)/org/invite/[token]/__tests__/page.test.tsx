@@ -569,7 +569,7 @@ describe("one step before someone with a role joins", () => {
 
   function comeBack() {
     act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
     });
   }
 
@@ -685,13 +685,15 @@ describe("one step before someone with a role joins", () => {
     onTestFinished(() => void vi.useRealTimers());
     fireEvent.click(button("Email me a link"));
 
+    // Vitest's own wait, as Testing Library's needs a clock that runs.
+    await vi.waitFor(
+      () => expect(button("Resend email in 60s")).toBeDefined(),
+      { interval: 0, timeout: 5_000 },
+    );
     // The test DOM reads the possible line break after the @ as a space.
     expect(
-      await screen.findByRole("heading", {
-        name: /^Check sam@ ?example\.com$/,
-      }),
+      screen.getByRole("heading", { name: /^Check sam@ ?example\.com$/ }),
     ).toBeDefined();
-    expect(button("Resend email in 60s")).toBeDefined();
     act(() => void vi.advanceTimersByTime(1_000));
     expect(button("Resend email in 59s")).toBeDefined();
     expect(asked).toHaveBeenCalledWith({
