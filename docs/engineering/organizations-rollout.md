@@ -214,8 +214,8 @@ The organization never disappears, and nothing in it is removed
   are one installation setting, `ORG_PLAN_GRACE_DAYS` (0 by default). During
   them everyone keeps full access under a banner: "The plan ended on Jan 15.
   Full access until Jan 22."
-- **Read-only:** everything stays visible, so workflows, chats and past results
-  still open. Runs, Otto turns (on any AI connection, onboarding interview
+- **Read-only:** everything stays visible, so workflows, chats, files and past
+  results still open. Runs, Otto turns (on any AI connection, onboarding interview
   turns included) and scheduled runs are refused with the `org_plan_ended`
   message, which ends "Contact AutoGPT to renew it." for owners, admins and
   billing managers and "Ask its owner to renew it." for everyone else. In
