@@ -34,6 +34,8 @@ from backend.data import graph as graph_db
 from backend.data.auth import api_key
 from backend.data.db import prisma
 from backend.data.org_migration import create_personal_org
+from backend.data.organization_settings import with_company_workflow_managers
+from backend.util.json import SafeJson
 
 GRAPH = {"name": "From a key", "description": "", "nodes": [], "links": []}
 SECRET = "notes only the owner should read"
@@ -106,7 +108,12 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     for user_id in users:
         orgs.append((await create_personal_org(user_id, user_id, user_id)).id)
     org = await prisma.organization.create(
-        data={"name": f"Key roles {suffix}", "slug": f"key-roles-{suffix}"}
+        data={
+            "name": f"Key roles {suffix}",
+            "slug": f"key-roles-{suffix}",
+            # Its home is every member's to save in, as a billing manager's.
+            "settings": SafeJson(with_company_workflow_managers({}, "MEMBERS")),
+        }
     )
     orgs.append(org.id)
     team = await prisma.team.create(data={"name": "Squad", "orgId": org.id})

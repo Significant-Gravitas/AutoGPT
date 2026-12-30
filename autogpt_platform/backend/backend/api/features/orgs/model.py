@@ -1,6 +1,5 @@
 """Pydantic request/response models for organization management."""
 
-import json
 from datetime import datetime
 from email.utils import getaddresses
 from typing import Literal
@@ -11,6 +10,11 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from backend.api.features.store import media as store_media
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.company_profile import CompanyText
+from backend.data.organization_settings import (
+    CompanyWorkflowManagers,
+    company_workflow_managers,
+    settings_dict,
+)
 from backend.util.text_limits import (
     MAX_EMAIL_LENGTH,
     MAX_ID_LENGTH,
@@ -81,6 +85,14 @@ class UpdateOrgRequest(BaseModel):
             "there. Left out, it stays as it is."
         ),
     )
+    company_workflow_managers: CompanyWorkflowManagers | None = Field(
+        default=None,
+        description=(
+            "Who may add and change the workflows a team organization shares with "
+            "all its members: its owner and admins, or every member. Left out, it "
+            "stays as it is."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -104,6 +116,7 @@ class UpdateOrgData(BaseModel):
     memory_hold_buffer: bool | None = None
     members_computers_allowed: bool | None = None
     members_screens_allowed: bool | None = None
+    company_workflow_managers: CompanyWorkflowManagers | None = None
 
     @property
     def about_computers(self) -> bool:
@@ -112,21 +125,6 @@ class UpdateOrgData(BaseModel):
             self.members_computers_allowed is not None
             or self.members_screens_allowed is not None
         )
-
-
-def settings_dict(settings: object) -> dict:
-    """An Organization.settings value as a dict of the caller's own.
-
-    The column can hold a parsed dict or the raw JSON-string form; anything
-    unrecognized collapses to an empty dict so a read-modify-write never
-    clobbers on malformed input (it just rebuilds from empty).
-    """
-    if isinstance(settings, str):
-        try:
-            settings = json.loads(settings)
-        except json.JSONDecodeError:
-            return {}
-    return dict(settings) if isinstance(settings, dict) else {}
 
 
 def _hold_buffer_from_settings(settings) -> bool:
@@ -177,6 +175,14 @@ class OrgResponse(BaseModel):
             "there. Never while members_computers_allowed is false."
         ),
     )
+    company_workflow_managers: CompanyWorkflowManagers = Field(
+        default="ADMINS",
+        description=(
+            "Who may add and change the workflows the organization shares with all "
+            "its members: its owner and admins, or every member. Every member sees "
+            "and runs them."
+        ),
+    )
 
     @staticmethod
     def from_db(org, member_count: int) -> "OrgResponse":
@@ -198,6 +204,7 @@ class OrgResponse(BaseModel):
             memory_hold_buffer=_hold_buffer_from_settings(settings),
             members_computers_allowed=computers.computers,
             members_screens_allowed=computers.screens,
+            company_workflow_managers=company_workflow_managers(settings),
         )
 
 

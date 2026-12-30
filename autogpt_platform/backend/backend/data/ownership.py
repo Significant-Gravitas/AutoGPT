@@ -35,6 +35,7 @@ from prisma.models import OrgMember, Team, TeamMember
 from pydantic import BaseModel, ConfigDict
 
 from backend.data.db import prisma
+from backend.data.organization_settings import company_workflow_managers
 from backend.util.exceptions import NotAuthorizedError
 
 
@@ -82,6 +83,10 @@ Place = tuple[str | None, str | None]
 NOT_A_MEMBER = "You're not a member of the organization this belongs to."
 NOT_IN_THE_TEAM = "This belongs to a team you're not in."
 ROLE_REFUSES = "Your role where this lives doesn't allow that."
+ADMINS_MANAGE_IT = (
+    "Only the organization's owner and admins can add or change its company-wide "
+    "workflows. Use one of your teams instead."
+)
 
 
 def is_shared(owner_type: OwnerType) -> bool:
@@ -159,14 +164,15 @@ async def shared_role_refusal(
     the organization *organization_id* owns when *team_id* is None; None when
     they may.
 
-    They need an active membership of the live organization. On the org's
-    row their role there decides. On a team's row they need an active
-    membership of the team, not archived, whose role allows it; the
-    organization's owner and admins need no more than that membership to
-    MANAGE_CONNECTIONS. Someone who may only look at the team (`team_access`)
-    may VIEW its rows and do nothing else there until they join it, except that
-    the organization's owner and admins may REMOVE_CONNECTION on any of its live
-    teams, in it or not.
+    They need an active membership of the live organization. On the org's row
+    their role there decides, and to EDIT one they are its owner or an admin,
+    unless its settings let every member (`company_workflow_managers`). On a
+    team's row they need an active membership of the team, not archived, whose
+    role allows it; the organization's owner and admins need no more than that
+    membership to MANAGE_CONNECTIONS. Someone who may only look at the team
+    (`team_access`) may VIEW its rows and do nothing else there until they join
+    it, except that the organization's owner and admins may REMOVE_CONNECTION
+    on any of its live teams, in it or not.
     """
     refusal, _, _ = await _decide(user_id, organization_id, team_id, action, client)
     return refusal
@@ -320,9 +326,11 @@ async def _decide(
         return NOT_A_MEMBER, None, None
     org_action, _ = _ROLES[action]
     if team_id is None:
-        if check_org_permission(_context(org_member), org_action):
-            return None, TeamAccess.MEMBER, None
-        return ROLE_REFUSES, None, None
+        if not check_org_permission(_context(org_member), org_action):
+            return ROLE_REFUSES, None, None
+        if action is SharedAction.EDIT and not _manages_company_workflows(org_member):
+            return ADMINS_MANAGE_IT, None, None
+        return None, TeamAccess.MEMBER, None
     if not check_org_permission(_context(org_member), OrgAction.VIEW_RESOURCES):
         return ROLE_REFUSES, None, None
     team, team_member = await _team_with_membership(db, org_member, team_id)
@@ -386,6 +394,15 @@ def decide_in_team(
     if check_team_permission(in_team, _ROLES[action][1]):
         return None, access
     return ROLE_REFUSES, access
+
+
+def _manages_company_workflows(org_member: OrgMember) -> bool:
+    """Whether they add and change what the organization itself owns: its owner and
+    admins do, and every member once its settings say so."""
+    if org_member.isOwner or org_member.isAdmin:
+        return True
+    settings = org_member.Org.settings if org_member.Org else None
+    return company_workflow_managers(settings) == "MEMBERS"
 
 
 async def _active_org_member(

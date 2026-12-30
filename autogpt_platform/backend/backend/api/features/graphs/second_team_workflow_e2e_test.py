@@ -88,8 +88,8 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
     # A workflow in the organization's home is every member's to see.
     home = await graphs_routes.create_new_graph(
         CreateGraph(graph=create_test_graph()),
-        member,
-        await _resolve(member, org.id, None),
+        owner,
+        await _resolve(owner, org.id, None),
     )
 
     # Its team lists and opens it; the colleague lists and opens the home

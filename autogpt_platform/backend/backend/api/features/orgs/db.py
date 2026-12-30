@@ -37,6 +37,11 @@ from backend.data.org_migration import (
 )
 from backend.data.org_plan import forget_org_plan
 from backend.data.organization_access import enable_for_owner_grant, lock_account_orgs
+from backend.data.organization_settings import (
+    company_workflow_managers,
+    settings_dict,
+    with_company_workflow_managers,
+)
 from backend.data.tenancy import (
     lock_live_org_membership_scope,
     lock_live_org_membership_scopes,
@@ -45,6 +50,7 @@ from backend.data.tenancy import (
     lock_live_team_scope,
 )
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
+from backend.util.json import SafeJson
 
 from . import general_team, team_use
 from .computers import OrgComputers, members_computers, with_members_computers
@@ -55,7 +61,6 @@ from .model import (
     OrgMemberResponse,
     OrgResponse,
     UpdateOrgData,
-    settings_dict,
 )
 from .roles import require_owner_for_role_change, require_owner_for_role_holder
 from .rollout import CREATION_REFUSED
@@ -105,7 +110,11 @@ async def _lock_authorized_org_action(
 def _changed_settings(org: Organization, data: UpdateOrgData) -> dict | None:
     """*org*'s settings with what *data* changes in them and the rest kept, or
     None when it changes nothing there."""
-    if data.memory_hold_buffer is None and not data.about_computers:
+    if (
+        data.memory_hold_buffer is None
+        and data.company_workflow_managers is None
+        and not data.about_computers
+    ):
         return None
     settings = settings_dict(org.settings)
     if data.memory_hold_buffer is not None:
@@ -123,7 +132,36 @@ def _changed_settings(org: Organization, data: UpdateOrgData) -> dict | None:
             computers=data.members_computers_allowed,
             screens=data.members_screens_allowed,
         )
+    if data.company_workflow_managers is not None:
+        if org.isPersonal:
+            raise ValueError(
+                "Only a team organization decides who manages its workflows"
+            )
+        settings = with_company_workflow_managers(
+            settings, data.company_workflow_managers
+        )
     return settings
+
+
+async def _audit_workflow_managers(
+    tx: Prisma, org: Organization, settings: dict, actor_user_id: str
+) -> None:
+    """Who changed who may add and change *org*'s own workflows, if it changed."""
+    before = company_workflow_managers(org.settings)
+    after = company_workflow_managers(settings)
+    if before == after:
+        return
+    await tx.auditlog.create(
+        data={
+            "organizationId": org.id,
+            "actorUserId": actor_user_id,
+            "entityType": "Organization",
+            "entityId": org.id,
+            "action": "COMPANY_WORKFLOW_MANAGERS_CHANGED",
+            "beforeJson": SafeJson({"companyWorkflowManagers": before}),
+            "afterJson": SafeJson({"companyWorkflowManagers": after}),
+        }
+    )
 
 
 async def get_shared_memory_org_access(
@@ -794,6 +832,8 @@ async def update_org(
 
         if update_dict:
             await tx.organization.update(where={"id": org_id}, data=update_dict)
+        if settings is not None and actor_user_id is not None:
+            await _audit_workflow_managers(tx, current, settings, actor_user_id)
         if "description" in update_dict and actor_user_id is not None:
             await log_company_text(
                 tx,

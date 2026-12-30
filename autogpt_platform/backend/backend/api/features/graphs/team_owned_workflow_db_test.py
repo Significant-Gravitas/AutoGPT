@@ -25,9 +25,11 @@ from backend.copilot.model import get_or_create_builder_session
 from backend.data import graph as graph_db
 from backend.data.account_erasure.testing import erase_account_rows
 from backend.data.graph import validate_graph_execution_permissions
+from backend.data.organization_settings import with_company_workflow_managers
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.exceptions import GraphNotAccessibleError, NotFoundError
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer, wait_execution
 
 
@@ -241,6 +243,10 @@ async def test_the_organizations_workflow_is_its_members_by_their_org_role(
     )
     await prisma.models.OrgMember.prisma().update_many(
         where={"orgId": org.id, "userId": billing}, data={"isBillingManager": True}
+    )
+    await prisma.models.Organization.prisma().update(
+        where={"id": org.id},
+        data={"settings": SafeJson(with_company_workflow_managers({}, "MEMBERS"))},
     )
     graph = await graphs_routes.create_new_graph(
         CreateGraph(graph=create_test_graph()), maker, _ctx(maker, org.id, None)

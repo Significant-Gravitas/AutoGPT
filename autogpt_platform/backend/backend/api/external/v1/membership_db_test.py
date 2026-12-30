@@ -36,6 +36,8 @@ from backend.api.features.orgs import member_removal, team_db
 from backend.copilot.tools.models import ErrorResponse
 from backend.data import db
 from backend.data.auth import api_key
+from backend.data.organization_settings import with_company_workflow_managers
+from backend.util.json import SafeJson
 
 PERMISSIONS = [
     APIKeyPermission.WRITE_GRAPH,
@@ -285,7 +287,12 @@ async def _org(
     """Create an organization owned by ``owner``; returns (org id, home team id)."""
     suffix = uuid.uuid4().hex[:8]
     org = await Organization.prisma().create(
-        data={"name": name, "slug": f"key-membership-{suffix}", "isPersonal": personal}
+        data={
+            "name": name,
+            "slug": f"key-membership-{suffix}",
+            "isPersonal": personal,
+            "settings": SafeJson(with_company_workflow_managers({}, "MEMBERS")),
+        }
     )
     home = await Team.prisma().create(
         data={"name": "General", "orgId": org.id, "isDefault": True}
