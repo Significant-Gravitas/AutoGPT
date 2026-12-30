@@ -3,10 +3,16 @@ the teams their work was in."""
 
 import asyncio
 
-from prisma.enums import OrgMemberStatus
+from prisma.enums import OrgMemberStatus, TeamJoinPolicy
 from prisma.models import OrgMember, Team, User
+from pydantic import BaseModel
 
 from backend.data.model import CreditTransactionItem
+
+
+class NamedTeam(BaseModel):
+    name: str
+    is_private: bool
 
 
 async def name_people_and_teams(
@@ -61,10 +67,23 @@ async def person_names(
 async def team_names(team_ids: set[str | None], organization_id: str) -> dict[str, str]:
     """Each of *organization_id*'s teams' names; another organization's team
     has none here."""
+    teams = await named_teams(team_ids, organization_id)
+    return {team_id: team.name for team_id, team in teams.items()}
+
+
+async def named_teams(
+    team_ids: set[str | None], organization_id: str
+) -> dict[str, NamedTeam]:
+    """As :func:`team_names`, each with whether it is private."""
     ids = sorted(team_id for team_id in team_ids if team_id)
     if not ids:
         return {}
     teams = await Team.prisma().find_many(
         where={"id": {"in": ids}, "orgId": organization_id}
     )
-    return {team.id: team.name for team in teams}
+    return {
+        team.id: NamedTeam(
+            name=team.name, is_private=team.joinPolicy != TeamJoinPolicy.OPEN
+        )
+        for team in teams
+    }

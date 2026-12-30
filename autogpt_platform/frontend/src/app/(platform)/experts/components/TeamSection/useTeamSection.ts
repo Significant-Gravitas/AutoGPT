@@ -1,11 +1,7 @@
 import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { JUST_YOU, useHireTargetStore } from "@/services/experts/hire-target";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
-import {
-  type Org,
-  type Team,
-  useOrgTeamStore,
-} from "@/services/org-team/store";
+import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { sortTeams } from "@/services/org-team/team-order";
 import { useState } from "react";
 
