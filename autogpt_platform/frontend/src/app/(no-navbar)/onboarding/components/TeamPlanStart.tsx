@@ -44,7 +44,7 @@ export function TeamPlanStart({ plan }: Props) {
               <Text variant="small" tone="muted" className="break-words">
                 Set up by AutoGPT for {user?.email}
               </Text>
-              <Text variant="h3" as="h1">
+              <Text variant="h3" as="h1" className="text-balance">
                 Your team plan is ready
               </Text>
             </div>
