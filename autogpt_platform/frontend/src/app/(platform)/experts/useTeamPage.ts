@@ -91,6 +91,10 @@ export function useTeamPage() {
     closeWorkflowPicker,
     soulExpert:
       hiredExperts.find((expert) => expert.id === soulExpertId) ?? null,
+    teamSoulExpert:
+      companyExperts.teamSection.experts.find(
+        (expert) => expert.id === soulExpertId,
+      ) ?? null,
     soulDrawerKey,
     openSoul,
     closeSoul,

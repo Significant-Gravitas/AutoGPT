@@ -12,16 +12,23 @@ export function listNames(names: string[]) {
   return `${first}, ${second} and ${last}`;
 }
 
+/** A team's admins: "Nadia Rahman", or "Nadia and Lee" by their first names.
+ *  Null when they aren't known. */
+export function nameManagers(members: TeamMemberResponse[]) {
+  const admins = members
+    .filter((member) => member.is_admin)
+    .map((member) => member.name?.trim() || member.email);
+  if (admins.length <= 1) return admins[0] ?? null;
+  return listNames(admins.map((name) => name.split(" ")[0]));
+}
+
 /** Who to ask about a team's experts, or null when it isn't known. */
 export function whoManages(
   team: Pick<Team, "name">,
   members: TeamMemberResponse[],
 ) {
-  const admins = members
-    .filter((member) => member.is_admin)
-    .map((member) => member.name?.trim() || member.email);
-  if (admins.length === 0) return null;
-  const experts = `${nameInSentence(team.name)}'s experts.`;
-  if (admins.length === 1) return `${admins[0]} manages ${experts}`;
-  return `${listNames(admins.map((name) => name.split(" ")[0]))} manage ${experts}`;
+  const names = nameManagers(members);
+  if (!names) return null;
+  const isOne = members.filter((member) => member.is_admin).length === 1;
+  return `${names} ${isOne ? "manages" : "manage"} ${nameInSentence(team.name)}'s experts.`;
 }

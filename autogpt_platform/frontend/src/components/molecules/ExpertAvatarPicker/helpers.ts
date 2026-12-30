@@ -49,3 +49,20 @@ export function randomAvatarRequest(
 function pick<T>(values: readonly T[]): T {
   return values[Math.floor(Math.random() * values.length)];
 }
+
+/** Our own pictures, those of an expert's areas first. Without Otto's, and
+ *  without the one it has. */
+export function listBuiltInPictures(
+  categories: string[],
+  current: string | null,
+) {
+  const others = MANAGED_IDENTITIES.filter(
+    ({ id, url }) => id !== "otto" && url !== current,
+  );
+  const isNear = (identity: (typeof others)[number]) =>
+    identity.categories.some((category) => categories.includes(category));
+  return [
+    ...others.filter(isNear),
+    ...others.filter((identity) => !isNear(identity)),
+  ].map(({ url }) => url);
+}

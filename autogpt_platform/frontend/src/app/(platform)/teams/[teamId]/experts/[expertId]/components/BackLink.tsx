@@ -14,21 +14,28 @@ interface Props {
   isInTeam: boolean;
 }
 
+/** Where the page was opened from. */
+export function useWayBack(team: TeamResponse | null, isInTeam: boolean) {
+  const isFromTeam = useSearchParams().get("from") === "team";
+  return team !== null && (isFromTeam || !isInTeam)
+    ? { team, href: getTeamExpertsHref(team.id) }
+    : { team: null, href: "/experts" };
+}
+
 /** Back to where the page was opened from: the team's page says so in the
  *  link. Somebody from outside the team doesn't see it on Experts. */
 export function BackLink({ team, isInTeam }: Props) {
   const labels = useExpertsLabels();
-  const isFromTeam = useSearchParams().get("from") === "team";
-  const isToTeam = team !== null && (isFromTeam || !isInTeam);
+  const back = useWayBack(team, isInTeam);
 
   return (
     <Link
-      href={isToTeam ? getTeamExpertsHref(team.id) : "/experts"}
+      href={back.href}
       className="group inline-flex items-center gap-1 text-foreground-tertiary hover:text-foreground-emphasis"
     >
       <Icon icon={ArrowLeft02Icon} size={14} />
       <Text variant="body" as="span" tone="inherit">
-        Back to {isToTeam ? nameInSentence(team.name) : labels.name}
+        Back to {back.team ? nameInSentence(back.team.name) : labels.name}
       </Text>
     </Link>
   );

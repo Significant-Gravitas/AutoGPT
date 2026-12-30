@@ -83,3 +83,34 @@ export function describeSharedLimits(teamName: string, memberCount: number) {
     ? `For workflow runs and paid tools. All ${memberCount} members of ${team} share these limits.`
     : `For workflow runs and paid tools. Everyone in ${team} shares these limits.`;
 }
+
+interface OutsideArgs {
+  name: string;
+  teamName: string;
+  isPaused: boolean;
+  canStop: boolean;
+  /** Null when they aren't known. */
+  managers: string | null;
+}
+
+/** What somebody who isn't in the team may do. Without a detail there is
+ *  nothing but to join it. */
+export function describeOutside({
+  name,
+  teamName,
+  isPaused,
+  canStop,
+  managers,
+}: OutsideArgs) {
+  const team = nameInSentence(teamName);
+  if (!canStop) {
+    return { title: `Join ${team} to see what ${name} does.`, detail: null };
+  }
+  const state = isPaused
+    ? `${name} is paused.`
+    : `A pause stops ${name} for everyone in ${team}. Work already running goes on.`;
+  return {
+    title: `You're not in ${team}, so you can pause or fire its experts and nothing more.`,
+    detail: managers ? `${state} ${managers} can resume ${name}.` : state,
+  };
+}

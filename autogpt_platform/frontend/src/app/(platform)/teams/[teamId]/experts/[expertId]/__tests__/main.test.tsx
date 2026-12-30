@@ -4,9 +4,15 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { leaveCompany, openCompany } from "@/tests/integrations/company";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import {
@@ -15,18 +21,22 @@ import {
 } from "nuqs/adapters/testing";
 import { Component, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import TeamExpertNotFound from "../not-found";
 import TeamExpertPage from "../page";
 
 const EXPERT_URL = "*/api/orgs/org-acme/workspaces/design/experts/maria";
 const TEAM_URL = "*/api/orgs/org-acme/workspaces/design";
 
-const { search } = vi.hoisted(() => ({ search: { value: "" } }));
+const { push, search } = vi.hoisted(() => ({
+  push: vi.fn(),
+  search: { value: "" },
+}));
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
-  useRouter: () => ({ push: vi.fn(), prefetch: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push, prefetch: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/teams/design/experts/maria",
   useParams: () => ({ teamId: "design", expertId: "maria" }),
   useSearchParams: () => new URLSearchParams(search.value),
@@ -127,6 +137,7 @@ function renderPage(onUrlUpdate?: OnUrlUpdateFunction) {
       <Boundary>
         <TeamExpertPage />
       </Boundary>
+      <Toaster />
     </NuqsTestingAdapter>,
   );
 }
@@ -134,6 +145,7 @@ function renderPage(onUrlUpdate?: OnUrlUpdateFunction) {
 beforeEach(() => {
   openCompany();
   search.value = "";
+  push.mockClear();
   expert = MARIA;
   permissions = MANAGER;
   status = 200;
@@ -297,6 +309,144 @@ describe("A team's expert's page", () => {
     expect(await screen.findByText("Paused")).toBeDefined();
   });
 
+  it("pauses, then offers to resume", async () => {
+    server.use(
+      http.post(`${EXPERT_URL}/pause`, () => {
+        expert = { ...MARIA, paused_at: new Date("2026-12-29T00:00:00Z") };
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Pause" }));
+    expect(await screen.findByText("Maria is paused")).toBeDefined();
+    expect(screen.getByText("Work already running goes on.")).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  });
+
+  it("goes back to where it was opened from after firing", async () => {
+    search.value = "?from=team";
+    server.use(
+      http.delete(EXPERT_URL, () => {
+        status = 404;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(`${EXPERT_URL}/routines`, () =>
+        HttpResponse.json({ routines: [], permissions }),
+      ),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Fire Maria" }),
+    );
+    const confirm = await screen.findByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith("/teams/design?tab=experts"),
+    );
+    // It doesn't turn into "not found" on the way.
+    expect(screen.queryByText("Not found")).toBeNull();
+  });
+
+  it("gives the expert another of our own pictures", async () => {
+    const saved: unknown[] = [];
+    server.use(
+      http.patch(`${EXPERT_URL}/avatar`, async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json({ expert, permissions });
+      }),
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Change Maria's appearance" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "A team's expert uses one of our pictures, so everyone in Design sees the same face.",
+      ),
+    ).toBeDefined();
+    expect(within(dialog).queryByText(/upload/i)).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Another picture" }),
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Use this avatar" }),
+    );
+    await waitFor(() =>
+      expect(saved).toEqual([
+        { avatar_url: expect.stringMatching(/^\/autogpt-characters\//) },
+      ]),
+    );
+  });
+
+  it("lets a member read the Soul, and press nothing else", async () => {
+    expert = { ...MARIA, identity: "You find pages that should rank." };
+    permissions = {
+      ...MANAGER,
+      access: "team_member",
+      can_manage: false,
+      can_stop: false,
+    };
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Read Maria's Soul" }),
+    );
+    expect(
+      await screen.findByText("You find pages that should rank."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Save Soul" })).toBeNull();
+    for (const name of [/^Edit Soul/, /^Pause/, /^Fire/, /appearance/]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
+  it.each([
+    [
+      "the owner",
+      true,
+      null,
+      "You're not in Design, so you can pause or fire its experts and nothing more.",
+      "A pause stops Maria for everyone in Design. Work already running goes on. Nadia Rahman can resume Maria.",
+    ],
+    [
+      "the owner, of a paused expert",
+      true,
+      new Date("2026-12-29T00:00:00Z"),
+      "You're not in Design, so you can pause or fire its experts and nothing more.",
+      "Maria is paused. Nadia Rahman can resume Maria.",
+    ],
+    [
+      "anybody else",
+      false,
+      null,
+      "Join Design to see what Maria does.",
+      "Open Design",
+    ],
+  ])(
+    "tells somebody outside the team what they may do: %s",
+    async (_, canStop, paused_at, title, detail) => {
+      expert = { ...MARIA, budgets: null, paused_at };
+      permissions = {
+        ...MANAGER,
+        access: "view",
+        can_manage: false,
+        can_stop: canStop,
+      };
+      renderPage();
+      expect(await screen.findByText(title)).toBeDefined();
+      expect(await screen.findByText(detail)).toBeDefined();
+      expect(
+        screen.queryAllByRole("button", { name: "Fire Maria" }),
+      ).toHaveLength(canStop ? 1 : 0);
+      expect(screen.queryAllByRole("button", { name: "Pause" })).toHaveLength(
+        canStop && !paused_at ? 1 : 0,
+      );
+      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    },
+  );
+
   it("shows somebody outside the team the profile alone", async () => {
     expert = { ...MARIA, budgets: null, created_by_user_id: null };
     permissions = { ...MANAGER, access: "view", can_manage: false };
@@ -318,6 +468,18 @@ describe("A team's expert's page", () => {
       expect(await screen.findByText("Not found")).toBeDefined();
     },
   );
+
+  it("leads back from an expert that isn't found", () => {
+    render(<TeamExpertNotFound />);
+    expect(
+      screen.getByRole("heading", { name: "Expert not found" }),
+    ).toBeDefined();
+    expect(
+      screen
+        .getByRole("link", { name: "Back to Experts" })
+        .getAttribute("href"),
+    ).toBe("/experts");
+  });
 
   it("says that it couldn't load, and tries again", async () => {
     status = 500;

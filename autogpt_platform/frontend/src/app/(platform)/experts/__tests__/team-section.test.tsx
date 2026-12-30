@@ -248,7 +248,7 @@ describe("One team's experts on the Experts page", () => {
       ),
     ).toBeDefined();
     expect(
-      within(section).queryByRole("button", { name: /actions/ }),
+      within(section).queryByRole("button", { name: /actions|Edit Soul/ }),
     ).toBeNull();
   });
 
@@ -359,6 +359,38 @@ describe("One team's experts on the Experts page", () => {
     await waitFor(() =>
       expect(saved).toEqual([["expert-maria", { weekly_budget: 2500 }]]),
     );
+  });
+
+  it("edits the Soul from the card's pencil, and says nothing of a memory", async () => {
+    const saved: unknown[] = [];
+    experts.design = [teamExpert("Maria", { identity: "You find pages." })];
+    server.use(
+      http.patch(`${EXPERTS_URL}/:expertID/profile`, async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json({ expert: experts.design[0], permissions });
+      }),
+    );
+    renderPage();
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Edit Soul" }),
+    );
+
+    const voice = await screen.findByLabelText("Voice");
+    expect(screen.queryByText(/learned/i)).toBeNull();
+    await userEvent.type(voice, "Crisp.");
+    await userEvent.click(screen.getByRole("button", { name: "Save Soul" }));
+    await waitFor(() =>
+      expect(saved).toEqual([
+        {
+          name: "Maria",
+          identity: "You find pages.",
+          voice_preferences: "Crisp.",
+          boundaries: "",
+        },
+      ]),
+    );
+    expect(await screen.findByText("Soul saved")).toBeDefined();
   });
 
   it("lets someone who may only stop a paused expert do no more than fire it", async () => {

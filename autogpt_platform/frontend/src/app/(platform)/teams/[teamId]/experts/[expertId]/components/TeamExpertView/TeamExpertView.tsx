@@ -6,8 +6,13 @@ import {
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-import { notFound } from "next/navigation";
+import { notFound, useRouter } from "next/navigation";
+import { useState } from "react";
 
+import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { TeamSoulDrawer } from "@/app/(platform)/experts/components/SoulDrawer/TeamSoulDrawer";
 import {
   PROFILE_TABS_INDICATOR_CLASS,
   PROFILE_TABS_LIST_CLASS,
@@ -21,14 +26,16 @@ import {
   TabsLineList,
   TabsLineTrigger,
 } from "@/components/molecules/TabsLine/TabsLine";
+import { cn } from "@/lib/utils";
 
 import {
   TEAM_EXPERT_TABS,
   type TeamExpertTab,
   useTeamExpertTab,
 } from "../../useTeamExpertTab";
-import { BackLink } from "../BackLink";
+import { BackLink, useWayBack } from "../BackLink";
 import { LimitsTab } from "../LimitsTab";
+import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab";
@@ -53,59 +60,9 @@ interface Props {
 export function TeamExpertView({ orgID, teamID, expertID }: Props) {
   const { expert, permissions, team, isHidden, isError, refetch } =
     useTeamExpertView({ orgID, teamID, expertID });
-  const { tab, openTab } = useTeamExpertTab();
-
   if (isHidden) notFound();
   if (expert && permissions && team) {
-    const isInTeam = permissions.access !== "view";
-    return (
-      <main className={MAIN_CLASS}>
-        <BackLink team={team} isInTeam={isInTeam} />
-        <TeamExpertHeader
-          expert={expert}
-          team={team}
-          permissions={permissions}
-        />
-        {isInTeam ? (
-          <TabsLine variant="compact" value={tab} onValueChange={openTab}>
-            <TabsLineList
-              flush={false}
-              // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with a person's own expert; TabsLine has no pill variant
-              className={PROFILE_TABS_LIST_CLASS}
-              // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with a person's own expert; TabsLine has no pill variant
-              indicatorClassName={PROFILE_TABS_INDICATOR_CLASS}
-            >
-              {TEAM_EXPERT_TABS.map((value) => (
-                <TabsLineTrigger
-                  // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with a person's own expert; TabsLine has no pill variant
-                  className={PROFILE_TABS_TRIGGER_CLASS}
-                  key={value}
-                  value={value}
-                  icon={TABS[value].icon}
-                >
-                  <span className="max-sm:sr-only">{TABS[value].label}</span>
-                </TabsLineTrigger>
-              ))}
-            </TabsLineList>
-            <TabsLineContent value="basics">
-              <OverviewTab
-                expert={expert}
-                team={team}
-                canManage={permissions.can_manage}
-              />
-            </TabsLineContent>
-            <TabsLineContent value="workflows">
-              <WorkflowsTab expert={expert} />
-            </TabsLineContent>
-            <TabsLineContent value="limits">
-              <LimitsTab expert={expert} team={team} />
-            </TabsLineContent>
-          </TabsLine>
-        ) : (
-          <OverviewTab expert={expert} team={team} canManage={false} />
-        )}
-      </main>
-    );
+    return <Shown expert={expert} permissions={permissions} team={team} />;
   }
   if (isError) {
     return (
@@ -129,5 +86,86 @@ export function TeamExpertSkeleton() {
       <Skeleton className="h-10 w-full rounded-xl" />
       <Skeleton className="h-48 w-full rounded-xl" />
     </main>
+  );
+}
+
+interface ShownProps {
+  expert: TeamExpert;
+  permissions: TeamExpertPermissions;
+  team: TeamResponse;
+}
+
+function Shown({ expert, permissions, team }: ShownProps) {
+  const router = useRouter();
+  const { tab, openTab } = useTeamExpertTab();
+  const isInTeam = permissions.access !== "view";
+  const back = useWayBack(team, isInTeam);
+  const [isSoulOpen, setIsSoulOpen] = useState(false);
+  const overview = (
+    <OverviewTab
+      expert={expert}
+      team={team}
+      canManage={permissions.can_manage}
+      onReadSoul={() => setIsSoulOpen(true)}
+    />
+  );
+
+  return (
+    <div className="flex w-full">
+      <main className={cn(MAIN_CLASS, "min-w-0 flex-1")}>
+        <BackLink team={team} isInTeam={isInTeam} />
+        <TeamExpertHeader
+          expert={expert}
+          team={team}
+          permissions={permissions}
+          onEditSoul={() => setIsSoulOpen(!isSoulOpen)}
+          onFired={() => router.push(back.href)}
+        />
+        {isInTeam ? (
+          <TabsLine variant="compact" value={tab} onValueChange={openTab}>
+            <TabsLineList
+              flush={false}
+              // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with a person's own expert; TabsLine has no pill variant
+              className={PROFILE_TABS_LIST_CLASS}
+              // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with a person's own expert; TabsLine has no pill variant
+              indicatorClassName={PROFILE_TABS_INDICATOR_CLASS}
+            >
+              {TEAM_EXPERT_TABS.map((value) => (
+                <TabsLineTrigger
+                  // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with a person's own expert; TabsLine has no pill variant
+                  className={PROFILE_TABS_TRIGGER_CLASS}
+                  key={value}
+                  value={value}
+                  icon={TABS[value].icon}
+                >
+                  <span className="max-sm:sr-only">{TABS[value].label}</span>
+                </TabsLineTrigger>
+              ))}
+            </TabsLineList>
+            <TabsLineContent value="basics">{overview}</TabsLineContent>
+            <TabsLineContent value="workflows">
+              <WorkflowsTab expert={expert} />
+            </TabsLineContent>
+            <TabsLineContent value="limits">
+              <LimitsTab expert={expert} team={team} />
+            </TabsLineContent>
+          </TabsLine>
+        ) : (
+          <>
+            {overview}
+            <NotInTeamBox
+              expert={expert}
+              team={team}
+              canStop={permissions.can_stop}
+            />
+          </>
+        )}
+      </main>
+      <TeamSoulDrawer
+        expert={isSoulOpen ? expert : null}
+        canEdit={permissions.can_manage}
+        onClose={() => setIsSoulOpen(false)}
+      />
+    </div>
   );
 }

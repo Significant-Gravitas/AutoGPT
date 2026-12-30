@@ -14,7 +14,7 @@ import type { TeamExpertActions } from "@/services/experts/useTeamExpertActions"
 
 interface Props {
   expert: TeamExpert;
-  team: Team;
+  team: Pick<Team, "name" | "memberCount">;
   actions: TeamExpertActions;
 }
 

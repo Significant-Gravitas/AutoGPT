@@ -25,6 +25,7 @@ interface Props {
   visibleExperts: TeamExpert[];
   isReadOnly: boolean;
   isRows: boolean;
+  onEditSoul: (expert: TeamExpert) => void;
   /** The filter that is on, when it only finds the reader's own experts. */
   ownOnlyFilter: string | null;
 }
@@ -37,6 +38,7 @@ export function TeamSection({
   visibleExperts,
   isReadOnly,
   isRows,
+  onEditSoul,
   ownOnlyFilter,
 }: Props) {
   const { permissions, isLoading, isError } = section;
@@ -118,6 +120,7 @@ export function TeamSection({
               permissions={permissions}
               isReadOnly={isReadOnly}
               isRow={isRows}
+              onEditSoul={onEditSoul}
             />
           ))}
         </ExpertList>

@@ -1,11 +1,12 @@
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import type { Team } from "@/services/org-team/store";
 import { getTeamExpertHref } from "@/services/experts/team-expert-href";
-import { FlashIcon } from "@hugeicons/core-free-icons";
+import { FlashIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
 import { getExpertCover } from "../../helpers";
@@ -24,6 +25,7 @@ interface Props {
   team: Team;
   permissions: TeamExpertPermissions;
   isReadOnly: boolean;
+  onEditSoul: (expert: TeamExpert) => void;
   /** A row on a phone, a card on a computer. */
   isRow: boolean;
 }
@@ -34,6 +36,7 @@ export function TeamExpertItem({
   team,
   permissions,
   isReadOnly,
+  onEditSoul,
   isRow,
 }: Props) {
   const actions = useTeamExpertActions(expert);
@@ -108,7 +111,19 @@ export function TeamExpertItem({
       aria-label={expert.name}
       className="relative flex flex-col overflow-hidden rounded-2xl bg-surface smooth-shadow-ring-sm"
     >
-      <div className="absolute top-4 right-4 z-raised">{menu}</div>
+      <div className="absolute top-4 right-4 z-raised flex gap-1.5">
+        {permissions.can_manage ? (
+          <Button
+            variant="secondary"
+            size="icon-sm"
+            shape="soft"
+            leadingIcon={PencilEdit02Icon}
+            aria-label="Edit Soul"
+            onClick={() => onEditSoul(expert)}
+          />
+        ) : null}
+        {menu}
+      </div>
       <Link
         href={href}
         aria-label={`View ${expert.name}`}
