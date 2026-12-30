@@ -352,7 +352,7 @@ test("a waiting invitation puts a dot on the chip and comes first in its sheet",
   expect(first.textContent).toContain("Brightbooks invited you");
   expect(first.textContent).toContain("As a billing manager");
   await userEvent.click(first);
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "Acme" })).toBeNull(),
+  expect(screen.getByTestId("place-chip").getAttribute("aria-expanded")).toBe(
+    "false",
   );
 });

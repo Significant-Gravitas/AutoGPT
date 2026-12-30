@@ -28,7 +28,6 @@ import {
   getGetV2ListPendingInvitationsMockHandler,
   getPostV2CreateInvitationMockHandler,
 } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
-import { http, HttpResponse } from "msw";
 
 import OrganizationSettingsPage from "../page";
 import {
