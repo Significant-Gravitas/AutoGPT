@@ -8,6 +8,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 import type { TeamSpend } from "@/app/api/__generated__/models/teamSpend";
 import { server } from "@/mocks/mock-server";
+import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
@@ -320,6 +321,35 @@ describe("An organization's plan, for those who look after it", () => {
     },
   );
 
+  it("asks for the balance and the charges as the organization", async () => {
+    const askedAs: Record<string, (string | null)[]> = {};
+    function asked(route: string, answer: Record<string, unknown>) {
+      return http.get(route, ({ request }) => {
+        (askedAs[route] ??= []).push(request.headers.get(ORG_HEADER_NAME));
+        return HttpResponse.json(answer);
+      });
+    }
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      handlers: [
+        asked("*/api/credits", { credits: 5_000 }),
+        asked("*/api/credits/transactions", {
+          view: "org",
+          transactions: [],
+          next_cursor: null,
+        }),
+      ],
+    });
+    await screen.findByText("$50.00", { selector: "dd" });
+    await screen.findByText("No transactions yet.");
+
+    expect(new Set(askedAs["*/api/credits"])).toEqual(new Set([ACME.id]));
+    expect(new Set(askedAs["*/api/credits/transactions"])).toEqual(
+      new Set([ACME.id]),
+    );
+  });
+
   it("opens the email on credits when none are left", async () => {
     openOrgBilling({
       viewer: NICHOLAS,
@@ -421,7 +451,9 @@ describe("An organization's plan, for those who look after it", () => {
     });
 
     const card = await planCard();
-    const retry = await card.findByRole("button", { name: "Try again" });
+    const retry = await card.findByRole("button", {
+      name: "Try loading credits left again",
+    });
     expect(card.getByText("Couldn't load")).toBeDefined();
     expect(card.getByText("1 of 15 free")).toBeDefined();
 

@@ -11,6 +11,8 @@ interface Props {
   isLoading?: boolean;
   // Asks again for a number that couldn't be read; the rest of the card stays.
   onRetry?: () => void;
+  // What the retry reads again, where the label doesn't fit the sentence.
+  subject?: string;
   isWide?: boolean;
   children?: ReactNode;
 }
@@ -21,6 +23,7 @@ export function Fact({
   line,
   isLoading = false,
   onRetry,
+  subject = label.toLowerCase(),
   isWide = false,
   children,
 }: Props) {
@@ -45,7 +48,12 @@ export function Fact({
           <Text variant="body" weight="medium" as="dd">
             Couldn&apos;t load
           </Text>
-          <Button variant="link" size="inline-xs" onClick={onRetry}>
+          <Button
+            variant="link"
+            size="inline-xs"
+            aria-label={`Try loading ${subject} again`}
+            onClick={onRetry}
+          >
             Try again
           </Button>
         </>

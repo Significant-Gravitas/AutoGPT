@@ -51,7 +51,11 @@ export function PlanFacts({ plan, orgName }: Props) {
         {showsMoney ? (
           <>
             <Fact label="Credits left" {...credits} />
-            <Fact label="Used this month" {...usedThisMonth} />
+            <Fact
+              label="Used this month"
+              subject="this month's use"
+              {...usedThisMonth}
+            />
           </>
         ) : balanceShownTo ? (
           <Fact

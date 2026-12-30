@@ -10,12 +10,15 @@ import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoin
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
-import { getAccountMenuItems } from "@/components/layout/Navbar/helpers";
+import { HOME_SCROLLER } from "@/app/(platform)/copilot/helpers/floatingControlsBand";
+import { SidebarUserActions } from "@/components/layout/AppSidebar/components/SidebarUserActions/SidebarUserActions";
+import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import {
   act,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -24,8 +27,26 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { AccountMenu } from "../AccountMenu";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
+
+const page = vi.hoisted(() => ({ pathname: "/library", search: "" }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  usePathname: () => page.pathname,
+  useSearchParams: () => new URLSearchParams(page.search),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+}));
+
+vi.mock("@/components/layout/Navbar/components/Wallet/Wallet", () => ({
+  Wallet: () => <div data-testid="wallet" />,
+}));
 
 const ACME: Org = {
   id: "org-acme",
@@ -51,6 +72,7 @@ const OWN: Org = {
   memberCount: 1,
 };
 const ME = "user-nicholas";
+const DESKTOP_WIDTH = window.innerWidth;
 let queryClient: QueryClient;
 const TODAY = new Date("2026-12-23T12:00:00Z");
 
@@ -125,19 +147,19 @@ function mayCreate(can_create_organization: boolean) {
   );
 }
 
-async function openMenu() {
+async function openMenu({ isPhone = false } = {}) {
+  if (isPhone) window.innerWidth = 390;
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   render(
-    <AccountMenu
-      userName="Nicholas"
-      userHandle="nicholas"
-      userEmail="nicholas@acme.com"
-      menuItemGroups={getAccountMenuItems("user")}
-    />,
+    <SidebarProvider>
+      <SidebarUserActions />
+    </SidebarProvider>,
     { queryClient },
   );
+  // The person's rows need their profile.
+  await screen.findByTestId("wallet");
   await userEvent.click(
     screen.getByRole("button", { name: "Open profile menu" }),
   );
@@ -151,6 +173,12 @@ function card() {
 // As a person reads them: a space that doesn't break is a space.
 function words(elements: HTMLElement[]) {
   return elements.map((element) => element.textContent?.replace(/\s/g, " "));
+}
+
+// The links about the person, before "What's new" and the docs.
+function ownLinks(menu: HTMLElement) {
+  const activity = within(menu).getByTestId("account-menu-activity-trigger");
+  return words(within(activity.closest("ul")!).getAllByRole("link"));
 }
 
 function rows() {
@@ -171,7 +199,16 @@ beforeEach(() => {
     hasLoadedUser: true,
     isUserLoading: false,
   });
-  server.use(getGetPlatformConfigMockHandler({ payment_enabled: true }));
+  server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: true }),
+    http.get("*/api/store/profile", () =>
+      HttpResponse.json({
+        username: "nicholas",
+        name: "Nicholas",
+        avatar_url: "",
+      }),
+    ),
+  );
   iAm({ is_owner: true });
   planIs({ can_renew: true, seats: 15, seats_in_use: 14 });
   planStandsAt({});
@@ -179,6 +216,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Object.assign(page, { pathname: "/library", search: "" });
+  window.innerWidth = DESKTOP_WIDTH;
   vi.useRealTimers();
   vi.unstubAllEnvs();
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
@@ -213,11 +252,7 @@ test("an owner sees their organization first, then where else they can go, then 
     "Create organization",
   ]);
   expect(within(menu).getByText("Nicholas · nicholas@acme.com")).toBeDefined();
-  for (const name of ["Profile", "Settings", "Billing"]) {
-    expect(within(menu).getByRole("link", { name })).toBeDefined();
-  }
-  // Everything is in this one menu.
-  expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
+  expect(ownLinks(menu)).toEqual(["Your settings"]);
 });
 
 const MEMBERS_PLAN = "Team plan · 12 members";
@@ -357,6 +392,10 @@ test("the way to settings stays when the role and the plan can't be read", async
   await openMenu();
 
   expect(await within(card()).findByText("12 members")).toBeDefined();
+  // The role has failed too, once nothing in the card is on its way.
+  await waitFor(() =>
+    expect(card().querySelector(".animate-pulse")).toBeNull(),
+  );
   await waitFor(() =>
     expect(words(within(card()).getAllByRole("link"))).toEqual([
       "Acme settings",
@@ -385,8 +424,9 @@ test("an ended plan turns inviting off even when the plan itself can't be read",
 
 test("in their own place the card is the person, and every organization is one press away", async () => {
   inPlaces(OWN, [OWN, ACME, NORTHWIND]);
-  await openMenu();
+  const menu = await openMenu();
 
+  expect(ownLinks(menu)).toEqual(["Profile", "Settings", "Billing"]);
   expect(within(card()).getByText("Nicholas")).toBeDefined();
   expect(within(card()).getByText("Personal · just you")).toBeDefined();
   expect(within(card()).queryByRole("link")).toBeNull();
@@ -433,6 +473,17 @@ test("names that start alike get two letters, and namesakes say when each was ma
     "NONorthwind1 member · created Nov 12, 2025",
   ]);
   expect(within(card()).getByText("AC")).toBeDefined();
+});
+
+test("a name too long for a button stands whole in the card alone", async () => {
+  const name = "Northwind Research and Development";
+  inPlaces({ ...ACME, name }, [OWN, { ...ACME, name }]);
+  await openMenu();
+
+  expect(within(card()).getByText(name)).toBeDefined();
+  expect(
+    within(card()).getByRole("link", { name: "Organization settings" }),
+  ).toBeDefined();
 });
 
 test("offers to create an organization only while the server lets them", async () => {
@@ -517,9 +568,7 @@ test("somebody else's personal organization, open, is not called the person's ow
   inPlaces(THEIRS, [THEIRS, OWN]);
   await openMenu();
 
-  expect(
-    within(card()).getByRole("link", { name: `${THEIRS.name} settings` }),
-  ).toBeDefined();
+  expect(within(card()).getByText(THEIRS.name)).toBeDefined();
   expect(await within(card()).findByText("You're the owner")).toBeDefined();
   expect(within(card()).queryByText("Personal · just you")).toBeNull();
 });
@@ -584,14 +633,86 @@ test("a menu opened before the list loaded places the person once it has", async
   expect(card().getAttribute("aria-current")).toBe("true");
 });
 
-test("someone in no organization keeps today's menu", async () => {
+test("someone in no organization reads that they are on their own, and can create one", async () => {
   inPlaces(OWN, [OWN]);
   const menu = await openMenu();
 
-  expect(within(menu).getByTestId("account-menu-org-trigger")).toBeDefined();
-  expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
+  expect(within(card()).getByText("Nicholas")).toBeDefined();
+  expect(within(card()).getByText("Personal · just you")).toBeDefined();
+  expect(
+    await screen.findByRole("button", { name: "Create organization" }),
+  ).toBeDefined();
   expect(screen.queryByText("Switch to")).toBeNull();
-  expect(screen.queryByText("Personal · just you")).toBeNull();
+  expect(ownLinks(menu)).toEqual(["Profile", "Settings", "Billing"]);
+});
+
+test("on a phone, with no chip, someone in no organization finds the same in their menu", async () => {
+  inPlaces(OWN, [OWN]);
+  const menu = await openMenu({ isPhone: true });
+
+  expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
+  expect(within(menu).getByText("Personal")).toBeDefined();
+  expect(
+    await screen.findByRole("button", { name: "Create organization" }),
+  ).toBeDefined();
+  expect(ownLinks(menu)).toEqual(["Profile", "Settings", "Billing"]);
+});
+
+test("on a phone it is only about the person, because the page's chip switches", async () => {
+  inPlaces(ACME, [OWN, ACME]);
+  const menu = await openMenu({ isPhone: true });
+
+  expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
+  expect(ownLinks(menu)).toEqual(["Your settings"]);
+  expect(screen.queryByText("Switch to")).toBeNull();
+});
+
+test("on a phone it offers to load the organizations again, as there is no chip then", async () => {
+  inPlaces(null, []);
+  await openMenu({ isPhone: true });
+
+  expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+});
+
+test("on a phone it still switches when no place is open, as there is no chip then either", async () => {
+  inPlaces(null, [OWN, ACME]);
+  await openMenu({ isPhone: true });
+
+  await userEvent.click(screen.getByRole("button", { name: /Acme/ }));
+
+  expect(useOrgTeamStore.getState().activeOrgID).toBe(ACME.id);
+});
+
+test("on a phone it switches in an open chat, which has no chip", async () => {
+  Object.assign(page, { pathname: "/home", search: "sessionId=chat-1" });
+  inPlaces(ACME, [OWN, ACME, NORTHWIND]);
+  await openMenu({ isPhone: true });
+
+  await userEvent.click(screen.getByRole("button", { name: /^Northwind/ }));
+
+  expect(useOrgTeamStore.getState().activeOrgID).toBe(NORTHWIND.id);
+});
+
+test("on a phone it switches on a Home scrolled away from the chip, and not at its top", async () => {
+  const scroller = document.createElement("div");
+  scroller.dataset.slot = HOME_SCROLLER;
+  document.body.append(scroller);
+  onTestFinished(() => scroller.remove());
+  page.pathname = "/home";
+  inPlaces(ACME, [OWN, ACME]);
+  await openMenu({ isPhone: true });
+  expect(screen.queryByText("Switch to")).toBeNull();
+
+  scroller.scrollTop = 200;
+  fireEvent.scroll(scroller);
+  expect(screen.getByRole("group", { name: "Switch to" })).toBeDefined();
+});
+
+test("on a phone nothing about places shows while they load", async () => {
+  inPlaces(null, [], false);
+  await openMenu({ isPhone: true });
+
+  expect(screen.queryByText("Switch to")).toBeNull();
 });
 
 test("with organizations off, nothing about them shows", async () => {
@@ -601,5 +722,4 @@ test("with organizations off, nothing about them shows", async () => {
 
   expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
   expect(screen.queryByText("Switch to")).toBeNull();
-  expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
 });

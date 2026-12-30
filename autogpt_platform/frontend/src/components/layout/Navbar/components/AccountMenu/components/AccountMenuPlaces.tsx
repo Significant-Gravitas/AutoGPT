@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Org } from "@/services/org-team/store";
 import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { CreateOrganizationRow } from "../../OrganizationSwitcher/components/CreateOrganizationRow";
 import { OrganizationButtons } from "../../OrganizationSwitcher/components/OrganizationButtons";
 import { SwitchToList } from "../../OrganizationSwitcher/components/SwitchToList";
 import { JUST_YOU, type Person } from "../../OrganizationSwitcher/helpers";
@@ -19,7 +20,7 @@ interface Props {
 
 /** The top of the menu: where the person is, then where else they can go. */
 export function AccountMenuPlaces({ person, onSwitch }: Props) {
-  const { active, organizations, isInOwnPlace, isInOrganization } =
+  const { isAlone, active, organizations, isInOwnPlace, isInOrganization } =
     useOrganizationPlaces();
 
   return (
@@ -36,8 +37,14 @@ export function AccountMenuPlaces({ person, onSwitch }: Props) {
       ) : (
         <OwnCard person={person} org={active} isKnown={isInOwnPlace} />
       )}
-      <div className="mx-1 my-1 h-px bg-surface-active" />
-      <SwitchToList person={person} onSwitch={onSwitch} />
+      {isAlone ? (
+        <CreateOrganizationRow />
+      ) : (
+        <>
+          <div className="mx-1 my-1 h-px bg-surface-active" />
+          <SwitchToList person={person} onSwitch={onSwitch} />
+        </>
+      )}
     </div>
   );
 }
@@ -88,12 +95,7 @@ function OrganizationCard({ org, letters }: OrganizationCardProps) {
         </div>
         <OpenMark />
       </div>
-      <OrganizationButtons facts={facts}>
-        <span className="flex min-w-0">
-          <span className="truncate">{org.name}</span>
-          <span className="shrink-0">{"\u00a0settings"}</span>
-        </span>
-      </OrganizationButtons>
+      <OrganizationButtons facts={facts} name={org.name} />
     </div>
   );
 }

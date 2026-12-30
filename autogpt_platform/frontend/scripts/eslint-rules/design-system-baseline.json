@@ -386,9 +386,6 @@
   "src/components/layout/AppSidebar/components/SidebarUserActions/SidebarUserActions.tsx": {
     "no-restyle": 1
   },
-  "src/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList.tsx": {
-    "no-restyle": 1
-  },
   "src/components/layout/Navbar/components/AgentActivityDropdown/components/ActivityDropdown/ActivityDropdown.tsx": {
     "no-restyle": 1
   },
