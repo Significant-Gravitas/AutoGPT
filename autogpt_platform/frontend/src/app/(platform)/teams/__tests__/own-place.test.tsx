@@ -170,7 +170,7 @@ describe("All teams in your own place", () => {
 
     expect(await screen.findByText(IN_YOUR_ACCOUNT)).toBeDefined();
     const row = await screen.findByRole("listitem");
-    expect(within(row).getByText("12\u00a0members")).toBeDefined();
+    expect(within(row).getByText("12 members")).toBeDefined();
     expect(
       screen.queryByRole("button", { name: "Create organization" }),
     ).toBeNull();
@@ -219,7 +219,7 @@ describe("All teams in your own place", () => {
     const [first, second] = screen.getAllByRole("listitem");
     expect(within(first).getByText("Acme invited you")).toBeDefined();
     expect(
-      within(first).getByText("As a member · until Mon,\u00a0Dec\u00a028"),
+      within(first).getByText("As a member · until Mon, Dec 28"),
     ).toBeDefined();
     expect(within(second).getByText("Northwind")).toBeDefined();
   });

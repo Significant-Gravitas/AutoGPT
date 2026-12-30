@@ -15,13 +15,15 @@ export default function AllTeamsPage() {
   if (gate.status === "hidden") notFound();
   if (gate.status === "loading") return <AllTeamsSkeleton />;
   if (gate.status === "failed") return <TeamPagesError />;
-  if (gate.status === "own") return <OwnPlaceTeams />;
-  return (
-    <>
-      <OrganizationTabTitle page="All teams" />
-      <AllTeamsView orgID={gate.orgID} orgName={gate.orgName} />
-    </>
-  );
+  if (gate.status === "shown") {
+    return (
+      <>
+        <OrganizationTabTitle page="All teams" />
+        <AllTeamsView orgID={gate.orgID} orgName={gate.orgName} />
+      </>
+    );
+  }
+  return <OwnPlaceTeams />;
 }
 
 function AllTeamsSkeleton() {

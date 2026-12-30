@@ -15,15 +15,17 @@ export default function TeamPlacePage() {
   if (gate.status === "hidden") notFound();
   if (gate.status === "loading") return <TeamPlaceSkeleton />;
   if (gate.status === "failed") return <TeamPagesError />;
-  if (gate.status === "own") return <TeamElsewhere teamID={teamId} />;
-  return (
-    <TeamPlaceView
-      key={`${gate.orgID}:${teamId}`}
-      orgID={gate.orgID}
-      orgName={gate.orgName}
-      teamID={teamId}
-    />
-  );
+  if (gate.status === "shown") {
+    return (
+      <TeamPlaceView
+        key={`${gate.orgID}:${teamId}`}
+        orgID={gate.orgID}
+        orgName={gate.orgName}
+        teamID={teamId}
+      />
+    );
+  }
+  return <TeamElsewhere teamID={teamId} />;
 }
 
 function TeamPlaceSkeleton() {
