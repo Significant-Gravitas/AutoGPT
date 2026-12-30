@@ -21,7 +21,7 @@ export function PlanFacts({ terms, isLoading, hasCredits = false }: Props) {
   if (!terms) {
     return (
       <Text variant="body" tone="secondary">
-        Its plan and seats are set up. You&apos;ll be the owner, and you can
+        The plan and seats are set up. You&apos;ll be the owner, and you can
         invite your team right away.
       </Text>
     );

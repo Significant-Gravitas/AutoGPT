@@ -292,7 +292,7 @@ describe("starting an organization with the plan that waits", () => {
     const dialog = await openDialog("Your team plan is ready");
 
     expect(
-      await within(dialog).findByText(/Its plan and seats are set up/),
+      await within(dialog).findByText(/^The plan and seats are set up/),
     ).toBeDefined();
   });
 
@@ -394,6 +394,11 @@ describe("starting an organization with the plan that waits", () => {
     expect(
       within(ask).getByLabelText<HTMLInputElement>("Company name").value,
     ).toBe("Acme");
+    expect(
+      within(ask).getByText(
+        "No team plan is waiting for nora@acme.com right now. If you bought one, it may be under another address: reply to the person you bought it from.",
+      ),
+    ).toBeDefined();
     expect(router.replace).not.toHaveBeenCalled();
   });
 
@@ -445,6 +450,7 @@ describe("without a plan", () => {
     const user = userEvent.setup();
     const dialog = await openDialog("No team plan is set up for you yet");
     expect(within(dialog).queryByRole("button", { name: /Create/ })).toBeNull();
+    expect(within(dialog).queryByText(/No team plan is waiting/)).toBeNull();
 
     await user.type(within(dialog).getByLabelText("Company name"), "Acme");
     const people =

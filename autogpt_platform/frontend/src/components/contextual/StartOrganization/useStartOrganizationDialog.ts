@@ -73,6 +73,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     plan,
     isLoadingPlan: !isAsked && plan?.terms === null,
     invitations,
+    isRefused: refusal?.kind === "no-plan",
     typedName: refusal?.kind === "no-plan" ? refusal.name : "",
     setIsBusy,
     handlePlanRefused,

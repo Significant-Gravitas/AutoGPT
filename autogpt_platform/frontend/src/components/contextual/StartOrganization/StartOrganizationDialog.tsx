@@ -52,6 +52,7 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
         {view === "ask" ? (
           <AskForPlan
             company={dialog.typedName}
+            isRefused={dialog.isRefused}
             onNotNow={dialog.handleClose}
           />
         ) : null}

@@ -7,6 +7,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { createLabel, type WaitingPlan } from "../helpers";
 import { useNewOrganization } from "../useNewOrganization";
 import { OrganizationFields } from "./OrganizationFields";
+import { PinnedFoot } from "./PinnedFoot";
 import { PlanFacts } from "./PlanFacts";
 
 interface Props {
@@ -61,19 +62,21 @@ export function NewOrganizationForm({
           hint="You can rename it later."
         />
       </div>
-      <Dialog.Footer>
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={isCreating}
-          onClick={onNotNow}
-        >
-          {plan ? "Not now" : "Cancel"}
-        </Button>
-        <Button type="submit" loading={isCreating} disabled={isLoadingPlan}>
-          {createLabel(lockedName ?? name)}
-        </Button>
-      </Dialog.Footer>
+      <PinnedFoot>
+        <Dialog.Footer>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={isCreating}
+            onClick={onNotNow}
+          >
+            {plan ? "Not now" : "Cancel"}
+          </Button>
+          <Button type="submit" loading={isCreating} disabled={isLoadingPlan}>
+            {createLabel(lockedName ?? name)}
+          </Button>
+        </Dialog.Footer>
+      </PinnedFoot>
     </form>
   );
 }
