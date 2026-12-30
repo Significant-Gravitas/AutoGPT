@@ -290,8 +290,10 @@ describe("The Runs tab of a team's expert", () => {
     expect(within(tab).queryByRole("article")).toBeNull();
 
     const moved: Element[] = [];
+    let wasDrawn = false;
     HTMLElement.prototype.scrollIntoView = function (this: Element) {
       moved.push(this);
+      wasDrawn = within(tab).queryByRole("article") !== null;
     };
     onTestFinished(() => {
       Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
@@ -300,6 +302,8 @@ describe("The Runs tab of a team's expert", () => {
     expect(
       await within(tab).findByRole("article", { name: "Posts check" }),
     ).toBeDefined();
+    // Before that the page is too short to scroll that far.
+    expect(wasDrawn).toBe(true);
     // The row of tabs goes to the top, so the run doesn't start low.
     expect(moved).toEqual([screen.getByRole("tablist")]);
     await userEvent.click(

@@ -88,9 +88,15 @@ export function RoutineForm({
               writes its result. It sends and changes nothing.
             </Text>
           </div>
-          <Part title="When">
+          <Part title="When" size="field">
             {form.isTimeOpen ? (
-              <TimeFields form={form} />
+              <>
+                <TimeFields form={form} />
+                <Text variant="small" tone="muted">
+                  Times are in your time zone, {timeZone}. A routine can run
+                  once an hour at most.
+                </Text>
+              </>
             ) : (
               <div className="flex items-center gap-3">
                 <Text as="span" variant="body" tone="secondary">
@@ -106,13 +112,9 @@ export function RoutineForm({
                 </Button>
               </div>
             )}
-            <Text variant="small" tone="muted">
-              Times are in your time zone, {timeZone}. A routine can run once an
-              hour at most.
-            </Text>
           </Part>
           {form.makesResponsible ? (
-            <Part title="What you take on">
+            <Part title="What you take on" size="field">
               <Text variant="body" tone="secondary">
                 Saving makes you responsible for it.
               </Text>

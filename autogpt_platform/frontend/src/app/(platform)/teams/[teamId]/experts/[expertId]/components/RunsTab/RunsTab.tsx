@@ -1,5 +1,5 @@
 import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -24,19 +24,26 @@ interface Props {
 export function RunsTab({ expert, team }: Props) {
   const tab = useRunsTab(expert);
   const ref = useRef<HTMLElement>(null);
+  const isPressedRef = useRef(false);
   const { runs, open, isBeside } = tab;
   const teamName = nameInSentence(team.name);
   const isListShown = isBeside || !open;
 
   function openRun(id: string) {
     tab.openRun(id);
-    if (isBeside) return;
-    // The run takes the list's place, under the row of tabs.
+    isPressedRef.current = !isBeside;
+  }
+
+  // The run takes the list's place, under the row of tabs. Only once it is
+  // drawn: a short list leaves the page no room to scroll that far.
+  useEffect(() => {
+    if (!open || !isPressedRef.current) return;
+    isPressedRef.current = false;
     ref.current
       ?.closest("main")
       ?.querySelector('[role="tablist"]')
       ?.scrollIntoView?.({ block: "start" });
-  }
+  }, [open]);
 
   const view = open ? (
     <RunView
@@ -89,7 +96,7 @@ export function RunsTab({ expert, team }: Props) {
           </div>
         ) : null}
         {view && !isBeside ? (
-          <div className="flex flex-col items-start gap-4">
+          <div className="flex min-h-dvh flex-col items-start gap-4">
             <Button
               variant="ghost"
               size="small"

@@ -56,6 +56,7 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
               variant="secondary"
               size="small"
               leadingIcon={PlusSignIcon}
+              className="max-sm:min-w-0"
               disabled={isReadOnly}
               onClick={managing.add}
             >

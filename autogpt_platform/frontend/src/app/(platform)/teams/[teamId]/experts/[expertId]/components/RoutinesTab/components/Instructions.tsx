@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -10,9 +10,17 @@ interface Props {
 
 /** On a phone two lines of it, and the rest when asked for. */
 export function Instructions({ text }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
   const [isWhole, setIsWhole] = useState(false);
+  const [isCut, setIsCut] = useState(false);
+
+  useLayoutEffect(() => {
+    const words = ref.current?.firstElementChild;
+    if (words) setIsCut(words.scrollHeight > words.clientHeight + 1);
+  }, [text, isWhole]);
+
   return (
-    <div className="flex flex-col items-start gap-1">
+    <div ref={ref} className="flex flex-col items-start gap-1">
       <Text
         variant="body"
         tone="secondary"
@@ -23,17 +31,15 @@ export function Instructions({ text }: Props) {
       >
         {text}
       </Text>
-      {isWhole ? null : (
-        <span className="sm:hidden">
-          <Button
-            variant="link"
-            size="inline-xs"
-            onClick={() => setIsWhole(true)}
-          >
-            Show all
-          </Button>
-        </span>
-      )}
+      {isCut ? (
+        <Button
+          variant="link"
+          size="inline-xs"
+          onClick={() => setIsWhole(true)}
+        >
+          Show all
+        </Button>
+      ) : null}
     </div>
   );
 }
