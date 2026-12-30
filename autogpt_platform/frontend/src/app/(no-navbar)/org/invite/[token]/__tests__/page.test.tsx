@@ -744,6 +744,8 @@ describe("one step before someone with a role joins", () => {
     expect(
       screen.getByRole("heading", { name: /^Check sam@ ?example\.com$/ }),
     ).toBeDefined();
+    // The countdown starts once React has settled.
+    await act(async () => {});
     act(() => void vi.advanceTimersByTime(1_000));
     expect(button("Resend email in 59s")).toBeDefined();
     expect(asked).toHaveBeenCalledWith({
@@ -785,6 +787,9 @@ describe("the page when the invitation can't be answered", () => {
     expect(
       (await screen.findByText(/^This invitation is for/)).textContent,
     ).toBe("This invitation is for s•••@example.com");
+    expect(
+      screen.getByText("An invitation to join").nextElementSibling?.textContent,
+    ).toBe("Acme Inc");
     expect(screen.getByText(/^You're signed in as/).textContent).toBe(
       "You're signed in as bob@other.test, so it won't open from here.",
     );
