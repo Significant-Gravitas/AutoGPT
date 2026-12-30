@@ -8,6 +8,7 @@ invoice so adding them twice adds them once.
 
 import asyncio
 import functools
+import logging
 
 from autogpt_libs.auth import User, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
@@ -26,6 +27,8 @@ from backend.data.org_plan_list import OrgPlanPage, OrgPlanSearch, list_org_plan
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
 from backend.data.payment_reference import typed_reference
 from backend.util.background import spawn_background_task
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/admin/org-plans",
@@ -69,9 +72,17 @@ async def list_team_orgs(
 
 
 @router.post("/search", summary="List team organizations with a plan")
-async def search_org_plans(request: OrgPlanSearch) -> OrgPlanPage:
+async def search_org_plans(
+    request: OrgPlanSearch,
+    admin: User = Security(requires_admin_user),
+) -> OrgPlanPage:
     """Every live team organization that has a plan, by its last day, with how many
     are in each state. Admin-only."""
+    # Never what was searched for.
+    logger.info(
+        f"Admin user {admin.user_id} is listing team plans (page={request.page}, "
+        f"states={request.states or 'all'})"
+    )
     return await list_org_plans(request)
 
 

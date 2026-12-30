@@ -1,8 +1,9 @@
 """Every team organization that has a plan, as AutoGPT's staff list its customers."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
+from prisma.errors import DataError
 from pydantic import BaseModel, Field
 
 from backend.copilot.rate_limit import SubscriptionTier
@@ -92,18 +93,32 @@ async def list_org_plans(asked: OrgPlanSearch) -> OrgPlanPage:
         ValueError: the search holds a NUL character (the API answers 400).
         OrgPlansUnreadableError: the database couldn't answer.
     """
+    if "\x00" in asked.name_or_email:
+        raise ValueError("A name or an email can't hold a NUL character")
     try:
         return await _listed(asked)
-    except ValueError:
-        raise
+    except _QueryFailedError as error:
+        failure = str(error)
     except Exception as error:
-        # Reported without its frames, whose variables hold what was searched for.
-        failure = type(error).__name__
+        failure = f"reading the answer failed ({type(error).__name__})"
+    # Raised here, without the frames above, whose variables hold what was searched for.
     raise OrgPlansUnreadableError(f"The list of plans couldn't be read: {failure}")
 
 
 class OrgPlansUnreadableError(Exception):
     pass
+
+
+class _QueryFailedError(Exception):
+    """Which query failed and how, never in the error's own words: what was searched
+    for can be in them."""
+
+    def __init__(self, query: str, error: Exception) -> None:
+        told = [type(error).__name__]
+        if isinstance(error, DataError):
+            meta = error.meta if isinstance(error.meta, dict) else {}
+            told += [str(code) for code in (error.code, meta.get("code")) if code]
+        super().__init__(f"the query of the {query} failed ({', '.join(told)})")
 
 
 async def _listed(asked: OrgPlanSearch) -> OrgPlanPage:
@@ -116,10 +131,11 @@ async def _listed(asked: OrgPlanSearch) -> OrgPlanPage:
         (now + timedelta(days=LISTED_AS_ENDING_DAYS)).isoformat(),
         (now - timedelta(days=plan_grace_days())).isoformat(),
     ]
-    counted = await query_raw_with_schema(_COUNTS, *found)
+    counted = await _query("counts", _COUNTS, *found)
     in_state = {row["state"]: row["plans"] for row in counted}
     states = asked.states or list(OrgPlanStateCounts.model_fields)
-    rows = await query_raw_with_schema(
+    rows = await _query(
+        "page",
         _LATEST_FIRST if asked.latest_first else _SOONEST_FIRST,
         *found,
         states,
@@ -139,6 +155,13 @@ async def _listed(asked: OrgPlanSearch) -> OrgPlanPage:
         page=asked.page,
         page_size=asked.page_size,
     )
+
+
+async def _query(name: str, query: str, *args: object) -> list[dict[str, Any]]:
+    try:
+        return await query_raw_with_schema(query, *args)
+    except Exception as error:
+        raise _QueryFailedError(name, error) from error
 
 
 # The dates compare as `OrgPlan.counts` and `has_ended` do: a plan stops at its end
