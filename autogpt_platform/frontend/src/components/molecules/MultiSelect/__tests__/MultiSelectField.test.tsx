@@ -1,5 +1,12 @@
 import { expectTypingKept } from "@/tests/integrations/typing";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type FormEvent, useState } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -26,16 +33,24 @@ interface Props {
   onHire?: () => void;
   alwaysOpen?: boolean;
   dir?: "ltr" | "rtl";
+  onKeyDown?: () => void;
+  onBlur?: () => void;
 }
 
-function HireFor({ initial = [], onChange, onHire, alwaysOpen, dir }: Props) {
+function HireFor({
+  initial = [],
+  onChange,
+  onHire,
+  alwaysOpen,
+  ...props
+}: Props) {
   const [values, setValues] = useState(initial);
   return (
     <>
       <MultiSelector
         variant="field"
         alwaysOpen={alwaysOpen}
-        dir={dir}
+        {...props}
         values={values}
         onValuesChange={(ids) => {
           setValues(ids);
@@ -87,10 +102,14 @@ function getChips() {
 }
 
 // The test page has no layout: chips of one width, in a box that holds them.
-function mockChips(layout: { perLine: number; isRightToLeft?: boolean }) {
+function mockChips(layout: {
+  perLine: number;
+  width?: number;
+  isRightToLeft?: boolean;
+}) {
   const BOX = 200;
   const GAP = 6;
-  const getWidth = () => (BOX - GAP) / layout.perLine - GAP;
+  const getWidth = () => layout.width ?? (BOX - GAP) / layout.perLine - GAP;
   const place = (chip: HTMLElement) =>
     Array.from(chip.parentElement?.children ?? []).indexOf(chip);
   const mock = (
@@ -331,6 +350,70 @@ describe("MultiSelector as a field", () => {
     render(<HireFor initial={["t-1", "t-2", "t-3", "t-4", "t-5"]} dir={dir} />);
     // A fourth would fill the second line.
     expect(getChips()).toHaveLength(3);
+  });
+
+  it("lets a press on the count show every chip, until the list closes", async () => {
+    mockChips({ perLine: 1 });
+    render(<HireFor initial={["t-1", "t-2", "t-3"]} />);
+    await userEvent.click(screen.getByRole("button", { name: "and 2 more" }));
+    expect(getChips()).toHaveLength(3);
+    expect(document.activeElement).toBe(getField());
+    await userEvent.tab();
+    expect(getChips()).toHaveLength(1);
+
+    // With the keyboard too, and without ticking a row.
+    screen.getByRole("button", { name: "and 2 more" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(getChips()).toHaveLength(3);
+  });
+
+  it("tells a screen reader what is ticked, not where the keys are", async () => {
+    render(<HireFor initial={["t-2"]} />);
+    await userEvent.click(getField());
+    expect(
+      screen
+        .getAllByRole("option")
+        .map((row) => row.getAttribute("aria-checked")),
+    ).toEqual(["false", "true", "false", "false"]);
+    // With it, "selected" would stand for ticked.
+    expect(
+      screen.getByRole("listbox").hasAttribute("aria-multiselectable"),
+    ).toBe(false);
+  });
+
+  it("calls the handlers it is given beside its own", async () => {
+    const heard = vi.fn();
+    render(
+      <HireFor
+        initial={["t-2"]}
+        onKeyDown={() => heard("key")}
+        onBlur={() => heard("blur")}
+      />,
+    );
+    await userEvent.type(getField(), "{ArrowLeft}{Backspace}");
+    expect(getChips()).toEqual([]);
+    await userEvent.tab();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(heard.mock.calls.flat()).toEqual(["key", "key", "key", "blur"]);
+  });
+
+  it("closes when a press is let go outside the window", async () => {
+    render(<HireFor />);
+    await userEvent.click(getField());
+    await userEvent.pointer({
+      target: screen.getByRole("button", { name: "Hire" }),
+      keys: "[MouseLeft>]",
+    });
+    expect(screen.getByRole("listbox")).toBeDefined();
+    fireEvent.blur(window);
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+
+  it("puts the count after a second line that has room for it", () => {
+    mockChips({ perLine: 1, width: 100 });
+    render(<HireFor initial={["t-1", "t-2", "t-3"]} />);
+    expect(getChips()).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "and 1 more" })).toBeDefined();
   });
 
   it("counts the chips past two lines, and shows them to the arrow keys", async () => {

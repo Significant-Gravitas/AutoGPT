@@ -4,6 +4,7 @@ import {
   type HTMLAttributes,
   type KeyboardEvent,
   type MouseEvent,
+  useState,
 } from "react";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -17,25 +18,39 @@ import { useChipsThatFit } from "./useChipsThatFit";
 export const FieldTrigger = forwardRef<
   HTMLDivElement,
   HTMLAttributes<HTMLDivElement>
->(function FieldTrigger({ className, children, ...props }, ref) {
+>(function FieldTrigger({ className, children, onMouseDown, ...props }, ref) {
   const { value, open, setOpen, activeIndex, describeValue } = useMultiSelect();
   const chosen = value.map((item) => ({ item, ...describeValue(item) }));
   const { ref: chipsRef, count } = useChipsThatFit(
     chosen.map(({ label }) => label),
   );
-  // Walking along the chips with the arrow keys brings all of them back.
-  const shown = activeIndex === -1 ? count : chosen.length;
+  // For as long as the list is open.
+  const [isExpanded, setIsExpanded] = useState(false);
+  if (isExpanded && !open) setIsExpanded(false);
+  // Walking along the chips with the arrow keys brings all of them back too.
+  const isAllShown = isExpanded || activeIndex !== -1;
+  const shown = isAllShown ? chosen.length : count;
 
   // The whole box is the field: a press anywhere starts typing.
   function handleMouseDown(event: MouseEvent<HTMLDivElement>) {
-    if (event.target instanceof HTMLInputElement) return;
+    onMouseDown?.(event);
+    const input = event.currentTarget.querySelector("input");
+    if (!input || event.target === input) return;
     event.preventDefault();
     const isArrow =
       event.target instanceof Element &&
       event.target.closest('[data-slot="multi-select-arrow"]');
     if (isArrow && open) return setOpen(false);
-    event.currentTarget.querySelector("input")?.focus();
+    input.focus();
     setOpen(true);
+  }
+
+  function handleShowAll() {
+    const input = chipsRef.current?.querySelector("input");
+    if (!input) return;
+    setOpen(true);
+    setIsExpanded(true);
+    input.focus();
   }
 
   return (
@@ -64,9 +79,18 @@ export const FieldTrigger = forwardRef<
           </Chip>
         ))}
         {shown < chosen.length && (
-          <Text as="span" variant="small" weight="medium" tone="secondary">
-            +{chosen.length - shown}
-          </Text>
+          <button
+            type="button"
+            data-slot="multi-select-more"
+            aria-label={`and ${chosen.length - shown} more`}
+            onKeyDown={keepKey}
+            onClick={handleShowAll}
+            className="h-8 min-w-8 rounded-pill px-1 text-foreground-secondary outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus max-md:h-9 max-md:min-w-9"
+          >
+            <Text as="span" variant="small" weight="medium" tone="inherit">
+              +{chosen.length - shown}
+            </Text>
+          </button>
         )}
         {children}
       </div>
@@ -86,6 +110,11 @@ export const FieldTrigger = forwardRef<
     </div>
   );
 });
+
+// Enter on a button in the box must not reach the list, which would tick a row.
+function keepKey(event: KeyboardEvent) {
+  event.stopPropagation();
+}
 
 interface ChipProps {
   item: string;
@@ -107,11 +136,6 @@ function Chip({ item, label, isActive, children }: ChipProps) {
         ?.focus();
     }
     onValueChange(item);
-  }
-
-  // Enter on this button must not reach the list, which would tick a row.
-  function keepKey(event: KeyboardEvent) {
-    event.stopPropagation();
   }
 
   return (

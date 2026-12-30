@@ -59,12 +59,17 @@ export function useFieldBehaviour({
     document.addEventListener("mousedown", startPress, true);
     document.addEventListener("mouseup", endPress, true);
     document.addEventListener("dragend", endPress, true);
+    // Let go where the page doesn't hear it.
+    document.addEventListener("pointercancel", endPress, true);
+    window.addEventListener("blur", endPress);
     return () => {
       isPressing.current = false;
       clearTimeout(closing);
       document.removeEventListener("mousedown", startPress, true);
       document.removeEventListener("mouseup", endPress, true);
       document.removeEventListener("dragend", endPress, true);
+      document.removeEventListener("pointercancel", endPress, true);
+      window.removeEventListener("blur", endPress);
     };
   }, [isWatching, setActiveIndex, setOpen]);
 
