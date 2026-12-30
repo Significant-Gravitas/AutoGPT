@@ -2,7 +2,6 @@
 
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { getAdminUsersHref } from "../../../users/helpers";
@@ -11,6 +10,7 @@ import type { TabID } from "../CustomerList/helpers";
 import type { SetupFix } from "../CustomerSetups/states";
 import { useWaitingSetups } from "../CustomerSetups/useWaitingSetups";
 import type { SetupAction } from "../SetupRecord/SetupRecord";
+import { useStaffToast } from "../../useStaffToast";
 
 type Panel = { kind: "set-up" } | { kind: "record"; setupID: string };
 
@@ -22,7 +22,7 @@ interface OpenDialog {
 }
 
 export function useTeamCustomers() {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const router = useRouter();
   const waiting = useWaitingSetups();
   const [tab, setTab] = useState<TabID>("all");

@@ -7,7 +7,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { http } from "msw";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
   ACCOUNT,
@@ -22,12 +22,13 @@ import {
   type,
   UNCHANGED,
   waiting,
+  expectPrivate,
 } from "./setups";
 
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 
 type Form = Awaited<ReturnType<typeof findDialog>>;
@@ -58,6 +59,14 @@ async function openChange(setup = SETUP) {
 
 beforeEach(() => {
   mockToast.mockReset();
+  vi.useFakeTimers({
+    now: new Date("2026-12-23T15:00:00Z"),
+    toFake: ["Date"],
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("Set up a customer", () => {

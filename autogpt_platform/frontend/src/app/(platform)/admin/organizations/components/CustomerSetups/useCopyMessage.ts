@@ -1,13 +1,13 @@
 "use client";
 
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { getBuyerMessage } from "./message";
+import { useStaffToast } from "../../useStaffToast";
 
 /** The message staff send the buyer themselves, as AutoGPT emails nobody. */
 export function useCopyMessage(setup: PendingCustomerSetup) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const { user } = useAuth();
   const message = getBuyerMessage(setup, user);
 

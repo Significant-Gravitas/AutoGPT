@@ -22,12 +22,13 @@ import {
   type,
   UNCHANGED,
   waiting,
+  expectPrivate,
 } from "./setups";
 
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 
 const GIVEN = {
@@ -180,7 +181,7 @@ describe("Fixing a stuck setup", () => {
     const dialog = await findDialog("Where does this customer's plan go?");
     fireEvent.click(
       await dialog.findByRole("radio", {
-        name: /You name it, or leave it to them\./,
+        name: "A new one You name it, or leave it to them.",
       }),
     );
     press(dialog, "Leave it to them");

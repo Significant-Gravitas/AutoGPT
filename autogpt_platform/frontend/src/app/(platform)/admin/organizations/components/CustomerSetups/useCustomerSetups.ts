@@ -5,7 +5,6 @@ import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/change
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
@@ -17,11 +16,12 @@ import {
   type SetupForm,
   toSetupTerms,
 } from "./helpers";
+import { useStaffToast } from "../../useStaffToast";
 
 export function useCustomerSetups(
   onSaved: (result: CustomerSetupResult) => void,
 ) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const { mutateAsync } = usePostAdminSetUpACustomer();

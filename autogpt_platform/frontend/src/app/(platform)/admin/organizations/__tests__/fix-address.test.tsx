@@ -6,8 +6,8 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
-import { http } from "msw";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
   accounts,
@@ -22,12 +22,13 @@ import {
   type,
   UNCHANGED,
   waiting,
+  expectPrivate,
 } from "./setups";
 
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 
 const NEW = "nicholas@acme.example";
@@ -86,8 +87,8 @@ function owned(name: string, hasPlan = false) {
 async function openFixAddress(setup = SETUP) {
   let isGone = false;
   waiting(() => (isGone ? [OTHER] : [setup, OTHER]));
-  server.events.on("response:mocked", ({ request }) => {
-    if (request.method === "DELETE") isGone = true;
+  server.events.on("response:mocked", ({ request, response }) => {
+    if (request.method === "DELETE" && response.ok) isGone = true;
   });
   render(<TeamCustomers />);
   press(
@@ -107,6 +108,14 @@ async function check(
 
 beforeEach(() => {
   mockToast.mockReset();
+  vi.useFakeTimers({
+    now: new Date("2026-12-23T15:00:00Z"),
+    toFake: ["Date"],
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
   server.events.removeAllListeners();
 });
 
@@ -279,6 +288,71 @@ describe("Fix the address", () => {
     expect(sent).toEqual([]);
   });
 
+  it("goes on with the save when only the cancel's answer was lost", async () => {
+    accounts();
+    const { sent } = serve({ body: { pending: SETUP } });
+    server.use(
+      // The page's list notices it as well (openFixAddress).
+      http.delete(`${SETUPS}/setup-1`, answers({ status: 0 }).handler),
+    );
+    const dialog = await openFixAddress();
+    server.use(
+      http.get(SETUPS, () =>
+        HttpResponse.json({
+          setups: [OTHER],
+          total: 1,
+          page: 1,
+          page_size: 50,
+        }),
+      ),
+    );
+    await check(dialog, NEW);
+    await dialog.findByText(`No account uses ${NEW} yet`);
+    press(dialog, "Move it");
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: `Moved the setup to ${NEW}.`,
+        variant: "success",
+      }),
+    );
+    expect(sent).toEqual([{ ...UNCHANGED, email: NEW }]);
+  });
+
+  it("looks before it cancels again when it wasn't known, and saves once", async () => {
+    accounts();
+    const { sent } = serve({ body: { pending: SETUP } });
+    const canceling = answers(
+      { status: 0 },
+      { status: 404, body: { detail: "This setup isn't waiting any more." } },
+    );
+    let list: "down" | "gone" = "down";
+    const dialog = await openFixAddress();
+    server.use(
+      http.delete(`${SETUPS}/setup-1`, canceling.handler),
+      http.get(SETUPS, () =>
+        list === "down"
+          ? HttpResponse.json({}, { status: 500 })
+          : HttpResponse.json({
+              setups: [OTHER],
+              total: 1,
+              page: 1,
+              page_size: 50,
+            }),
+      ),
+    );
+    await check(dialog, NEW);
+    await dialog.findByText(`No account uses ${NEW} yet`);
+    press(dialog, "Move it");
+    await dialog.findByText(/it isn't known whether the setup was canceled/);
+    expect(sent).toEqual([]);
+    list = "gone";
+    press(dialog, "Move it");
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(canceling.sent).toHaveLength(1);
+  });
+
   it("asks which organization it is for before it cancels anything", async () => {
     accounts({
       email: NEW,
@@ -389,8 +463,8 @@ describe("Fix the address", () => {
         `The setup for ${EMAIL} is canceled. Nothing is saved for ${NEW} until you answer this.`,
       ),
     ).toBeDefined();
-    dialog.getByRole("radio", { name: /^Acme Lab/ }).click();
-    await waitFor(() => press(dialog, "Give it to Acme Lab"));
+    fireEvent.click(dialog.getByRole("radio", { name: /^Acme Lab/ }));
+    press(dialog, "Give it to Acme Lab");
 
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(steps).toEqual(["cancel", "save", "save"]);

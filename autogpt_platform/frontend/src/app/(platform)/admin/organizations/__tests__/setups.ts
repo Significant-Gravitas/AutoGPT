@@ -2,6 +2,7 @@ import { server } from "@/mocks/mock-server";
 import { screen, within } from "@/tests/integrations/test-utils";
 import { fireEvent } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
+import { expect } from "vitest";
 
 export const EMAIL = "nicholas@acme.test";
 export const SETUPS = "*/api/admin/org-customer-setups";
@@ -163,4 +164,13 @@ export function type(
 
 export function press(scope: ReturnType<typeof within>, name: string) {
   fireEvent.click(scope.getByRole("button", { name }));
+}
+
+/** Stands in for the toast: hands on what it shows, once it is sure that
+ * recordings leave it out, as it can name a customer's address. */
+export function expectPrivate(show: (notice: object) => void) {
+  return ({ isPrivate, ...notice }: { isPrivate?: boolean }) => {
+    expect(isPrivate).toBe(true);
+    show(notice);
+  };
 }

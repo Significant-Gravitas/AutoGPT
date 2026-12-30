@@ -5,12 +5,12 @@ import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/change
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
 import { useSending } from "../../useSending";
 import { describeResult, refreshSetups } from "../CustomerSetups/helpers";
+import { useStaffToast } from "../../useStaffToast";
 
 interface Args {
   setup: PendingCustomerSetup;
@@ -26,7 +26,7 @@ interface Question {
 /** Saves a waiting setup again. The server can ask back instead of saving, on
  * any save; the answer goes with the same terms. */
 export function useSaveSetup({ setup, onSaved }: Args) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const { mutateAsync } = usePutAdminChangeAWaitingCustomerSetup();
