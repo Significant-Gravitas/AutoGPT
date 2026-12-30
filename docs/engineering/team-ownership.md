@@ -94,7 +94,11 @@ found", as their reads do.
   It is never the runner's own.
 - **Library.** A team's workflow has one library entry where it lives, owned
   like the workflow. It sits in no folder, because folders are a person's.
-  The API reports each entry's `owner_type`.
+  The API reports each entry's `owner_type`. The list, its search and the
+  counts show what the reader can open: their own entries and those their team or
+  organization keeps, never a colleague's own (`usable_entries_where` beside
+  `may_use_entry`). Work still owned by its maker is so listed only to them, until
+  they give it to the team.
 - **Shared with another team.** A share opens the workflow to that team as a
   shared copy, in the version it was shared at or, if it follows the latest,
   the active one. "Can view" only opens it. "Can run" also runs it, in the
