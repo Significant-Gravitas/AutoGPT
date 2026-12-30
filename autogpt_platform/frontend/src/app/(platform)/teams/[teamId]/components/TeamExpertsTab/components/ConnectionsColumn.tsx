@@ -6,7 +6,6 @@ import type { SharedCredentialMeta } from "@/app/api/__generated__/models/shared
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
-import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { ConnectionRow } from "@/components/contextual/SharedConnections/ConnectionRow";
@@ -21,6 +20,7 @@ import { teamInSentence } from "../../../../helpers";
 import { CONNECTIONS_ID, connectionsHeading } from "../helpers";
 import { ColumnHeading } from "./ColumnHeading";
 import { NothingConnected } from "./NothingConnected";
+import { RowsSkeleton } from "./RowsSkeleton";
 
 const FIRST_SHOWN = 8;
 
@@ -63,9 +63,7 @@ export function ConnectionsColumn({
       >
         <ColumnHeading title={heading} />
         {isLoading ? (
-          <div role="status" aria-label="Loading connections">
-            <Skeleton className="h-48 w-full rounded-2xl" />
-          </div>
+          <RowsSkeleton label="Loading connections" rows={3} />
         ) : (
           <div role="alert" className="flex flex-wrap items-center gap-2">
             <Text variant="body" tone="secondary">

@@ -2,7 +2,6 @@
 
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Link } from "@/components/atoms/Link/Link";
-import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
@@ -11,6 +10,7 @@ import { LoadFailed } from "../TeamChatsTab/components/RowList";
 import { ColumnHeading } from "./components/ColumnHeading";
 import { ConnectionsColumn } from "./components/ConnectionsColumn";
 import { NoExperts } from "./components/NoExperts";
+import { RowsSkeleton } from "./components/RowsSkeleton";
 import { TeamExpertRow } from "./components/TeamExpertRow";
 import { WhoUsesThem } from "./components/WhoUsesThem";
 import { expertsHeading, whoManages } from "./helpers";
@@ -55,9 +55,7 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
             />
           ) : null}
           {isLoading ? (
-            <div role="status" aria-label="Loading experts">
-              <Skeleton className="h-36 w-full rounded-2xl" />
-            </div>
+            <RowsSkeleton label="Loading experts" rows={1} />
           ) : isError && !permissions ? (
             <LoadFailed
               message={`We couldn't load ${team.name}'s experts.`}
