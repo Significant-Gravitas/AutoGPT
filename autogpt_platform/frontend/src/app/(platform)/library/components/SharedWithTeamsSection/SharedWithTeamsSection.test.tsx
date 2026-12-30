@@ -243,6 +243,26 @@ describe("SharedWithTeamsSection", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("shows nothing, and no Try again, to someone the server refuses", async () => {
+    server.use(
+      http.get(RECEIVED_URL, () => HttpResponse.json({}, { status: 403 })),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(<SharedWithTeamsSection />, { queryClient });
+
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          getGetV2ListGrantsSharedWithMyTeamsQueryKey("org-1"),
+        )?.status,
+      ).toBe("error"),
+    );
+    expect(screen.queryByTestId("shared-with-teams-section")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("renders nothing (and makes no request) in a personal workspace", () => {
     const requested = vi.fn();
     server.use(
