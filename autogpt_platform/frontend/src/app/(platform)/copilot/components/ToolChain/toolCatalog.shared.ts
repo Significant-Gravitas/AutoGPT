@@ -30,9 +30,11 @@ export interface ToolDisplayContext {
   output?: unknown;
   /** Cap on a quoted subject; Infinity keeps the whole value for the hover. */
   subjectLimit?: number;
-  /** What a person's experts are called; their team when left out. */
-  labels?: ExpertsLabels;
+  /** What a person's experts are called. */
+  labels: ExpertsLabels;
 }
+
+type SubjectLimit = Pick<ToolDisplayContext, "subjectLimit">;
 
 /** A label, or one that names the person's experts. */
 export type ToolLabel = string | ((labels: ExpertsLabels) => string);
@@ -55,7 +57,7 @@ export function quoted(
   input: ToolInput,
   key: string,
   maxLen = 50,
-  context: ToolDisplayContext = {},
+  context: SubjectLimit = {},
 ): string | null {
   return quotedName(strField(input, key), context.subjectLimit ?? maxLen);
 }
@@ -63,7 +65,7 @@ export function quoted(
 export function quotedName(
   value: string | null,
   maxLen = 50,
-  context: ToolDisplayContext = {},
+  context: SubjectLimit = {},
 ): string | null {
   return value ? `"${truncate(value, context.subjectLimit ?? maxLen)}"` : null;
 }

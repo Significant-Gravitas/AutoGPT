@@ -1,4 +1,3 @@
-import { getExpertsLabels } from "@/services/experts/experts-label";
 import { isEmptyResult } from "./resultHelpers";
 import { AGENT_TOOL_CATALOG } from "./toolCatalog.agent";
 import { PLATFORM_TOOL_CATALOG } from "./toolCatalog.platform";
@@ -21,7 +20,7 @@ export function getCatalogLabel(
   toolName: string,
   input: unknown,
   state: "running" | "done" | "error",
-  context: ToolDisplayContext = {},
+  context: ToolDisplayContext,
 ): {
   category: ChainCategory;
   text: string;
@@ -72,6 +71,5 @@ function catalogText(
 }
 
 function labelText(label: ToolLabel, { labels }: ToolDisplayContext) {
-  if (typeof label === "string") return label;
-  return label(labels ?? getExpertsLabels(false));
+  return typeof label === "string" ? label : label(labels);
 }

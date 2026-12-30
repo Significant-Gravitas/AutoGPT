@@ -1,6 +1,6 @@
 import { getExpertsLabels } from "@/services/experts/experts-label";
 import { describe, expect, it } from "vitest";
-import { getCatalogLabel } from "../toolCatalog";
+import { getCatalogLabel } from "./withTeamLabels";
 
 describe("getCatalogLabel", () => {
   it("returns null for tools missing from the catalog", () => {

@@ -5,8 +5,8 @@ import { SECTION_INSET_CLASS, TEAM_GRID_CLASS } from "../helpers";
 interface SectionHeadingProps {
   title: ReactNode;
   count: number;
-  /** Who can use these experts. */
-  sentence: string;
+  /** Who can use these experts. Null while that isn't known. */
+  sentence: string | null;
 }
 
 /** Whose experts these are, how many, and a grey line on who can use them. */
@@ -26,7 +26,7 @@ export function SectionHeading({
         </Text>
       </div>
       <Text variant="small" tone="muted">
-        {sentence}
+        {sentence ?? "\u00a0"}
       </Text>
     </div>
   );

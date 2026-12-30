@@ -8,6 +8,7 @@ import {
 import {
   getGetV2GetOrganizationPlanStatusMockHandler,
   getGetV2ListOrganizationMembersMockHandler,
+  getGetV2ListOrganizationMembersMockHandler422,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
@@ -138,6 +139,33 @@ describe("The Experts page in a company", () => {
     expect(screen.queryByText(/deleted if you leave/)).toBeNull();
   });
 
+  it("says nothing about whose they are until it knows who is asking", async () => {
+    let answer = () => {};
+    const isAnswered = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      getGetV2ListOrganizationMembersMockHandler(async () => {
+        await isAnswered;
+        return [];
+      }),
+    );
+    render(<ExpertsPage />);
+
+    await screen.findByRole("link", { name: "View Frankie" });
+    expect(screen.queryByText(/Only you can use these/)).toBeNull();
+    answer();
+    expect(await screen.findByText(/deleted if you leave/)).toBeDefined();
+  });
+
+  it("warns about leaving when it can't read who is asking", async () => {
+    server.use(getGetV2ListOrganizationMembersMockHandler422());
+    render(<ExpertsPage />);
+    expect(
+      await screen.findByText(
+        "Only you can use these. They are deleted if you leave Acme.",
+      ),
+    ).toBeDefined();
+  });
+
   it("offers the marketplace when nobody is hired here", async () => {
     server.use(getListExpertsMockHandler([]));
     render(<ExpertsPage />);
@@ -173,6 +201,14 @@ describe("The Experts page in a company", () => {
 
   it("starts nothing once the plan has ended, and still lets you fire", async () => {
     server.use(
+      getListExpertsMockHandler([
+        {
+          ...FRANKIE,
+          setup_status: "failed",
+          source_template_id: "template-frankie",
+        },
+        ALEX,
+      ]),
       getGetPlatformConfigMockHandler({ payment_enabled: true }),
       getGetV2GetOrganizationPlanStatusMockHandler({
         state: "ended",
@@ -186,6 +222,7 @@ describe("The Experts page in a company", () => {
     );
     render(<ExpertsPage />);
 
+    await screen.findByRole("button", { name: "Alex actions" });
     await waitFor(() =>
       expect(
         screen
@@ -198,7 +235,7 @@ describe("The Experts page in a company", () => {
         .getByRole("button", { name: "Create an expert" })
         .hasAttribute("disabled"),
     ).toBe(true);
-    for (const name of ["Chat", "Install workflow"]) {
+    for (const name of ["Chat", "Install workflow", "Retry setup"]) {
       for (const button of screen.getAllByRole("button", { name })) {
         expect(button.hasAttribute("disabled")).toBe(true);
       }
@@ -293,9 +330,8 @@ describe("The Experts page in a company, on a phone", () => {
     );
     act(() => setScreenWidth(390));
 
-    const search = await screen.findByRole("textbox", {
-      name: "Search experts",
-    });
+    await screen.findByRole("listitem", { name: "Alex" });
+    const search = screen.getByRole("textbox", { name: "Search experts" });
     expect(screen.queryByRole("listitem", { name: "Frankie" })).toBeNull();
     await userEvent.clear(search);
     expect(
