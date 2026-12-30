@@ -125,6 +125,10 @@ describe("The line of a plan that has stopped", () => {
       "connect",
       "Acme's plan ended on Dec 20, so nothing new can be connected until it's renewed. Removing still works.",
     ],
+    [
+      "switches",
+      "Acme's plan ended on Dec 20, so nothing new can be turned on until it's renewed. Turning one off still works.",
+    ],
   ])("says on a %s that it has ended", async (place, sentence) => {
     open({ plan: planForMember(ENDED), place });
     await screen.findByRole("button", { name: "Ask Nicholas to renew" });
