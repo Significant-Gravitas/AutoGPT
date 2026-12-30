@@ -261,6 +261,45 @@ describe("The Experts page in a company", () => {
     ).toBeNull();
   });
 
+  it("keeps saying that a team's experts didn't load while you search", async () => {
+    let isDown = true;
+    server.use(
+      http.get("*/api/orgs/org-acme/workspaces/General/experts", () =>
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json({
+              experts: [],
+              permissions: {
+                access: "team_admin",
+                can_manage: true,
+                can_stop: true,
+                can_chat: false,
+              },
+            }),
+      ),
+    );
+    render(<ExpertsPage />);
+    await screen.findByText("Couldn't load General's experts.");
+
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search experts" }),
+      "nobody",
+    );
+    expect(
+      await screen.findByText(
+        "None of your own experts match that search or filter.",
+      ),
+    ).toBeDefined();
+    expect(screen.getByText("Couldn't load General's experts.")).toBeDefined();
+
+    isDown = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByText("No experts match that search or filter."),
+    ).toBeDefined();
+    expect(screen.queryByText("Couldn't load General's experts.")).toBeNull();
+  });
+
   it("starts nothing once the plan has ended, and still lets you fire", async () => {
     server.use(
       getListExpertsMockHandler([
