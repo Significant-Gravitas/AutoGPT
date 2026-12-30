@@ -3,6 +3,7 @@
 import { useState, type ComponentProps } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { getOpeners, returnFocus } from "@/components/molecules/Dialog/helpers";
 import {
@@ -59,8 +60,14 @@ export function ExpertConnectionsSheet({ isOpen, onClose, ...props }: Props) {
         className="w-full overflow-y-auto sm:max-w-md"
         onCloseAutoFocus={(event) => returnFocus(openers, event)}
       >
-        <SheetTitle className="mr-8 mb-3 [overflow-wrap:anywhere]">
-          {title}
+        <SheetTitle asChild>
+          <Text
+            as="h2"
+            variant="h5"
+            className="mr-8 mb-3 [overflow-wrap:anywhere]"
+          >
+            {title}
+          </Text>
         </SheetTitle>
         {content}
       </SheetContent>

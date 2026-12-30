@@ -35,13 +35,17 @@ export function UsesAndNeeds({
     >
       <ServiceLogos providers={providers} />
       {needs && canChoose ? (
-        <span className="text-warning-strong flex items-center gap-1">
-          <Icon icon={Alert02Icon} size={14} />
-          <Text as="span" variant="small" weight="medium" tone="inherit">
+        <span className="flex items-center gap-1">
+          <Icon icon={Alert02Icon} size={14} tone="warning-strong" />
+          <Text as="span" variant="small" weight="medium" tone="warning-strong">
             {needs}
-            {whoCan ? `. ${whoCan}` : null}
+            {whoCan ? `. ${whoCan}` : null}{" "}
+            <Icon
+              icon={ArrowRight01Icon}
+              size={14}
+              className="inline align-text-bottom"
+            />
           </Text>
-          <Icon icon={ArrowRight01Icon} size={14} />
         </span>
       ) : needs ? (
         <Text as="span" variant="small" tone="secondary">
