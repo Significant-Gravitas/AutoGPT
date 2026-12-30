@@ -192,9 +192,9 @@ class FolderUpdateRequest(pydantic.BaseModel):
 class FolderMoveRequest(pydantic.BaseModel):
     """Request model for moving a folder to a new parent."""
 
-    # None = move to root
+    # None = move to root; an empty string is not a folder id
     target_parent_id: str | None = pydantic.Field(
-        default=None, max_length=MAX_ID_LENGTH
+        default=None, min_length=1, max_length=MAX_ID_LENGTH
     )
 
 

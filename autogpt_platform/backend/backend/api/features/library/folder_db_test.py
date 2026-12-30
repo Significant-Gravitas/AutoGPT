@@ -9,6 +9,7 @@ back deeper than that, whatever the table holds. A user has at most
 ``MAX_FOLDERS_PER_USER`` live folders.
 """
 
+import asyncio
 import logging
 import uuid
 
@@ -218,6 +219,50 @@ async def test_folders_cannot_be_moved_deeper_than_the_cap(
         child.id, user_id, target_parent_id=chain[-1], **await _mine(user_id)
     )
     assert moved.parent_id == chain[-1]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_concurrent_reverse_moves_cannot_store_a_cycle(
+    server: SpinTestServer,
+):
+    """A under B and B under A at once: exactly one move lands, the other is
+    refused as a move into its own descendant, and no cycle is stored."""
+    user_id = await _user()
+    mine = await _mine(user_id)
+    a = await db.create_folder(user_id, "A")
+    b = await db.create_folder(user_id, "B")
+
+    results = await asyncio.gather(
+        db.move_folder(a.id, user_id, target_parent_id=b.id, **mine),
+        db.move_folder(b.id, user_id, target_parent_id=a.id, **mine),
+        return_exceptions=True,
+    )
+
+    refused = [r for r in results if isinstance(r, FolderValidationError)]
+    landed = [r for r in results if not isinstance(r, BaseException)]
+    assert len(refused) == 1, results
+    assert len(landed) == 1, results
+    rows = await prisma.models.LibraryFolder.prisma().find_many(
+        where={"userId": user_id, "isDeleted": False}
+    )
+    parents = {row.id: row.parentId for row in rows}
+    assert not (parents[a.id] == b.id and parents[b.id] == a.id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_move_to_an_empty_target_parent_is_refused(server: SpinTestServer):
+    user_id = await _user()
+    folder = await db.create_folder(user_id, "Stay")
+
+    with pytest.raises(FolderValidationError):
+        await db.move_folder(
+            folder.id, user_id, target_parent_id="", **await _mine(user_id)
+        )
+
+    row = await prisma.models.LibraryFolder.prisma().find_unique(
+        where={"id": folder.id}
+    )
+    assert row and row.parentId is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

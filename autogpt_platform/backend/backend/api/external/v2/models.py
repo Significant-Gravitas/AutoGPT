@@ -713,6 +713,7 @@ class LibraryFolderMoveRequest(BaseModel):
 
     target_parent_id: Optional[str] = Field(
         default=None,
+        min_length=1,
         max_length=MAX_ID_LENGTH,
         description="Target parent folder ID (null = root)",
     )

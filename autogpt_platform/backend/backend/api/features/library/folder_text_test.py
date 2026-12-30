@@ -1,7 +1,7 @@
 """A folder write is held to the rules of the request model that describes it,
 whichever caller makes it, so a field that model declares is checked here too."""
 
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import prisma.models
@@ -30,6 +30,7 @@ REFUSED = {
     "update: icon too long": ("update", "icon", _TOO_LONG_NAME),
     "update: color not #RRGGBB": ("update", "color", "red"),
     "move: target_parent_id too long": ("move", "target_parent_id", _TOO_LONG_ID),
+    "move: target_parent_id empty": ("move", "target_parent_id", ""),
 }
 
 AT_BOUNDS = {
@@ -61,7 +62,8 @@ async def test_a_value_the_request_model_refuses_is_refused_before_any_query(
         with pytest.raises(FolderValidationError, match=field) as refused:
             await _write(writer, **{field: value})
 
-    assert value not in str(refused.value)
+    if value:  # "" is in every string, so it cannot be checked for echo
+        assert value not in str(refused.value)
 
 
 @pytest.mark.parametrize("writer", AT_BOUNDS.keys())
@@ -126,11 +128,22 @@ def _queries(write: Exception, ownership: Exception | None = None):
         count=AsyncMock(return_value=0),
     )
     folder = MagicMock(organization_id="org-1", team_id="team-1")
+
+    @asynccontextmanager
+    async def fake_transaction():
+        yield MagicMock(execute_raw=AsyncMock(side_effect=ownership))
+
     with (
+        patch.object(library_db, "transaction", fake_transaction),
         patch.object(prisma.models.LibraryFolder, "prisma", return_value=client),
         patch.object(
             library_db,
             "get_folder",
+            AsyncMock(side_effect=ownership, return_value=folder),
+        ),
+        patch.object(
+            library_db,
+            "_get_folder",
             AsyncMock(side_effect=ownership, return_value=folder),
         ),
         patch.object(library_db, "is_active_member", AsyncMock(return_value=True)),
