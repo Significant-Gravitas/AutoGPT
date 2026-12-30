@@ -6,6 +6,7 @@ import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { planLineSentence, type PlanLinePlace } from "./plan-line-words";
 import { PlanLink } from "./PlanLink";
+import { useChatWork } from "./useChatWork";
 
 interface Props {
   // The active organization unless given, such as the one a workflow is in.
@@ -23,9 +24,10 @@ export function PlanLine({
   isJoined = false,
 }: Props) {
   const { stoppedPlan: plan, orgName } = useOrgWork(organizationID);
+  const { startsWithoutPlan: doChatsWork } = useChatWork(organizationID);
   if (!plan) return null;
 
-  const sentence = planLineSentence(plan, orgName, place);
+  const sentence = planLineSentence({ plan, orgName, place, doChatsWork });
   const link = <PlanLink plan={plan} organizationID={organizationID} />;
   const icon = (
     <Icon

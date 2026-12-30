@@ -215,10 +215,10 @@ describe("Whose each connection is", () => {
       screen.getByRole("button", { name: "More for acme-release-bot" }),
     );
     const give = await screen.findByRole("menuitem", {
-      name: "Give to a team…",
+      name: /^Give to a team…/,
     });
     expect(give.getAttribute("aria-disabled")).toBe("true");
-    expect(give.parentElement?.title).toBe(
+    expect(give.textContent).toContain(
       "Read-only until Acme's plan is renewed",
     );
     expect(

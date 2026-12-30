@@ -7,18 +7,14 @@ import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/Integrat
 
 interface Props {
   provider: string;
-  expertName: string;
+  /** Beside the name: "Quinn needs it", "Missing". */
+  mark: string;
   sentence: string;
   children?: ReactNode;
 }
 
-/** A service an expert's workflows need, that nobody has connected yet. */
-export function MissingService({
-  provider,
-  expertName,
-  sentence,
-  children,
-}: Props) {
+/** A service that is needed and that nobody has connected yet. */
+export function MissingService({ provider, mark, sentence, children }: Props) {
   const name = serviceLabelFromIcon(provider);
   return (
     <section
@@ -38,7 +34,7 @@ export function MissingService({
               {name}
             </Text>
             <Badge variant="warning" size="small">
-              {expertName} needs it
+              {mark}
             </Badge>
           </span>
           <Text

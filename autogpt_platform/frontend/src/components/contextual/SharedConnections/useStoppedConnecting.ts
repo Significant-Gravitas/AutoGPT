@@ -1,5 +1,4 @@
-import { planLineSentence } from "@/app/(platform)/components/PlanLine/plan-line-words";
-import { formatPlanDay } from "@/services/org-team/plan-status";
+import { nothingNew } from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 /** Why nothing new can be connected for the organization or its teams, nor
@@ -8,14 +7,8 @@ import { useOrgWork } from "@/services/org-team/useOrgWork";
 export function useStoppedConnecting(orgID: string) {
   const { stoppedPlan: plan, orgName } = useOrgWork(orgID);
   if (!plan) return { stopped: null, stoppedSwitching: null };
-
-  const stopped = planLineSentence(plan, orgName, "connect");
-  const day = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";
   return {
-    stopped,
-    stoppedSwitching:
-      plan.state === "ended"
-        ? `${orgName}'s plan ended${day}, so nothing new can be turned on until it's renewed. Turning one off still works.`
-        : `${stopped} Turning one off still works.`,
+    stopped: `${nothingNew(plan, orgName, "connected")} Removing still works.`,
+    stoppedSwitching: `${nothingNew(plan, orgName, "turned on")} Turning one off still works.`,
   };
 }

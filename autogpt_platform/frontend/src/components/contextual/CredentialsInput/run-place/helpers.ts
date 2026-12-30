@@ -1,0 +1,81 @@
+import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
+import { teamInSentence } from "@/app/(platform)/teams/helpers";
+import type { CredentialsMetaResponse } from "@/lib/autogpt-server-api/types";
+import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
+
+import { isSystemCredential } from "../helpers";
+
+/** Where a workflow runs: its team's connections and the organization's can
+ *  be used there, besides the person's own. */
+export interface RunPlace {
+  orgID: string;
+  orgName: string;
+  orgAvatarUrl: string | null | undefined;
+  /** Null in General, which has no connections of its own. */
+  team: { id: string; name: string } | null;
+}
+
+type Whose = "yours" | "team" | "organization" | "platform";
+
+type Owned = Pick<
+  CredentialsMetaResponse,
+  "owner_type" | "title" | "is_system"
+>;
+
+export function whoseIs(credential: Owned): Whose {
+  if (credential.owner_type === "TEAM") return "team";
+  if (credential.owner_type === "ORG") return "organization";
+  return isSystemCredential(credential) ? "platform" : "yours";
+}
+
+/** "Finance's", "Yours", "Acme's". */
+export function whoseLabel(whose: Whose, place: RunPlace) {
+  switch (whose) {
+    case "team":
+      return `${teamInSentence(place.team?.name ?? "The team", "The team")}'s`;
+    case "organization":
+      return `${place.orgName}'s`;
+    case "platform":
+      return "AutoGPT's";
+    default:
+      return "Yours";
+  }
+}
+
+/** The person's connections with the team's and the organization's behind
+ *  them, by provider. */
+export function withShared(
+  own: CredentialsProvidersContextType,
+  shared: SharedCredentialMeta[],
+): CredentialsProvidersContextType {
+  const providers = { ...own };
+  for (const [name, provider] of Object.entries(own)) {
+    const fitting = shared.filter((each) => each.provider === name);
+    if (!provider || fitting.length === 0) continue;
+    providers[name] = {
+      ...provider,
+      savedCredentials: [
+        ...provider.savedCredentials,
+        ...fitting.map(toSavedCredential),
+      ],
+    };
+  }
+  return providers;
+}
+
+function toSavedCredential(
+  shared: SharedCredentialMeta,
+): CredentialsMetaResponse {
+  return {
+    id: shared.id,
+    provider: shared.provider,
+    type: shared.type as CredentialsMetaResponse["type"],
+    title: shared.title ?? undefined,
+    scopes: shared.scopes ?? undefined,
+    username: shared.username ?? undefined,
+    host: shared.host ?? undefined,
+    is_system: false,
+    is_managed: shared.is_managed,
+    owner_type: shared.owner_type,
+  };
+}

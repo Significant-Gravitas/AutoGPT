@@ -11,6 +11,9 @@ import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpe
 import { useState } from "react";
 import { AyrshareConnectButton } from "../AyrshareConnectButton/AyrshareConnectButton";
 import { getCredentialDisplayName } from "../../helpers";
+import { ConnectionPicker } from "../../run-place/ConnectionPicker";
+import { whoseIs, whoseLabel } from "../../run-place/helpers";
+import { useRunPlace } from "../../run-place/RunPlaceProvider";
 import { CredentialRow } from "../CredentialRow/CredentialRow";
 import { CredentialsSelect } from "../CredentialsSelect/CredentialsSelect";
 
@@ -22,6 +25,7 @@ type Credential = {
   provider: string;
   is_managed?: boolean;
   is_system?: boolean;
+  owner_type?: "TEAM" | "ORG";
 };
 
 function ProviderConnectRow({
@@ -114,6 +118,7 @@ export function CredentialsFlatView({
   onAddCredential,
   onDeleteCredential,
 }: Props) {
+  const place = useRunPlace();
   // A run's read-only view shows the credential it used, or a deleted marker,
   // never the other keys saved for the provider.
   const shownCredentials: Credential[] =
@@ -136,6 +141,21 @@ export function CredentialsFlatView({
   const isManagedOnlyProvider = provider === "ayrshare";
   const showAddAction = !readOnly && !isManagedOnlyProvider;
   const showAyrshareConnect = isManagedOnlyProvider && !readOnly;
+
+  if (place && showAddAction && variant === "default")
+    return (
+      <ConnectionPicker
+        place={place}
+        provider={provider}
+        serviceName={displayName}
+        connections={credentials}
+        selected={selectedCredential}
+        isOptional={isOptional}
+        onSelect={onSelectCredential}
+        onClear={onClearCredential}
+        onAdd={onAddCredential}
+      />
+    );
 
   return (
     <>
@@ -183,7 +203,14 @@ export function CredentialsFlatView({
               {shownCredentials.map((credential) => (
                 <CredentialRow
                   key={credential.id}
-                  credential={credential}
+                  credential={
+                    place && readOnly
+                      ? {
+                          ...credential,
+                          title: `${whoseLabel(whoseIs(credential), place)} · ${getCredentialDisplayName(credential, displayName)}`,
+                        }
+                      : credential
+                  }
                   provider={provider}
                   displayName={displayName}
                   onSelect={() => onSelectCredential(credential.id)}

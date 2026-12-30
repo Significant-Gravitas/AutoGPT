@@ -20,6 +20,7 @@ import {
   SquareLock02Icon,
   SquareIcon,
 } from "@hugeicons/core-free-icons";
+import { OffMenuItem } from "@/app/(platform)/components/PlanLine/OffMenuItem";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -153,9 +154,15 @@ export function CredentialRow({
             />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <span title={giveOffReason ?? undefined}>
+            {giveOffReason ? (
+              <OffMenuItem
+                label="Give to a team…"
+                reason={giveOffReason}
+                icon={ArrowRight02Icon}
+              />
+            ) : (
               <DropdownMenuItem
-                disabled={whyItStays !== null || giveOffReason !== null}
+                disabled={whyItStays !== null}
                 onSelect={onGive}
               >
                 <span className="flex items-center gap-2">
@@ -163,7 +170,7 @@ export function CredentialRow({
                   Give to a team…
                 </span>
               </DropdownMenuItem>
-            </span>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem tone="error-strong" onSelect={onDelete}>
               <span className="flex items-center gap-2">

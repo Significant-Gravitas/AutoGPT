@@ -92,7 +92,7 @@ export function ExpertConnections(props: Props) {
             <MissingService
               key={provider}
               provider={provider}
-              expertName={expert.name}
+              mark={`${expert.name} needs it`}
               sentence={`${startOfSentence} has none. ${
                 canConnect
                   ? whatWaits(expert.workflows, provider)

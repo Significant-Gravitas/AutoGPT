@@ -287,7 +287,16 @@ describe("What a team's expert can use", () => {
     expect(
       sheet.getByRole("switch", { name: /can use Stripe/ }),
     ).toHaveProperty("disabled", false);
-    expect(sheet.getAllByText(/^Acme has no plan yet\./).length).toBe(2);
+    expect(
+      sheet.getByText(
+        "Acme has no plan yet, so nothing new can be connected until it has one. Removing still works.",
+      ),
+    ).toBeDefined();
+    expect(
+      sheet.getByText(
+        "Acme has no plan yet, so nothing new can be turned on until it has one. Turning one off still works.",
+      ),
+    ).toBeDefined();
   });
 
   it("offers the person's own first, and gives it to the team for this expert", async () => {
