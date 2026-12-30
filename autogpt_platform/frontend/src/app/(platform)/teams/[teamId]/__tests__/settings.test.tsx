@@ -1,4 +1,4 @@
-import { focusManager } from "@tanstack/react-query";
+import { QueryClient, focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,7 +44,10 @@ let sent: unknown[];
 let team: TeamResponse;
 
 /** Design's page, whose settings are saved as the server would. */
-function openPage(fields: Partial<TeamResponse> = {}) {
+function openPage(
+  fields: Partial<TeamResponse> = {},
+  queryClient?: QueryClient,
+) {
   team = { ...TEAM, ...fields };
   serveTeam({ team });
   server.use(
@@ -64,6 +67,7 @@ function openPage(fields: Partial<TeamResponse> = {}) {
       <TeamPlacePage />
       <Toaster />
     </>,
+    { queryClient },
   );
 }
 
@@ -88,7 +92,10 @@ beforeEach(() => {
   signInAs(NICHOLAS);
 });
 
-afterEach(signOut);
+afterEach(() => {
+  signOut();
+  focusManager.setFocused(undefined);
+});
 
 describe("A team's settings", () => {
   it("sends only what changed, and the page and the sidebar follow", async () => {
@@ -152,6 +159,45 @@ describe("A team's settings", () => {
     await userEvent.click(dialog.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(sent).toEqual([{ name: "Brand" }]));
+  });
+
+  it("keeps the draft when reading the team again fails", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retryDelay: 0 } },
+    });
+    openPage({}, queryClient);
+    const dialog = await openSettings();
+    await replaceText(dialog.getByLabelText("Name"), "Brand");
+    let failures = 0;
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () => {
+        failures += 1;
+        return HttpResponse.json({ detail: "no" }, { status: 500 });
+      }),
+    );
+
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await waitFor(() => {
+      expect(failures).toBeGreaterThan(1);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.queryByText("We couldn't load this team.")).toBeNull();
+    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe("Brand");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toEqual([{ name: "Brand" }]));
+  });
+
+  it("doesn't take the spaces around a saved name for a change", async () => {
+    openPage({ name: " Design " });
+    const dialog = await openSettings();
+    expect(isOff(dialog.getByRole("button", { name: "Save" }))).toBe(true);
+
+    await replaceText(dialog.getByLabelText("What is it for?"), "Offers");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(sent).toEqual([{ description: "Offers" }]));
   });
 
   it("keeps what is typed in both fields", async () => {

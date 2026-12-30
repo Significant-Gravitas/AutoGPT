@@ -55,7 +55,7 @@ export function useTeamSettings({ orgID, team, onClose }: Args) {
   const purpose = values.purpose.trim();
   // Only what changed is sent, so a purpose the server hid is never emptied.
   const changes: UpdateTeamRequest = {
-    ...(name !== saved.name && { name }),
+    ...(name !== saved.name.trim() && { name }),
     ...(purpose !== saved.purpose.trim() && { description: purpose }),
     ...(values.joinPolicy !== saved.joinPolicy && {
       join_policy: values.joinPolicy,
