@@ -12,10 +12,11 @@ export function OrganizationHead({ org }: { org: OrgPlanSummary }) {
         <Text variant="body" weight="medium" className="break-words">
           {org.name}
         </Text>
-        <Text variant="small" tone="muted" className="break-all">
+        <Text variant="small" tone="muted" className="break-words">
           {[
             org.owner_email ? `Owner: ${org.owner_email}` : null,
-            pluralize(org.members, "member"),
+            // Never broken in two beside a long address.
+            pluralize(org.members, "member").replace(" ", "\u00a0"),
           ]
             .filter(Boolean)
             .join(" · ")}
