@@ -231,7 +231,8 @@ export function ChangePlanDialog({ org, onCancelPlan, onClose }: Props) {
           {getSeatsError(seats)}
         </Text>
       ) : null}
-      {!hasNoLastDay && !lastDay ? (
+      {/* Not yet when a first plan is only just begun. */}
+      {!hasNoLastDay && !lastDay && (plan || tier) ? (
         <Text variant="small" weight="medium" tone="error">
           Choose the last day, or tick No last day.
         </Text>
