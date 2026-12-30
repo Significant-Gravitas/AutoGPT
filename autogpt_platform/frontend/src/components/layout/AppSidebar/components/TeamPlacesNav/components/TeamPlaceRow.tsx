@@ -9,6 +9,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/molecules/Sidebar/Sidebar";
+import { isPrivateTeam } from "@/components/molecules/TeamRow/helpers";
 import type { Team } from "@/services/org-team/store";
 
 interface Props {
@@ -48,7 +49,7 @@ export function TeamPlaceRow({ team, isActive }: Props) {
               Everyone
             </Text>
           ) : null}
-          {team.joinPolicy === "PRIVATE" ? (
+          {isPrivateTeam(team) ? (
             <Icon
               icon={SquareLock01Icon}
               size={12}
