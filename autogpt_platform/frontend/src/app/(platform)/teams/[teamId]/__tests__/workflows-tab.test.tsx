@@ -64,10 +64,11 @@ function sharedSection() {
   return screen.findByRole("region", { name: "Shared with Design" });
 }
 
+/** The grey line at the foot of each row. */
 const lines = (section: HTMLElement) =>
   within(section)
     .getAllByRole("listitem")
-    .map((row) => row.textContent?.match(/(From|Shared|\S+ shared it) .*$/)?.[0]);
+    .map((row) => [...row.querySelectorAll("p")].at(-1)?.textContent);
 
 beforeEach(() => {
   vi.useFakeTimers({
