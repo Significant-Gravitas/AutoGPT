@@ -16,12 +16,11 @@ import {
   SplitButtonItem,
 } from "@/components/atoms/SplitButton/SplitButton";
 import {
-  CreateSurface,
-  getLastUsedTeam,
   getTeamScopedQueryKey,
   getTenantRequestInit,
-  setLastUsedTeam,
 } from "@/components/contextual/TeamPicker/helpers";
+import { TeamsNotLoaded } from "@/components/contextual/TeamPicker/TeamsNotLoaded";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
@@ -111,6 +110,11 @@ export function AddToLibraryButton({
   const isLoaded = useOrgTeamStore((s) => s.isLoaded);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
+  const {
+    teamId: pickedTeamId,
+    setTeamId,
+    teamsFailed,
+  } = useCreateTeamSelection();
   // Only a team organization has teams to pick between; a personal workspace
   // offers one Add, like its other create screens.
   const picksTeam = showOrgSettings && isTeamOrg;
@@ -183,21 +187,25 @@ export function AddToLibraryButton({
       ),
   );
 
-  if (!isLibraryLoading && availableTargets.length === 0) return null;
+  // Without the teams, the places that lack the workflow aren't all known.
+  if (!isLibraryLoading && !teamsFailed && availableTargets.length === 0) {
+    return null;
+  }
   const isCheckingLibrary = isLibraryLoading || libraryLookupPending;
 
-  async function handleAdd(teamId: string | null, e?: React.MouseEvent) {
-    e?.stopPropagation();
-    e?.preventDefault();
+  async function handleAdd(
+    teamId: string | null,
+    { event, isPick = false }: { event?: React.MouseEvent; isPick?: boolean },
+  ) {
+    event?.stopPropagation();
+    event?.preventDefault();
 
     try {
       const data = await addToLibrary({ teamId });
-      // Only remember this target once the add actually succeeds, so a failed
-      // request can't leave the split button defaulting to a team/Organization
-      // that never received the agent.
-      if (picksTeam && activeOrgID) {
-        setLastUsedTeam(activeOrgID, CreateSurface.MarketplaceAdd, teamId);
-      }
+      // Only the list picks the team for new work, and only once the add
+      // succeeds. The button itself may name another place than the picked
+      // one, which has the workflow already.
+      if (isPick) setTeamId(teamId);
 
       await queryClient.invalidateQueries({
         queryKey: getGetV2ListLibraryAgentsQueryKey(),
@@ -259,28 +267,36 @@ export function AddToLibraryButton({
   // disable it, so a team member can't click the solo button during the async
   // load window and accidentally add to org context instead of a team.
   if (!isLoaded || currentTeams.length === 0) {
-    return (
+    const addButton = (
       <Button
         variant={variant}
         size={size}
         loading={isPending}
-        disabled={!isLoaded || isCheckingLibrary}
+        disabled={!isLoaded || teamsFailed || isCheckingLibrary}
         leftIcon={<Icon icon={PlusSignIcon} size={14} />}
-        onClick={(e) => handleAdd(personalTeamId, e)}
+        onClick={(event) => handleAdd(personalTeamId, { event })}
         className={buttonClassName}
         aria-label={`Add ${agentName} to library`}
       >
         {isPending ? "Adding..." : "Add"}
       </Button>
     );
+    if (!teamsFailed) return addButton;
+    return (
+      <span
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="z-raised inline-flex flex-wrap items-center gap-2"
+      >
+        {addButton}
+        <TeamsNotLoaded isCompact={size === "small"} />
+      </span>
+    );
   }
 
-  // Primary target = last-used, clamped to a still-valid team (else Organization).
-  const lastUsedId = activeOrgID
-    ? getLastUsedTeam(activeOrgID, CreateSurface.MarketplaceAdd)
-    : null;
+  // The picked team, or the first other place while it has the workflow.
   const primaryTarget =
-    availableTargets.find((target) => target.id === lastUsedId) ??
+    availableTargets.find((target) => target.id === pickedTeamId) ??
     availableTargets[0];
   const primaryTeamId = primaryTarget?.id ?? null;
   const primaryLabelName = primaryTarget?.name ?? ORG_TARGET_LABEL;
@@ -290,7 +306,7 @@ export function AddToLibraryButton({
     .map((target) => ({
       key: target.id ?? "org-home",
       label: `Add to ${target.name}`,
-      onSelect: () => handleAdd(target.id),
+      onSelect: () => handleAdd(target.id, { isPick: true }),
     }));
 
   return (
@@ -304,7 +320,7 @@ export function AddToLibraryButton({
         primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
         primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}
         menuAriaLabel={`Choose where to add ${agentName}`}
-        onPrimaryClick={(e) => handleAdd(primaryTeamId, e)}
+        onPrimaryClick={(event) => handleAdd(primaryTeamId, { event })}
         items={menuItems}
         buttonClassName={buttonClassName}
       />

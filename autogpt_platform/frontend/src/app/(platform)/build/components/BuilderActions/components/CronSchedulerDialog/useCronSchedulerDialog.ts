@@ -14,10 +14,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useEffect, useState } from "react";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import {
-  CreateSurface,
-  getTenantRequestInit,
-} from "@/components/contextual/TeamPicker/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
 export function useCronSchedulerDialog({
@@ -49,11 +46,8 @@ export function useCronSchedulerDialog({
 
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
-  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
-    useCreateTeamSelection(
-      CreateSurface.BuilderSchedule,
-      tenantScope.organizationId,
-    );
+  const { teamId, setTeamId, hasTeams, teamsFailed, teamRequestInit, isReady } =
+    useCreateTeamSelection(tenantScope.organizationId);
 
   const { mutateAsync: createSchedule, isPending: isCreatingSchedule } =
     usePostV1CreateExecutionSchedule({
@@ -163,6 +157,7 @@ export function useCronSchedulerDialog({
     teamId,
     setTeamId,
     hasTeams: !flowID && hasTeams,
+    teamsFailed: !flowID && teamsFailed,
     isReady: flowID ? tenantScope.isReady : isReady,
   };
 }

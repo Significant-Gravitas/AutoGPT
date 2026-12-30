@@ -14,10 +14,16 @@ export function isTeamUnavailable(error: unknown) {
   return error instanceof ApiError && error.status === 404;
 }
 
-/** Under the team's name: open or private, how many people, the company. */
+/** Under the team's name: what it is for. Someone looking in at a private team
+ *  isn't told that, and reads how many people are in it. */
 export function describeTeamPlace(team: TeamResponse, orgName: string) {
-  if (team.is_default) return `Everyone in ${orgName}`;
-  const people = `${team.member_count} ${team.member_count === 1 ? "member" : "members"}`;
-  const access = team.join_policy === "OPEN" ? "Open team" : "Private team";
-  return [access, people, orgName].filter(Boolean).join(" · ");
+  const purpose = team.description?.trim();
+  if (purpose) return purpose;
+  if (team.is_default) return `The team everyone at ${orgName} is in`;
+  if (team.is_member || team.join_policy === "OPEN") return null;
+  return `Private team · ${countMembers(team.member_count)}`;
+}
+
+export function countMembers(count: number) {
+  return `${count} ${count === 1 ? "member" : "members"}`;
 }

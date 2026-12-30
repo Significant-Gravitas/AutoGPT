@@ -19,6 +19,7 @@ interface Props extends BaseProps {
 export function DrawerWrap({
   children,
   title,
+  screenReaderTitle,
   variant,
   testId,
   handleClose,
@@ -26,7 +27,7 @@ export function DrawerWrap({
   isForceOpen,
   className,
 }: Props) {
-  const accessibleTitle = title || "Dialog";
+  const accessibleTitle = title || screenReaderTitle;
   const hasVisibleTitle = Boolean(title);
   const isCompact = variant === "compact";
 

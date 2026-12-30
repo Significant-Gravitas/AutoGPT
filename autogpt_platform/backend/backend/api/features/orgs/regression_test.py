@@ -1207,7 +1207,7 @@ SLUG = "test-agent-slug"
 def empty_store_listing_transaction(mocker):
     transaction = mocker.patch("backend.api.features.store.db.transaction")
     transaction.return_value.__aenter__.return_value = MagicMock(
-        query_raw=AsyncMock(return_value=[])
+        query_raw=AsyncMock(return_value=[]), execute_raw=AsyncMock()
     )
 
 
