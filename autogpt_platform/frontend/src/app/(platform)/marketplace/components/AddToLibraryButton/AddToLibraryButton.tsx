@@ -194,6 +194,7 @@ export function AddToLibraryButton({
       ),
   );
 
+  // Without the teams, the places that lack the workflow aren't all known.
   const knowsTeams = isLoaded && !teamsFailed;
   if (knowsTeams && !isLibraryLoading && availableTargets.length === 0) {
     return null;
@@ -292,6 +293,7 @@ export function AddToLibraryButton({
     return (
       <span
         onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
         className="z-raised inline-flex flex-wrap items-center gap-2"
       >
         {addButton}

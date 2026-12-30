@@ -330,6 +330,29 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     );
   });
 
+  it("keeps what was typed over a prompt from the address once the teams are back", async () => {
+    useOrgTeamStore.setState({ teams: [] });
+    window.history.replaceState({}, "", "/copilot#prompt=Original");
+    renderHost({ newChat: true });
+
+    await screen.findByText("We couldn't load your teams.");
+    const composer = screen.getByLabelText(
+      "Chat message input",
+    ) as HTMLTextAreaElement;
+    await waitFor(() => expect(composer.value).toBe("Original"));
+    fireEvent.change(composer, { target: { value: "Original, my way" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    act(() => {
+      useOrgTeamStore.getState().setTeams(TEAMS);
+      useOrgTeamStore.getState().setLoaded(true);
+    });
+    await screen.findByRole("button", { name: /^Starting in/ });
+    await waitFor(() => expect(composer.disabled).toBe(false));
+    expect(composer.value).toBe("Original, my way");
+    expect(scopes).toEqual([]);
+  });
+
   it("starts a chat with an expert without the teams, as the expert has its own", async () => {
     const user = userEvent.setup();
     useOrgTeamStore.setState({ teams: [] });
@@ -379,6 +402,30 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     await waitFor(() =>
       expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
     );
+  });
+
+  it("says under each team who is in it, with a lock on a private one", async () => {
+    useOrgTeamStore.setState({
+      teams: [
+        { ...TEAMS[0], memberCount: 12 },
+        { ...TEAMS[1], memberCount: 1 },
+        { ...TEAMS[2], memberCount: 3, joinPolicy: "PRIVATE" },
+      ],
+    });
+    renderHost({ newChat: true });
+    const list = await openMenu("Acme");
+    const [general, research, finance] = within(list).getAllByRole("radio");
+
+    expect(
+      within(general).getByText("Everyone at Acme · 12 members"),
+    ).toBeDefined();
+    expect(within(research).getByText("1 member")).toBeDefined();
+    expect(within(finance).getByText("Private · 3 members")).toBeDefined();
+    expect(
+      [general, research, finance].map(
+        (row) => row.querySelector('[data-slot="team-private-mark"]') !== null,
+      ),
+    ).toEqual([false, false, true]);
   });
 
   it("moves with the arrows, picks with Enter and closes with Escape", async () => {
