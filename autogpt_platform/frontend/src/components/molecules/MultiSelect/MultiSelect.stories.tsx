@@ -141,5 +141,5 @@ export const Field: Story = {
   render: () => <TeamField initial={["team-3", "team-9"]} />,
 };
 export const FieldWithManyChosen: Story = {
-  render: () => <TeamField initial={TEAMS.slice(0, 9).map(({ id }) => id)} />,
+  render: () => <TeamField initial={TEAMS.slice(2, 11).map(({ id }) => id)} />,
 };
