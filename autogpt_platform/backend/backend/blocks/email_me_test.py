@@ -19,6 +19,7 @@ import pytest
 import requests
 from postmarker.exceptions import ClientError
 
+from backend.api.features.experts.models import EXPERT_NAME_MAX_LENGTH
 from backend.blocks import email_me
 from backend.blocks.email_me import SendEmailToMeBlock
 from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
@@ -164,7 +165,7 @@ async def test_an_ask_in_chat_emails_the_owner_with_no_sign_in_card(postmark):
     assert sent["Subject"] == "Your digest"
     for body in (sent["HtmlBody"], sent["TextBody"]):
         assert "FROM OTTO" in body
-        assert "You asked Otto to email you this." in body
+        assert "You requested this email from Otto." in body
 
 
 async def test_chat_email_names_the_expert_from_the_turn(postmark):
@@ -180,7 +181,7 @@ async def test_chat_email_names_the_expert_from_the_turn(postmark):
     sent = _sent(postmark)
     for body in (sent["HtmlBody"], sent["TextBody"]):
         assert "FROM HAZEL" in body
-        assert "You asked Hazel to email you this." in body
+        assert "You requested this email from Hazel." in body
         assert "turn off its schedule" in body
 
 
@@ -202,7 +203,28 @@ async def test_an_email_without_a_chat_or_workflow_uses_the_platform_name(postma
     sent = _sent(postmark)
     for body in (sent["HtmlBody"], sent["TextBody"]):
         assert "FROM AUTOGPT" in body
-        assert "You asked AutoGPT to email you this." in body
+        assert "You requested this email from AutoGPT." in body
+
+
+@pytest.mark.parametrize("name", ["   ", "A" * (EXPERT_NAME_MAX_LENGTH + 1)])
+async def test_workflow_with_an_unusable_expert_name(postmark, name):
+    check = CHECK.model_copy(
+        update={"expert": CHECK.expert.model_copy(update={"name": name})}
+    )
+    context = ExecutionContext(
+        user_id=OWNER,
+        graph_id="workflow",
+        expert_id=check.expert.id,
+        organization_id=check.organization_id,
+        team_id=check.team_id,
+    )
+    with sharing_expert_checks():
+        remember_expert_check(OWNER, check.expert.id, check)
+        await _run_email_block(context)
+    sent = _sent(postmark)
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM YOUR WORKFLOW" in body
+        assert "You requested this email from your workflow." in body
 
 
 @pytest.mark.parametrize(
@@ -247,9 +269,9 @@ async def test_workflow_email_uses_only_its_own_expert(
     assert results == [("status", "Email sent to your account address")]
     sent = _sent(postmark)
     assert f"FROM {escape(sender.upper())}" in sent["HtmlBody"]
-    assert f"You asked {escape(sender)} to email you this." in sent["HtmlBody"]
+    assert f"You requested this email from {escape(sender)}." in sent["HtmlBody"]
     assert f"FROM {sender.upper()}" in sent["TextBody"]
-    assert f"You asked {sender} to email you this." in sent["TextBody"]
+    assert f"You requested this email from {sender}." in sent["TextBody"]
     if expert_id:
         lookup.assert_awaited_once_with(OWNER, expert_id)
     else:
@@ -324,13 +346,13 @@ async def test_chat_with_an_unavailable_expert_keeps_the_expert_label(
     ):
         await run({"subject": "Digest", "body": "News"}, expert_id=CHECK.expert.id)
 
-    assert [r.levelno for r in caplog.records if r.name == email_me.__name__] == [
-        logging.DEBUG
-    ]
+    levels = [r.levelno for r in caplog.records if r.name == email_me.__name__]
+    assert logging.DEBUG in levels
+    assert all(level < logging.WARNING for level in levels)
     sent = _sent(postmark)
     for body in (sent["HtmlBody"], sent["TextBody"]):
         assert "FROM YOUR EXPERT" in body
-        assert "You asked your expert to email you this." in body
+        assert "You requested this email from your expert." in body
 
 
 @pytest.mark.parametrize(

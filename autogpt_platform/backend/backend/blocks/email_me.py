@@ -1,6 +1,7 @@
 import asyncio
 import logging
 
+from backend.api.features.experts.models import EXPERT_NAME_MAX_LENGTH
 from backend.blocks._base import (
     Block,
     BlockCategory,
@@ -171,4 +172,5 @@ async def _sender_name(user_id: str, context: ExecutionContext) -> str | None:
         context.team_id,
     ):
         return fallback
-    return check.expert.name.strip() or fallback
+    name = check.expert.name.strip()
+    return name if 0 < len(name) <= EXPERT_NAME_MAX_LENGTH else fallback

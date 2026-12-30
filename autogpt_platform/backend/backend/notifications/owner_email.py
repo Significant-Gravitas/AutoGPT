@@ -14,12 +14,14 @@ from postmarker.exceptions import ClientError
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from requests import RequestException
 
+from backend.api.features.experts.models import EXPERT_NAME_MAX_LENGTH
 from backend.data.redis_client import get_redis_async
 from backend.notifications.email import EmailSender
 from backend.notifications.owner_email_body import (
     DEFAULT_SENDER,
     MAX_BODY_LENGTH,
     MAX_IMAGES,
+    OWNER_EMAIL_FOOTER,
     BodyFormat,
     InlineImage,
     render_body,
@@ -48,7 +50,7 @@ class OwnerEmail(BaseModel):
     link: str | None = None
     body_format: BodyFormat = BodyFormat.MARKDOWN
     images: list[InlineImage] = Field(default_factory=list, max_length=MAX_IMAGES)
-    sender_name: str | None = None
+    sender_name: str | None = Field(default=None, max_length=EXPERT_NAME_MAX_LENGTH)
 
     # Before the length check, so a subject of only whitespace is refused.
     @field_validator("subject", "sender_name", mode="before")
@@ -150,10 +152,7 @@ def render_owner_email(message: OwnerEmail) -> OwnerRenderedEmail:
     sender_name = message.sender_name or DEFAULT_SENDER
     context = {
         "sender_name": sender_name,
-        "footer": (
-            f"You asked {sender_name} to email you this. "
-            "To stop a scheduled email, turn off its schedule."
-        ),
+        "footer": OWNER_EMAIL_FOOTER.format(sender_name=sender_name),
         "subject": message.subject,
         "content": body.html,
         "content_text": body.text,
