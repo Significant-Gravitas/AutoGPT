@@ -2,6 +2,7 @@
 through the real app and Postgres. The database is shared with other tests, so each search
 is for a word of its own."""
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -11,13 +12,18 @@ import httpx
 import pytest
 import pytest_asyncio
 from pydantic import BaseModel
+from sentry_sdk.consts import DEFAULT_OPTIONS
+from sentry_sdk.utils import event_from_exception
 
 from backend.api.request_path import customer_setup_test
-from backend.api.request_path.conftest import Accounts
+from backend.api.request_path.conftest import USER_HEADER, Accounts
 from backend.api.request_path.customer_setup_test import Shop, shop
-from backend.data import org_plan
+from backend.api.rest_api import app
+from backend.data import org_plan, org_plan_list
 from backend.data.db import prisma
 from backend.data.org_plan import OrgPlan
+from backend.data.org_plan_list import OrgPlansUnreadableError
+from backend.util.metrics import _before_send
 
 __all__ = ["shop"]
 
@@ -231,6 +237,54 @@ async def test_only_staff_read_it(shop: Shop, customers: Customers) -> None:
     )
     assert answered.status_code == 403, answered.text
     assert customers.word not in answered.text
+
+
+SEARCHED = "maya@bakery.example"
+
+
+async def test_the_report_of_a_failed_search_holds_nothing_of_it(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of the whole request: every frame of the app, down to the query that fails."""
+
+    async def fails(*args: object, **_: object) -> None:
+        raise ConnectionError(f"no answer to {args}")
+
+    async def receive() -> dict[str, object]:
+        body = json.dumps({"name_or_email": SEARCHED}).encode()
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(_: object) -> None:
+        pass
+
+    monkeypatch.setattr(org_plan_list, "query_raw_with_schema", fails)
+    headers = {USER_HEADER: shop.staff, "Content-Type": "application/json"}
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": URL,
+        "raw_path": URL.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": ("127.0.0.1", 1),
+        "server": ("test", 80),
+    }
+    # The app answers 500, and lets the error through to whoever reports it.
+    with pytest.raises(OrgPlansUnreadableError) as failed:
+        await app(scope, receive, send)
+    event, hint = event_from_exception(
+        (failed.type, failed.value, failed.tb), client_options=DEFAULT_OPTIONS
+    )
+    before = json.dumps(event, default=str)
+    after = json.dumps(_before_send(event, hint), default=str)
+
+    # The frame that holds the body is there, so this can fail.
+    assert "body_bytes" in before and "maya" in before
+    assert "maya" not in after and "bakery" not in after
+    assert "ConnectionError" in after
 
 
 async def _organization(
