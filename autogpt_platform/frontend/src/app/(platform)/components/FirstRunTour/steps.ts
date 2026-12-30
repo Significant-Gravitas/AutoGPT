@@ -7,11 +7,15 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import type { TourTarget } from "@/lib/tour-targets";
-import type { ExpertsLabels } from "@/services/experts/experts-label";
+import type {
+  ExpertWords,
+  ExpertsLabels,
+} from "@/services/experts/experts-label";
 
 export interface TourContext {
   isTrial: boolean;
   expertsLabels: ExpertsLabels;
+  expertWords: ExpertWords;
 }
 
 export interface TourAvailability {
@@ -60,7 +64,7 @@ export const TOUR_STEPS: TourStep[] = [
     id: "files",
     icon: Folder01Icon,
     title: "Your results are saved in Files",
-    body: "Reports, drafts and anything else your team makes are kept here. Home sums up what got done.",
+    body: ({ expertWords }) => expertWords.tourFiles,
     targets: ["files", "workspace"],
     inSidebar: true,
   },

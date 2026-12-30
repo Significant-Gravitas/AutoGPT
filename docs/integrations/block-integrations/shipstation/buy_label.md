@@ -10,7 +10,7 @@ layout:
 Buy the label for a shipment in ShipStation. This spends the account's money. The ShipStation blocks need a V2 API key, which the account owner makes under Settings > Account > API Settings on a Standard or Premium plan.
 <!-- END MANUAL -->
 
-## Ship Station Buy Label
+## ShipStation Buy Label
 
 ### What it is
 Buy the shipping label for a shipment in ShipStation. Spends the account's money. It checks the price first and buys nothing above your maximum, or if the shipment already has a label. The carrier can still bill more later if the parcel is bigger or heavier than ShipStation says.
@@ -44,7 +44,7 @@ A key that starts with `TEST_` makes sandbox labels: `is_test` is true, nothing 
 | label_id | For Track Package and Void Label | str |
 | tracking_number | The carrier's tracking number | str |
 | label_url | PDF to print, for 90 days. Anyone with the link can open it | str |
-| price_paid | Shipping and insurance together; empty if not given | str |
+| price_paid | What the label cost, shipping and insurance together; empty if not given. Duties and taxes, which max_price covers too, are not in it | str |
 | currency | What price_paid is in | str |
 | is_test | True for a sandbox label: nothing was paid, and it can't be used | bool |
 | warnings | What to check before handing the parcel over | List[str] |

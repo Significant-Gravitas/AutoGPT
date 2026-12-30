@@ -3,6 +3,7 @@ import { OTTO_NAME } from "@/lib/otto";
 
 import { ADD_ROUTINE_TEXT } from "../routineHelpers";
 import { useExpertRoutines } from "../useExpertRoutines";
+import { ActivityEmptyState } from "./ActivityEmptyState";
 import { RoutineSheet } from "./RoutineSheet";
 import { RoutinesSection } from "./RoutinesSection";
 
@@ -12,7 +13,7 @@ interface Props {
   onCompose: (text: string) => void;
 }
 
-/** Otto's own routines, at the top of the panel in a chat with Otto. */
+/** The Activity tab in a chat with Otto: Otto's own routines. */
 export function OttoRoutines({ isOpen, onCompose }: Props) {
   const routines = useExpertRoutines({ expertID: null, isOpen, onCompose });
 
@@ -20,9 +21,19 @@ export function OttoRoutines({ isOpen, onCompose }: Props) {
     onCompose(ADD_ROUTINE_TEXT);
   }
 
-  if (routines.isUnavailable) return null;
+  if (routines.isUnavailable) {
+    return <ActivityEmptyState description="Routines for Otto aren't available yet." />;
+  }
   if (routines.hasFailed) {
     return <RetryNotice message="Couldn't load your routines." onRetry={routines.retry} />;
+  }
+  if (!routines.isLoading && routines.rows.length === 0) {
+    return (
+      <ActivityEmptyState
+        description="Give Otto work to do on a schedule and it shows up here."
+        onAdd={handleAdd}
+      />
+    );
   }
 
   return (
@@ -30,7 +41,6 @@ export function OttoRoutines({ isOpen, onCompose }: Props) {
       <RoutinesSection
         expertName={OTTO_NAME}
         isLoading={routines.isLoading}
-        isLargeTitle
         rows={routines.rows}
         error={routines.openRow ? null : routines.error}
         onOpen={routines.open}

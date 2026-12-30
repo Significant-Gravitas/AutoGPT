@@ -63,6 +63,8 @@ async def test_days_are_the_shops_and_the_last_one_counts_whole(name):
             },
             "before the start",
         ),
+        ({"end_date": "9999-12-31", "time_zone": "America/Chicago"}, "too far away"),
+        ({"start_date": "0001-01-01", "time_zone": "Asia/Tokyo"}, "too far away"),
     ],
 )
 async def test_days_that_make_no_sense_ask_nothing(name, inputs, says):
@@ -170,6 +172,14 @@ async def test_a_shipment_with_nothing_filled_in_is_still_listed():
     assert out["shipments"][0]["weight"] == ""
 
 
+async def test_a_date_that_stands_for_none_does_not_stop_the_list():
+    blank = {"shipment_id": "se-1", "created_at": "0001-01-01T00:00:00Z"}
+    with fake_shipstation() as fake:
+        fake.on("GET /shipments", page("shipments", [blank]))
+        out = await run(ShipStationListShipmentsBlock(), time_zone="America/Chicago")
+    assert out["shipments"][0]["created_at"] == ""
+
+
 async def test_shipment_filters_reach_shipstation():
     with fake_shipstation() as fake:
         fake.on("GET /shipments", page("shipments", []))
@@ -194,6 +204,7 @@ async def test_a_fulfillment_says_whether_it_arrived_or_was_voided():
     records = [
         {"fulfillment_id": "a", "voided": False, "delivered_at": None},
         {"fulfillment_id": "b", "delivered_at": "2026-11-04T02:00:00Z"},
+        {"fulfillment_id": "none", "delivered_at": "0001-01-01T00:00:00Z"},
         {
             "fulfillment_id": "c",
             "voided": True,
@@ -208,9 +219,23 @@ async def test_a_fulfillment_says_whether_it_arrived_or_was_voided():
             order_number="7",
         )
     shown = out["fulfillments"]
-    assert [one["status"] for one in shown] == ["shipped", "delivered", "voided"]
+    assert [one["status"] for one in shown] == [
+        "shipped",
+        "delivered",
+        "shipped",
+        "voided",
+    ]
     assert shown[1]["delivered_at"] == "2026-11-03T20:00:00-06:00"
     assert fake.calls[0][1]["params"]["shipment_number"] == "7"
+
+
+async def test_only_dates_are_read_as_none():
+    level = {"sku": "0001-01-01T-hat", "on_hand": 5, "allocated": 2, "available": 3}
+    with fake_shipstation() as fake:
+        fake.on(STOCK, page("inventory", [level]))
+        fake.on(WAREHOUSES, {"inventory_warehouses": []})
+        out = await run(ShipStationListInventoryBlock())
+    assert out["inventory"][0]["sku"] == "0001-01-01T-hat"
 
 
 async def test_stock_names_its_warehouse():

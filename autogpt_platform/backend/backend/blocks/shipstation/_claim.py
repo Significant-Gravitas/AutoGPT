@@ -66,8 +66,11 @@ async def claim_purchase(shipment_id: str, is_test: bool) -> PurchaseClaim:
         ) from None
     if not claimed:
         raise ValueError(
-            "Another run is buying a label for this shipment, or tried to a short "
-            "while ago. This one bought nothing. Look at the shipment's labels with "
-            "List ShipStation Labels before trying again."
+            "Another run is buying a label for this shipment, or bought or tried to "
+            "buy one a short while ago. This one bought nothing. If you just voided "
+            f"a label to replace it, wait {SETTLE_SECONDS // 60} minutes, or "
+            f"{HOLD_SECONDS // 60} minutes after a purchase that gave no clear answer. If not, "
+            "look at the shipment's labels with List ShipStation Labels before trying "
+            "again."
         )
     return PurchaseClaim(key)

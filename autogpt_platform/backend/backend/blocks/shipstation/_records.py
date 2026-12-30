@@ -14,11 +14,14 @@ from pydantic import (
 )
 
 
-def _utc_unless_said(moment: datetime) -> datetime:
+def _known_moment(moment: datetime | None) -> datetime | None:
+    """In UTC unless said. A date in the year 1 stands for none."""
+    if moment is None or moment.year == 1:
+        return None
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-Moment = Annotated[datetime, AfterValidator(_utc_unless_said)]
+Moment = Annotated[datetime | None, AfterValidator(_known_moment)]
 # More than zero, and neither infinity nor "not a number".
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 CountryCode = Annotated[
@@ -44,7 +47,7 @@ class Record(BaseModel):
 
 
 class DatedRecord(Record):
-    created_at: Moment | None = None
+    created_at: Moment = None
 
 
 Dated = TypeVar("Dated", bound=DatedRecord)
