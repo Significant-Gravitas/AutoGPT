@@ -48630,6 +48630,13 @@
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Approval Threshold",
             "description": "After how many credits its paid work waits until someone who manages the team's experts approves more; null is never. The web app has no field for it yet."
+          },
+          "approval_window": {
+            "type": "string",
+            "enum": ["week", "day"],
+            "title": "Approval Window",
+            "description": "What `approval_threshold` counts in, for every expert of this installation: the calendar week, or the day, in UTC.",
+            "default": "week"
           }
         },
         "type": "object",
