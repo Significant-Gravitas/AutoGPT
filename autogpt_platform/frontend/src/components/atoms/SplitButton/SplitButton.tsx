@@ -86,8 +86,10 @@ export function SplitButton({
           {...props}
           className={cn(
             extendedButtonVariants({ variant, size }),
-            "min-w-0 rounded-l-none border-l border-l-border-strong px-2",
+            "rounded-l-none border-l border-l-border-strong",
             buttonClassName,
+            // The caret's own size, whatever the caller gives the label.
+            "min-w-0 px-2",
           )}
         >
           <Icon icon={ArrowDown01Icon} size={14} />
