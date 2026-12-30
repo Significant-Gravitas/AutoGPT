@@ -64,10 +64,10 @@ function getState({ plan }: OrgPlanSummary): Customer["state"] {
   return isEnding ? ListedOrgPlanState.ending : ListedOrgPlanState.active;
 }
 
-/** "Max, 7 of 8 seats". */
+/** "Max, 7 of 8 seats", or null without a plan. */
 export function describeSeats({ tier, seats, seatsInUse }: Customer) {
+  if (!tier) return null;
   const inUse = seatsInUse.toLocaleString("en-US");
-  if (!tier) return `${inUse} in use`;
   return `${getPlanName(tier)}, ${inUse} of ${pluralize(seats, "seat")}`;
 }
 

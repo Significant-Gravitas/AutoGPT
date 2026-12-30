@@ -63,14 +63,13 @@ export function OrganizationRow({ customer, onOpen, onRenew }: Props) {
           ) : null}
           <span className="flex max-w-full flex-col items-start gap-0.5 md:hidden">
             {state}
-            <Text
-              variant="small"
-              as="span"
-              tone="muted"
-              className="max-w-full truncate"
-            >
-              {[plan, lastDay].filter(Boolean).join(" · ")}
-            </Text>
+            {lastDay ? (
+              // Beside "Renew" there may be no room for both on one line. The
+              // day itself never breaks in two.
+              <Text variant="small" as="span" tone="muted">
+                {`${plan} · ${lastDay.replaceAll(" ", "\u00a0")}`}
+              </Text>
+            ) : null}
           </span>
         </div>
       </div>
@@ -95,7 +94,13 @@ export function OrganizationRow({ customer, onOpen, onRenew }: Props) {
             Renew
           </Button>
         ) : (
-          <Icon icon={ArrowRight01Icon} size={16} tone="muted" aria-hidden />
+          <Icon
+            icon={ArrowRight01Icon}
+            size={16}
+            tone="muted"
+            aria-hidden
+            className="mr-2"
+          />
         )}
       </span>
     </li>
