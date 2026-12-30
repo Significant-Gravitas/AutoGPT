@@ -1,6 +1,7 @@
 "use client";
 
 import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Variants } from "framer-motion";
 import { motion, useReducedMotion } from "framer-motion";
@@ -68,6 +69,8 @@ export default function ArtifactsPage() {
     hasMore,
     isLoadingMore,
     loadMore,
+    team,
+    showEveryTeam,
   } = useArtifactsPage({ folders, isFoldersLoading, isFoldersError });
   const { activeExperts, expertsById } = useExpertMap();
 
@@ -127,6 +130,16 @@ export default function ArtifactsPage() {
           />
         </motion.div>
       </div>
+      {team ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Text variant="body" weight="medium">
+            Your files in {team.name}
+          </Text>
+          <Button variant="secondary" size="row" onClick={showEveryTeam}>
+            Show all your files
+          </Button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <motion.div
           className="flex flex-wrap items-center gap-x-32 gap-y-2"

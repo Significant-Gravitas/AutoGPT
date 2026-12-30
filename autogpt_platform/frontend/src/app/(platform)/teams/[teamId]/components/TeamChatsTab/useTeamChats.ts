@@ -10,7 +10,7 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 
-import { TEAM_CHAT_LIMIT, splitChats } from "./helpers";
+import { TEAM_CHAT_LIMIT, ownChats } from "./helpers";
 
 interface Args {
   orgID: string;
@@ -19,9 +19,9 @@ interface Args {
 
 /** The person's chats in one team, asked for with that team's scope: the
  *  server lists only that team's chats when the request names it. */
-export function useTeamChatsTab({ orgID, teamID }: Args) {
+export function useTeamChats({ orgID, teamID }: Args) {
   const params = { limit: TEAM_CHAT_LIMIT };
-  const sessionsQuery = useGetV2ListSessions(params, {
+  const query = useGetV2ListSessions(params, {
     query: {
       queryKey: getTeamScopedQueryKey(
         getGetV2ListSessionsQueryKey(params),
@@ -32,14 +32,16 @@ export function useTeamChatsTab({ orgID, teamID }: Args) {
     },
     request: getTenantRequestInit(orgID, teamID),
   });
-  const sessions = sessionsQuery.data?.sessions ?? [];
-  const total = sessionsQuery.data?.total ?? 0;
+  const sessions = query.data?.sessions ?? [];
+  const chats = ownChats(sessions);
 
   return {
-    ...splitChats(sessions),
-    hasMore: total > sessions.length,
-    isLoading: sessionsQuery.isLoading,
-    isError: sessionsQuery.isError,
-    refetch: sessionsQuery.refetch,
+    chats,
+    total: (query.data?.total ?? 0) - (sessions.length - chats.length),
+    // The server has older ones than this request returned.
+    hasOlder: (query.data?.total ?? 0) > sessions.length,
+    isLoading: query.isLoading,
+    isError: query.isError,
+    refetch: query.refetch,
   };
 }
