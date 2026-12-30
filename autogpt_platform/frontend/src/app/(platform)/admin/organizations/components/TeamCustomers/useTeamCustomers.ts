@@ -2,12 +2,14 @@
 
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
+import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { getAdminUsersHref } from "../../../users/helpers";
 import { lookUpUser } from "../../../users/useAdminUserLookup";
+import type { CustomerJob } from "../CustomerRecord/components/CustomerDialogs";
 import type { TabID } from "../CustomerList/helpers";
 import { describeSaved } from "../CustomerSetups/helpers";
 import { needsStaff, type SetupFix } from "../CustomerSetups/states";
@@ -16,7 +18,13 @@ import type { Saved } from "../Receipt/helpers";
 import type { SetupAction } from "../SetupRecord/SetupRecord";
 
 type Panel =
-  | { kind: "set-up" }
+  | { kind: "set-up"; email?: string }
+  | {
+      kind: "customer";
+      org: OrgPlanSummary;
+      job?: CustomerJob;
+      invoice?: string;
+    }
   | { kind: "record"; setupID: string }
   | { kind: "receipt"; saved: Saved };
 
@@ -110,8 +118,11 @@ export function useTeamCustomers() {
     setTab,
     receipt,
     shownSetup,
-    isSettingUp: panel?.kind === "set-up",
-    setUp: () => setPanel({ kind: "set-up" }),
+    settingUp: panel?.kind === "set-up" ? panel : null,
+    setUp: (email?: string) => setPanel({ kind: "set-up", email }),
+    customer: panel?.kind === "customer" ? panel : null,
+    openCustomer: (org: OrgPlanSummary, job?: CustomerJob, invoice?: string) =>
+      setPanel({ kind: "customer", org, job, invoice }),
     isRecordOpen: panel?.kind === "record",
     show: (setupID: string) => setPanel({ kind: "record", setupID }),
     closePanel: () => setPanel(null),

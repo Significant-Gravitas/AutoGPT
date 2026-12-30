@@ -1,11 +1,13 @@
 "use client";
 
+import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import type { ReactNode } from "react";
 import {
   describeCredits,
   describeEnd,
@@ -17,6 +19,7 @@ import {
   getStaffName,
 } from "../CustomerSetups/message";
 import { useCopyMessage } from "../CustomerSetups/useCopyMessage";
+import type { CustomerJob } from "../CustomerRecord/components/CustomerDialogs";
 import { CustomerPanel } from "../CustomerPanel";
 import { FactLine } from "../FactLine";
 import {
@@ -34,12 +37,22 @@ interface Props {
   setup?: PendingCustomerSetup;
   onChange: (setup: PendingCustomerSetup) => void;
   onCancel: (setup: PendingCustomerSetup) => void;
+  /** Opens the record of an organization that has its plan, with a dialog if
+   * one is named. */
+  onOpen: (org: OrgPlanSummary, job?: CustomerJob, invoice?: string) => void;
   onClose: () => void;
 }
 
 /** What a save came to, with the message for the buyer. It stays until staff
  * close it. */
-export function Receipt({ saved, setup, onChange, onCancel, onClose }: Props) {
+export function Receipt({
+  saved,
+  setup,
+  onChange,
+  onCancel,
+  onOpen,
+  onClose,
+}: Props) {
   const { user } = useAuth();
   const { organization } = saved.result;
   const when = describeWhen(saved.savedAt, getStaffName(user));
@@ -64,6 +77,37 @@ export function Receipt({ saved, setup, onChange, onCancel, onClose }: Props) {
         lastDay={describeEnd(terms.endsAt)}
         credits={describeCredits(terms.credits, terms.invoice)}
         onClose={onClose}
+        somethingWrong={
+          <>
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() => onOpen(organization, "change-plan")}
+            >
+              Change plan
+            </Button>
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() =>
+                onOpen(organization, "take-back", terms.invoice ?? undefined)
+              }
+            >
+              Take it back
+            </Button>
+          </>
+        }
+        link={
+          <Button
+            variant="link"
+            size="inline"
+            onClick={() => onOpen(organization)}
+          >
+            {`Open ${organization.name}`}
+          </Button>
+        }
       />
     );
   }
@@ -112,7 +156,8 @@ interface ReceiptPanelProps {
   plan: string;
   lastDay: string;
   credits: string;
-  somethingWrong?: React.ReactNode;
+  somethingWrong: ReactNode;
+  link?: ReactNode;
   onClose: () => void;
 }
 
@@ -125,6 +170,7 @@ function ReceiptPanel({
   lastDay,
   credits,
   somethingWrong,
+  link,
   onClose,
 }: ReceiptPanelProps) {
   const copyMessage = useCopyMessage();
@@ -172,14 +218,13 @@ function ReceiptPanel({
         <FactLine label="Last day" value={lastDay} />
         <FactLine label="Credits" value={credits} />
       </dl>
-      {somethingWrong ? (
-        <div className="flex flex-wrap items-center gap-x-1">
-          <Text variant="small" as="span" tone="muted">
-            Something wrong?
-          </Text>
-          {somethingWrong}
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-x-1">
+        <Text variant="small" as="span" tone="muted">
+          Something wrong?
+        </Text>
+        {somethingWrong}
+      </div>
+      {link ? <div>{link}</div> : null}
     </CustomerPanel>
   );
 }

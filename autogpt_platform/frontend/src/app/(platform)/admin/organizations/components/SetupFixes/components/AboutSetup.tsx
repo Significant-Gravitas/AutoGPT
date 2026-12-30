@@ -1,6 +1,6 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Text } from "@/components/atoms/Text/Text";
-import { formatDollars } from "../../TeamPlans/helpers";
+import { formatDollars } from "../../../dollars";
 import { describeTerms } from "../../CustomerSetups/helpers";
 
 interface Props {

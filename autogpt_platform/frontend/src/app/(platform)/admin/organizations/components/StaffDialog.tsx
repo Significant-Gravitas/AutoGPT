@@ -12,12 +12,16 @@ interface Props {
   error?: string | null;
   /** The way out that changes nothing. */
   keepLabel: string;
+  /** What that button does, when it isn't to close. */
+  onKeep?: () => void;
   actionLabel: string;
   isDestructive?: boolean;
   isOff?: boolean;
   isSending: boolean;
   /** Only its buttons close it, as something would be lost with it. */
   isHeld?: boolean;
+  /** A quiet way to another question, apart from the two buttons. */
+  aside?: ReactNode;
   onAction: () => void;
   onClose: () => void;
 }
@@ -30,11 +34,13 @@ export function StaffDialog({
   children,
   error,
   keepLabel,
+  onKeep,
   actionLabel,
   isDestructive = false,
   isOff = false,
   isSending,
   isHeld = false,
+  aside,
   onAction,
   onClose,
 }: Props) {
@@ -68,12 +74,13 @@ export function StaffDialog({
             </Alert>
           ) : null}
           <Dialog.Footer className="max-lg:flex-col-reverse max-lg:items-stretch">
+            {aside ? <div className="flex lg:mr-auto">{aside}</div> : null}
             <Button
               type="button"
               variant="secondary"
               size="small"
               disabled={isSending}
-              onClick={onClose}
+              onClick={onKeep ?? onClose}
             >
               {keepLabel}
             </Button>

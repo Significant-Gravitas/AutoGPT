@@ -15,7 +15,8 @@ import { useState } from "react";
 import { describeFailure } from "../../failures";
 import { useSending } from "../../useSending";
 import { useAddressCheck } from "../AddressCheck/useAddressCheck";
-import { refreshSetups, toUnchangedTerms } from "../CustomerSetups/helpers";
+import { refreshSetups } from "../../refresh";
+import { toUnchangedTerms } from "../CustomerSetups/helpers";
 import { describeLost, hasEnded } from "./helpers";
 
 interface Args {

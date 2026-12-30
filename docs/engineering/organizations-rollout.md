@@ -71,7 +71,8 @@ It works before or after the buyer signs up, and they never hold an organization
   organization all ask the same function (`customer_setup_destination.place_of`).
 - **Any other organization they own is never touched:** one with a plan, ended
   or canceled ones included, or one that someone else created and handed over.
-  The form refuses and points to **Team plans**, unless it names a new one.
+  The form refuses and points to that organization's record, unless it names a
+  new one.
 
 What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
 on the page with what it waits for. An admin can change or cancel it; canceling
@@ -80,7 +81,7 @@ the account since, and turns off the team organizations they own that got it
 through the account and have no plan (one switched on by itself stays on), so nobody can create or use an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
 address is kept after it. The applying code locks the account, then the row
 (`backend/data/org_customer_setup.py`), then the organization's plan, which
-**Team plans** locks too: a plan set by hand meanwhile stays, and the setup waits.
+Setting a plan by hand locks too: one set meanwhile stays, and the setup waits.
 
 - **Proof of the address.** A setup applies only to the address an account
   signs in with and has proved is its own, the rule for an invitation that makes
@@ -339,7 +340,8 @@ and converting a personal organization, drop the cached copy at once.
   to, or has handed to someone else, stay on. Turning it back on switches the
   ones it owns then back on.
 - To turn one organization off whoever owns it, for example after its buyer
-  handed it to a colleague, use the switch on its **Team plans** row
+  handed it to a colleague, find it under **Find a customer** and choose
+  **More → Turn organizations off** in its record
   (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and
   `GET` reads it).
 - A transfer of ownership changes nobody's access. The organization stays on

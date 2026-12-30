@@ -6,9 +6,15 @@ import { useState } from "react";
 import { checkAddress, normalizeAddress } from "./checkAddress";
 
 /** An address staff type and check before anything is saved for it. */
-export function useAddressCheck(setups: PendingCustomerSetup[]) {
-  const [address, setAddress] = useState("");
-  const [checked, setChecked] = useState<string | null>(null);
+export function useAddressCheck(
+  setups: PendingCustomerSetup[],
+  /** Filled in, and checked at once. */
+  initialAddress = "",
+) {
+  const [address, setAddress] = useState(initialAddress);
+  const [checked, setChecked] = useState<string | null>(
+    normalizeAddress(initialAddress) || null,
+  );
   const [confirmedID, setConfirmedID] = useState<string | null>(null);
   const query = useCheckedAccount(checked);
   const account = query.data ?? null;

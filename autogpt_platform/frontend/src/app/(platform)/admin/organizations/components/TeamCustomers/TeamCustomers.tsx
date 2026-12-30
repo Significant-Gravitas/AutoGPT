@@ -7,18 +7,19 @@ import { AdminSection } from "../../../components/AdminSection";
 import { AccessGrantList } from "../AccessGrantList/AccessGrantList";
 import { useAccessGrants } from "../AccessGrantList/useAccessGrants";
 import { CustomerList } from "../CustomerList/CustomerList";
+import { CustomerRecord } from "../CustomerRecord/CustomerRecord";
 import { EnableAccessForm } from "../EnableAccessForm/EnableAccessForm";
+import { FindCustomer } from "../FindCustomer/FindCustomer";
 import { Receipt } from "../Receipt/Receipt";
 import { SetupDialog } from "../SetupDialog";
 import { SetUpCustomer } from "../SetUpCustomer/SetUpCustomer";
 import { SetupRecord } from "../SetupRecord/SetupRecord";
-import { TeamPlans } from "../TeamPlans/TeamPlans";
 import { useTeamCustomers } from "./useTeamCustomers";
 
 export function TeamCustomers() {
   const customers = useTeamCustomers();
   const access = useAccessGrants();
-  const { shownSetup, dialog } = customers;
+  const { shownSetup, customer, dialog } = customers;
 
   return (
     <div className="flex w-full max-w-[1120px] flex-col gap-6">
@@ -35,7 +36,7 @@ export function TeamCustomers() {
         <Button
           size="small"
           leadingIcon={PlusSignIcon}
-          onClick={customers.setUp}
+          onClick={() => customers.setUp()}
           className="shrink-0"
         >
           Set up a customer
@@ -50,8 +51,9 @@ export function TeamCustomers() {
         onOpen={(setup) => customers.show(setup.id)}
         newSetupID={customers.receipt?.result.pending?.id}
         onFix={customers.fix}
-        onSetUp={customers.setUp}
+        onSetUp={() => customers.setUp()}
       />
+      <FindCustomer onOpen={customers.openCustomer} />
       <AdminSection
         title="Turn organizations on"
         description="Access only, with no plan. Find the account by the email it signs in with."
@@ -60,12 +62,6 @@ export function TeamCustomers() {
           isEnabling={access.isEnabling}
           onEnable={access.enable}
         />
-      </AdminSection>
-      <AdminSection
-        title="Team plans"
-        description="Find an account by the email it signs in with, then turn each of its team organizations on or off, set its plan and add the credits an invoice paid for."
-      >
-        <TeamPlans />
       </AdminSection>
       <AdminSection
         title="Accounts with organizations"
@@ -85,8 +81,9 @@ export function TeamCustomers() {
           onDisable={access.disable}
         />
       </AdminSection>
-      {customers.isSettingUp ? (
+      {customers.settingUp ? (
         <SetUpCustomer
+          initialEmail={customers.settingUp.email}
           setups={customers.setups ?? []}
           onSaved={customers.showReceipt}
           onShowSetup={customers.show}
@@ -99,6 +96,7 @@ export function TeamCustomers() {
           setup={shownSetup}
           onChange={(setup) => customers.act(setup, "change")}
           onCancel={(setup) => customers.act(setup, "cancel")}
+          onOpen={customers.openCustomer}
           onClose={customers.closePanel}
         />
       ) : null}
@@ -107,6 +105,18 @@ export function TeamCustomers() {
           setup={shownSetup}
           onFix={(kind) => customers.fix(shownSetup, kind)}
           onAction={(job) => customers.act(shownSetup, job)}
+          onClose={customers.closePanel}
+        />
+      ) : null}
+      {customer ? (
+        <CustomerRecord
+          key={customer.org.org_id}
+          orgID={customer.org.org_id}
+          name={customer.org.name}
+          initialJob={customer.job}
+          invoice={customer.invoice}
+          setups={customers.setups}
+          onSetUp={customers.setUp}
           onClose={customers.closePanel}
         />
       ) : null}

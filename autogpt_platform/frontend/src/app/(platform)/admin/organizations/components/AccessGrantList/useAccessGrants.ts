@@ -17,7 +17,7 @@ import {
   getErrorMessage,
   PAGE_SIZE,
 } from "../../helpers";
-import { refreshTeamOrgs } from "../TeamPlans/helpers";
+import { refreshOrganizations } from "../../refresh";
 
 interface EnableArgs {
   email: string;
@@ -44,7 +44,7 @@ export function useAccessGrants() {
     void queryClient.invalidateQueries({
       queryKey: getGetAdminListOrganizationAccessQueryKey().slice(0, 1),
     });
-    refreshTeamOrgs(queryClient);
+    refreshOrganizations(queryClient);
   }
 
   function changeSearch(value: string) {

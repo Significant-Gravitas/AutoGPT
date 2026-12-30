@@ -4,7 +4,7 @@ import { describeDaysAhead, formatDay, formatLastDay } from "../../dates";
 import { formatCreditCount, parseDollars } from "../../dollars";
 import type { CheckedAccount } from "../AddressCheck/checkAddress";
 import { getEnd, type SetupForm } from "../CustomerSetups/form";
-import { formatDollars } from "../TeamPlans/helpers";
+import { formatDollars } from "../../dollars";
 
 const COUNTS = ["one", "two", "three", "four", "five"];
 

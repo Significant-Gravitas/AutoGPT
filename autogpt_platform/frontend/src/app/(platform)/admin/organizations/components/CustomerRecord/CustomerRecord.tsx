@@ -1,0 +1,148 @@
+"use client";
+
+import { useGetAdminGetATeamOrganizationSPlan } from "@/app/api/__generated__/endpoints/admin/admin";
+import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+import { okData } from "@/app/api/helpers";
+import { Badge } from "@/components/atoms/Badge/Badge";
+import { Button } from "@/components/atoms/Button/Button";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { Text } from "@/components/atoms/Text/Text";
+import { useState } from "react";
+import { CustomerMark } from "../CustomerMark";
+import { CustomerPanel } from "../CustomerPanel";
+import { CustomerActions } from "./components/CustomerActions";
+import {
+  CustomerDialogs,
+  type CustomerJob,
+} from "./components/CustomerDialogs";
+import { describeNotInEffect, getFacts } from "./helpers";
+
+interface Props {
+  orgID: string;
+  /** Known from a list or a receipt before the rest has loaded. */
+  name: string;
+  /** Undefined while they load, or when they don't. */
+  setups: PendingCustomerSetup[] | undefined;
+  /** A dialog to open with it. */
+  initialJob?: CustomerJob;
+  /** The invoice of a setup that was given just now. */
+  invoice?: string;
+  onSetUp: (email: string) => void;
+  onClose: () => void;
+}
+
+/** An organization with what it bought, and what staff can do about it. */
+export function CustomerRecord({
+  orgID,
+  name,
+  setups,
+  initialJob,
+  invoice,
+  onSetUp,
+  onClose,
+}: Props) {
+  const [job, setJob] = useState<CustomerJob | null>(initialJob ?? null);
+  const query = useGetAdminGetATeamOrganizationSPlan(orgID, {
+    query: { select: okData, staleTime: 0 },
+  });
+  const org = query.data;
+  const notInEffect = org ? describeNotInEffect(org) : null;
+
+  return (
+    <>
+      <CustomerPanel
+        title={org?.name ?? name}
+        mark={<CustomerMark name={org?.name ?? name} />}
+        badge={
+          org ? (
+            <Badge variant={notInEffect ? "warning" : "success"} size="small">
+              {notInEffect ? "Not in effect" : "In effect"}
+            </Badge>
+          ) : null
+        }
+        subtitle={
+          org?.owner_email ? (
+            <Text variant="small" tone="muted" className="break-all">
+              {`Owner: ${org.owner_email}`}
+            </Text>
+          ) : null
+        }
+        onClose={onClose}
+      >
+        {org ? (
+          <>
+            {notInEffect ? (
+              <Text variant="body" tone="secondary" className="break-words">
+                {notInEffect}
+              </Text>
+            ) : null}
+            {org.access_enabled ? null : (
+              <Text variant="body" tone="secondary" className="break-words">
+                {`Organizations are off for ${org.name}.`}
+              </Text>
+            )}
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-3">
+              {getFacts(org).map(({ label, value, isWarning }) => (
+                <div key={label} className="flex min-w-0 flex-col gap-0.5">
+                  <Text variant="small" as="dt" tone="muted">
+                    {label}
+                  </Text>
+                  <Text
+                    variant="body"
+                    as="dd"
+                    weight="medium"
+                    tone={isWarning ? "warning-strong" : undefined}
+                    className="break-words"
+                  >
+                    {value}
+                  </Text>
+                </div>
+              ))}
+              {org.plan?.note ? (
+                <div className="col-span-2 flex min-w-0 flex-col gap-0.5">
+                  <Text variant="small" as="dt" tone="muted">
+                    Note
+                  </Text>
+                  <Text variant="body" as="dd" className="break-words">
+                    {org.plan.note}
+                  </Text>
+                </div>
+              ) : null}
+            </dl>
+            <CustomerActions org={org} onJob={setJob} onSetUp={onSetUp} />
+          </>
+        ) : query.isError ? (
+          <div className="flex items-center justify-between gap-3">
+            <Text variant="body" tone="secondary">
+              {"Couldn't load this customer."}
+            </Text>
+            <Button
+              variant="secondary"
+              size="small"
+              onClick={() => void query.refetch()}
+              className="shrink-0"
+            >
+              Retry
+            </Button>
+          </div>
+        ) : (
+          <div aria-busy="true" className="grid grid-cols-2 gap-x-6 gap-y-3">
+            {[0, 1, 2, 3].map((fact) => (
+              <Skeleton key={fact} className="h-10 w-full rounded-lg" />
+            ))}
+          </div>
+        )}
+      </CustomerPanel>
+      {org && job ? (
+        <CustomerDialogs
+          org={org}
+          job={job}
+          setups={setups}
+          invoice={invoice}
+          onJob={setJob}
+          onClose={() => setJob(null)}
+        />
+      ) : null}
+    </>
+  );
+}

@@ -11,6 +11,8 @@ interface Props {
   title: string;
   /** Beside the title on a computer; a phone has no room for it. */
   mark?: ReactNode;
+  /** After the title. */
+  badge?: ReactNode;
   subtitle?: ReactNode;
   /** The panel that sets a customer up: a full page on a phone. */
   isWide?: boolean;
@@ -23,6 +25,7 @@ interface Props {
 export function CustomerPanel({
   title,
   mark,
+  badge,
   subtitle,
   isWide = false,
   onClose,
@@ -45,7 +48,12 @@ export function CustomerPanel({
       >
         <Dialog.Content>
           <div className="ph-no-capture flex flex-col gap-4 px-1 pb-4">
-            {subtitle}
+            {badge || subtitle ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {badge}
+                {subtitle}
+              </div>
+            ) : null}
             {children}
           </div>
         </Dialog.Content>
@@ -68,11 +76,14 @@ export function CustomerPanel({
           <div className="flex items-center gap-3 pr-8">
             {mark}
             <div className="flex min-w-0 flex-1 flex-col">
-              <DialogTitle asChild>
-                <Text variant="h5" as="h2" className="break-words">
-                  {title}
-                </Text>
-              </DialogTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogTitle asChild>
+                  <Text variant="h5" as="h2" className="break-words">
+                    {title}
+                  </Text>
+                </DialogTitle>
+                {badge}
+              </div>
               {subtitle}
             </div>
           </div>
