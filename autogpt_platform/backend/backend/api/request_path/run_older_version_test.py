@@ -9,7 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import APIKeyPermission, OrgMemberStatus, OwnerType
+from prisma.enums import (
+    APIKeyPermission,
+    OrgMemberStatus,
+    OwnerType,
+    SubmissionStatus,
+)
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
@@ -28,6 +33,7 @@ from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
 from backend.data.includes import AGENT_GRAPH_INCLUDE
 from backend.data.org_credit import OrgCreditModel
+from backend.data.profile import ensure_profile
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler import GraphExecutionJobInfo
 from backend.integrations.webhooks import _base as webhooks_base
@@ -80,6 +86,7 @@ async def scene(
     finally:
         await prisma.agentpreset.delete_many(where={"organizationId": org_id})
         await prisma.integrationwebhook.delete_many(where={"organizationId": org_id})
+        await prisma.storelisting.delete_many(where={"owningUserId": maker.user_id})
 
 
 @pytest.fixture(autouse=True)
@@ -274,6 +281,75 @@ async def test_nobody_elses_key_runs_an_older_version(
     assert started == Started()
 
 
+@pytest.mark.parametrize("whose", ["the maker's", "a teammate's"])
+@pytest.mark.parametrize("version", [1, 2])
+async def test_a_key_for_the_whole_organization_runs_no_teams_workflow(
+    api: httpx.AsyncClient, scene: Scene, started: Started, version: int, whose: str
+) -> None:
+    """Not even one its owner may run: that takes a key for the team."""
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+    person = scene.maker if whose == "the maker's" else scene.teammate
+    _, plaintext = await create_api_key(
+        name="For the whole organization",
+        user_id=person.user_id,
+        permissions=[APIKeyPermission.EXECUTE_GRAPH],
+        organization_id=scene.org_id,
+    )
+
+    answer = await _run_with_a_key(api, plaintext, graph_id, version)
+
+    assert answer.status_code == 404, answer.text
+    assert started == Started()
+
+
+@pytest.mark.parametrize("where", ["in the team", "in their own space"])
+async def test_a_key_runs_no_older_version_another_person_keeps(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    scene: Scene,
+    started: Started,
+    where: str,
+) -> None:
+    maker, teammate = scene.maker, scene.teammate
+    if where == "in the team":
+        graph_id = await _kept_in_the_team(accounts, scene)
+        asked_from = teammate.headers(scene.org_id, scene.team_id)
+    else:
+        graph_id = await _two_versions(api, maker, maker.org_id, maker.team_id)
+        asked_from = teammate.headers()
+
+    answer = await _start(api, "external API", graph_id, 1, asked_from)
+
+    assert answer.status_code == 404, answer.text
+    assert started == Started()
+
+
+async def test_a_key_runs_a_marketplace_workflow_only_in_the_version_added(
+    api: httpx.AsyncClient, scene: Scene, started: Started
+) -> None:
+    """Though the marketplace lists both."""
+    maker, buyer = scene.maker, scene.teammate
+    graph_id = await _two_versions(api, maker, maker.org_id, maker.team_id)
+    newest = await _listed(maker, graph_id)
+
+    not_added = await _start(api, "external API", graph_id, 2, buyer.headers())
+    assert not_added.status_code == 404, not_added.text
+
+    added = await api.post(
+        "/api/library/agents",
+        json={"store_listing_version_id": newest},
+        headers=buyer.headers(),
+    )
+    assert added.status_code == 201, added.text
+    older = await _start(api, "external API", graph_id, 1, buyer.headers())
+    assert older.status_code == 404, older.text
+    assert started == Started()
+
+    current = await _start(api, "external API", graph_id, 2, buyer.headers())
+    assert current.status_code == 200, current.text
+    assert started.runs == [(graph_id, 2, buyer.team_id)]
+
+
 @pytest.mark.parametrize("way", ["app", "external API"])
 @pytest.mark.parametrize("version", [1, 2])
 async def test_a_preset_keeps_and_runs_the_version_it_was_made_for(
@@ -361,14 +437,15 @@ async def test_no_trigger_where_the_workflow_isnt_there_to_run(
 
 
 @pytest.mark.parametrize("version", [1, 2])
-async def test_a_key_from_before_organizations_runs_each_version(
+async def test_a_key_for_the_owners_own_space_runs_each_version(
     api: httpx.AsyncClient, scene: Scene, started: Started, version: int
 ) -> None:
-    """It names no organization, and acts in its owner's own space."""
+    """Made without naming an organization, it is given its owner's personal one, as
+    the keys from before organizations were."""
     maker = scene.maker
     graph_id = await _two_versions(api, maker, maker.org_id, maker.team_id)
     _, plaintext = await create_api_key(
-        name="An old key",
+        name="For my own space",
         user_id=maker.user_id,
         permissions=[APIKeyPermission.EXECUTE_GRAPH],
     )
@@ -441,6 +518,65 @@ async def _two_versions(
     )
     assert saved.status_code == 200, saved.text
     return graph_id
+
+
+async def _kept_in_the_team(accounts: Accounts, scene: Scene) -> str:
+    """The maker's own in the team, in two versions."""
+    maker = scene.maker
+    graph_id = await accounts.own_workflow(maker, scene.org_id, scene.team_id)
+    await prisma.agentgraph.create(
+        data={
+            "id": graph_id,
+            "version": 2,
+            "userId": maker.user_id,
+            "createdByUserId": maker.user_id,
+            "name": "My brief, newer",
+            "description": "",
+            "organizationId": scene.org_id,
+            "teamId": scene.team_id,
+        }
+    )
+    await prisma.libraryagent.update_many(
+        where={"agentGraphId": graph_id}, data={"agentGraphVersion": 2}
+    )
+    return graph_id
+
+
+async def _listed(maker: Account, graph_id: str) -> str:
+    """Both versions approved in the marketplace; the newest one's listing."""
+    await ensure_profile(maker.user_id, f"{maker.user_id}@example.com")
+    listing = await prisma.storelisting.create(
+        data={
+            "slug": f"clock-{graph_id[:8]}",
+            "agentGraphId": graph_id,
+            "owningUserId": maker.user_id,
+            "owningOrgId": maker.org_id,
+            "hasApprovedVersion": True,
+        }
+    )
+    versions = [
+        await prisma.storelistingversion.create(
+            data={
+                "storeListingId": listing.id,
+                "version": version,
+                "agentGraphId": graph_id,
+                "agentGraphVersion": version,
+                "name": "Clock",
+                "subHeading": "",
+                "description": "",
+                "imageUrls": [],
+                "categories": [],
+                "submissionStatus": SubmissionStatus.APPROVED,
+                "organizationId": maker.org_id,
+                "teamId": maker.team_id,
+            }
+        )
+        for version in (1, 2)
+    ]
+    await prisma.storelisting.update(
+        where={"id": listing.id}, data={"activeVersionId": versions[-1].id}
+    )
+    return versions[-1].id
 
 
 def _workflow(name: str, step: AnyBlockSchema | None) -> dict[str, Any]:

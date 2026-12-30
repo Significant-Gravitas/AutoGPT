@@ -2,14 +2,23 @@
 Tests for cloud storage integration in file utilities.
 """
 
+import base64
+import os
+from collections.abc import AsyncIterator, Callable
+from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
+from backend.blocks.basic import FileStoreBlock
 from backend.data.execution import ExecutionContext
 from backend.data.workspace_scope import WorkspaceAccessDeniedError, WorkspaceScope
 from backend.util import file as file_module
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 from backend.util.file import (
     decode_data_uri,
     get_exec_file_path,
@@ -19,6 +28,7 @@ from backend.util.file import (
     resolve_media_content,
     store_media_file,
 )
+from backend.util.request import Requests
 from backend.util.type import MediaFileType
 
 
@@ -378,6 +388,23 @@ class TestParseDataUri:
         assert result[1] == ""
 
 
+def _decoded(_data: str) -> bytes:
+    raise AssertionError("decoded")
+
+
+# A file as a data URI, in each way its data may be written.
+_DATA_FORMS: dict[str, Callable[[bytes], str]] = {
+    "percent-encoded": lambda content: "data:," + quote(content),
+    "every byte percent-encoded": lambda content: "data:,"
+    + "".join(f"%{byte:02x}" for byte in content),
+    "base64": lambda content: "data:;base64," + base64.b64encode(content).decode(),
+    "base64 in lines": lambda content: "data:;base64,"
+    + base64.encodebytes(content).decode().replace("\n", "\r\n"),
+    "base64 in lines, percent-encoded": lambda content: "data:;base64,"
+    + quote(base64.encodebytes(content), safe=""),
+}
+
+
 class TestDecodeDataUri:
     def test_plain_percent_encoded_and_default_mime(self):
         assert decode_data_uri("data:,Hello%20World%21") == (
@@ -399,6 +426,45 @@ class TestDecodeDataUri:
     def test_invalid_returns_none(self):
         assert decode_data_uri("https://example.com") is None
         assert decode_data_uri("data:text/plain") is None
+
+    @pytest.mark.parametrize("form", _DATA_FORMS)
+    def test_a_file_at_the_size_limit_is_decoded_and_one_over_it_is_not(self, form):
+        for size in (0, 1, 2, 3, 4, 100, 3_000):
+            content = os.urandom(size)
+            uri = _DATA_FORMS[form](content)
+
+            assert decode_data_uri(uri, max_bytes=size) == ("text/plain", content)
+            if size:
+                with pytest.raises(ValueError, match="File too large"):
+                    decode_data_uri(uri, max_bytes=size - 1)
+
+    @pytest.mark.parametrize("form", _DATA_FORMS)
+    def test_a_file_well_over_the_limit_is_refused_before_it_is_decoded(
+        self, form, monkeypatch
+    ):
+        uri = _DATA_FORMS[form](b"x" * 3_000)
+        monkeypatch.setattr("backend.util.file.unquote_to_bytes", _decoded)
+
+        with pytest.raises(ValueError, match="File too large: over 2000 bytes"):
+            decode_data_uri(uri, max_bytes=2_000)
+        with pytest.raises(AssertionError, match="decoded"):
+            decode_data_uri(uri)
+
+    @pytest.mark.asyncio
+    async def test_a_run_refuses_a_file_over_the_limit_before_decoding_it(
+        self, exec_files: Path, monkeypatch
+    ):
+        monkeypatch.setattr("backend.util.file.MAX_FILE_SIZE_BYTES", 2_000)
+        monkeypatch.setattr("backend.util.file.unquote_to_bytes", _decoded)
+
+        with pytest.raises(ValueError, match="File too large"):
+            await store_media_file(
+                file=MediaFileType(_DATA_FORMS["base64"](b"x" * 3_000)),
+                execution_context=ExecutionContext(
+                    user_id="u1", graph_exec_id="exec-1"
+                ),
+                return_format="for_local_processing",
+            )
 
     @pytest.mark.parametrize(
         "text", ["data:\n  names: a,b", "data: one, two", "data: a/b, c", "data:x;y,z"]
@@ -452,6 +518,72 @@ class TestDecodeDataUri:
 # ---------------------------------------------------------------------------
 # resolve_media_content
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def media_site(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    """A site that answers ``/<status>`` with that status and an error page. Its
+    reason repeats the address it was asked for."""
+
+    async def answer(request: web.Request) -> web.Response:
+        status = int(request.match_info["status"])
+        return web.Response(
+            status=status,
+            reason=f"Use a listed size, not {request.url}",
+            text="<!DOCTYPE html>",
+        )
+
+    app = web.Application()
+    app.router.add_get("/{status}", answer)
+    async with TestServer(app, host="127.0.0.1") as server:
+        site = f"http://127.0.0.1:{server.port}"
+        monkeypatch.setattr(
+            file_module, "Requests", partial(Requests, trusted_origins=[site])
+        )
+        yield site
+
+
+async def _run_with_media(url: str) -> None:
+    """Run a real block on a media URL, as a workflow does."""
+    block = FileStoreBlock()
+    context = make_test_context()
+    async for _ in block.execute(
+        {"file_in": url}, execution_context=context, graph_exec_id="e", user_id="u"
+    ):
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, login, rest",
+    [
+        (400, "", "?sig=secret"),
+        (403, "", "#token=secret"),
+        (404, "", "?sig=secret#token=secret"),
+        (429, "", ""),
+        (401, "user:secret@", ""),
+    ],
+)
+async def test_a_media_url_its_site_refuses_is_a_bad_input(
+    media_site, status: int, login: str, rest: str
+):
+    address = f"{media_site}/{status}"
+    with pytest.raises(BlockExecutionError) as failed:
+        await _run_with_media(address.replace("://", f"://{login}") + rest)
+
+    shown = address.replace("://", "://[REDACTED]@") if login else address
+    assert (
+        f"Could not download the file from {shown}: "
+        f"HTTP {status} Error: Use a listed size, not {address}" in str(failed.value)
+    )
+    assert "DOCTYPE" not in str(failed.value)
+    assert "secret" not in str(failed.value)
+
+
+@pytest.mark.asyncio
+async def test_a_site_that_is_down_stays_an_unknown_error(media_site):
+    with pytest.raises(BlockUnknownError, match="HTTP 503"):
+        await _run_with_media(f"{media_site}/503")
 
 
 class TestResolveMediaContent:

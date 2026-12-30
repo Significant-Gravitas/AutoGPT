@@ -275,10 +275,18 @@ class CodeExecutorComponent(
                 if result.returncode == 0:
                     return result.stdout
                 else:
-                    raise CodeExecutionError(result.stderr)
+                    output = "\n".join(filter(None, [result.stdout, result.stderr]))
+                    raise CodeExecutionError(
+                        self._describe_failure(output, result.returncode)
+                    )
 
         logger.debug("App is not running in a Docker container")
         return self._run_python_code_in_docker(file_path, args, timeout, env_vars)
+
+    @staticmethod
+    def _describe_failure(output: str, exit_code: int) -> str:
+        """Say why a script failed. The end of its output usually has the reason."""
+        return output[-10_000:].strip() or f"EXIT CODE: {exit_code}"
 
     @staticmethod
     def _command_name_variants(command_token: str) -> set[str]:
@@ -405,6 +413,8 @@ class CodeExecutorComponent(
             raise CodeTimeoutError(f"Shell command timed out after {timeout} seconds")
 
         output = f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+        if result.returncode != 0:
+            output += f"\nEXIT CODE: {result.returncode}"
         return output
 
     @command(
@@ -551,7 +561,11 @@ class CodeExecutorComponent(
                 )
 
                 if exec_result.exit_code != 0:
-                    raise CodeExecutionError(exec_result.output.decode("utf-8"))
+                    raise CodeExecutionError(
+                        self._describe_failure(
+                            exec_result.output.decode("utf-8"), exec_result.exit_code
+                        )
+                    )
 
                 return exec_result.output.decode("utf-8")
 

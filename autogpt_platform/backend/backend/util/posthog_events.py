@@ -62,6 +62,9 @@ class PostHogEvent(StrEnum):
     CHAT_GATE_SHADOW_DECISION = "chat_gate_shadow_decision"
     # backend/copilot/gate/shadow_arms.py
     CHAT_GATE_SHADOW_ARM_DECISION = "chat_gate_shadow_arm_decision"
+    # backend/copilot/gate/decision_events.py
+    CHAT_GATE_DECISION = "chat_gate_decision"
+    CHAT_GATE_CARD_ANSWERED = "chat_gate_card_answered"
 
     # Billing: backend/data/credit.py
     TOPUP_COMPLETED = "topup_completed"
@@ -121,6 +124,11 @@ class PostHogEvent(StrEnum):
     ACCOUNT_DELETION_ALTERNATIVE_CLICKED = "account_deletion_alternative_clicked"
     ACCOUNT_DELETION_COMPLETED = "account_deletion_completed"
     ACCOUNT_DELETION_KEPT = "account_deletion_kept"
+
+    # Chat bot use: backend/data/bot_analytics.py. Anonymous too: it counts
+    # workspaces, so it is sent with capture_anonymous, never with a user's id.
+    BOT_WORKSPACE_USED = "bot_workspace_used"
+
     # Email (SECRT-2735): backend/api/features/postmark/, from Postmark's
     # webhooks for the mail the platform sends itself.
     EMAIL_DELIVERED = "email_delivered"

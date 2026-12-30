@@ -13,7 +13,7 @@ ordinary one does, so callers read, lease and refresh the same way for both.
 """
 
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, NoReturn, TypeVar
@@ -62,7 +62,7 @@ def turn_connections(
 
 
 # What `one_look` read, by whose it is.
-_looked_at: ContextVar[dict[tuple[str, str], list[Credentials]] | None] = ContextVar(
+_looked_at: ContextVar[dict[TeamExpertActor, list[Credentials]] | None] = ContextVar(
     "_looked_at", default=None
 )
 
@@ -87,7 +87,10 @@ def _worth_another_try(error: BaseException) -> bool:
 
 
 async def team_expert_actor(
-    user_id: str | None, expert_id: str | None
+    user_id: str | None,
+    expert_id: str | None,
+    *,
+    only: Iterable[str] | None = None,
 ) -> TeamExpertActor | None:
     """What to pass `acting_as` where work for *expert_id* starts: the team's
     expert, or None for a person's own, whose checks ask for its owner and so
@@ -97,6 +100,9 @@ async def team_expert_actor(
     row keeps the team from being deleted. Its work goes on as a person's, and
     what asks for its connections finds no expert.
 
+    *only* is which of its connections the work may use, where it is a run of one
+    of its routines (`ChatSessionMetadata.run_connection_ids`).
+
     Raises:
         ExpertNotFoundError: a team owns it and *user_id*, or nobody, may not
             start work with it; or nothing can say whose it is.
@@ -105,16 +111,26 @@ async def team_expert_actor(
         return None
     if user_id is None:
         raise ExpertNotFoundError(expert_id)
-    return await team_expert_connections_db().team_expert_actor(user_id, expert_id)
+    actor = await team_expert_connections_db().team_expert_actor(user_id, expert_id)
+    return actor.limited_to(only)
 
 
 async def granted_now(actor: TeamExpertActor) -> frozenset[str]:
     """The connections the expert may use at this moment, by id."""
-    return frozenset(
-        await team_expert_connections_db().team_expert_connection_ids(
-            actor.user_id, actor.expert_id
-        )
+    ids = await team_expert_connections_db().team_expert_connection_ids(
+        actor.user_id, actor.expert_id
     )
+    return frozenset(filter(actor.may_use, ids))
+
+
+async def own_connections() -> list[Credentials]:
+    """The connections of the team's expert at work that this work may use, without
+    the platform's own keys. None for a person, or for a person's own expert."""
+    actor = acting_team_expert()
+    if actor is None:
+        return []
+    found = await TeamExpertConnectionsStore(actor).get_all_creds(actor.user_id)
+    return [each for each in found if not _is_the_platforms(each.id)]
 
 
 async def chat_actor(
@@ -138,14 +154,26 @@ async def chat_actor(
             else _team_expert_of_chat(session_id)
         )
         expert_id = chat.expert_id if chat else None
+        only = chat.only_connections if chat else None
     except MissingRouteError:
         # An older database manager can say which expert the chat has, and
         # `team_expert_actor` refuses one that isn't known to be the person's.
         stored = await chat_db().get_chat_session_metadata(session_id)
         expert_id = stored.expert_id if stored else None
+        only = stored.metadata.run_connection_ids if stored else None
         if stored and stored.metadata.team_expert and expert_id is None:
             raise ExpertNotFoundError(session_id)
-    return await team_expert_actor(user_id, expert_id)
+    return await team_expert_actor(user_id, expert_id, only=only)
+
+
+async def connections_of_chat(session_id: str, expert_id: str) -> list[str] | None:
+    """Which of the team expert's connections work from its chat may use: those of the
+    run, if the chat is one of a routine's, and None, all of them, for a member's. None
+    of them once the chat is gone: nobody can say any more which it was."""
+    chat = await _team_expert_of_chat(session_id)
+    if chat is None or chat.expert_id != expert_id:
+        return []
+    return chat.only_connections
 
 
 @cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
@@ -208,13 +236,17 @@ class TeamExpertConnectionsStore(SharedCredentialsStore):
         self, user_id: str
     ) -> list[Credentials]:
         _check_starter(self._actor, user_id)
-        looked, whose = _looked_at.get(), (user_id, self._actor.expert_id)
+        looked, whose = _looked_at.get(), self._actor
         if looked is not None and whose in looked:
             return [c.model_copy(deep=True) for c in looked[whose]]
         granted = await team_expert_connections_db().list_team_expert_connections(
             self._actor.user_id, self._actor.expert_id
         )
-        found = [shared.credentials for shared in granted]
+        found = [
+            shared.credentials
+            for shared in granted
+            if self._actor.may_use(shared.credentials.id)
+        ]
         if looked is not None:
             looked[whose] = [c.model_copy(deep=True) for c in found]
         return found
@@ -330,14 +362,17 @@ class TeamExpertConnections(IntegrationCredentialsManager):
     async def create(self, user_id: str, credentials: Credentials) -> None:
         _refuse()
 
-    async def update(self, user_id: str, updated: Credentials) -> None:
+    async def update(self, user_id: str, updated: Credentials) -> Credentials:
         _refuse()
 
     async def delete(self, user_id: str, credentials_id: str) -> None:
         _refuse()
 
     async def granted(self, credentials_id: str) -> SharedCredential | None:
-        """The connection and who owns it, if the expert was granted it."""
+        """The connection and who owns it, if the expert was granted it and this work
+        may use it."""
+        if not self._actor.may_use(credentials_id):
+            return None
         return await team_expert_connections_db().get_team_expert_connection(
             self._actor.user_id, self._actor.expert_id, credentials_id
         )

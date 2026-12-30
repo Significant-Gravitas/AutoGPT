@@ -379,6 +379,7 @@ def _owner_bound(
         stream_key=owner.stream_key(),
         password=password,
         team_chat=owner.id if owner.teams_expert else None,
+        teams_expert=owner.teams_expert,
     )
     return stream.model_copy(update={"url": link, "requires_auth": True})
 

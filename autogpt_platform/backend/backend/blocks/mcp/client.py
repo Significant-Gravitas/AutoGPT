@@ -56,7 +56,6 @@ from backend.blocks.mcp.protocol import (
 )
 from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
 from backend.util.request import (
-    DEFAULT_MAX_RESPONSE_BYTES,
     HTTPClientError,
     Requests,
     Response,
@@ -152,9 +151,12 @@ class MCPCallResult(BaseModel):
 
 
 class MCPClientError(Exception):
-    """Raised when an MCP protocol error occurs."""
+    """Raised when an MCP protocol error occurs. ``code`` is the JSON-RPC
+    error code when the server sent one."""
 
-    pass
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 class _Reply(BaseModel):
@@ -214,6 +216,8 @@ class MCPClient:
         self.server_info: dict[str, Any] = {}
         self.server_capabilities: dict[str, Any] = {}
         self._header_params: dict[str, list[HeaderParam]] = {}
+        # Whether the last tool list stopped before the server's last page.
+        self.tools_list_partial = False
 
     def _next_id(self) -> int:
         self._request_id += 1
@@ -293,9 +297,9 @@ class MCPClient:
         that serves only that form, as nginx does a ``location /mcp/``,
         redirects there, where a GET is not the call that was made.
 
-        The reply counts toward *reply_bytes*, and within its limit.
+        The reply counts toward *reply_bytes*, and within its limit, as does
+        each one that was answered by a retry.
         """
-        left = reply_bytes.left if reply_bytes else None
         requests = Requests(
             raise_for_status=False,
             retry_max_attempts=(
@@ -303,18 +307,11 @@ class MCPClient:
             ),
             extra_headers=headers,
             keep_post_on_same_origin_redirect=True,
-            max_response_bytes=(
-                DEFAULT_MAX_RESPONSE_BYTES
-                if left is None
-                else min(left, DEFAULT_MAX_RESPONSE_BYTES)
-            ),
+            reply_bytes=reply_bytes,
         )
-        response = await requests.post(
+        return await requests.post(
             self.server_url, json=payload, allow_redirects=self.follow_redirects
         )
-        if reply_bytes:
-            reply_bytes.read += len(response.content)
-        return response
 
     def _decode_reply(self, response: Response, *, strict: bool) -> _Reply:
         """Decode a reply body as JSON or SSE.
@@ -352,9 +349,11 @@ class MCPClient:
     def _raise_jsonrpc_error(body: dict[str, Any]) -> NoReturn:
         error = body["error"]
         if isinstance(error, dict):
+            code = error.get("code")
             raise MCPClientError(
                 f"MCP server error [{error.get('code', '?')}]: "
-                f"{error.get('message', 'Unknown error')}"
+                f"{error.get('message', 'Unknown error')}",
+                code=code if isinstance(code, int) else None,
             )
         raise MCPClientError(f"MCP server error: {error}")
 
@@ -535,7 +534,7 @@ class MCPClient:
             )
 
         if reply.status == 404 and code == ERROR_METHOD_NOT_FOUND:
-            raise MCPClientError(f"MCP server does not support {method}")
+            raise MCPClientError(f"MCP server does not support {method}", code=code)
 
         if not reply.response.ok:
             if reply.body and "error" in reply.body:
@@ -878,10 +877,12 @@ class MCPClient:
         are dropped (and logged), as the transport spec requires.
         Follows ``nextCursor`` across pages.
         """
-        tools = []
-        for tool_data in await collect_tool_pages(
+        pages = await collect_tool_pages(
             self._send_request, server_host(self.server_url)
-        ):
+        )
+        self.tools_list_partial = pages.cut_short
+        tools = []
+        for tool_data in pages.tools:
             name = tool_data.get("name", "")
             input_schema = tool_data.get("inputSchema", {})
             if self.era is MCPProtocolEra.MODERN:

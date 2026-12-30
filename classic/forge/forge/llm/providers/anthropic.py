@@ -32,35 +32,26 @@ from .schema import (
     ModelTokenizer,
     ToolResultMessage,
 )
-from .utils import validate_tool_calls
+from .utils import CUT_OFF_ERROR, validate_tool_calls
 
 if TYPE_CHECKING:
-    from anthropic.types import Message, MessageParam
+    from anthropic.types import (
+        CacheControlEphemeralParam,
+        Message,
+        MessageParam,
+        ToolResultBlockParam,
+    )
     from anthropic.types.message_create_params import MessageCreateParams
 
 _T = TypeVar("_T")
 _P = ParamSpec("_P")
 
+logger = logging.getLogger(__name__)
+
 
 class AnthropicModelName(str, enum.Enum):
-    # Claude 3 models (deprecated)
-    CLAUDE3_OPUS_v1 = "claude-3-opus-20240229"
-    CLAUDE3_SONNET_v1 = "claude-3-sonnet-20240229"
-    CLAUDE3_HAIKU_v1 = "claude-3-haiku-20240307"  # retiring 2026-04-19
-
-    # Claude 3.5 models (legacy)
-    CLAUDE3_5_SONNET_v1 = "claude-3-5-sonnet-20240620"
-    CLAUDE3_5_SONNET_v2 = "claude-3-5-sonnet-20241022"
-
-    # Claude 4 models (legacy)
-    CLAUDE4_SONNET_v1 = "claude-sonnet-4-20250514"
-    CLAUDE4_OPUS_v1 = "claude-opus-4-20250514"
-    CLAUDE4_1_OPUS_v1 = "claude-opus-4-1-20250805"
-    CLAUDE4_5_SONNET_v1 = "claude-sonnet-4-5-20250929"
-    CLAUDE4_5_OPUS_v1 = "claude-opus-4-5-20251101"
+    # Older models
     CLAUDE4_5_HAIKU_v1 = "claude-haiku-4-5-20251001"
-
-    # Claude 4.6 models
     CLAUDE4_6_SONNET_v1 = "claude-sonnet-4-6"
     CLAUDE4_6_OPUS_v1 = "claude-opus-4-6"
 
@@ -75,9 +66,39 @@ class AnthropicModelName(str, enum.Enum):
     CLAUDE_OPUS = "claude-opus-5-6"
     CLAUDE_HAIKU = "claude-haiku-5-5"
 
+    @classmethod
+    def _missing_(cls, value: object) -> Optional[AnthropicModelName]:
+        """Keep configurations and agents working that use a retired model."""
+        if replacement := RETIRED_MODELS.get(str(value)):
+            logger.warning(
+                f"{value} is no longer supported. Using {replacement.value} instead."
+            )
+        return replacement
 
-THINKING_ALLOWANCE = 12_000
+
+RETIRED_MODELS = {
+    "claude-3-haiku-20240307": AnthropicModelName.CLAUDE_HAIKU,
+    "claude-3-sonnet-20240229": AnthropicModelName.CLAUDE_SONNET,
+    "claude-3-opus-20240229": AnthropicModelName.CLAUDE_OPUS,
+    "claude-3-5-sonnet-20240620": AnthropicModelName.CLAUDE_SONNET,
+    "claude-3-5-sonnet-20241022": AnthropicModelName.CLAUDE_SONNET,
+    "claude-sonnet-4-20250514": AnthropicModelName.CLAUDE_SONNET,
+    "claude-opus-4-20250514": AnthropicModelName.CLAUDE_OPUS,
+    "claude-opus-4-1-20250805": AnthropicModelName.CLAUDE_OPUS,
+    "claude-sonnet-4-5-20250929": AnthropicModelName.CLAUDE_SONNET,
+    "claude-opus-4-5-20251101": AnthropicModelName.CLAUDE_OPUS,  # until 2027-01-22
+}
+"""Models that Anthropic has shut down or is about to, and what to use instead"""
+
+
+THINKING_ALLOWANCE = 16_000
 """Tokens to add to an output limit, because thinking counts towards it"""
+
+CACHE: CacheControlEphemeralParam = {"type": "ephemeral"}
+"""Lets the API reuse the prompt up to here, if it gets the same again within 5 minutes.
+Reusing it costs much less, but storing it costs a bit more."""
+CACHE_WRITE_RATE = 1.25
+"""What a token that is stored in the cache costs, relative to other input"""
 
 
 def _always_thinks(model: str) -> bool:
@@ -96,94 +117,6 @@ def _supports_prefill(model: str) -> bool:
 ANTHROPIC_CHAT_MODELS = {
     info.name: info
     for info in [
-        # Claude 3 models (deprecated)
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE3_OPUS_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=15 / 1e6,
-            completion_token_cost=75 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-        ),
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE3_SONNET_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=3 / 1e6,
-            completion_token_cost=15 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-        ),
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE3_HAIKU_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=0.25 / 1e6,
-            completion_token_cost=1.25 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-        ),
-        # Claude 3.5 models (legacy)
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE3_5_SONNET_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=3 / 1e6,
-            completion_token_cost=15 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-        ),
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE3_5_SONNET_v2,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=3 / 1e6,
-            completion_token_cost=15 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-        ),
-        # Claude 4 models (legacy)
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE4_SONNET_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=3 / 1e6,
-            completion_token_cost=15 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-            supports_extended_thinking=True,
-        ),
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE4_OPUS_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=15 / 1e6,
-            completion_token_cost=75 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-            supports_extended_thinking=True,
-        ),
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE4_1_OPUS_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=15 / 1e6,
-            completion_token_cost=75 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-            supports_extended_thinking=True,
-        ),
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE4_5_SONNET_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=3 / 1e6,
-            completion_token_cost=15 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-            supports_extended_thinking=True,
-        ),
-        ChatModelInfo(
-            name=AnthropicModelName.CLAUDE4_5_OPUS_v1,
-            provider_name=ModelProviderName.ANTHROPIC,
-            prompt_token_cost=5 / 1e6,
-            completion_token_cost=25 / 1e6,
-            max_tokens=200000,
-            has_function_call_api=True,
-            supports_extended_thinking=True,
-        ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
             provider_name=ModelProviderName.ANTHROPIC,
@@ -235,6 +168,7 @@ ANTHROPIC_CHAT_MODELS = {
             has_function_call_api=True,
             supports_reasoning_effort=True,
             keeps_reasoning_private=True,
+            cached_token_rate=0.05,
         ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE5_6_OPUS_v1,
@@ -245,6 +179,7 @@ ANTHROPIC_CHAT_MODELS = {
             has_function_call_api=True,
             supports_reasoning_effort=True,
             keeps_reasoning_private=True,
+            cached_token_rate=0.05,
         ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE5_2_FABLE_v1,
@@ -255,6 +190,7 @@ ANTHROPIC_CHAT_MODELS = {
             has_function_call_api=True,
             supports_reasoning_effort=True,
             keeps_reasoning_private=True,
+            cached_token_rate=0.025,
         ),
     ]
 }
@@ -308,6 +244,21 @@ class AnthropicCredentials(ModelProviderCredentials):
         if self.api_base is not None:
             kwargs["base_url"] = self.api_base.get_secret_value()
         return kwargs
+
+
+def _get_last_thought(message: Message) -> str:
+    """Get what Claude says about its thinking right before it answers.
+
+    That can be a summary of its thinking, or a note to the user about the next step.
+    """
+    thoughts = [
+        getattr(
+            block, "thinking", ""
+        )  # Classic's version of the SDK has no type for it
+        for block in message.content
+        if block.type == "thinking"
+    ]
+    return next(filter(str.strip, reversed(thoughts)), "")
 
 
 def _secret_value(secret: Optional[SecretStr]) -> str:
@@ -397,16 +348,20 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
         **kwargs,
     ) -> ChatModelResponse[_T]:
         """Create a completion using the Anthropic API."""
-        if not _supports_prefill(model_name):
+        if not _supports_prefill(model_name) or kwargs.get("thinking_budget_tokens"):
             prefill_response = ""
+        # For settings that Classic's version of the SDK doesn't know
+        extra_body: dict[str, Any] = {}
         if _always_thinks(model_name):
             max_output_tokens = (max_output_tokens or 4096) + THINKING_ALLOWANCE
+            extra_body["thinking"] = {"type": "adaptive", "display": "summarized"}
             kwargs.pop("thinking_budget_tokens", None)
             kwargs.pop("temperature", None)
         if effort := kwargs.pop("reasoning_effort", None):
             if ANTHROPIC_CHAT_MODELS[model_name].supports_reasoning_effort:
-                # In extra_body because Classic's version of the SDK doesn't know it
-                kwargs["extra_body"] = {"output_config": {"effort": effort}}
+                extra_body["output_config"] = {"effort": effort}
+        if extra_body:
+            kwargs["extra_body"] = extra_body
 
         anthropic_messages, completion_kwargs = self._get_chat_completion_args(
             prompt_messages=model_prompt,
@@ -454,6 +409,7 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                     b.text for b in _assistant_msg.content if b.type == "text"
                 ),
                 tool_calls=self._parse_assistant_tool_calls(_assistant_msg),
+                thinking=_get_last_thought(_assistant_msg),
             )
 
             # If parsing the response fails, append the error to the prompt, and let the
@@ -461,6 +417,11 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
             attempts += 1
             tool_call_errors = []
             try:
+                if _assistant_msg.stop_reason == "max_tokens" and (
+                    functions or not assistant_msg.content
+                ):
+                    raise InvalidAgentResponseError(CUT_OFF_ERROR)
+
                 # Validate tool calls
                 if assistant_msg.tool_calls and functions:
                     tool_call_errors = validate_tool_calls(
@@ -490,7 +451,8 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                     failed_msg["content"] = [
                         block
                         for block in failed_msg["content"]
-                        if block["type"] in ("text", "tool_use")
+                        if block["type"] == "tool_use"
+                        or (block["type"] == "text" and block["text"].strip())
                     ]
                     if failed_msg["content"]:
                         anthropic_messages.append(failed_msg)  # type: ignore
@@ -527,7 +489,9 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                         }
                     )
                 else:
-                    raise
+                    raise InvalidAgentResponseError(
+                        f"No usable response in {attempts} attempts: {e}"
+                    ) from e
 
         if attempts > 1:
             self._logger.debug(
@@ -583,6 +547,8 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 }
                 for f in functions
             ]
+            # Every step of an agent has the same tools, and they are most of its prompt
+            kwargs["tools"][-1]["cache_control"] = CACHE
 
         kwargs["max_tokens"] = max_output_tokens or 4096
 
@@ -590,10 +556,12 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
         if thinking_budget_tokens is not None and thinking_budget_tokens > 0:
             # Minimum budget is 1024 tokens per Anthropic's API requirements
             budget = max(thinking_budget_tokens, 1024)
-            kwargs["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": budget,
+            # In extra_body because Classic's version of the SDK doesn't know it
+            kwargs["extra_body"] = kwargs.get("extra_body", {}) | {
+                "thinking": {"type": "enabled", "budget_tokens": budget}
             }
+            kwargs["max_tokens"] += budget
+            kwargs.pop("temperature", None)
             # Add beta header for interleaved thinking with tool use
             if functions:
                 kwargs["extra_headers"] = kwargs.get("extra_headers", {})
@@ -613,7 +581,16 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 f"Prompt has {_n} system messages; Anthropic supports only 1. "
                 "They will be merged, and removed from the rest of the prompt."
             )
-        kwargs["system"] = "\n\n".join(sm.content for sm in system_messages)
+        if functions and system_messages and system_messages[0].content.strip():
+            # Prompts with tools are for the steps of an agent. The first system message
+            # hardly changes between steps, but others can.
+            system_prompt, *others = (sm.content for sm in system_messages)
+            kwargs["system"] = [
+                {"type": "text", "text": system_prompt, "cache_control": CACHE},
+                *({"type": "text", "text": other} for other in others if other.strip()),
+            ]
+        else:
+            kwargs["system"] = "\n\n".join(sm.content for sm in system_messages)
 
         messages: list[MessageParam] = []
         for message in prompt_messages:
@@ -640,7 +617,7 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                             "content": [
                                 *(
                                     [{"type": "text", "text": message.content}]
-                                    if message.content
+                                    if message.content.strip()
                                     else []
                                 ),
                                 *(
@@ -655,7 +632,7 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                             ],
                         }
                     )
-                elif message.content:
+                elif message.content.strip():
                     messages.append(
                         {
                             "role": "assistant",
@@ -663,19 +640,25 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                         }
                     )
             elif isinstance(message, ToolResultMessage):
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": message.tool_call_id,
-                                "content": [{"type": "text", "text": message.content}],
-                                "is_error": message.is_error,
-                            }
-                        ],
-                    }
-                )
+                tool_result: ToolResultBlockParam = {
+                    "type": "tool_result",
+                    "tool_use_id": message.tool_call_id,
+                    "is_error": message.is_error,
+                }
+                # The API rejects blank text, for example from an empty file
+                if message.content.strip():
+                    tool_result["content"] = [{"type": "text", "text": message.content}]
+                # All results of a reply go into one message. Separate messages would
+                # teach Claude to call one tool at a time.
+                last = messages[-1] if messages else None
+                if (
+                    last
+                    and last["role"] == "user"
+                    and isinstance(last["content"], list)
+                ):
+                    last["content"].append(tool_result)
+                else:
+                    messages.append({"role": "user", "content": [tool_result]})
 
         return messages, kwargs  # type: ignore
 
@@ -703,12 +686,26 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
 
         response = await _create_chat_completion_with_retry()
 
+        model_info = ANTHROPIC_CHAT_MODELS[model]
+        usage = response.usage
+        stored = usage.cache_creation_input_tokens or 0
+        reused = usage.cache_read_input_tokens or 0
+        input_tokens = usage.input_tokens + stored + reused
         cost = self._budget.update_usage_and_cost(
-            model_info=ANTHROPIC_CHAT_MODELS[model],
-            input_tokens_used=response.usage.input_tokens,
-            output_tokens_used=response.usage.output_tokens,
+            model_info=model_info,
+            input_tokens_used=input_tokens,
+            output_tokens_used=usage.output_tokens,
+            billed_input_tokens=(
+                usage.input_tokens
+                + stored * CACHE_WRITE_RATE
+                + reused * model_info.cached_token_rate
+            ),
         )
-        return response, cost, response.usage.input_tokens, response.usage.output_tokens
+        self._logger.debug(
+            f"{model} completion usage: {input_tokens} input ({reused} from cache, "
+            f"{stored} stored), {usage.output_tokens} output - ${round(cost, 5)}"
+        )
+        return response, cost, input_tokens, usage.output_tokens
 
     def _get_tool_error_message(
         self,

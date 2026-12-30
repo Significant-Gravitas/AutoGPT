@@ -2,10 +2,8 @@
 The application entry point. Can be invoked by a CLI or any other front end application.
 """
 
-import enum
 import logging
 import math
-import os
 import re
 import signal
 import sys
@@ -21,9 +19,8 @@ from autogpt.app.config import (
     ConfigBuilder,
     assert_config_has_required_llm_api_keys,
 )
-from colorama import Fore, Style
+from colorama import Fore
 
-from forge.agent_protocol.database import AgentDB
 from forge.components.code_executor.code_executor import (
     is_docker_available,
     we_are_running_in_a_docker_container,
@@ -35,11 +32,7 @@ from forge.file_storage import FileStorageBackendName, get_storage
 from forge.llm.providers import MultiProvider
 from forge.logging.config import configure_logging
 from forge.logging.utils import print_attribute
-from forge.models.action import (
-    ActionInterruptedByHuman,
-    ActionProposal,
-    ActionSuccessResult,
-)
+from forge.models.action import ActionInterruptedByHuman
 from forge.models.utils import ModelWithSummary
 from forge.permissions import ApprovalScope, CommandPermissionManager
 from forge.utils.const import FINISH_COMMAND
@@ -60,6 +53,7 @@ from .spinner import Spinner
 from .ui import create_ui_provider
 from .utils import (
     coroutine,
+    get_finish_reason,
     get_legal_warning,
     markdown_to_ansi_style,
     print_git_branch_info,
@@ -132,28 +126,15 @@ async def run_auto_gpt(
         """
         from autogpt.app.ui.rich_select import RichSelect
 
-        choices = [
-            "Once",
-            "Always (this agent)",
-            "Always (all agents)",
-            "Deny",
-        ]
-
-        scope_map = {
-            0: ApprovalScope.ONCE,
-            1: ApprovalScope.AGENT,
-            2: ApprovalScope.WORKSPACE,
-            3: ApprovalScope.DENY,
-        }
-
+        choices = _get_approval_choices(perm_manager.get_pattern(cmd, args))
         selector = RichSelect(
-            choices=choices,
+            choices=list(choices),
             title="Approve command execution?",
             subtitle=f"{cmd}({args_str})",
         )
         result = selector.run()
 
-        scope = scope_map.get(result.index, ApprovalScope.DENY)
+        scope = choices.get(result.choice, ApprovalScope.DENY)
         feedback = result.feedback if result.has_feedback else None
         return (scope, feedback)
 
@@ -329,20 +310,7 @@ async def run_auto_gpt(
             replace_directives=override_directives,
         )
 
-        if (
-            (current_episode := agent.event_history.current_episode)
-            and current_episode.action.use_tool.name == FINISH_COMMAND
-            and not current_episode.result
-        ):
-            # Agent was resumed after `finish` -> rewrite result of `finish` action
-            finish_reason = current_episode.action.use_tool.arguments["reason"]
-            print(f"Agent previously self-terminated; reason: '{finish_reason}'")
-            new_assignment = clean_input(
-                "Please give a follow-up question or assignment:"
-            )
-            agent.event_history.register_result(
-                ActionInterruptedByHuman(feedback=new_assignment)
-            )
+        _ask_for_follow_up(agent)
 
         # If any of these are specified as arguments,
         #  assume the user doesn't want to revise them
@@ -499,88 +467,23 @@ async def run_auto_gpt(
 
 
 @coroutine
-async def run_auto_gpt_server(
+async def run_auto_gpt_acp(
     debug: bool = False,
     log_level: Optional[str] = None,
     log_format: Optional[str] = None,
     log_file_format: Optional[str] = None,
-    install_plugin_deps: bool = False,
-    workspace: Optional[Path] = None,
 ):
-    from .agent_protocol_server import AgentProtocolServer
+    from .acp_server import claim_stdio, serve_acp
 
-    # Determine workspace directory - default to current working directory
-    if workspace is None:
-        workspace = Path.cwd()
-
-    config = ConfigBuilder.build_config_from_env(workspace=workspace)
-
-    # Agent data is stored in .autogpt/ subdirectory of the workspace
-    data_dir = workspace / ".autogpt"
-
-    # Storage
-    local = config.file_storage_backend == FileStorageBackendName.LOCAL
-    restrict_to_root = not local or config.restrict_to_workspace
-    file_storage = get_storage(
-        config.file_storage_backend,
-        root_path=data_dir,
-        restrict_to_root=restrict_to_root,
-    )
-    file_storage.initialize()
-
-    # Set up logging module
+    source, target = claim_stdio()
     configure_logging(
         debug=debug,
         level=log_level,
         log_format=log_format,
         log_file_format=log_file_format,
-        config=config.logging,
-        tts_config=config.tts_config,
+        plain_console_output=True,
     )
-
-    # Log configuration for debugging/verification
-    logger = logging.getLogger(__name__)
-    logger.info("=" * 60)
-    logger.info("AGENT CONFIGURATION")
-    logger.info("=" * 60)
-    logger.info(f"  Smart LLM:          {config.smart_llm}")
-    logger.info(f"  Fast LLM:           {config.fast_llm}")
-    logger.info(f"  Prompt Strategy:    {config.prompt_strategy}")
-    logger.info(f"  Temperature:        {config.temperature}")
-    logger.info(f"  Noninteractive:     {config.noninteractive_mode}")
-    if config.thinking_budget_tokens:
-        logger.info(f"  Thinking Budget:    {config.thinking_budget_tokens} tokens")
-    if config.reasoning_effort:
-        logger.info(f"  Reasoning Effort:   {config.reasoning_effort}")
-    logger.info("=" * 60)
-
-    await assert_config_has_required_llm_api_keys(config)
-
-    await apply_overrides_to_config(
-        config=config,
-    )
-
-    llm_provider = _configure_llm_provider(config)
-
-    # Set up & start server
-    db_path = data_dir / "ap_server.db"
-    database = AgentDB(
-        database_string=os.getenv("AP_SERVER_DB_URL", f"sqlite:///{db_path}"),
-        debug_enabled=debug,
-    )
-    port: int = int(os.getenv("AP_SERVER_PORT", default=8000))
-    server = AgentProtocolServer(
-        app_config=config,
-        database=database,
-        file_storage=file_storage,
-        llm_provider=llm_provider,
-    )
-    await server.start(port=port)
-
-    logging.getLogger().info(
-        f"Total OpenAI session cost: "
-        f"${round(sum(b.total_cost for b in server._task_budgets.values()), 2)}"
-    )
+    await serve_acp(source, target)
 
 
 def _configure_llm_provider(config: AppConfig) -> MultiProvider:
@@ -591,6 +494,39 @@ def _configure_llm_provider(config: AppConfig) -> MultiProvider:
     return multi_provider
 
 
+def _get_approval_choices(pattern: Optional[str]) -> dict[str, ApprovalScope]:
+    """Get what the user can answer if a command needs a permission.
+
+    Args:
+        pattern: What "Always" would save. Without it, that would have no effect.
+    """
+    always = {
+        "Always (this agent)": ApprovalScope.AGENT,
+        "Always (all agents)": ApprovalScope.WORKSPACE,
+    }
+    return {
+        "Once": ApprovalScope.ONCE,
+        **(always if pattern else {}),
+        "Deny": ApprovalScope.DENY,
+    }
+
+
+def _ask_for_follow_up(agent: "Agent") -> None:
+    """Ask the user how to go on if the agent had finished before it was resumed."""
+    finish_reason = get_finish_reason(agent.event_history)
+    if finish_reason is None:
+        return
+    print(f"Agent previously self-terminated; reason: '{finish_reason}'")
+    assignment = clean_input("Please give a follow-up question or assignment:")
+    if assignment.strip():
+        agent.start_next_task(assignment)
+    elif agent.event_history.current_episode:
+        # Go on with the old task
+        agent.event_history.register_result(
+            ActionInterruptedByHuman(feedback=assignment)
+        )
+
+
 def _get_cycle_budget(continuous_mode: bool, continuous_limit: int) -> int | float:
     # Always run continuously - the permission manager handles per-command approval.
     # The cycle budget is now only used for Ctrl+C handling graceful shutdown.
@@ -598,14 +534,6 @@ def _get_cycle_budget(continuous_mode: bool, continuous_limit: int) -> int | flo
     if continuous_limit:
         return continuous_limit
     return math.inf
-
-
-class UserFeedback(str, enum.Enum):
-    """Enum for user feedback."""
-
-    AUTHORIZE = "GENERATE NEXT COMMAND JSON"
-    EXIT = "EXIT"
-    TEXT = "TEXT"
 
 
 async def run_interaction_loop(
@@ -693,15 +621,15 @@ async def run_interaction_loop(
                 try:
                     action_proposal = await agent.propose_action()
                 except InvalidAgentResponseError as e:
-                    logger.warning(f"The agent's thoughts could not be parsed: {e}")
+                    logger.warning(f"The model gave no usable reply: {e}")
                     consecutive_failures += 1
                     if consecutive_failures >= 3:
                         logger.error(
-                            "The agent failed to output valid thoughts"
+                            "The model gave no usable reply"
                             f" {consecutive_failures} times in a row. Terminating..."
                         )
                         raise AgentTerminated(
-                            "The agent failed to output valid thoughts"
+                            "The model gave no usable reply"
                             f" {consecutive_failures} times in a row."
                         )
                     continue
@@ -714,9 +642,18 @@ async def run_interaction_loop(
         # Update User #
         ###############
         # Display the assistant's thoughts and the next command via UI provider
+        thoughts = action_proposal.thoughts
+        if isinstance(thoughts, ModelWithSummary) and not thoughts.summary():
+            # Some models only give a summary of what they thought before the reply
+            explanation = action_proposal.explanation
+            if isinstance(thoughts, AssistantThoughts):
+                # This can have a plan and criticism, which are shown as well
+                thoughts = thoughts.model_copy(update={"reasoning": explanation})
+            else:
+                thoughts = explanation
         await ui_provider.display_thoughts(
             ai_name=ai_profile.ai_name,
-            thoughts=action_proposal.thoughts,
+            thoughts=thoughts,
             speak_mode=app_config.tts_config.speak_mode,
         )
 
@@ -741,6 +678,12 @@ async def run_interaction_loop(
         try:
             result = await agent.execute(action_proposal)
         except AgentFinished as e:
+            # Show the results of commands that were called along with finish
+            if results := agent.event_history[-1].result:
+                for tool, tool_result in action_proposal.match_results(results):
+                    if tool.name != FINISH_COMMAND:
+                        await ui_provider.display_result(f"{tool.name}: {tool_result}")
+
             # Handle finish command
             if app_config.noninteractive_mode:
                 # Non-interactive: exit (preserve benchmark behavior)
@@ -758,19 +701,8 @@ async def run_interaction_loop(
                 logger.info("User chose to exit after task completion.")
                 return
 
-            # Close the finish episode so the loop doesn't reuse it.
-            # AgentFinished is caught before execute() can register
-            # a result, leaving result=None — which the loop
-            # interprets as "episode in progress, reuse proposal".
-            # Guard against a missing/closed episode so register_result
-            # never raises if AgentFinished propagates from elsewhere.
-            if (ep := agent.event_history.current_episode) and not ep.result:
-                agent.event_history.register_result(
-                    ActionSuccessResult(outputs=e.message)
-                )
-
             # Start new task in same workspace, keeping prior context
-            agent.state.task = next_task
+            agent.start_next_task(next_task)
 
             # Reset cycle budget for new task
             cycles_remaining = _get_cycle_budget(
@@ -793,147 +725,9 @@ async def run_interaction_loop(
         if result.status == "success":
             await ui_provider.display_result(str(result), is_error=False)
         elif result.status == "error":
-            error_msg = (
-                f"Command {action_proposal.use_tool.name} returned an error: "
-                f"{result.error or result.reason}"
+            error_msg = "\n".join(
+                f"Command {tool.name} returned an error: {error.error or error.reason}"
+                for tool, error in action_proposal.match_results(result)
+                if error.status == "error"
             )
             await ui_provider.display_result(error_msg, is_error=True)
-
-
-def update_user(
-    ai_profile: AIProfile,
-    action_proposal: "ActionProposal",
-    speak_mode: bool = False,
-) -> None:
-    """Prints the assistant's thoughts and the next command to the user.
-
-    Args:
-        config: The program's configuration.
-        ai_profile: The AI's personality/profile
-        command_name: The name of the command to execute.
-        command_args: The arguments for the command.
-        assistant_reply_dict: The assistant's reply.
-    """
-    logger = logging.getLogger(__name__)
-
-    print_assistant_thoughts(
-        ai_name=ai_profile.ai_name,
-        thoughts=action_proposal.thoughts,
-        speak_mode=speak_mode,
-    )
-
-    # First log new-line so user can differentiate sections better in console
-    print()
-    safe_tool_name = remove_ansi_escape(action_proposal.use_tool.name)
-    logger.info(
-        f"COMMAND = {Fore.CYAN}{safe_tool_name}{Style.RESET_ALL}  "
-        f"ARGUMENTS = {Fore.CYAN}{action_proposal.use_tool.arguments}{Style.RESET_ALL}",
-        extra={
-            "title": "NEXT ACTION:",
-            "title_color": Fore.CYAN,
-            "preserve_color": True,
-        },
-    )
-
-
-async def get_user_feedback(
-    config: AppConfig,
-    ai_profile: AIProfile,
-) -> tuple[UserFeedback, str, int | None]:
-    """Gets the user's feedback on the assistant's reply.
-
-    Args:
-        config: The program's configuration.
-        ai_profile: The AI's configuration.
-
-    Returns:
-        A tuple of the user's feedback, the user's input, and the number of
-        cycles remaining if the user has initiated a continuous cycle.
-    """
-    logger = logging.getLogger(__name__)
-
-    # ### GET USER AUTHORIZATION TO EXECUTE COMMAND ###
-    # Get key press: Prompt the user to press enter to continue or escape
-    # to exit
-    logger.info(
-        f"Enter '{config.authorise_key}' to authorise command, "
-        f"'{config.authorise_key} -N' to run N continuous commands, "
-        f"'{config.exit_key}' to exit program, or enter feedback for "
-        f"{ai_profile.ai_name}..."
-    )
-
-    user_feedback = None
-    user_input = ""
-    new_cycles_remaining = None
-
-    while user_feedback is None:
-        # Get input from user
-        console_input = clean_input(Fore.MAGENTA + "Input:" + Style.RESET_ALL)
-
-        # Parse user input
-        if console_input.lower().strip() == config.authorise_key:
-            user_feedback = UserFeedback.AUTHORIZE
-        elif console_input.lower().strip() == "":
-            logger.warning("Invalid input format.")
-        elif console_input.lower().startswith(f"{config.authorise_key} -"):
-            try:
-                user_feedback = UserFeedback.AUTHORIZE
-                new_cycles_remaining = abs(int(console_input.split(" ")[1]))
-            except ValueError:
-                logger.warning(
-                    f"Invalid input format. "
-                    f"Please enter '{config.authorise_key} -N'"
-                    " where N is the number of continuous tasks."
-                )
-        elif console_input.lower() in [config.exit_key, "exit"]:
-            user_feedback = UserFeedback.EXIT
-        else:
-            user_feedback = UserFeedback.TEXT
-            user_input = console_input
-
-    return user_feedback, user_input, new_cycles_remaining
-
-
-def print_assistant_thoughts(
-    ai_name: str,
-    thoughts: str | ModelWithSummary | AssistantThoughts,
-    speak_mode: bool = False,
-) -> None:
-    logger = logging.getLogger(__name__)
-
-    thoughts_text = remove_ansi_escape(
-        thoughts.reasoning
-        if isinstance(thoughts, AssistantThoughts)
-        else thoughts.summary() if isinstance(thoughts, ModelWithSummary) else thoughts
-    )
-    print_attribute(
-        f"{ai_name.upper()} THOUGHTS", thoughts_text, title_color=Fore.YELLOW
-    )
-
-    if isinstance(thoughts, AssistantThoughts):
-        if assistant_thoughts_plan := remove_ansi_escape(
-            "\n".join(f"- {p}" for p in thoughts.plan)
-        ):
-            print_attribute("PLAN", "", title_color=Fore.YELLOW)
-            # If it's a list, join it into a string
-            if isinstance(assistant_thoughts_plan, list):
-                assistant_thoughts_plan = "\n".join(assistant_thoughts_plan)
-            elif isinstance(assistant_thoughts_plan, dict):
-                assistant_thoughts_plan = str(assistant_thoughts_plan)
-
-            # Split the input_string using the newline character and dashes
-            lines = assistant_thoughts_plan.split("\n")
-            for line in lines:
-                line = line.lstrip("- ")
-                logger.info(
-                    line.strip(), extra={"title": "- ", "title_color": Fore.GREEN}
-                )
-        print_attribute(
-            "CRITICISM",
-            remove_ansi_escape(thoughts.self_criticism),
-            title_color=Fore.YELLOW,
-        )
-
-
-def remove_ansi_escape(s: str) -> str:
-    return s.replace("\x1b", "")

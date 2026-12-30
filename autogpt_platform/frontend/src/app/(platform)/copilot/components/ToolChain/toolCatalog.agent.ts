@@ -1,5 +1,6 @@
 import { quoted, quotedName, type ToolMeta } from "./toolCatalog.shared";
 import { getAgentDisplayName } from "../../helpers/toolDisplay";
+import { getExpertWords } from "@/services/experts/experts-label";
 
 export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
   add_understanding: {
@@ -137,6 +138,16 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Viewing workflow output",
     done: "Viewed workflow output",
   },
+  share_run: {
+    category: "agent",
+    running: "Sharing workflow run",
+    done: "Shared workflow run",
+  },
+  unshare_run: {
+    category: "agent",
+    running: "Stopping sharing workflow run",
+    done: "Stopped sharing workflow run",
+  },
   run_sub_session: {
     category: "agent",
     running: "Delegating subtask:",
@@ -216,8 +227,12 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
   },
   list_team: {
     category: "team",
-    running: "Checking your team",
-    done: "Checked your team",
+    get running() {
+      return getExpertWords().checking;
+    },
+    get done() {
+      return getExpertWords().checked;
+    },
     empty: "no one yet",
   },
   list_expert_chats: {

@@ -20,6 +20,7 @@ from prisma.types import (
 )
 
 from backend.data.auth.api_key import revoke_api_keys
+from backend.data.company_profile import as_company_text, log_company_text
 from backend.data.db import (
     TRANSACTION_TIMEOUT,
     execute_raw_with_schema,
@@ -46,9 +47,16 @@ from backend.data.tenancy import (
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 
 from . import general_team, team_use
+from .computers import OrgComputers, members_computers, with_members_computers
 from .customer_setup_creation import fill_new_org
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
-from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
+from .model import (
+    OrgAliasResponse,
+    OrgMemberResponse,
+    OrgResponse,
+    UpdateOrgData,
+    settings_dict,
+)
 from .roles import require_owner_for_role_change, require_owner_for_role_holder
 from .rollout import CREATION_REFUSED
 from .team_model import TeamResponse
@@ -94,24 +102,28 @@ async def _lock_authorized_org_action(
 # ---------------------------------------------------------------------------
 
 
-def _coerce_settings_dict(settings) -> dict:
-    """Parse an Organization.settings value into a mutable dict.
-
-    The column can hold a parsed dict or the raw JSON-string form; anything
-    unrecognized collapses to an empty dict so a read-modify-write never
-    clobbers on malformed input (it just rebuilds from empty).
-    """
-    if isinstance(settings, str):
-        import json
-
-        try:
-            parsed = json.loads(settings)
-        except (json.JSONDecodeError, TypeError):
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    if isinstance(settings, dict):
-        return dict(settings)
-    return {}
+def _changed_settings(org: Organization, data: UpdateOrgData) -> dict | None:
+    """*org*'s settings with what *data* changes in them and the rest kept, or
+    None when it changes nothing there."""
+    if data.memory_hold_buffer is None and not data.about_computers:
+        return None
+    settings = settings_dict(org.settings)
+    if data.memory_hold_buffer is not None:
+        memory = settings.get("memory")
+        if not isinstance(memory, dict):
+            memory = {}
+        settings["memory"] = {**memory, "holdBuffer": data.memory_hold_buffer}
+    if data.about_computers:
+        if org.isPersonal:
+            raise ValueError(
+                "Only a team organization decides about its members' computers"
+            )
+        settings = with_members_computers(
+            settings,
+            computers=data.members_computers_allowed,
+            screens=data.members_screens_allowed,
+        )
+    return settings
 
 
 async def get_shared_memory_org_access(
@@ -180,11 +192,24 @@ async def get_shared_memory_hold_buffer(org_id: str) -> bool:
     org = await prisma.organization.find_unique(where={"id": org_id})
     if org is None or org.deletedAt is not None:
         return True
-    settings = _coerce_settings_dict(org.settings)
+    settings = settings_dict(org.settings)
     memory = settings.get("memory")
     if not isinstance(memory, dict):
         return True
     return bool(memory.get("holdBuffer", True))
+
+
+async def get_org_computers(org_id: str) -> OrgComputers | None:
+    """What *org_id* lets its members do with their own computers in it, read
+    live: everything in a personal organization. None when there is no such
+    organization, or no more."""
+    org = await prisma.organization.find_unique(where={"id": org_id})
+    if org is None or org.deletedAt is not None:
+        return None
+    if org.isPersonal:
+        return OrgComputers(name=org.name)
+    allowed = members_computers(settings_dict(org.settings))
+    return OrgComputers(name=org.name, **allowed.model_dump())
 
 
 async def _find_personal_org_member(
@@ -523,7 +548,9 @@ async def create_org(
 ) -> OrgResponse:
     """Create a team organization and make the user the owner. With
     *needs_grant*, only an admin's grant lets them, and it still has to. With
-    *for_team_plan*, only together with the plan an admin set up for them.
+    *for_team_plan*, only together with the plan an admin set up for them. A
+    *description*, an empty one too, is kept rather than the text AutoGPT's staff
+    wrote with that plan.
 
     The organizations journey makes its team organizations with the same rows
     (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
@@ -551,12 +578,18 @@ async def create_org(
         if needs_grant and not await holds_grant(tx, user_id):
             raise NotAuthorizedError(CREATION_REFUSED)
         org = await write_team_org(tx, name, slug, user_id, description)
+        await log_company_text(tx, org.id, user_id, None, org.description)
         # A granted creator's organization passes access on to its members
         # and invitees, whoever owns it later.
         await enable_for_owner_grant(tx, org.id, user_id)
-        has_team_plan = await fill_new_org(tx, org.id, user_id)
+        has_team_plan = await fill_new_org(
+            tx, org.id, user_id, keeps_its_text=description is not None
+        )
         if for_team_plan and not has_team_plan:
             raise ConflictError(TEAM_PLAN_NOT_READY)
+        if has_team_plan:
+            # With the text that came with the plan, if any.
+            org = await tx.organization.find_unique_or_raise(where={"id": org.id})
     if has_team_plan:
         await forget_org_access_best_effort(user_id)
 
@@ -578,7 +611,7 @@ async def write_team_org(
         data={
             "name": name,
             "slug": slug,
-            "description": description,
+            "description": as_company_text(description),
             "isPersonal": False,
             "bootstrapUserId": user_id,
             "settings": "{}",
@@ -736,16 +769,11 @@ async def update_org(
         if data.name is not None:
             update_dict["name"] = data.name
         if data.description is not None:
-            update_dict["description"] = data.description
+            # An empty text clears it, for the next chats as well.
+            update_dict["description"] = as_company_text(data.description)
         if data.avatar_url is not None:
             update_dict["avatarUrl"] = data.avatar_url
-        if data.memory_hold_buffer is not None:
-            settings = _coerce_settings_dict(current.settings)
-            memory = settings.get("memory")
-            if not isinstance(memory, dict):
-                memory = {}
-            memory["holdBuffer"] = data.memory_hold_buffer
-            settings["memory"] = memory
+        if (settings := _changed_settings(current, data)) is not None:
             update_dict["settings"] = Json(settings)
         if data.slug is not None:
             if existing and existing.id != org_id:
@@ -766,6 +794,14 @@ async def update_org(
 
         if update_dict:
             await tx.organization.update(where={"id": org_id}, data=update_dict)
+        if "description" in update_dict and actor_user_id is not None:
+            await log_company_text(
+                tx,
+                org_id,
+                actor_user_id,
+                current.description,
+                update_dict["description"],
+            )
 
         profile_update: dict = {}
         if data.name is not None:
@@ -891,8 +927,13 @@ async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
     and everyone active in the organization is in it with their organization
     role (`general_team`), as a personal organization's members from before
     that rule may not be: two statements, however many members there are.
-    `_check_conversion` took their locks."""
+    `_check_conversion` took their locks. A description from when it was one
+    person's isn't what the company says about itself, so it goes."""
     await enable_for_owner_grant(tx, org_id, user_id)
+    org = await tx.organization.find_unique_or_raise(where={"id": org_id})
+    if org.description is not None:
+        await tx.organization.update(where={"id": org_id}, data={"description": None})
+        await log_company_text(tx, org_id, user_id, org.description, None)
     await fill_new_org(tx, org_id, user_id)
     await general_team.name_default_team_general(tx, org_id)
     member_ids = await _active_member_ids(tx, org_id)
@@ -1018,6 +1059,10 @@ async def add_org_member(
     return OrgMemberResponse.from_db(member)
 
 
+class TooManyOrganizationsError(ValueError):
+    """One more membership would pass `MAX_ORGS_PER_USER`."""
+
+
 async def check_membership_count(
     tx: Prisma, user_id: str, *, joining_org_id: str | None = None
 ) -> None:
@@ -1036,7 +1081,7 @@ async def check_membership_count(
         # Re-joining the same org stays the unique violation callers expect.
         where["orgId"] = {"not": joining_org_id}
     if await tx.orgmember.count(where=where) >= MAX_ORGS_PER_USER:
-        raise ValueError(
+        raise TooManyOrganizationsError(
             f"An account belongs to at most {MAX_ORGS_PER_USER} organizations"
         )
 

@@ -356,23 +356,15 @@ def test_update_folder_cycle_returns_400(mocker):
     assert response.status_code == 400
 
 
-def test_create_folder_validation_error_returns_400(mocker):
-    mocker.patch(
-        "backend.api.features.workspace.folder_routes.get_or_create_workspace",
-        AsyncMock(return_value=_make_workspace()),
-    )
-    mocker.patch(
-        "backend.api.features.workspace.folder_routes.create_folder",
-        AsyncMock(side_effect=FolderValidationError("limit reached")),
-    )
-
-    response = client.post("/folders", json={"name": "Deep"})
-
-    assert response.status_code == 400
-
-
-@pytest.mark.parametrize("blank_name", ["", "   ", "\t\n "])
-def test_create_and_update_folder_reject_blank_names(mocker, blank_name: str):
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"name": "night\x00folder"},
+        {"name": "Reports", "icon": "ic\x00on"},
+        {"name": "Reports", "parent_id": "fld\x001"},
+    ],
+)
+def test_create_folder_rejects_nul_characters(mocker, payload):
     create = mocker.patch(
         "backend.api.features.workspace.folder_routes.create_folder",
         AsyncMock(),

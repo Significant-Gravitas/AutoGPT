@@ -3,10 +3,12 @@ import logging
 
 import prisma.models
 import prisma.types
+from prisma.enums import OwnerType
 from pydantic import BaseModel
 
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
+from backend.data import ownership
 from backend.data.includes import library_agent_include
 from backend.data.tenancy import places_open_to
 from backend.util.exceptions import SubGraphsTooLargeError
@@ -34,11 +36,12 @@ async def get_library_agents_by_ids(
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
 ) -> list[library_model.LibraryAgent]:
-    """What ``get_library_agent`` returns, for several of the entries the user
-    added to their own library, in one read. With ``organization_id``, only
-    those in that organization, at its home or in a team the user is in there;
-    with ``team_id_restriction`` too, only those in that team. Never an entry a
-    colleague added, or one a team or organization owns itself.
+    """What ``get_library_agent`` returns, for several entries in one read: those
+    the user added to their own library, and those a team or organization owns
+    where the user is a member. With ``organization_id``, only those in that
+    organization, at its home or in a team the user is in there; with
+    ``team_id_restriction`` too, only those in that team. Never an entry a
+    colleague added for themselves.
 
     Workflow card grids need the full view (credentials and trigger info for
     the run button). Fetching it card by card multiplied every scheduler read
@@ -57,7 +60,10 @@ async def get_library_agents_by_ids(
         return []
     where: prisma.types.LibraryAgentWhereInput = {
         "id": {"in": unique_ids},
-        "userId": user_id,
+        "OR": [
+            {"userId": user_id},
+            {"ownerType": {"in": [OwnerType.TEAM, OwnerType.ORG]}},
+        ],
         "isDeleted": False,
     }
     if organization_id is not None:
@@ -76,8 +82,12 @@ async def get_library_agents_by_ids(
     )
 
     by_id: dict[str, library_model.LibraryAgent] = {}
-    # A sub-graph several cards share is converted once for all of them.
-    converted_sub_graphs: dict[tuple[str, int, str | None], graph_db.GraphModel] = {}
+    # A sub-graph several cards share is converted once for all of them, and once
+    # more for the shared entries: each shows what its owner may see in it, and
+    # theirs is no person.
+    converted_sub_graphs: dict[
+        str | None, dict[tuple[str, int, str | None], graph_db.GraphModel]
+    ] = {user_id: {}, None: {}}
     for detail in details:
         if detail is None:
             continue
@@ -86,14 +96,15 @@ async def get_library_agents_by_ids(
             # raise, and a card whose workflow row is gone needs saying.
             logger.error(f"Error loading LibraryAgent #{detail.row.id}: no AgentGraph")
             continue
+        viewer = None if ownership.is_shared(detail.row.ownerType) else user_id
         try:
             shown = library_model.LibraryAgent.from_db(
                 detail.row,
                 graph=graph_db.graph_model_reusing_sub_graph_models(
                     detail.row.AgentGraph,
                     detail.sub_graphs,
-                    converted_sub_graphs,
-                    user_id,
+                    converted_sub_graphs[viewer],
+                    viewer,
                 ),
                 store_listing=detail.store_listing,
                 schedule_info=schedule_info,
@@ -114,9 +125,13 @@ async def _read_with_own_runs(
     limit: asyncio.Semaphore,
 ) -> list[prisma.models.LibraryAgent]:
     """The entries where the user still has access, each with the latest runs
-    made in its own organization and team, as `get_library_agent` includes
+    they made in its organization and team, as `get_library_agent` includes
     them: a card draws its status and results from those. One read for each
-    place the entries are in."""
+    place the entries are in.
+
+    Whoever may view a place may view what it owns there
+    (`shared_entries.may_use_entry`), so one check of the places covers both
+    kinds of entry."""
     # First only where each entry is; then each place's, still under *where*,
     # whose ids alone are narrowed.
     found = await prisma.models.LibraryAgent.prisma().find_many(where=where)

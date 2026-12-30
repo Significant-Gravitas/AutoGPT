@@ -11,8 +11,8 @@ from .utils import (
 )
 
 
-def setup_telemetry() -> None:
-    if os.getenv("TELEMETRY_OPT_IN") is None:
+def setup_telemetry(may_ask: bool = True) -> None:
+    if may_ask and os.getenv("TELEMETRY_OPT_IN") is None:
         # If no .env file is present, don't bother asking to enable telemetry,
         # to prevent repeated asking in non-persistent environments.
         if not env_file_exists():
