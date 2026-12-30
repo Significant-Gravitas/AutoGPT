@@ -1,4 +1,4 @@
-import { useTeamPlan } from "@/app/(platform)/settings/billing/components/SubscriptionTab/TeamPlan/useTeamPlan";
+import { useOrgPlan } from "@/app/(platform)/settings/billing/useOrgPlan";
 import { useGetV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
@@ -13,7 +13,7 @@ import { needsPlanToInvite, planLine, roleOf, sheetLine } from "./helpers";
 export function useOrganizationFacts(org: Org) {
   const { user } = useAuth();
   const isBillingEnabled = useIsBillingEnabled();
-  const { plan, isLoading: isPlanLoading } = useTeamPlan(org.id);
+  const { plan, isLoading: isPlanLoading } = useOrgPlan(org.id);
   const { status, isLoading: isStatusLoading } = useOrgPlanStatus(org.id);
   const endsSoonAt =
     status?.state === "ending" ? (status.ends_at ?? null) : null;

@@ -6,7 +6,7 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 // The plan of the active team organization, or of `organizationOverride`; never
 // the person's own. Asked again at the plan's next boundary, and every few
 // minutes for a change staff make, as useOrgPlanStatus asks for the banner.
-export function useTeamPlan(organizationOverride?: string) {
+export function useOrgPlan(organizationOverride?: string) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const organizationID = organizationOverride ?? activeOrgID;
   const orgName = useOrgTeamStore(
@@ -14,9 +14,8 @@ export function useTeamPlan(organizationOverride?: string) {
       state.orgs.find((org) => org.id === organizationID)?.name ??
       "Your organization",
   );
-  const { data, isLoading, isError, refetch } = useGetV2GetOrganizationPlan(
-    organizationID ?? "",
-    {
+  const { data, isLoading, refetch, dataUpdatedAt } =
+    useGetV2GetOrganizationPlan(organizationID ?? "", {
       request: getTenantRequestInit(organizationID, null),
       query: {
         enabled: Boolean(organizationID),
@@ -29,8 +28,13 @@ export function useTeamPlan(organizationOverride?: string) {
           );
         },
       },
-    },
-  );
+    });
 
-  return { plan: data, orgName, isLoading, isError, retry: refetch };
+  return {
+    plan: data,
+    orgName,
+    updatedAt: dataUpdatedAt,
+    isLoading,
+    retry: refetch,
+  };
 }
