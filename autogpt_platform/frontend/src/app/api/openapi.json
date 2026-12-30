@@ -37430,18 +37430,6 @@
             "type": "array",
             "title": "Team Ids"
           },
-          "invited_by": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Invited By",
-            "description": "Who sent it, in the list, as the member list names them. Null once their account is gone."
-          },
-          "teams": {
-            "items": { "$ref": "#/components/schemas/InvitedTeam" },
-            "type": "array",
-            "title": "Teams",
-            "description": "The teams it is for, in the list, without those deleted since.",
-            "default": []
-          },
           "token": { "type": "string", "title": "Token" },
           "email_sent": {
             "type": "boolean",
@@ -37566,14 +37554,13 @@
           "invited_by": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Invited By",
-            "description": "Who sent it, in the list, as the member list names them. Null once their account is gone."
+            "description": "Who sent it, as the member list names them. Null once their account is gone."
           },
           "teams": {
             "items": { "$ref": "#/components/schemas/InvitedTeam" },
             "type": "array",
             "title": "Teams",
-            "description": "The teams it is for, in the list, without those deleted since.",
-            "default": []
+            "description": "The teams it is for, without those deleted since."
           }
         },
         "type": "object",
@@ -37586,7 +37573,8 @@
           "created_at",
           "team_ids"
         ],
-        "title": "InvitationResponse"
+        "title": "InvitationResponse",
+        "description": "One in the organization's list, which alone says who sent it and names its\nteams."
       },
       "InvitedTeam": {
         "properties": {

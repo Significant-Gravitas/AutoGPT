@@ -156,11 +156,13 @@ async def test_each_says_who_sent_it_and_names_its_teams(
     for person in (company.owner, company.admin, company.billing):
         assert await told(person) == expected
 
-    # As an erased account leaves it. One whose sender only left is taken back.
-    await prisma.orginvitation.update(
-        where={"id": by_admin.id}, data={"invitedByUserId": "erased"}
-    )
-    assert (await told(company.billing))[by_admin.id] == (None, in_two)
+    # A sender who is no member any more and has no name stays unnamed: their address
+    # is for the member list only. Of a deleted account, only the id is left.
+    for sender in (company.stranger.user_id, "erased"):
+        await prisma.orginvitation.update(
+            where={"id": by_admin.id}, data={"invitedByUserId": sender}
+        )
+        assert (await told(company.billing))[by_admin.id] == (None, in_two)
 
 
 async def test_a_billing_manager_does_nothing_with_an_invitation(
@@ -216,6 +218,22 @@ async def test_nobody_else_reads_who_is_invited(
     )
     assert removed.status_code == 204, removed.text
     await refused(company.billing)
+
+
+async def test_whose_billing_role_was_taken_away_reads_it_no_more(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    headers = company.headers(company.billing)
+    assert (await api.get(company.path(), headers=headers)).status_code == 200
+    changed = await api.patch(
+        f"/api/orgs/{company.org_id}/members/{company.billing.user_id}",
+        json={"is_billing_manager": False},
+        headers=company.headers(company.owner),
+    )
+    assert changed.status_code == 200, changed.text
+
+    refused = await api.get(company.path(), headers=headers)
+    assert refused.status_code == 403, refused.text
 
 
 async def _invitation(

@@ -17,13 +17,17 @@ async def described(
     for by name, private ones included: a reader may be in none of them."""
     senders, teams = await asyncio.gather(
         person_names({row.invitedByUserId for row in invitations}, organization_id),
-        _teams({id for row in invitations for id in row.teamIds}, organization_id),
+        _teams(
+            {team_id for row in invitations for team_id in row.teamIds}, organization_id
+        ),
     )
     return [
         InvitationResponse.from_db(row).model_copy(
             update={
                 "invited_by": senders.get(row.invitedByUserId),
-                "teams": [teams[id] for id in row.teamIds if id in teams],
+                "teams": [
+                    teams[team_id] for team_id in row.teamIds if team_id in teams
+                ],
             }
         )
         for row in invitations
