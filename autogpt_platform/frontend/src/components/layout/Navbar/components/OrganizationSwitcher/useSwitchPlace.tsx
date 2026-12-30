@@ -15,6 +15,16 @@ import { useExpertsLabels } from "@/services/experts/experts-label";
 import { getPageName } from "@/app/(platform)/PlatformChrome/components/PlaceChip/helpers";
 import { roleOf } from "./helpers";
 
+// The last switch from a list, whichever list it was: the menu that held it is
+// gone by the time its message comes.
+let latestSwitch = 0;
+
+function startSwitch() {
+  latestSwitch += 1;
+  const number = latestSwitch;
+  return () => number === latestSwitch;
+}
+
 /** Switches to a place from a list of them: its Home opens, and a message says
  *  where the person is and offers the page they left. */
 export function useSwitchPlace() {
@@ -33,6 +43,8 @@ export function useSwitchPlace() {
       title,
       description,
       replaceKey: "place",
+      // Time to reach the button, by keyboard too.
+      duration: page ? 10_000 : undefined,
       action: page ? (
         <Button
           variant="secondary"
@@ -52,11 +64,12 @@ export function useSwitchPlace() {
   async function switchToOrganization(org: Org) {
     const { id, name } = org;
     const { pathname } = window.location;
-    if (!(await openOrganization(id))) return;
+    const isLatest = startSwitch();
+    if (!(await openOrganization(id)) || !isLatest()) return;
     const isStillThere = watchPlace(id);
     const [role] = await Promise.all([readRole(id), whenTeamsLoad(id)]);
     // They have switched again, or lost it: a newer message says so.
-    if (!isStillThere()) return;
+    if (!isLatest() || !isStillThere()) return;
     const destination = readDestination(org);
     say(
       pathname,
@@ -73,7 +86,8 @@ export function useSwitchPlace() {
 
   async function switchToOwnPlace({ id }: Org) {
     const { pathname } = window.location;
-    if (!(await openOrganization(id))) return;
+    const isLatest = startSwitch();
+    if (!(await openOrganization(id)) || !isLatest()) return;
     say(
       pathname,
       getPageName(pathname, expertsLabels.name, true),

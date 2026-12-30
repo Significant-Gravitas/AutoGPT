@@ -1,9 +1,10 @@
-import { getV2ListOrganizationMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
 import {
   type Org,
@@ -23,6 +24,11 @@ import {
   vi,
 } from "vitest";
 import { SwitchToList } from "../components/SwitchToList";
+import { roleOf } from "../helpers";
+
+// The real ones, watched.
+vi.mock("../helpers", { spy: true });
+vi.mock("@/components/molecules/Toast/use-toast", { spy: true });
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -65,22 +71,26 @@ const MARKETING: Team = {
 };
 const ME = "user-sam";
 
+const MEMBER = {
+  id: "m-1",
+  user_id: ME,
+  email: "sam@acme.com",
+  name: "Sam Okafor",
+  is_owner: false,
+  is_admin: false,
+  is_billing_manager: false,
+  joined_at: new Date("2026-03-03T10:00:00Z"),
+};
+
 function iAm(role: Partial<OrgMemberResponse>) {
   server.use(
-    getGetV2ListOrganizationMembersMockHandler([
-      {
-        id: "m-1",
-        user_id: ME,
-        email: "sam@acme.com",
-        name: "Sam Okafor",
-        is_owner: false,
-        is_admin: false,
-        is_billing_manager: false,
-        joined_at: new Date("2026-03-03T10:00:00Z"),
-        ...role,
-      },
-    ]),
+    getGetV2ListOrganizationMembersMockHandler([{ ...MEMBER, ...role }]),
   );
+}
+
+// Every message so far, shown or replaced since.
+function titlesSaid() {
+  return vi.mocked(toast).mock.calls.map(([{ title }]) => title);
 }
 
 async function switchFrom(path: string, name: RegExp) {
@@ -277,7 +287,7 @@ function holdMembersOf(orgID: string) {
     http.get(`*/api/orgs/${orgID}/members`, async () => {
       asked += 1;
       await released;
-      return HttpResponse.json([]);
+      return HttpResponse.json([MEMBER]);
     }),
   );
   return { asked: () => asked, release: () => release() };
@@ -316,14 +326,53 @@ test.each([
       arrive();
     }
 
+    vi.mocked(roleOf).mockClear();
     members.release();
-    // A read sent after the held one was answered comes back after it.
-    await act(async () => {
-      await getV2ListOrganizationMembers(NORTHWIND.id);
-      await new Promise((resolve) => setTimeout(resolve));
-    });
+    // The late answer has been read; the message would come right after.
+    await waitFor(() => expect(roleOf).toHaveBeenCalled());
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
 
+    expect(titlesSaid()).toEqual(["You're in your personal account now"]);
     expect(newer.isConnected).toBe(true);
     expect(screen.queryByText("You're in Northwind now")).toBeNull();
   },
 );
+
+test("an organization lost while your role is read is not said to be open", async () => {
+  const members = holdMembersOf(NORTHWIND.id);
+  await switchFrom("/library", /^Northwind/);
+  arrive();
+  await waitFor(() => expect(members.asked()).toBe(1));
+  act(() => useOrgTeamStore.getState().loseOrg(NORTHWIND.id));
+
+  vi.mocked(roleOf).mockClear();
+  members.release();
+  await waitFor(() => expect(roleOf).toHaveBeenCalled());
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+
+  expect(titlesSaid()).toEqual([]);
+});
+
+test("there, back and there again before the flags are read is one switch, from the last page", async () => {
+  let answerFlags = () => {};
+  const flags = new Promise<void>((resolve) => (answerFlags = resolve));
+  const refresh = vi
+    .spyOn(getQueryClient(), "invalidateQueries")
+    .mockReturnValue(flags);
+  onTestFinished(() => refresh.mockRestore());
+  const members = holdMembersOf(NORTHWIND.id);
+  members.release();
+
+  await switchFrom("/library", /^Northwind/);
+  await userEvent.click(screen.getByRole("button", { name: /^Sam Okafor/ }));
+  window.history.replaceState(null, "", "/artifacts");
+  await userEvent.click(screen.getByRole("button", { name: /^Northwind/ }));
+  arrive();
+  answerFlags();
+
+  expect(
+    await screen.findByRole("button", { name: "Open Files" }),
+  ).toBeDefined();
+  // The first switch would have read the role too.
+  expect(members.asked()).toBe(1);
+});
