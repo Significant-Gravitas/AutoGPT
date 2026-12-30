@@ -4,6 +4,8 @@ import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendin
 import { CancelSetupDialog } from "./CustomerSetups/components/CancelSetupDialog/CancelSetupDialog";
 import { ChangeSetupDialog } from "./CustomerSetups/components/ChangeSetupDialog/ChangeSetupDialog";
 import type { SetupFix } from "./CustomerSetups/states";
+import { FixAddressDialog } from "./FixAddressDialog/FixAddressDialog";
+import type { OnMoved } from "./FixAddressDialog/useFixAddress";
 import { SetupFixDialog } from "./SetupFixes/SetupFixDialog";
 import type { OnSaved } from "./SetupFixes/useSaveSetup";
 import type { SetupAction } from "./SetupRecord/SetupRecord";
@@ -11,16 +13,22 @@ import type { SetupAction } from "./SetupRecord/SetupRecord";
 interface Props {
   setup: PendingCustomerSetup;
   job: Exclude<SetupFix, "open-account"> | SetupAction;
+  setups: PendingCustomerSetup[];
   onSaved: OnSaved;
+  onMoved: OnMoved;
   onCanceled: () => void;
+  onShowSetup: (setupID: string) => void;
   onClose: () => void;
 }
 
 export function SetupDialog({
   setup,
   job,
+  setups,
   onSaved,
+  onMoved,
   onCanceled,
+  onShowSetup,
   onClose,
 }: Props) {
   switch (job) {
@@ -33,6 +41,16 @@ export function SetupDialog({
         <CancelSetupDialog
           setup={setup}
           onCanceled={onCanceled}
+          onClose={onClose}
+        />
+      );
+    case "fix-address":
+      return (
+        <FixAddressDialog
+          setup={setup}
+          setups={setups}
+          onMoved={onMoved}
+          onShowSetup={onShowSetup}
           onClose={onClose}
         />
       );

@@ -68,7 +68,9 @@ export function Receipt({ saved, setup, onChange, onCancel, onClose }: Props) {
     );
   }
 
-  const pending = setup ?? saved.result.pending;
+  // Until the list is loaded again, one that was moved has its old address there.
+  const answered = saved.result.pending;
+  const pending = setup?.email === answered?.email ? setup : answered;
   if (!pending) return null;
   return (
     <ReceiptPanel

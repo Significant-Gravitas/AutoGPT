@@ -119,8 +119,11 @@ export function TeamCustomers() {
         <SetupDialog
           setup={dialog.setup}
           job={dialog.job}
+          setups={customers.setups ?? []}
           onSaved={customers.handleDialogSaved}
+          onMoved={customers.handleMoved}
           onCanceled={customers.handleCanceled}
+          onShowSetup={customers.showInstead}
           onClose={customers.closeDialog}
         />
       ) : null}

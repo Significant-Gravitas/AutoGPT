@@ -98,6 +98,11 @@ export function useTeamCustomers() {
     }
   }
 
+  function handleMoved(...moved: Parameters<typeof showReceipt>) {
+    setDialog(null);
+    showReceipt(...moved);
+  }
+
   function handleCanceled() {
     setDialog(null);
     setPanel(null);
@@ -116,11 +121,16 @@ export function useTeamCustomers() {
     closePanel: () => setPanel(null),
     showReceipt,
     handleDialogSaved,
+    handleMoved,
     handleCanceled,
     dialog,
     fix,
     act: (setup: PendingCustomerSetup, job: SetupAction) =>
       setDialog({ setup, job }),
     closeDialog: () => setDialog(null),
+    showInstead: (setupID: string) => {
+      setDialog(null);
+      setPanel({ kind: "record", setupID });
+    },
   };
 }
