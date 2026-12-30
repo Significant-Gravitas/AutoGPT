@@ -184,7 +184,9 @@ def _not_read(files: RunFiles) -> list[str]:
 
 
 def _named(names: list[str]) -> str:
-    return ", ".join(shortened(names))
+    """In quotation marks, which they cannot end early: anyone can have written them."""
+    quoted = [f"“{name.translate(_PLAIN_QUOTES)}”" for name in names]
+    return ", ".join(shortened(quoted))
 
 
 def _plain(line: str) -> str:

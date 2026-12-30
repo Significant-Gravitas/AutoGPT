@@ -35,7 +35,7 @@ def test_a_card_the_check_opens_says_in_a_channel_what_it_says_in_the_app():
         "This fits what you asked, but it would be hard to undo and you didn't name it, "
         "so Otto is asking first.",
         "The check's note: “Uploads the build.”",
-        "It runs code from /home/user/ship.sh, which the check read.",
+        "It runs code from “/home/user/ship.sh”, which the check read.",
     ]
     assert [option.choice for option in shown.options] == [
         "approve",
@@ -64,6 +64,6 @@ def test_the_longest_card_still_fits_one_message():
     _, reason, *others = shown.text.splitlines()
     assert len(others) == 3
     # However many could not be read, the reason still says what else is not known.
-    assert "The check couldn't read no/home/user/long" in reason
-    assert "… It isn't clear what this runs: /home/user/long" in reason
+    assert "The check couldn't read “no/home/user/long" in reason
+    assert "… It isn't clear what this runs: “/home/user/long" in reason
     assert len(shown.text) <= discord_config.MAX_MESSAGE_LENGTH

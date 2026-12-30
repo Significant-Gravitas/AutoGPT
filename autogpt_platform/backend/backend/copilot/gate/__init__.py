@@ -47,7 +47,7 @@ from . import (
     repeat,
 )
 from . import review as review_store
-from . import shadow_arms
+from . import shadow_arms, shown_before
 from .card_approval import approved_on_card
 from .check_words import refusal_message
 from .classifier import Judgement, supervise
@@ -55,6 +55,8 @@ from .executed_files import RunFiles
 from .file_finder import shortened
 from .headline import Headline
 from .judged_input import RUN_FILES_KEY, RUNS_KEY, judged_args, typed_messages
+from .local_pc import runs_on_local_pc
+from .local_pc_files import with_changed_files
 from .policy import (
     DEFAULT_MODE,
     PARKABLE,
@@ -310,7 +312,8 @@ async def check_action(
         return Decision(allowed=False, reason=_CONSUMED)
     if review is not None and review.status == ReviewStatus.REJECTED:
         await review_store.discard(review, user_id)
-        key = await held.rule_key(session_id, review_id, tool_name)
+        on_the_card = review_store.subject_key(review) or tool_name
+        key = await held.rule_key(session_id, review_id, on_the_card)
         await declined.decline(session, user_id, key, args, review)
         return Decision(allowed=False, reason=_REJECTED)
     if review is not None and review.status == ReviewStatus.WAITING:
@@ -351,6 +354,7 @@ async def check_action(
         )
 
     files_of = _once(context_of) if context_of is not None else None
+    all_files_of = _once(partial(with_changed_files, args, session, files_of))
     own = partial(
         _supervisor_judgement, tool_name, args, session, subject, effect, files_of
     )
@@ -362,11 +366,11 @@ async def check_action(
         session,
         subject,
         effect,
-        files_of,
-        tool_call_id,
-        review_id,
+        all_files_of,
+        tool_call_id=tool_call_id,
+        review_id=review_id,
     )
-    judge = partial(deciding.judgement, user_id, session, own, tuned)
+    judge = partial(deciding.judgement, user_id, session, subject, own, tuned)
     ruling = await rule_on(
         session,
         user_id,
@@ -425,6 +429,7 @@ async def _approved(
     if review_store.is_spend_card(card):
         await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
     await declined.approve(session.session_id, user_id, card)
+    await shown_before.approve(session.session_id, card)
     return Decision(
         allowed=True,
         approved=True,
@@ -656,7 +661,7 @@ async def _shadow_inputs(
     subject = await subject_of() if subject_of is not None else None
     effect = subject.effect if subject is not None else effect
     files = None
-    if context_of is not None and effect is not Effect.UNGATED:
+    if context_of is not None and _shadow_reads(tool_name, effect):
         files = await context_of()
     arm_call, arms_failed = shadow_arms.arm_call(
         chat,
@@ -674,6 +679,12 @@ async def _shadow_inputs(
         arm_call=arm_call,
         arms_failed=arms_failed,
     )
+
+
+def _shadow_reads(tool_name: str, effect: Effect) -> bool:
+    """Not on the person's own computer: approvals are not on for them, so no file of
+    theirs is sent to be judged."""
+    return effect is not Effect.UNGATED and runs_on_local_pc(tool_name) is None
 
 
 async def _shadow_finding(

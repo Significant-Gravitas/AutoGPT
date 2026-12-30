@@ -30,6 +30,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sharing.redaction import _redact_secret_keys
 from backend.data.db_accessors import review_db
 
+from . import shown_before
 from .check_words import CUT_SHORT, CardWords
 from .classifier import DecidedBy, Judgement
 from .headline import Headline, headline_for
@@ -363,8 +364,8 @@ async def open_review(
     repeat: dict[str, Any] | None = None,
 ) -> Headline | None:
     """Park the call for approval; the card's headline, or None if nothing was
-    recorded. ``generation`` is stamped on a new card, as its held call has it, and so is
-    ``repeat`` (``REPEAT``)."""
+    recorded. ``generation`` is stamped on a new card, as its held call has it, and so are
+    ``repeat`` (``REPEAT``) and the state that the tuned judge's answer has."""
     try:
         references = await resolve_references(tool_name, args, user_id, session)
         payload = review_payload(
@@ -395,6 +396,8 @@ async def open_review(
         payload[HELD_GENERATION] = generation
     if repeat is not None:
         payload[REPEAT] = repeat
+    if judgement and judgement.tuned and judgement.tuned.state:
+        payload[shown_before.STATE] = judgement.tuned.state
     if not await open_review_row(review_id, user_id, session, payload, headline.text):
         return None
     return headline

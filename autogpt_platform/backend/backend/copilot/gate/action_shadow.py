@@ -32,7 +32,7 @@ from . import jev
 from .arms.prompt import ArmCall
 from .classifier import ACTION_RUBRIC, JUDGED_ACTION_RUBRIC, Judgement
 from .executed_files import RunFiles
-from .policy import POLICY_VERSION, Effect
+from .policy import POLICY_VERSION, Effect, is_shell
 from .review import ReasonKind
 from .subject import Subject
 
@@ -334,7 +334,7 @@ def _judged_by(judgement: Judgement) -> DecidedBy:
 
 
 def subject_kind(subject: Subject | None) -> str | None:
-    if subject is None:
+    if subject is None or is_shell(subject.key):
         return None
     kind, colon, _ = subject.key.partition(":")
     return kind if colon else "tool"

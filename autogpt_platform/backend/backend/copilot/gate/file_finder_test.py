@@ -13,7 +13,7 @@ from backend.copilot.gate.file_finder import (
     run_targets,
     run_targets_in_time,
 )
-from backend.copilot.gate.shell_commands import resolve_path
+from backend.copilot.gate.shell_commands import Shell, resolve_path
 
 _HOME = "/home/user"
 _W = f"{_HOME}/workspace"
@@ -726,7 +726,7 @@ def test_code_given_to_a_shell_in_code_is_read_only_so_far():
 async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
     release = threading.Event()
 
-    def slow(command: str) -> RunTargets:
+    def slow(command: str, shell: Shell | None) -> RunTargets:
         release.wait(60)
         return RunTargets(targets=[Target(paths=["/late.sh"])])
 

@@ -6,8 +6,9 @@ import re
 from itertools import dropwhile
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from .changed import Changed
 from .given_commands import after_xargs, find_execs
 from .package_scripts import Package, npm_package
 from .program_options import (
@@ -71,10 +72,19 @@ class RunFiles(BaseModel):
     further: dict[str, str] = {}
     # Runs whose file could not be told, as written.
     unclear: list[str] = []
+    # Scripts that a command names and that were not found where they were looked for, on
+    # a computer where the command cannot be followed (``local_pc_scripts``). They cost
+    # no one's answer: the command may be what makes them.
+    absent: list[str] = []
     # It runs more scripts than are read, so ``texts`` does not have them all.
     too_many: bool = False
     # One of them is longer than is read, so ``texts`` has only the start of it.
     cut: bool = False
+    # The whole text of each, on a computer where a model is shown less of it. For what goes
+    # by its words, and never to be written out.
+    whole: dict[str, str] = Field(default={}, exclude=True, repr=False)
+    # Those that it may load without naming them, for who is shown them.
+    changed: Changed | None = None
 
     @property
     def shown(self) -> dict[str, str | None]:

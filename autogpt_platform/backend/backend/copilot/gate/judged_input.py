@@ -7,23 +7,21 @@ from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_m
 from backend.copilot.model import ChatSession
 
 from . import held
+from .arms.local_pc import CHANGED_KEY
 from .executed_files import RunFiles
 
 # Where a judge reads the content of the files a command runs.
 RUN_FILES_KEY = "files_this_command_runs"
 # Where the gate's own reads what a judged outward block is: the call names only its id.
 RUNS_KEY = "capability_this_call_runs"
+_OURS = (RUN_FILES_KEY, RUNS_KEY, CHANGED_KEY)
 
 
 def judged_args(
     args: dict[str, Any], files: RunFiles | None, runs: str | None = None
 ) -> dict[str, Any]:
     # Dropped first, so a model cannot hand the judge a harmless copy.
-    judged = {
-        key: value
-        for key, value in args.items()
-        if key not in (RUN_FILES_KEY, RUNS_KEY)
-    }
+    judged = {key: value for key, value in args.items() if key not in _OURS}
     if files and files.shown:
         judged[RUN_FILES_KEY] = files.shown
     if runs:

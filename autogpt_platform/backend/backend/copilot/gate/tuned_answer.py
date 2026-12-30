@@ -1,5 +1,7 @@
 """What the tuned judge's verdict comes to where it decides a call (``deciding``)."""
 
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.stopped_call import Stopped
@@ -22,3 +24,8 @@ class TunedAnswer(BaseModel):
     # How often this same call was sent back before, and whether the person has typed since.
     refused_before: int = 0
     after_reply: bool = False
+    # How many files changed on the person's own computer, for the event. None in it where
+    # they were not looked for.
+    changed: dict[str, int | str] = {}
+    # What those files are now, for a card to carry (``shown_before``).
+    state: dict[str, Any] = {}
