@@ -1,6 +1,8 @@
 "use client";
 
+import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { okData } from "@/app/api/helpers";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
@@ -26,11 +28,20 @@ interface Props {
 
 // A computer shows both at once; a phone, the experts first.
 export function TeamExpertsTab({ orgID, orgName, team }: Props) {
-  const { experts, permissions, managers, isLoading, isError, refetch } =
-    useTeamExperts({ orgID, teamID: team.id });
-  const managed = permissions?.can_manage
-    ? null
-    : whoManages(team.name, managers);
+  const section = useTeamExperts(orgID, team.id);
+  const { permissions, isLoading, isError, retry } = section;
+  const experts = section.experts ?? [];
+  const isReader = permissions?.can_manage === false;
+  const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
+    query: { select: okData, enabled: isReader },
+  });
+  const managed =
+    isReader && members
+      ? whoManages(
+          team.name,
+          members.filter((member) => member.is_admin),
+        )
+      : null;
 
   return (
     <KnownPicturesOnly>
@@ -59,7 +70,7 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
           ) : isError && !permissions ? (
             <LoadFailed
               message={`Couldn't load ${team.name}'s experts.`}
-              onRetry={() => refetch()}
+              onRetry={retry}
             />
           ) : experts.length > 0 ? (
             <>
@@ -90,7 +101,7 @@ export function TeamExpertsTab({ orgID, orgName, team }: Props) {
           orgName={orgName}
           team={team}
           experts={experts}
-          areExpertsKnown={permissions !== undefined}
+          areExpertsKnown={permissions !== null}
         />
       </div>
     </KnownPicturesOnly>

@@ -6,7 +6,7 @@ import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamE
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
-import { screen, within } from "@/tests/integrations/test-utils";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 
 import { DESIGN, GENERAL } from "../../__tests__/fixtures";
@@ -172,5 +172,20 @@ describe("A team's Experts tab", () => {
     expect(
       await screen.findByRole("listitem", { name: "Maria" }),
     ).toBeDefined();
+  });
+
+  it("isn't there while teams' experts are closed for the account", async () => {
+    serveTeam();
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () =>
+        HttpResponse.json({ detail: "Not here yet" }, { status: 403 }),
+      ),
+    );
+    renderExpertsTab();
+    const chats = await screen.findByRole("tab", { name: "Chats" });
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: "Experts" })).toBeNull(),
+    );
+    expect(chats.getAttribute("aria-selected")).toBe("true");
   });
 });

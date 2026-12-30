@@ -36,6 +36,7 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
     isMember,
     tab,
     setTab,
+    areExpertsClosed,
     isLoading,
     isUnavailable,
     isError,
@@ -88,7 +89,9 @@ export function TeamPlaceView({ orgID, orgName, teamID }: Props) {
         >
           <TabsLineList>
             <TabsLineTrigger value="chats">Chats</TabsLineTrigger>
-            <TabsLineTrigger value="experts">Experts</TabsLineTrigger>
+            {areExpertsClosed ? null : (
+              <TabsLineTrigger value="experts">Experts</TabsLineTrigger>
+            )}
             <TabsLineTrigger value="workflows">Workflows</TabsLineTrigger>
             <TabsLineTrigger value="members">Members</TabsLineTrigger>
           </TabsLineList>

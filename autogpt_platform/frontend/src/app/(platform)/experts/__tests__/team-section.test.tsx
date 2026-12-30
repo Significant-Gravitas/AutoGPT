@@ -1,0 +1,584 @@
+import {
+  getListExpertSetupItemsMockHandler,
+  getListExpertsMockHandler,
+} from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import {
+  getGetV2ListOrganizationMembersMockHandler,
+  getGetV2ListWorkspaceMembersMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
+import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { server } from "@/mocks/mock-server";
+import { type Team, useOrgTeamStore } from "@/services/org-team/store";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import ExpertsPage from "../page";
+
+const EXPERTS_URL = "*/api/orgs/org-acme/workspaces/:teamID/experts";
+
+function team(id: string, name: string, over: Partial<Team> = {}): Team {
+  return {
+    id,
+    name,
+    slug: id,
+    isDefault: false,
+    joinPolicy: "OPEN",
+    orgId: "org-acme",
+    memberCount: 4,
+    ...over,
+  };
+}
+
+const TEAMS = [
+  team("general", "General", { isDefault: true, memberCount: 12 }),
+  team("design", "Design"),
+  team("sales", "Sales", { joinPolicy: "PRIVATE" }),
+];
+
+function teamExpert(name: string, over: Partial<TeamExpert> = {}): TeamExpert {
+  return {
+    id: `expert-${name.toLowerCase()}`,
+    organization_id: "org-acme",
+    team_id: "design",
+    created_at: new Date("2026-12-20T00:00:00Z"),
+    created_by_user_id: "user-nadia",
+    source_template_id: `template-${name.toLowerCase()}`,
+    name,
+    avatar_url: null,
+    color: "",
+    role: "Marketing",
+    job_title: "SEO Content Manager",
+    tagline: null,
+    bio: null,
+    categories: [],
+    identity: "",
+    voice_preferences: "",
+    boundaries: "",
+    workflows: [],
+    budgets: null,
+    connected_providers: [],
+    paused_at: null,
+    setup_status: "ready",
+    setup_failures: [],
+    ...over,
+  };
+}
+
+const MANAGER: TeamExpertPermissions = {
+  access: "team_admin",
+  can_manage: true,
+  can_stop: true,
+  can_chat: false,
+};
+const MEMBER: TeamExpertPermissions = {
+  access: "team_member",
+  can_manage: false,
+  can_stop: false,
+  can_chat: false,
+};
+
+let experts: Record<string, TeamExpert[]>;
+let permissions: TeamExpertPermissions;
+
+function serveMembers(members: [name: string, isAdmin: boolean][]) {
+  server.use(
+    getGetV2ListWorkspaceMembersMockHandler(
+      members.map(
+        ([name, isAdmin]): TeamMemberResponse => ({
+          id: name,
+          user_id: name,
+          email: `${name}@example.com`,
+          name,
+          is_admin: isAdmin,
+          is_billing_manager: false,
+          joined_at: new Date("2026-12-01T00:00:00Z"),
+        }),
+      ),
+    ),
+  );
+}
+
+function setScreenWidth(width: number) {
+  window.innerWidth = width;
+  window.dispatchEvent(new Event("resize"));
+}
+
+const COMPUTER = window.innerWidth;
+
+function renderPage() {
+  render(
+    <>
+      <ExpertsPage />
+      <Toaster />
+    </>,
+  );
+}
+
+function findSection(name: string) {
+  return screen.findByRole("region", { name: `${name} experts` });
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  openCompany();
+  useOrgTeamStore.setState({ teams: TEAMS, listedTeamIDs: ["sales"] });
+  setLastUsedTeam("org-acme", "design");
+  experts = { design: [teamExpert("Maria")] };
+  permissions = MANAGER;
+  serveMembers([["Nadia Rahman", true]]);
+  server.use(
+    getListExpertsMockHandler([]),
+    getListExpertSetupItemsMockHandler([]),
+    getGetV1ListExecutionSchedulesForAUserMockHandler([]),
+    getGetPlatformConfigMockHandler({ payment_enabled: false }),
+    getGetV2ListOrganizationMembersMockHandler([]),
+    http.get(EXPERTS_URL, ({ params }) =>
+      HttpResponse.json({
+        experts: experts[String(params.teamID)] ?? [],
+        permissions,
+      }),
+    ),
+  );
+});
+
+afterEach(() => {
+  leaveCompany();
+  setScreenWidth(COMPUTER);
+});
+
+describe("One team's experts on the Experts page", () => {
+  it("shows the team the person works in, and that chat isn't ready", async () => {
+    renderPage();
+
+    const section = await findSection("Design");
+    expect(
+      within(section).getByText("Everyone in Design sees these."),
+    ).toBeDefined();
+    const card = within(section).getByRole("article", { name: "Maria" });
+    expect(
+      within(card).getByText("Chat with a team's expert is not ready yet."),
+    ).toBeDefined();
+    expect(within(card).queryByRole("button", { name: "Chat" })).toBeNull();
+    // It has no page yet.
+    expect(within(card).queryByRole("link")).toBeNull();
+  });
+
+  it.each([
+    ["never picked", null],
+    ["left", "gone"],
+  ])("starts on General when a team was %s", async (_, teamID) => {
+    setLastUsedTeam("org-acme", teamID);
+    renderPage();
+
+    const section = await findSection("General");
+    expect(
+      await within(section).findByText("General has no experts yet"),
+    ).toBeDefined();
+    expect(
+      within(section).getByText(
+        "An expert for everyone at Acme is not possible yet.",
+      ),
+    ).toBeDefined();
+    expect(within(section).queryByText(/sees these/)).toBeNull();
+    expect(within(section).getByRole("heading").textContent).toBe(
+      "GGeneralexperts",
+    );
+  });
+
+  it("lists your teams with their experts, and shows the one you pick", async () => {
+    experts.sales = ["Sasha", "Zara", "Max", "Vera"].map((name) =>
+      teamExpert(name, { team_id: "sales" }),
+    );
+    renderPage();
+
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Design. Show another team's experts",
+      }),
+    );
+    const list = await screen.findByRole("radiogroup", {
+      name: "Show experts for",
+    });
+    await within(list).findByText(/2 others$/);
+    // General, then as in the sidebar, then the rest.
+    expect(
+      within(list)
+        .getAllByRole("radio")
+        .map((row) => row.textContent),
+    ).toEqual([
+      "GGeneralEveryone at Acme · 12 members · No experts yet",
+      "SSalesPrivate · 4 members · Sasha, Zara and 2 others",
+      "DDesign4 members · Maria",
+    ]);
+
+    await userEvent.click(within(list).getByRole("radio", { name: /Sales/ }));
+    const sales = await findSection("Sales");
+    expect(
+      await within(sales).findByRole("article", { name: "Sasha" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("article", { name: "Maria" })).toBeNull();
+  });
+
+  it("says who manages the experts, and offers nothing, to someone who doesn't", async () => {
+    permissions = MEMBER;
+    renderPage();
+
+    const section = await findSection("Design");
+    expect(
+      await within(section).findByText(
+        "Nadia Rahman manages Design's experts.",
+      ),
+    ).toBeDefined();
+    expect(
+      within(section).queryByRole("button", { name: /actions/ }),
+    ).toBeNull();
+  });
+
+  it("names several who manage them by their first names", async () => {
+    permissions = MEMBER;
+    serveMembers([
+      ["Nadia Rahman", true],
+      ["Lee Chen", true],
+      ["Kim Park", true],
+      ["Sam Ortiz", false],
+    ]);
+    renderPage();
+
+    const section = await findSection("Design");
+    expect(
+      await within(section).findByText(
+        "Nadia, Lee and Kim manage Design's experts.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("invites whoever may to hire the first one", async () => {
+    experts = {};
+    renderPage();
+
+    const section = await findSection("Design");
+    expect(
+      await within(section).findByText("Design has no experts yet"),
+    ).toBeDefined();
+    expect(
+      within(section).getByText(
+        "Hire or create one and everyone in Design will see it.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("pauses, then offers to resume", async () => {
+    server.use(
+      http.post(`${EXPERTS_URL}/:expertID/pause`, () => {
+        experts.design = [
+          teamExpert("Maria", { paused_at: new Date("2026-12-29T00:00:00Z") }),
+        ];
+        return HttpResponse.json({ expert: experts.design[0], permissions });
+      }),
+    );
+    renderPage();
+
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Pause" }),
+    );
+    expect(await within(section).findByText("Paused")).toBeDefined();
+
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await screen.findByRole("menuitem", { name: "Resume" });
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Resume", "Edit budget", "Fire Maria"]);
+  });
+
+  it("changes the limits the team shares", async () => {
+    const saved: unknown[] = [];
+    experts.design = [
+      teamExpert("Maria", {
+        budgets: {
+          weekly: null,
+          daily: 1000,
+          five_hour: null,
+          approval_threshold: 250,
+        },
+      }),
+    ];
+    server.use(
+      http.patch(
+        `${EXPERTS_URL}/:expertID/budget`,
+        async ({ params, request }) => {
+          saved.push([params.expertID, await request.json()]);
+          return HttpResponse.json({ expert: experts.design[0], permissions });
+        },
+      ),
+    );
+    renderPage();
+
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Edit budget" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Budget limits" });
+    expect(
+      within(dialog).getByText("All 4 members of Design share this limit."),
+    ).toBeDefined();
+    const weekly = within(dialog).getByLabelText("Weekly budget");
+    // No limit, which is what an empty field doesn't mean.
+    expect((weekly as HTMLInputElement).value).toBe("0");
+    await userEvent.clear(weekly);
+    await userEvent.type(weekly, "25");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+    await waitFor(() =>
+      expect(saved).toEqual([["expert-maria", { weekly_budget: 2500 }]]),
+    );
+  });
+
+  it("lets someone who may only stop a paused expert do no more than fire it", async () => {
+    permissions = { ...MEMBER, can_stop: true };
+    experts.design = [
+      teamExpert("Maria", { paused_at: new Date("2026-12-29T00:00:00Z") }),
+    ];
+    renderPage();
+
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    expect(
+      (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
+    ).toEqual(["Fire Maria"]);
+  });
+
+  it("says what firing does to the team, and tells when it was refused", async () => {
+    let isRefused = true;
+    server.use(
+      http.get(`${EXPERTS_URL}/:expertID/routines`, () =>
+        HttpResponse.json({
+          routines: [{ enabled: true }, { enabled: false }],
+          permissions,
+        }),
+      ),
+      http.delete(`${EXPERTS_URL}/:expertID`, () => {
+        if (isRefused)
+          return HttpResponse.json({ detail: "Not today." }, { status: 403 });
+        experts.design = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderPage();
+
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Fire Maria" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Fire Maria?" });
+    await within(dialog).findByText("Maria's routine stops.");
+    expect(
+      within(dialog)
+        .getAllByRole("listitem")
+        .map((line) => line.textContent),
+    ).toEqual([
+      "Maria stops working for all 4 members of Design.",
+      "Installed workflows stay with Design.",
+      "Maria's routine stops.",
+      "Maria's work stays Design's.",
+    ]);
+
+    const confirm = within(dialog).getByTestId("fire-expert-confirm");
+    await userEvent.click(confirm);
+    expect(await screen.findByText("Could not fire Maria")).toBeDefined();
+    expect(screen.getByText("Not today.")).toBeDefined();
+
+    isRefused = false;
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+    expect(await screen.findByText("Design has no experts yet")).toBeDefined();
+  });
+
+  it("says nothing about routines it couldn't count when firing", async () => {
+    server.use(
+      http.get(`${EXPERTS_URL}/:expertID/routines`, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage();
+
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Fire Maria" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Fire Maria?" });
+    const confirm = within(dialog).getByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(dialog).queryByText(/pause|preview|routine/)).toBeNull();
+  });
+
+  it.each([
+    ["offers whoever manages them to retry a failed setup", MANAGER, 1],
+    ["only tells a member that a setup failed", MEMBER, 0],
+  ])("%s", async (_, may, retries) => {
+    permissions = may;
+    experts.design = [
+      teamExpert("Maria", {
+        setup_status: "failed",
+        setup_failures: ["Content Calendar"],
+      }),
+    ];
+    renderPage();
+
+    const section = await findSection("Design");
+    expect(
+      within(section).getByText("Couldn't install: Content Calendar"),
+    ).toBeDefined();
+    expect(
+      within(section).queryAllByRole("button", { name: "Retry setup" }),
+    ).toHaveLength(retries);
+  });
+
+  it.each(["Scheduled", "Needs setup"])(
+    "says that %s doesn't look at a team's experts",
+    async (filter) => {
+      renderPage();
+      const section = await findSection("Design");
+      await userEvent.click(
+        screen.getByRole("button", { name: /^Filter experts/ }),
+      );
+      await userEvent.click(
+        await screen.findByRole("menuitemradio", { name: filter }),
+      );
+
+      expect(
+        await within(section).findByText(
+          `“${filter}” looks at your own experts only.`,
+        ),
+      ).toBeDefined();
+      expect(within(section).getByRole("heading").textContent).toBe(
+        "DDesignexperts",
+      );
+      expect(within(section).queryByRole("article")).toBeNull();
+      expect(within(section).queryByText(/sees these/)).toBeNull();
+    },
+  );
+
+  it("tries again when only the team's experts fail to load", async () => {
+    let isDown = true;
+    server.use(
+      http.get(EXPERTS_URL, () =>
+        isDown
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json({ experts: experts.design, permissions }),
+      ),
+    );
+    renderPage();
+
+    const section = await findSection("Design");
+    expect(
+      await within(section).findByText("Couldn't load Design's experts."),
+    ).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Yours" })).toBeDefined();
+
+    isDown = false;
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Try again" }),
+    );
+    expect(
+      await within(section).findByRole("article", { name: "Maria" }),
+    ).toBeDefined();
+  });
+
+  it("shows nothing about teams' experts while they are closed", async () => {
+    let answers = 0;
+    server.use(
+      http.get(EXPERTS_URL, () => {
+        answers += 1;
+        return HttpResponse.json(
+          { detail: "Organizations are off" },
+          { status: 403 },
+        );
+      }),
+    );
+    renderPage();
+
+    await screen.findByRole("heading", { name: "Yours" });
+    await waitFor(() => expect(answers).toBe(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: /experts$/ })).toBeNull(),
+    );
+  });
+
+  it("searches your own and the team's together", async () => {
+    experts.design = [teamExpert("Maria"), teamExpert("Jules")];
+    renderPage();
+    await findSection("Design");
+
+    const search = screen.getByRole("textbox", { name: "Search experts" });
+    await userEvent.type(search, "jul");
+    await waitFor(() =>
+      expect(screen.queryByRole("article", { name: "Maria" })).toBeNull(),
+    );
+    expect(screen.getByRole("article", { name: "Jules" })).toBeDefined();
+    expect(
+      screen.queryByText("No experts match that search or filter."),
+    ).toBeNull();
+
+    await userEvent.type(search, "xyz");
+    expect(
+      await screen.findByText("No experts match that search or filter."),
+    ).toBeDefined();
+  });
+
+  it("is a row on a phone, and the list of teams a drawer", async () => {
+    setScreenWidth(390);
+    renderPage();
+
+    const section = await findSection("Design");
+    expect(
+      within(section).getByRole("listitem", { name: "Maria" }).textContent,
+    ).toBe("MariaSEO Content Manager");
+    expect(
+      within(section).getByText(
+        "Everyone in Design sees these. Chat with a team's expert is not ready yet.",
+      ),
+    ).toBeDefined();
+
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Design. Show another team's experts",
+      }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Show experts for" }),
+    ).toBeDefined();
+  });
+});

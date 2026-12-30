@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
+import { useTeamExperts } from "@/services/experts/useTeamExperts";
 
 import { useTeamRights } from "../../../useTeamRights";
 import { TEAM_TABS, isTeamUnavailable } from "../../helpers";
@@ -31,6 +32,10 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   const isMember = team?.is_member === true;
   const isUnavailable = isTeamUnavailable(teamQuery.error);
 
+  const { isClosed: areExpertsClosed } = useTeamExperts(
+    isMember ? orgID : null,
+    teamID,
+  );
   const { canChange } = useTeamRights(orgID);
   const [dialog, setDialog] = useState<"settings" | "add-people" | null>(null);
 
@@ -39,8 +44,9 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
   return {
     team,
     isMember,
-    tab,
+    tab: areExpertsClosed && tab === "experts" ? "chats" : tab,
     setTab,
+    areExpertsClosed,
     isLoading: teamQuery.isLoading,
     isUnavailable,
     isError: teamQuery.isError && !isUnavailable,
