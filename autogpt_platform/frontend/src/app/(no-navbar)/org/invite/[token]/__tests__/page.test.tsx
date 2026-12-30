@@ -624,8 +624,8 @@ describe("the page when the invitation can't be answered", () => {
     openPage();
 
     expect(
-      await heading("This invitation is for s•••@example.com"),
-    ).toBeDefined();
+      (await screen.findByText(/^This invitation is for/)).textContent,
+    ).toBe("This invitation is for s•••@example.com");
     expect(screen.getByText(/^You're signed in as/).textContent).toBe(
       "You're signed in as bob@other.test, so it won't open from here.",
     );
