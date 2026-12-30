@@ -80,6 +80,7 @@ export function AccountMenuOrgList({ onSelect }: Props) {
             <button
               key={org.id}
               type="button"
+              data-org-id={org.id}
               className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-body text-foreground-body hover:bg-surface-hover"
               aria-current={org.id === activeOrg?.id ? "true" : undefined}
               onClick={() => handleSwitchOrg(org.id)}

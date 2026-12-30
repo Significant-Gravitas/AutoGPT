@@ -3,6 +3,7 @@ import { normalizeOrg } from "@/services/org-team/normalize";
 import { http, HttpResponse } from "msw";
 import { Key, storage } from "@/services/storage/local-storage";
 import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
+import { AccountMenu } from "@/components/layout/Navbar/components/AccountMenu/AccountMenu";
 import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -20,6 +21,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { useQuery } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import {
   afterEach,
   beforeEach,
@@ -42,6 +44,12 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 // means the flag's default, not a vendor that is still loading.
 vi.mock("@/services/feature-flags/flag-source", () => ({
   useFlagSource: () => ({ value: undefined, resolved: true }),
+}));
+
+// The menu asks the same address whether the person may create one. Without
+// it, every request there is the provider's.
+vi.mock("@/services/org-team/useCanCreateOrganization", () => ({
+  useCanCreateOrganization: () => false,
 }));
 
 import OrgTeamProvider from "../OrgTeamProvider";
@@ -87,14 +95,21 @@ const PERSONAL_DEFAULT_API = {
   },
 };
 
-const PERSONAL_ORG = normalizeOrg({
-  ...PERSONAL_ORG_API,
-  created_at: new Date(PERSONAL_ORG_API.created_at),
-});
-const COMPANY_ORG = normalizeOrg({
-  ...COMPANY_ORG_API,
-  created_at: new Date(COMPANY_ORG_API.created_at),
-});
+// The provider's own fetch leaves times as strings.
+const PERSONAL_ORG = {
+  ...normalizeOrg({
+    ...PERSONAL_ORG_API,
+    created_at: new Date(PERSONAL_ORG_API.created_at),
+  }),
+  createdAt: PERSONAL_ORG_API.created_at,
+};
+const COMPANY_ORG = {
+  ...normalizeOrg({
+    ...COMPANY_ORG_API,
+    created_at: new Date(COMPANY_ORG_API.created_at),
+  }),
+  createdAt: COMPANY_ORG_API.created_at,
+};
 
 function mockLoggedIn() {
   useAuthMock.mockReturnValue({
@@ -878,6 +893,156 @@ describe("OrgTeamProvider", () => {
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   }
+
+  describe("with somebody else's personal organization in the list too", () => {
+    const THEIRS_API = {
+      ...PERSONAL_ORG_API,
+      id: "org-theirs",
+      name: "Priya's organization",
+    };
+
+    // The saved organization opens, and the server's answer to which personal
+    // organization is the person's own waits for `answer`.
+    async function openAcme() {
+      window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
+      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+      mockLoggedIn();
+      const fetchMock = mockStartup(
+        [THEIRS_API, PERSONAL_ORG_API, COMPANY_ORG_API],
+        null,
+      );
+      const working = fetchMock.getMockImplementation()!;
+      const waiting: ((ok: boolean) => void)[] = [];
+      fetchMock.mockImplementation((url: unknown) =>
+        url === "/api/proxy/api/orgs/default"
+          ? new Promise((resolve) =>
+              waiting.push((ok) =>
+                resolve(
+                  ok
+                    ? working(url)
+                    : { ok: false, status: 503, json: async () => ({}) },
+                ),
+              ),
+            )
+          : working(url),
+      );
+      render(
+        <OrgTeamProvider>
+          <AccountMenu userName="Jane" menuItemGroups={[]} />
+        </OrgTeamProvider>,
+      );
+      await waitForOrgs();
+      return {
+        asks: () => waiting.length,
+        answer: (ok: boolean) => act(async () => waiting.at(-1)!(ok)),
+      };
+    }
+
+    function pressMenuButton() {
+      return userEvent.click(screen.getByTestId("profile-popout-menu-trigger"));
+    }
+
+    it("asks for it once however often the menu opens while the answer is on its way, and keeps the answer", async () => {
+      const { asks, answer } = await openAcme();
+      expect(asks()).toBe(0);
+
+      await pressMenuButton();
+      await waitFor(() => expect(asks()).toBe(1));
+      expect(screen.queryByText("Personal · just you")).toBeNull();
+      await pressMenuButton();
+      await waitFor(() =>
+        expect(screen.queryByTestId("account-menu-popover")).toBeNull(),
+      );
+      await pressMenuButton();
+      await screen.findByTestId("account-menu-popover");
+      expect(asks()).toBe(1);
+
+      await answer(true);
+
+      expect(await screen.findByText("Personal · just you")).toBeDefined();
+      expect(asks()).toBe(1);
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+      expect(useOrgTeamStore.getState().switchCount).toBe(0);
+    });
+
+    it("asks again on a later opening after the server failed to say", async () => {
+      const { asks, answer } = await openAcme();
+      await pressMenuButton();
+      await waitFor(() => expect(asks()).toBe(1));
+      await answer(false);
+      await waitFor(() => expect(asks()).toBe(2));
+      await answer(false);
+      await waitFor(() =>
+        expect(useOrgTeamStore.getState().missesPersonalOrg).toBe(false),
+      );
+
+      await pressMenuButton();
+      await waitFor(() =>
+        expect(screen.queryByTestId("account-menu-popover")).toBeNull(),
+      );
+      await pressMenuButton();
+      await waitFor(() => expect(asks()).toBe(3));
+      await answer(true);
+
+      expect(await screen.findByText("Personal · just you")).toBeDefined();
+    });
+  });
+
+  it("drops the last account's answer about its own place when another account takes over the tab", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    mockLoggedIn();
+    const fetchMock = mockStartup([PERSONAL_ORG_API, COMPANY_ORG_API], null);
+    const working = fetchMock.getMockImplementation()!;
+    const waiting: ((org: object) => void)[] = [];
+    fetchMock.mockImplementation((url: unknown) =>
+      url === "/api/proxy/api/orgs/default"
+        ? new Promise((resolve) =>
+            waiting.push((org) =>
+              resolve({
+                ok: true,
+                json: async () => ({
+                  data: { ...PERSONAL_DEFAULT_API, ...org },
+                }),
+              }),
+            ),
+          )
+        : working(url),
+    );
+    const view = render(
+      <OrgTeamProvider>
+        <span>app content</span>
+      </OrgTeamProvider>,
+    );
+    await waitFor(() => expect(waiting).toHaveLength(1));
+
+    let listAnswers = () => {};
+    const held = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: unknown) =>
+      url === "/api/proxy/api/orgs"
+        ? new Promise((resolve) => (listAnswers = () => resolve(working(url))))
+        : held(url),
+    );
+    useAuthMock.mockReturnValue({
+      isLoggedIn: true,
+      user: { id: "user-2" },
+      isUserLoading: false,
+    });
+    view.rerender(
+      <OrgTeamProvider>
+        <span>app content</span>
+      </OrgTeamProvider>,
+    );
+    await act(async () => waiting[0]({ id: "org-of-user-1" }));
+    expect(useOrgTeamStore.getState().personalOrgID).toBeNull();
+
+    await act(async () => listAnswers());
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    await act(async () => waiting[1]({ id: PERSONAL_ORG.id }));
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
+    );
+  });
 
   it("opens the organization whose plan covers them on a device with nothing saved", async () => {
     mockLoggedIn();
