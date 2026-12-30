@@ -121,8 +121,12 @@ export const useNewSaveControl = () => {
     };
   }, [handleSave, mustShowTeam, setSaveControlOpen, form]);
 
+  // One from before teams owned workflows is still its maker's alone.
+  const isShared = !!graph?.owner_type && graph.owner_type !== "USER";
   const savedPlace = useWorkPlace(
-    graph && { organizationId: graph.organization_id, teamId: graph.team_id },
+    isShared
+      ? { organizationId: graph.organization_id, teamId: graph.team_id }
+      : null,
   );
 
   useEffect(() => {
