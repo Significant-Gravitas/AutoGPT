@@ -338,6 +338,21 @@ test.each([
   },
 );
 
+test("an organization lost while your role is read is not said to be open", async () => {
+  const members = holdMembersOf(NORTHWIND.id);
+  await switchFrom("/library", /^Northwind/);
+  arrive();
+  await waitFor(() => expect(members.asked()).toBe(1));
+  act(() => useOrgTeamStore.getState().loseOrg(NORTHWIND.id));
+
+  vi.mocked(roleOf).mockClear();
+  members.release();
+  await waitFor(() => expect(roleOf).toHaveBeenCalled());
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+
+  expect(titlesSaid()).toEqual([]);
+});
+
 test("there, back and there again before the flags are read is one switch, from the last page", async () => {
   let answerFlags = () => {};
   const flags = new Promise<void>((resolve) => (answerFlags = resolve));
