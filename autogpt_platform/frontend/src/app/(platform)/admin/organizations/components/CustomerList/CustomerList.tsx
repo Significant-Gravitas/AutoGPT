@@ -12,15 +12,15 @@ import {
 import { useState } from "react";
 import type { SetupFix } from "../CustomerSetups/states";
 import { NoPlanRows } from "./components/NoPlanRows";
-import { SetupRows } from "./components/SetupRows";
+import { CustomerRows } from "./components/CustomerRows";
+import type { Customer } from "./customers";
 import {
   isTabID,
-  putFirst,
   ROWS_AT_A_TIME,
-  sortIntoTabs,
   type TabID,
   TABS,
 } from "./helpers";
+import { useListRows } from "./useListRows";
 import { useNoPlanAccounts } from "./useNoPlanAccounts";
 
 interface Props {
@@ -30,11 +30,15 @@ interface Props {
   onRetry: () => void;
   tab: TabID;
   onTabChange: (tab: TabID) => void;
+  search: string;
+  onSearchChange: (search: string) => void;
   onOpen: (setup: PendingCustomerSetup) => void;
   onFix: (setup: PendingCustomerSetup, fix: SetupFix) => void;
   onSetUp: (email?: string) => void;
   onTurnOn: () => void;
   onTurnOff: (grant: OrgAccessGrantInfo) => void;
+  onOpenCustomer: (customer: Customer) => void;
+  onRenew: (customer: Customer) => void;
   /** The one just saved: first and marked while its receipt is open. */
   newSetupID?: string;
 }
@@ -45,24 +49,28 @@ export function CustomerList({
   onRetry,
   tab,
   onTabChange,
+  search,
+  onSearchChange,
   onOpen,
   onFix,
   onSetUp,
   onTurnOn,
   onTurnOff,
+  onOpenCustomer,
+  onRenew,
   newSetupID,
 }: Props) {
-  const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(ROWS_AT_A_TIME);
   // Its accounts load when the tab is first opened, and its count stays then.
   const [wasNoPlanOpen, setWasNoPlanOpen] = useState(false);
   const noPlan = useNoPlanAccounts({ setups, isEnabled: wasNoPlanOpen });
-  const tabs = setups ? sortIntoTabs(setups) : null;
-  const paging = {
-    search,
-    limit,
-    onMore: () => setLimit(limit + ROWS_AT_A_TIME),
-  };
+  const list = useListRows({ setups, tab, search, limit, newSetupID });
+  const counts = { ...list.counts, "no-plan": noPlan.count };
+
+  function showMore() {
+    setLimit(limit + ROWS_AT_A_TIME);
+    list.loadUpTo(limit + ROWS_AT_A_TIME);
+  }
 
   function changeTab(value: string) {
     if (!isTabID(value)) return;
@@ -71,11 +79,7 @@ export function CustomerList({
     if (value === "no-plan") setWasNoPlanOpen(true);
   }
 
-  function getCount(id: TabID) {
-    return id === "no-plan" ? noPlan.count : tabs?.[id].length;
-  }
-
-  const isCounted = tabs !== null && (tab !== "no-plan" || !!noPlan.count);
+  const isCounted = counts.all !== undefined && counts[tab] !== undefined;
   return (
     <TabsLine value={tab} onValueChange={changeTab} variant="compact">
       <div
@@ -89,7 +93,7 @@ export function CustomerList({
             <TabsLineList key={isCounted ? "counted" : "loading"}>
               {TABS.map(({ id, label }) => (
                 <TabsLineTrigger key={id} value={id}>
-                  {[label, getCount(id)]
+                  {[label, counts[id]]
                     .filter((part) => part !== undefined)
                     .join(" ")}
                 </TabsLineTrigger>
@@ -99,7 +103,7 @@ export function CustomerList({
           <SearchInput
             value={search}
             onChange={(value) => {
-              setSearch(value);
+              onSearchChange(value);
               setLimit(ROWS_AT_A_TIME);
             }}
             placeholder="Find a company"
@@ -113,23 +117,29 @@ export function CustomerList({
           <div className="overflow-hidden rounded-2xl border border-border-base bg-surface">
             {tab === "no-plan" ? (
               <NoPlanRows
-                {...paging}
+                search={search}
+                limit={limit}
+                onMore={showMore}
                 noPlan={noPlan}
                 onSetUp={onSetUp}
                 onTurnOn={onTurnOn}
                 onTurnOff={onTurnOff}
               />
             ) : (
-              <SetupRows
-                {...paging}
+              <CustomerRows
                 tab={tab}
-                setups={tabs ? putFirst(tabs[tab], newSetupID) : undefined}
-                isError={isError}
-                onRetry={onRetry}
+                list={list}
+                areSetupsLoading={!setups && !isError}
+                didSetupsFail={isError}
+                onRetrySetups={onRetry}
+                isSearching={search.trim() !== ""}
+                onMore={showMore}
                 newSetupID={newSetupID}
                 onOpen={onOpen}
                 onFix={onFix}
                 onSetUp={() => onSetUp()}
+                onOpenCustomer={onOpenCustomer}
+                onRenew={onRenew}
               />
             )}
           </div>
