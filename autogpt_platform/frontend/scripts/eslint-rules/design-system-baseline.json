@@ -181,9 +181,6 @@
   "src/app/(platform)/copilot/components/ExpertOnboardingCard/components/OnboardingReview.tsx": {
     "no-restyle": 1
   },
-  "src/app/(platform)/copilot/components/NotificationBanner/NotificationBanner.tsx": {
-    "no-restyle": 2
-  },
   "src/app/(platform)/copilot/components/SuggestedTasks/SuggestedTasksBlock.tsx": {
     "no-restyle": 1
   },
@@ -279,15 +276,6 @@
   },
   "src/app/(platform)/settings/organization/components/OrgRoleSelect/OrgRoleSelect.tsx": {
     "require-static-classes": 1
-  },
-  "src/app/(platform)/settings/organization/components/SharedMemorySection/SharedMemorySection.tsx": {
-    "no-restyle": 2
-  },
-  "src/app/(platform)/settings/organization/components/SharedMemorySection/components/ActiveMemoryList/ActiveMemoryList.tsx": {
-    "no-restyle": 9
-  },
-  "src/app/(platform)/settings/organization/components/SharedMemorySection/components/HeldMemoryReviewQueue/HeldMemoryReviewQueue.tsx": {
-    "no-restyle": 5
   },
   "src/app/(platform)/settings/organization/components/TeamsSection/TeamsSection.tsx": {
     "no-restyle": 8

@@ -2471,7 +2471,7 @@ class TestInvitationAcceptance:
         self.prisma.orgmember.upsert = AsyncMock()
         self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
 
-        with pytest.raises(ValueError, match="at most 50 organizations"):
+        with pytest.raises(fastapi.HTTPException, match="at most 50 organizations"):
             await accept_invitation("tok-abc", user_id=test_user_id)
 
         self.prisma.orgmember.upsert.assert_not_awaited()
@@ -2595,6 +2595,7 @@ class TestInvitationListPending:
         inv.createdAt = FIXED_NOW
         inv.teamIds = []
         self.prisma.orginvitation.find_many = AsyncMock(return_value=[inv])
+        self.prisma.user.find_many = AsyncMock(return_value=[])
 
         resp = client.get("/invitations/pending")
 
