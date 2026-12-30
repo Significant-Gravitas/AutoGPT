@@ -46,7 +46,11 @@ export function usePlanContact() {
     memberCount: members.length,
     viewer,
     canSeeBalance,
-    credits: balanceCents === null ? null : { balanceCents, centsPerDay },
+    // A balance read before the server refused it is still in the cache.
+    credits:
+      canSeeBalance && balanceCents !== null
+        ? { balanceCents, centsPerDay }
+        : null,
     recipients: plan ? whoToAsk(plan, members) : [],
     need: need === "credits" && !canSeeBalance ? null : need,
     seatCount,

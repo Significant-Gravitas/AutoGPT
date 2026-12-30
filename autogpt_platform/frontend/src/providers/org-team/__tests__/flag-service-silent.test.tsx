@@ -62,7 +62,6 @@ vi.mock("nuqs/adapters/next/app", () => ({
   NuqsAdapter: ({ children }: { children: ReactNode }) => children,
 }));
 
-const SURFACE = "copilot";
 // Past the app's 5 s wait for the flag service.
 const LATE_MS = 6_000;
 // The longest the app goes before it asks again.
@@ -95,15 +94,10 @@ function personalOf(userID: string | undefined) {
 
 function Composer() {
   const { teamId, setTeamId, hasTeams, teamRequestInit } =
-    useCreateTeamSelection(SURFACE);
+    useCreateTeamSelection();
   return (
     <>
-      <TeamPicker
-        surfaceKey={SURFACE}
-        hasTeams={hasTeams}
-        value={teamId}
-        onChange={setTeamId}
-      />
+      <TeamPicker hasTeams={hasTeams} value={teamId} onChange={setTeamId} />
       <button onClick={() => void getV1GetUserCredits(teamRequestInit)}>
         Create here
       </button>
@@ -191,7 +185,7 @@ beforeEach(() => {
   created = [];
   window.localStorage.clear();
   storage.set(Key.ACTIVE_ORG, ORG_ID);
-  setLastUsedTeam(ORG_ID, SURFACE, PRIVATE_TEAM.id);
+  setLastUsedTeam(ORG_ID, PRIVATE_TEAM.id);
   signIn("sam");
   useOrgTeamStore.setState(useOrgTeamStore.getInitialState());
   server.use(

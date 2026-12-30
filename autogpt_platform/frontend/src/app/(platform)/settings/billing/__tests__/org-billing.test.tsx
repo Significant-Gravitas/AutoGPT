@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,7 +39,13 @@ beforeEach(() => {
   vi.setSystemTime(TODAY);
 });
 
-afterEach(closeOrgBilling);
+let balanceReads = 0;
+
+afterEach(() => {
+  balanceReads = 0;
+  focusManager.setFocused(undefined);
+  closeOrgBilling();
+});
 
 function usedBy(name: string | null, cents: number): TeamSpend {
   return {
@@ -280,6 +287,63 @@ describe("An organization's plan, for those who look after it", () => {
 
     expect(
       await screen.findByRole("radio", { name: "More credits" }),
+    ).toHaveProperty("checked", true);
+  });
+
+  it("with none left and the plan over, still opens the email its button names", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(ENDED),
+      search: "?tab=you",
+      handlers: [
+        http.get("*/api/credits", () => {
+          balanceReads += 1;
+          return HttpResponse.json({ credits: 0 });
+        }),
+      ],
+    });
+    const button = await screen.findByRole("button", {
+      name: "Email AutoGPT to renew",
+    });
+    await waitFor(() => expect(balanceReads).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await userEvent.setup().click(button);
+
+    expect(
+      await screen.findByRole("radio", { name: "More time" }),
+    ).toHaveProperty("checked", true);
+  });
+
+  it("forgets that none were left once the server refuses the balance", async () => {
+    openOrgBilling({
+      viewer: PRIYA,
+      plan: planOf(),
+      spend: SPEND,
+      handlers: [
+        http.get("*/api/credits", () => {
+          balanceReads += 1;
+          return balanceReads === 1
+            ? HttpResponse.json({ credits: 0 })
+            : HttpResponse.json({ detail: "Not allowed" }, { status: 403 });
+        }),
+      ],
+    });
+    await screen.findByText("$0.00", { selector: "dd" });
+
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("$0.00", { selector: "dd" })).toBeNull(),
+    );
+    expect(balanceReads).toBeGreaterThan(1);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Email AutoGPT" }));
+
+    expect(
+      await screen.findByRole("radio", { name: "More seats" }),
     ).toHaveProperty("checked", true);
   });
 
