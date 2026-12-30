@@ -47,12 +47,13 @@ class OwnerEmail(BaseModel):
     link: str | None = None
     body_format: BodyFormat = BodyFormat.MARKDOWN
     images: list[InlineImage] = Field(default_factory=list, max_length=MAX_IMAGES)
+    sender_name: str | None = None
 
     # Before the length check, so a subject of only whitespace is refused.
-    @field_validator("subject", mode="before")
+    @field_validator("subject", "sender_name", mode="before")
     @classmethod
-    def _one_line(cls, subject: object) -> object:
-        return " ".join(subject.split()) if isinstance(subject, str) else subject
+    def _one_line(cls, value: object) -> object:
+        return " ".join(value.split()) if isinstance(value, str) else value
 
     @field_validator("body")
     @classmethod
@@ -75,6 +76,7 @@ def parse_owner_email(
     link: str | None,
     body_format: BodyFormat,
     images: list[InlineImage] | None = None,
+    sender_name: str | None = None,
 ) -> OwnerEmail:
     """A ValidationError's type is not one the RPC client can rebuild, so it
     crosses as the ValueError the block reports."""
@@ -85,6 +87,7 @@ def parse_owner_email(
             link=link,
             body_format=body_format,
             images=images or [],
+            sender_name=sender_name,
         )
     except ValidationError as e:
         raise ValueError(
@@ -143,7 +146,13 @@ def render_owner_email(message: OwnerEmail) -> OwnerRenderedEmail:
         image.source: f"image-{n}" for n, image in enumerate(message.images, 1)
     }
     body = render_body(message.body, message.body_format, content_ids)
+    sender_name = message.sender_name or "AutoGPT"
     context = {
+        "sender_name": sender_name,
+        "footer": (
+            f"You asked {sender_name} to email you this. "
+            "To stop a scheduled email, turn off its schedule."
+        ),
         "subject": message.subject,
         "content": body.html,
         "content_text": body.text,

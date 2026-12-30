@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 from backend.blocks._base import (
     Block,
@@ -9,6 +10,9 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.blocks._person import PersonUse
+from backend.copilot.constants import AUTOPILOT_NAME, is_copilot_synthetic_id
+from backend.copilot.expert_check import checked_expert
+from backend.data.db_accessors import expert_check_db
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
 from backend.notifications.owner_email_body import (
@@ -18,6 +22,9 @@ from backend.notifications.owner_email_body import (
 )
 from backend.notifications.owner_email_images import fetch_images
 from backend.util.clients import get_notification_manager_client
+
+logger = logging.getLogger(__name__)
+_SENDER_LOOKUP_TIMEOUT_SECONDS = 2
 
 
 class SendEmailToMeBlock(Block):
@@ -94,6 +101,7 @@ class SendEmailToMeBlock(Block):
                 input_data.link or None,
                 input_data.body_format,
                 images,
+                sender_name=await _sender_name(user_id, execution_context),
             )
         except (ValueError, RuntimeError, TimeoutError) as e:
             yield "error", str(e)
@@ -108,7 +116,36 @@ class SendEmailToMeBlock(Block):
         link: str | None,
         body_format: BodyFormat,
         images: list[InlineImage],
+        sender_name: str | None,
     ) -> None:
         await get_notification_manager_client().send_owner_email(
-            user_id, subject, body, link, body_format, images
+            user_id, subject, body, link, body_format, images, sender_name=sender_name
         )
+
+
+async def _sender_name(user_id: str, context: ExecutionContext) -> str | None:
+    if not context.expert_id:
+        if context.graph_id and not is_copilot_synthetic_id(context.graph_id):
+            return "your workflow"
+        return AUTOPILOT_NAME if context.session_id else None
+
+    # A chat turn already checked its expert. A workflow runs outside that turn.
+    check = checked_expert(user_id, context.expert_id)
+    if check is None:
+        try:
+            async with asyncio.timeout(_SENDER_LOOKUP_TIMEOUT_SECONDS):
+                check = await expert_check_db().check_private_expert(
+                    user_id, context.expert_id
+                )
+        except Exception:
+            # A missing name must not cost the user the email.
+            logger.warning(
+                "Could not identify the expert for an owner email", exc_info=True
+            )
+            return None
+    if (check.organization_id, check.team_id) != (
+        context.organization_id,
+        context.team_id,
+    ):
+        return None
+    return check.expert.name

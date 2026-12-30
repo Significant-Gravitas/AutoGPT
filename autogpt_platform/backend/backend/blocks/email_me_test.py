@@ -8,6 +8,7 @@ import asyncio
 import base64
 import threading
 from datetime import UTC, datetime
+from html import escape
 from types import SimpleNamespace
 from typing import Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -19,6 +20,8 @@ from postmarker.exceptions import ClientError
 
 from backend.blocks import email_me
 from backend.blocks.email_me import SendEmailToMeBlock
+from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
+from backend.copilot.expert_check_test import CHECK
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.models import BlockOutputResponse, SetupRequirementsResponse
 from backend.copilot.tools.run_block import RunBlockTool
@@ -123,8 +126,13 @@ def copilot_runtime():
 RUN_SESSION_ID = "email-me-run-session"
 
 
-async def run(input_data: dict, user_id: str = OWNER):
-    session = make_session(user_id=user_id)
+async def run(input_data: dict, user_id: str = OWNER, *, expert_id: str | None = None):
+    session = make_session(
+        user_id=user_id,
+        expert_id=expert_id,
+        organization_id=CHECK.organization_id if expert_id else None,
+        team_id=CHECK.team_id if expert_id else None,
+    )
     session.session_id = RUN_SESSION_ID
     return await RunBlockTool()._execute(
         user_id=user_id,
@@ -146,7 +154,75 @@ async def test_an_ask_in_chat_emails_the_owner_with_no_sign_in_card(postmark):
     assert isinstance(response, BlockOutputResponse)
     assert response.outputs == {"status": ["Email sent to your account address"]}
     assert sent_to(postmark) == [OWNER_ADDRESS]
-    assert postmark.emails.send.call_args.kwargs["Subject"] == "Your digest"
+    sent = _sent(postmark)
+    assert sent["Subject"] == "Your digest"
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM OTTO" in body
+        assert "You asked Otto to email you this." in body
+
+
+async def test_chat_email_names_the_expert_from_the_turn(postmark):
+    hazel = CHECK.model_copy(
+        update={"expert": CHECK.expert.model_copy(update={"name": "Hazel"})}
+    )
+    with sharing_expert_checks(), patch(
+        "backend.copilot.tools.helpers._bills_own_wallet", AsyncMock(return_value=True)
+    ):
+        remember_expert_check(OWNER, hazel.expert.id, hazel)
+        await run({"subject": "Digest", "body": "News"}, expert_id=hazel.expert.id)
+
+    sent = _sent(postmark)
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM HAZEL" in body
+        assert "You asked Hazel to email you this." in body
+        assert "turn off its schedule" in body
+
+
+@pytest.mark.parametrize(
+    "expert_id, team_id, sender",
+    [
+        (None, CHECK.team_id, "your workflow"),
+        (CHECK.expert.id, CHECK.team_id, "A&B <News>"),
+        (CHECK.expert.id, "another-team", "AutoGPT"),
+        ("missing", CHECK.team_id, "AutoGPT"),
+    ],
+)
+async def test_workflow_email_uses_only_its_own_expert(
+    postmark, monkeypatch, expert_id, team_id, sender
+):
+    lookup = AsyncMock(
+        return_value=CHECK.model_copy(
+            update={"expert": CHECK.expert.model_copy(update={"name": "A&B\n<News>"})}
+        )
+    )
+    if expert_id == "missing":
+        lookup.side_effect = TimeoutError()
+    db = SimpleNamespace(check_private_expert=lookup)
+    monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
+    context = ExecutionContext(
+        user_id=OWNER,
+        graph_id="workflow",
+        expert_id=expert_id,
+        organization_id=CHECK.organization_id,
+        team_id=team_id,
+    )
+    block = SendEmailToMeBlock()
+    results = [
+        output
+        async for output in block.run(
+            block.Input(subject="Digest", body="News"),
+            user_id=OWNER,
+            execution_context=context,
+        )
+    ]
+
+    assert results == [("status", "Email sent to your account address")]
+    sent = _sent(postmark)
+    assert f"FROM {escape(sender.upper())}" in sent["HtmlBody"]
+    assert f"You asked {escape(sender)} to email you this." in sent["HtmlBody"]
+    assert f"You asked {sender} to email you this." in sent["TextBody"]
+    if expert_id:
+        lookup.assert_awaited_once_with(OWNER, expert_id)
 
 
 @pytest.mark.parametrize(
