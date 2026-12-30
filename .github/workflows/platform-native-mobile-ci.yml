@@ -67,7 +67,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Python and the dependencies
-        uses: $/.github/actions/platform-python-setup
+        uses: ./.github/actions/platform-python-setup
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: autogpt_platform/frontend/package.json

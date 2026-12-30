@@ -94,6 +94,7 @@ jobs:
             echo "name=poetry" >> "$GITHUB_OUTPUT"
           fi
 
+      # From this workflow's own commit; the publisher's may not have this action.
       - name: Set up Python and the dependencies
         if: steps.package-manager.outputs.name == 'uv'
         uses: $/.github/actions/platform-python-setup

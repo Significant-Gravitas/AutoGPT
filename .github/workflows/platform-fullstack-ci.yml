@@ -92,7 +92,7 @@ jobs:
       # ------------------------ Backend setup ------------------------
 
       - name: Set up Backend - Set up Python and the dependencies
-        uses: $/.github/actions/platform-python-setup
+        uses: ./.github/actions/platform-python-setup
 
       - name: Test full-stack report validators
         working-directory: autogpt_platform/backend
@@ -111,7 +111,7 @@ jobs:
             --junitxml="$RUNNER_TEMP/fullstack-validator-results/playwright-validator-tests.xml"
 
       - name: Set up Backend - Generate Prisma client
-        uses: $/.github/actions/generate-prisma-client
+        uses: ./.github/actions/generate-prisma-client
 
       - name: Set up Frontend - Export OpenAPI schema from Backend
         working-directory: autogpt_platform/backend
