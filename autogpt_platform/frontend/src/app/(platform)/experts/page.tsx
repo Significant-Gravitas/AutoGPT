@@ -1,5 +1,6 @@
 "use client";
 
+import { OrganizationTabTitle } from "@/app/(platform)/components/OrganizationTabTitle/OrganizationTabTitle";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { InstallWorkflowPicker } from "@/components/molecules/InstallWorkflowPicker/InstallWorkflowPicker";
@@ -71,9 +72,12 @@ export default function TeamPage() {
   const ownOnlyFilter = isOwnOnlyFilter(roster.filter)
     ? getFilterLabel(roster.filter)
     : null;
+  // Then nobody knows whether one of them matches.
+  const isTeamMissing = teamSection.isError && !teamSection.permissions;
   const isTeamShown =
     teamSection.team !== null &&
     (!roster.isNarrowed ||
+      isTeamMissing ||
       ownOnlyFilter !== null ||
       visibleTeamExperts.length > 0);
   const isEmpty = !isLoading && !isError && hiredExperts.length === 0;
@@ -108,6 +112,7 @@ export default function TeamPage() {
 
   return (
     <div className="flex w-full">
+      <OrganizationTabTitle page="Experts" />
       <main className={cn(MAIN_CLASS, "min-w-0 flex-1")}>
         <TeamPageHeader
           experts={hiredExperts}

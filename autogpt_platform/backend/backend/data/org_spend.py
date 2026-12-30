@@ -16,11 +16,11 @@ from datetime import datetime
 
 from prisma.enums import CreditTransactionType
 from prisma.types import OrgCreditTransactionWhereInput
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.data.db import prisma
 from backend.data.model import SpendViewKind
-from backend.data.org_people import person_names, team_names
+from backend.data.org_people import NamedTeam, named_teams, person_names
 from backend.data.spend_view import SpendView
 
 
@@ -35,6 +35,11 @@ class PersonSpend(BaseModel):
 class TeamSpend(BaseModel):
     team_id: str | None
     team_name: str | None
+    team_is_private: bool = Field(
+        default=False,
+        description="Whether the team it names is private, also for a reader who isn't "
+        "in it and finds it in no list of teams.",
+    )
     # Whether the bucket counts everyone's charges there, or only the reader's.
     includes_everyone: bool
     total_spent: int
@@ -67,7 +72,7 @@ async def get_org_spend(
         person_names(
             {row.get("initiatedByUserId") for row in rows}, view.organization_id
         ),
-        team_names({row.get("teamId") for row in rows}, view.organization_id),
+        named_teams({row.get("teamId") for row in rows}, view.organization_id),
     )
     by_team: dict[str | None, list[PersonSpend]] = defaultdict(list)
     for row in rows:
@@ -119,13 +124,14 @@ def _spend_where(
 def _bucket(
     view: SpendView,
     team_id: str | None,
-    team_name: str | None,
+    team: NamedTeam | None,
     people: list[PersonSpend],
 ) -> TeamSpend:
     people.sort(key=lambda person: person.total_spent, reverse=True)
     return TeamSpend(
         team_id=team_id,
-        team_name=team_name,
+        team_name=team.name if team else None,
+        team_is_private=team is not None and team.is_private,
         includes_everyone=view.every_charge
         or (team_id is not None and team_id in view.team_ids),
         total_spent=sum(person.total_spent for person in people),
