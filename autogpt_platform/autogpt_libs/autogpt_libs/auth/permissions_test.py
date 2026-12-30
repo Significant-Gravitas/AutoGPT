@@ -87,6 +87,12 @@ _ORG_EXPECTED: dict[OrgAction, dict[str, bool]] = {
         "billing_manager": False,
         "member": False,
     },
+    OrgAction.VIEW_INVITATIONS: {
+        "owner": True,
+        "admin": True,
+        "billing_manager": True,
+        "member": False,
+    },
     OrgAction.MANAGE_WORKSPACES: {
         "owner": True,
         "admin": True,

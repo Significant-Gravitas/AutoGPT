@@ -6,7 +6,7 @@ export function getPageName(pathname: string, expertsName: string) {
       return "Workflows";
     case "/artifacts":
       return "Files";
-    case "/team":
+    case "/experts":
       return expertsName;
     case "/teams":
       return "All teams";

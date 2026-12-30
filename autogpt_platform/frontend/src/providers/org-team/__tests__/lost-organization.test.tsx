@@ -7,8 +7,8 @@ import {
   groupedRead,
   type SidebarChat,
 } from "@/components/layout/AppSidebar/components/RecentChats/__tests__/sidebarBackend";
+import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
 import { Toaster } from "@/components/molecules/Toast/toaster";
-import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
@@ -309,7 +309,7 @@ function openTheApp({ withAccountMenu = false, also }: OpenOptions = {}) {
 // Signing back in opens it afresh, on whatever answer it has cached.
 function AccountMenuWhileSignedIn() {
   const user = useAuthStore((state) => state.user);
-  return user ? <AccountMenuOrgList /> : null;
+  return user ? <SwitchToList person={{}} onSwitch={() => {}} /> : null;
 }
 
 async function passTime(ms: number) {

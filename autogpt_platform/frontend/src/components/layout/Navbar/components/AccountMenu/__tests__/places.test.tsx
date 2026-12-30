@@ -235,8 +235,6 @@ test("an owner sees their organization first, then where else they can go, then 
   ]);
   expect(within(menu).getByText("Nicholas · nicholas@acme.com")).toBeDefined();
   expect(ownLinks(menu)).toEqual(["Your settings"]);
-  // Everything is in this one menu.
-  expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
 });
 
 const MEMBERS_PLAN = "Team plan · 12 members";
@@ -376,6 +374,10 @@ test("the way to settings stays when the role and the plan can't be read", async
   await openMenu();
 
   expect(await within(card()).findByText("12 members")).toBeDefined();
+  // The role has failed too, once nothing in the card is on its way.
+  await waitFor(() =>
+    expect(card().querySelector(".animate-pulse")).toBeNull(),
+  );
   await waitFor(() =>
     expect(words(within(card()).getAllByRole("link"))).toEqual([
       "Acme settings",
@@ -613,14 +615,29 @@ test("a menu opened before the list loaded places the person once it has", async
   expect(card().getAttribute("aria-current")).toBe("true");
 });
 
-test("someone in no organization keeps today's menu", async () => {
+test("someone in no organization reads that they are on their own, and can create one", async () => {
   inPlaces(OWN, [OWN]);
   const menu = await openMenu();
 
-  expect(within(menu).getByTestId("account-menu-org-trigger")).toBeDefined();
-  expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
+  expect(within(card()).getByText("Nicholas")).toBeDefined();
+  expect(within(card()).getByText("Personal · just you")).toBeDefined();
+  expect(
+    await screen.findByRole("button", { name: "Create organization" }),
+  ).toBeDefined();
   expect(screen.queryByText("Switch to")).toBeNull();
-  expect(screen.queryByText("Personal · just you")).toBeNull();
+  expect(ownLinks(menu)).toEqual(["Profile", "Settings", "Billing"]);
+});
+
+test("on a phone, with no chip, someone in no organization finds the same in their menu", async () => {
+  inPlaces(OWN, [OWN]);
+  const menu = await openMenu({ isPhone: true });
+
+  expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
+  expect(within(menu).getByText("Personal")).toBeDefined();
+  expect(
+    await screen.findByRole("button", { name: "Create organization" }),
+  ).toBeDefined();
+  expect(ownLinks(menu)).toEqual(["Profile", "Settings", "Billing"]);
 });
 
 test("on a phone it is only about the person, because the page's chip switches", async () => {
@@ -630,7 +647,6 @@ test("on a phone it is only about the person, because the page's chip switches",
   expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
   expect(ownLinks(menu)).toEqual(["Your settings"]);
   expect(screen.queryByText("Switch to")).toBeNull();
-  expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
 });
 
 test("on a phone it offers to load the organizations again, as there is no chip then", async () => {
@@ -647,5 +663,4 @@ test("with organizations off, nothing about them shows", async () => {
 
   expect(within(menu).getByTestId("account-menu-user-email")).toBeDefined();
   expect(screen.queryByText("Switch to")).toBeNull();
-  expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
 });

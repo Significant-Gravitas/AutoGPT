@@ -116,7 +116,7 @@ test("a switch opens the organization's Home, says where you are, and offers the
 
 test.each([
   ["/artifacts", "Open Files"],
-  ["/team", "Open Experts"],
+  ["/experts", "Open Experts"],
   ["/teams", "Open All teams"],
 ])("from %s the message offers '%s'", async (path, label) => {
   await switchFrom(path, /^Northwind/);

@@ -1,7 +1,7 @@
 import { getGetV2ListWorkspacesQueryOptions } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { Providers } from "@/app/providers";
 import { useTeamPlacesNav } from "@/components/layout/AppSidebar/components/TeamPlacesNav/useTeamPlacesNav";
-import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
+import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useLibraryAgents } from "@/hooks/useLibraryAgents/useLibraryAgents";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -172,7 +172,7 @@ function App() {
   const { enterJoinedOrganization } = useEnterJoinedOrganization();
   return (
     <>
-      <AccountMenuOrgList />
+      <SwitchToList person={{}} onSwitch={() => {}} />
       <ul aria-label="Workflows">
         {agents.map((agent) => (
           <li key={agent.id}>{agent.name}</li>

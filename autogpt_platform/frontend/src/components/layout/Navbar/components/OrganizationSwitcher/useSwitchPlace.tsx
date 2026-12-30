@@ -13,7 +13,7 @@ import { roleOf } from "./helpers";
 const PAGES_EVERYWHERE: Record<string, string> = {
   "/library": "Open Workflows",
   "/artifacts": "Open Files",
-  "/team": "Open Experts",
+  "/experts": "Open Experts",
   "/teams": "Open All teams",
 };
 
