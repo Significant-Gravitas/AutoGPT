@@ -47,6 +47,16 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
   };
 });
 
+const WAITING = {
+  id: "inv-1",
+  email: "mei@acme.test",
+  is_admin: false,
+  is_billing_manager: false,
+  team_ids: [],
+  created_at: new Date(),
+  expires_at: new Date(Date.now() + 5 * 86_400_000),
+};
+
 const PAYMENTS_OFF = {
   ...TEAM_PLAN,
   state: "not_required" as const,
@@ -286,6 +296,75 @@ describe("Handing the organization over", () => {
     ).toBeDefined();
   });
 
+  // The server hands it over, but its answer doesn't arrive.
+  function loseTheAnswer(canReadMembers: () => boolean) {
+    let isHandedOver = false;
+    server.use(
+      http.post("*/api/orgs/:orgId/transfer-ownership", () => {
+        isHandedOver = true;
+        return HttpResponse.json({ detail: "Bad gateway" }, { status: 502 });
+      }),
+      http.get("*/api/orgs/:orgId/members", () =>
+        isHandedOver && !canReadMembers()
+          ? HttpResponse.json({ detail: "Down" }, { status: 500 })
+          : HttpResponse.json(
+              [OWNER_MEMBER, ADMIN_MEMBER].map((member) => ({
+                ...member,
+                is_owner:
+                  member === (isHandedOver ? ADMIN_MEMBER : OWNER_MEMBER),
+              })),
+            ),
+      ),
+    );
+  }
+
+  it("is finished when only the answer got lost", async () => {
+    serveOrg([OWNER_MEMBER, ADMIN_MEMBER]);
+    loseTheAnswer(() => true);
+    render(<OrganizationSettingsPage />);
+    const dialog = await openHandover();
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Make Adam the owner" }),
+    );
+    expect(
+      await screen.findByRole("region", { name: "Adam owns Acme Inc now" }),
+    ).toBeDefined();
+  });
+
+  it("says when it isn't known, and checks again", async () => {
+    let canRead = false;
+    serveOrg([OWNER_MEMBER, ADMIN_MEMBER]);
+    loseTheAnswer(() => canRead);
+    render(<OrganizationSettingsPage />);
+    const dialog = await openHandover();
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Make Adam the owner" }),
+    );
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "We don't know whether Acme Inc was handed over.",
+    );
+    expect(dialog.queryByRole("button", { name: "Try again" })).toBeNull();
+
+    canRead = true;
+    await userEvent.click(dialog.getByRole("button", { name: "Check again" }));
+    expect(
+      await screen.findByRole("region", { name: "Adam owns Acme Inc now" }),
+    ).toBeDefined();
+  });
+
+  it("speaks of no credits while the plan isn't known", async () => {
+    serveOrg([OWNER_MEMBER, ADMIN_MEMBER]);
+    server.use(
+      http.get("*/api/orgs/:orgId/plan", () =>
+        HttpResponse.json({ detail: "Down" }, { status: 400 }),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+    const dialog = await openHandover();
+    expect(lines(dialog)).toHaveLength(4);
+    expect(dialog.queryByText(/credit/)).toBeNull();
+  });
+
   it("isn't offered by an admin", async () => {
     serveOrg(membersViewedAs(ADMIN_MEMBER, [PLAIN_MEMBER]));
     render(<OrganizationSettingsPage />);
@@ -417,6 +496,7 @@ describe("Leaving", () => {
       "Your chats, files and experts in Acme IncWith what Otto remembers of you there.Deleted",
       "Your runs, schedules, triggers and templatesDeleted",
       "Your own connections and API keys in Acme IncAnything built on the keys stops working.Deleted",
+      "Invitations you sent that nobody has acceptedTaken backDeleted",
       "Workflows only you can openTheir Marketplace listings go too.Deleted",
       "Workflows other people useThey go to the owner or a teammateStay at Acme Inc",
       "Your personal account, and everything in itStay yours",
@@ -478,12 +558,13 @@ describe("Leaving", () => {
   });
 
   it.each([
-    ["Adam", ADMIN_MEMBER, true],
-    ["Billy", BILLING_MEMBER, false],
+    ["Adam", ADMIN_MEMBER, [WAITING], true],
+    ["Adam", ADMIN_MEMBER, [], false],
+    ["Billy", BILLING_MEMBER, [WAITING], true],
   ])(
     "sends %s, who has a role, to the owner",
-    async (name, viewer, invites) => {
-      serveOrg(membersViewedAs(viewer));
+    async (name, viewer, orgInvitations, mayHaveInvited) => {
+      serveOrg(membersViewedAs(viewer), { orgInvitations });
       render(<OrganizationSettingsPage />);
       const panel = await open(name);
       expect(
@@ -504,7 +585,7 @@ describe("Leaving", () => {
         lines(dialog).includes(
           "Invitations you sent that nobody has acceptedTaken backDeleted",
         ),
-      ).toBe(invites);
+      ).toBe(mayHaveInvited);
     },
   );
 });

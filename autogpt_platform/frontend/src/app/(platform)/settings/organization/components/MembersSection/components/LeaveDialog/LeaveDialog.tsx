@@ -2,6 +2,7 @@
 
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
+import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
@@ -19,6 +20,8 @@ interface Props {
   leaver: OrgMemberResponse;
   owner: OrgMemberResponse;
   members: OrgMemberResponse[];
+  // Undefined where the leaver can't read them.
+  invitations: InvitationResponse[] | undefined;
   isOpen: boolean;
   onClose: () => void;
 }
@@ -30,6 +33,7 @@ export function LeaveDialog({
   leaver,
   owner,
   members,
+  invitations,
   isOpen,
   onClose,
 }: Props) {
@@ -60,7 +64,11 @@ export function LeaveDialog({
             You can&apos;t leave by yourself yet.{" "}
             {whoCanRemove(leaver, members, ownerName)} When that happens:
           </Text>
-          <Outcomes outcomes={leavingOutcomes(leaver, org.name)} />
+          <Outcomes
+            // An invitation doesn't say who sent it, and somebody who sent
+            // one as an admin may be none by now.
+            outcomes={leavingOutcomes(org.name, invitations?.length !== 0)}
+          />
           <Text variant="small" tone="muted">
             The button opens an email to {ownerName}. Nothing is removed until{" "}
             {ownerName} does it.
