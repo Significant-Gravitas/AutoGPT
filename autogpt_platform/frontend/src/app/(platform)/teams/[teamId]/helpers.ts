@@ -17,7 +17,7 @@ export function isTeamUnavailable(error: unknown) {
 }
 
 /** Under the team's name: what it is for. Someone looking in at a private team
- *  isn't told that, and reads how much is in it. */
+ *  isn't told that, and reads how much is in it, each part on one line. */
 export function describeTeamPlace(team: TeamResponse, orgName: string) {
   const purpose = team.description?.trim();
   if (purpose) return purpose;
@@ -29,6 +29,7 @@ export function describeTeamPlace(team: TeamResponse, orgName: string) {
     formatWorkflows(team),
   ]
     .filter(Boolean)
+    .map((part) => part.replaceAll(" ", "\u00a0"))
     .join(" · ");
 }
 
