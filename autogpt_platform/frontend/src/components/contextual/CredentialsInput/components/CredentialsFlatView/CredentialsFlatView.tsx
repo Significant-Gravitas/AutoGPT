@@ -1,5 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { serviceLabelFromIcon } from "@/components/contextual/IntegrationsPanel/helpers";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
 import {
   BlockIOCredentialsSubSchema,
@@ -147,7 +148,7 @@ export function CredentialsFlatView({
       <ConnectionPicker
         place={place}
         provider={provider}
-        serviceName={displayName}
+        serviceName={serviceLabelFromIcon(provider)}
         connections={credentials}
         selected={selectedCredential}
         isOptional={isOptional}

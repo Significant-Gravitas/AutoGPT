@@ -131,7 +131,7 @@ export function ConnectionPicker({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
-          className="max-h-80 w-(--radix-dropdown-menu-trigger-width) overflow-y-auto"
+          className="max-h-96 w-(--radix-dropdown-menu-trigger-width) overflow-y-auto"
         >
           {GROUPS.map((whose) => {
             const own = connections.filter((each) => whoseIs(each) === whose);
