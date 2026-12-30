@@ -28,14 +28,20 @@ interface ConnectOwnerChoice extends ReturnType<typeof useConnectOwners> {
   /** The choices are open, rather than one row that says what was chosen. */
   isAsking: boolean;
   setIsAsking: (isAsking: boolean) => void;
+  isForOthers: boolean;
 }
 
 const ConnectOwnerContext = createContext<ConnectOwnerChoice | null>(null);
 
-interface Props {
+export interface AskWhose {
   orgID: string;
   /** Answers the question before it is asked, for a team's own page. */
   preset: ConnectOwner | null;
+  /** It is for a team's expert, which never uses anybody's own. */
+  isForOthers?: boolean;
+}
+
+interface Props extends AskWhose {
   onChange: (owner: ConnectOwner) => void;
   children: ReactNode;
 }
@@ -44,6 +50,7 @@ interface Props {
 export function ConnectOwnerProvider({
   orgID,
   preset,
+  isForOthers = false,
   onChange,
   children,
 }: Props) {
@@ -62,6 +69,7 @@ export function ConnectOwnerProvider({
         },
         isAsking,
         setIsAsking,
+        isForOthers,
       }}
     >
       {children}

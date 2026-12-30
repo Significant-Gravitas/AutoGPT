@@ -7,7 +7,11 @@ import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/cre
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
-import { JUST_YOU, type ConnectOwner } from "./owner/ConnectOwner";
+import {
+  JUST_YOU,
+  type AskWhose,
+  type ConnectOwner,
+} from "./owner/ConnectOwner";
 import {
   sayStillYours,
   useGiveNewConnection,
@@ -28,7 +32,7 @@ interface Args {
   initialProviderId?: string | null;
   /** Opens with the service search already filled in. */
   initialQuery?: string;
-  askWhose?: { orgID: string; preset: ConnectOwner | null };
+  askWhose?: AskWhose;
   onGiven?: (connection: SharedCredentialMeta, owner: ConnectOwner) => void;
 }
 

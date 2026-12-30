@@ -9,10 +9,6 @@ import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamE
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Text } from "@/components/atoms/Text/Text";
 import {
-  describeNeeds,
-  whoCanConnect,
-} from "@/components/contextual/ExpertConnections/helpers";
-import {
   expertPastel,
   getExpertTopicHex,
 } from "@/components/molecules/ExpertAvatar/colors";
@@ -25,10 +21,8 @@ interface Props {
   expert: TeamExpert;
   team: TeamResponse;
   permissions: TeamExpertPermissions;
-  needed: string[];
-  // Nobody has connected one of them, and the person can't.
-  isWaiting: boolean;
-  adminNames: string[];
+  // "Needs Google", or null.
+  needs: string | null;
   isReadOnly: boolean;
   onOpenConnections: () => void;
 }
@@ -37,9 +31,7 @@ export function TeamExpertRow({
   expert,
   team,
   permissions,
-  needed,
-  isWaiting,
-  adminNames,
+  needs,
   isReadOnly,
   onOpenConnections,
 }: Props) {
@@ -106,8 +98,7 @@ export function TeamExpertRow({
                 : `What ${expert.name} can use`
             }
             providers={expert.connected_providers}
-            needs={describeNeeds(needed)}
-            whoCan={isWaiting ? whoCanConnect(adminNames) : null}
+            needs={needs}
             canChoose={permissions.can_manage}
             onOpen={onOpenConnections}
           />

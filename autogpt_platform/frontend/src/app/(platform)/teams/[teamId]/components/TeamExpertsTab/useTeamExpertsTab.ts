@@ -6,7 +6,10 @@ import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { okData } from "@/app/api/helpers";
-import { neededProviders } from "@/components/contextual/ExpertConnections/helpers";
+import {
+  describeNeedsFor,
+  neededProviders,
+} from "@/components/contextual/ExpertConnections/helpers";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
@@ -53,21 +56,16 @@ export function useTeamExpertsTab({ orgID, team }: Args) {
     isError,
     retry,
     managed: isReader ? whoManages(team.name, admins) : null,
-    adminNames: admins.map(firstName),
     isReadOnly,
-    neededBy: (expert: TeamExpert) => {
-      const needed = neededProviders(expert);
-      return {
-        needed,
-        isWaiting:
-          !canConnect &&
-          areConnectionsKnown &&
-          needed.some(
-            (provider) =>
-              !connected.some((connection) => connection.provider === provider),
-          ),
-      };
-    },
+    needsOf: (expert: TeamExpert) =>
+      describeNeedsFor({
+        needed: neededProviders(expert),
+        connected: connected.map(({ provider }) => provider),
+        adminNames: admins.map(firstName),
+        canChoose: permissions?.can_manage ?? false,
+        // Until it is known what there is, nobody is told whom to ask.
+        canConnect: canConnect || !areConnectionsKnown,
+      }),
     opened: experts?.find((expert) => expert.id === openedID) ?? null,
     openings,
     isOpen,

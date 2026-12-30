@@ -2,8 +2,15 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getGetV1ListProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
-import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import {
+  getGetV1ListCredentialsMockHandler,
+  getGetV1ListProvidersMockHandler,
+} from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
+import {
+  getGetV2GetOrganizationPlanStatusMockHandler,
+  getGetV2ListWorkspacesMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -108,7 +115,7 @@ describe("What a team's expert can use", () => {
     openTab();
     const quinn = await row();
     expect(await quinn.findByAltText("Stripe")).toBeDefined();
-    expect(quinn.getByText("Needs Google")).toBeDefined();
+    expect(quinn.getByRole("button", { name: /Needs Google$/ })).toBeDefined();
     expect(quinn.queryByText(/can connect it/)).toBeNull();
     expect(
       await screen.findByText(
@@ -129,7 +136,9 @@ describe("What a team's expert can use", () => {
       uses: {},
     });
     const quinn = await row();
-    expect(quinn.getByText("Needs 3 connections")).toBeDefined();
+    expect(
+      quinn.getByRole("button", { name: /Needs 3 connections$/ }),
+    ).toBeDefined();
     expect(quinn.getAllByRole("img", { name: /^(?!Quinn)/ })).toHaveLength(5);
     expect(quinn.getByText("+2")).toBeDefined();
   });
@@ -144,7 +153,9 @@ describe("What a team's expert can use", () => {
     expect(
       await (
         await row()
-      ).findByText("Needs Google. Nadia or Lee can connect it."),
+      ).findByRole("button", {
+        name: /Needs Google\. Nadia or Lee can connect it\.$/,
+      }),
     ).toBeDefined();
     const sheet = await openSheet(/Needs Google/, "What Quinn can use");
     expect(
@@ -184,30 +195,20 @@ describe("What a team's expert can use", () => {
     const slack = sheet.getByRole("switch", { name: /can use Slack/ });
     expect(slack.getAttribute("aria-checked")).toBe("false");
     await userEvent.click(slack);
-    await waitFor(() =>
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: "Quinn can use Slack",
-          description: "Acme keeps it either way.",
-        }),
-      ),
-    );
     expect(slack.getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(switched).toHaveLength(1));
 
     const stripe = sheet.getByRole("switch", { name: /can use Stripe/ });
     await userEvent.click(stripe);
     await waitFor(() =>
-      expect(toastSpy).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          title: "Quinn no longer uses Stripe",
-          description: "Design keeps it.",
-        }),
-      ),
+      expect(switched).toEqual([
+        [SLACK.id, "on"],
+        [STRIPE.id, "off"],
+      ]),
     );
-    expect(switched).toEqual([
-      [SLACK.id, "on"],
-      [STRIPE.id, "off"],
-    ]);
+    expect(stripe.getAttribute("aria-checked")).toBe("false");
+    // The switch says it; no message does.
+    expect(toastSpy).not.toHaveBeenCalled();
     // Its workflow needs Stripe, which is there to be switched on again.
     expect(
       within(sheet.getByRole("listitem", { name: "Stripe" })).getByText(
@@ -229,12 +230,128 @@ describe("What a team's expert can use", () => {
     const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
     const slack = await sheet.findByRole("switch", { name: /can use Slack/ });
     await userEvent.click(slack);
-    await waitFor(() =>
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Couldn't change what Quinn uses" }),
-      ),
+    expect((await sheet.findByRole("alert")).textContent).toBe(
+      "Couldn't change what Quinn uses. Please try again.",
     );
     expect(slack.getAttribute("aria-checked")).toBe("false");
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("tells a member who can turn on what is there already", async () => {
+    signInAs(GRACE);
+    openTab(
+      {
+        permissions: READS,
+        experts: [{ ...QUINN, workflows: [workflow("Refunds", ["stripe"])] }],
+        uses: { [QUINN.id]: [] },
+      },
+      DESIGN,
+    );
+    expect(
+      await (
+        await row()
+      ).findByRole("button", {
+        name: "Needs Stripe. Nadia can turn it on.",
+      }),
+    ).toBeDefined();
+  });
+
+  it("says no more than what is needed when it is several", async () => {
+    signInAs(GRACE);
+    openTab({ permissions: READS, uses: { [QUINN.id]: [] } }, DESIGN);
+    const line = await (
+      await row()
+    ).findByRole("button", { name: "Needs Google and Stripe" });
+    expect(line).toBeDefined();
+  });
+
+  it("only turns off once the organization's plan has ended", async () => {
+    server.use(
+      getGetPlatformConfigMockHandler({ payment_enabled: true }),
+      getGetV2GetOrganizationPlanStatusMockHandler({
+        org_id: "org-acme",
+        org_name: "Acme",
+        state: "ended",
+        ends_at: new Date("2026-12-21T00:00:00Z"),
+        full_access_until: null,
+        owner_name: "Nicholas",
+        can_renew: true,
+      }),
+    );
+    openTab();
+    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    const slack = await sheet.findByRole("switch", { name: /can use Slack/ });
+    await waitFor(() => expect(slack).toHaveProperty("disabled", true));
+    expect(
+      sheet.getByRole("switch", { name: /can use Stripe/ }),
+    ).toHaveProperty("disabled", false);
+    expect(
+      sheet.getByText(
+        "Acme's plan ended on Dec 20, so nothing new can be turned on until it's renewed. Turning one off still works.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("offers the person's own first, and gives it to the team for this expert", async () => {
+    const connections = [STRIPE, SLACK];
+    const switched = openTab({ connections });
+    const mine = {
+      ...connection("mine-1", "google", {
+        type: "oauth2",
+        username: NADIA.email,
+      }),
+      is_managed: false,
+    };
+    const sent: unknown[] = [];
+    server.use(
+      getGetV1ListCredentialsMockHandler([mine]),
+      http.post(
+        "*/api/integrations/credentials/:id/give",
+        async ({ params, request }) => {
+          sent.push([params.id, await request.json()]);
+          connections.push(mine);
+          return HttpResponse.json({ given: true, credential: mine });
+        },
+      ),
+    );
+    const sheet = await openSheet(/Needs Google/, "What can Quinn use?");
+    await userEvent.click(
+      within(await sheet.findByRole("region", { name: "Google" })).getByRole(
+        "button",
+        { name: "Connect for Design" },
+      ),
+    );
+    const get = within(
+      await screen.findByRole("dialog", { name: "Get Google for Design" }),
+    );
+    expect(get.getByText("Signs in as you")).toBeDefined();
+    await userEvent.click(
+      get.getByRole("button", { name: `Give ${NADIA.email}` }),
+    );
+    const give = within(
+      await screen.findByRole("dialog", {
+        name: `Give ${NADIA.email} to Design?`,
+      }),
+    );
+    expect(
+      give.getByText("All 9 members of Design will act as you at Google"),
+    ).toBeDefined();
+    expect(sent).toEqual([]);
+    await userEvent.click(
+      give.getByRole("button", { name: "Give it to Design" }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Design has Google, signed in as ${NADIA.email}`,
+          description: "Quinn can use it.",
+        }),
+      ),
+    );
+    expect(sent).toEqual([
+      ["mine-1", { team_id: DESIGN.id, confirm_sign_in: true }],
+    ]);
+    expect(switched).toEqual([["mine-1", "on"]]);
   });
 
   it("connects what is missing for the team, and lets the expert use it", async () => {
@@ -278,6 +395,12 @@ describe("What a team's expert can use", () => {
     const dialog = within(
       await screen.findByRole("dialog", { name: "Connect a service" }),
     );
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Change" }),
+    );
+    expect(
+      within(dialog.getByRole("radiogroup")).queryByText("Just you"),
+    ).toBeNull();
     await userEvent.type(
       await dialog.findByLabelText("Name"),
       "Sales pipeline",

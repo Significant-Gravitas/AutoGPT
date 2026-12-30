@@ -15,7 +15,7 @@ export function neededProviders(
 }
 
 /** "Needs Google", "Needs Google and Webflow", "Needs 3 connections". */
-export function describeNeeds(providers: string[]) {
+function describeNeeds(providers: string[]) {
   if (providers.length === 0) return null;
   if (providers.length > 2) return `Needs ${providers.length} connections`;
   return `Needs ${providers.map(serviceLabelFromIcon).join(" and ")}`;
@@ -33,12 +33,40 @@ export function whatWaits(workflows: ExpertWorkflowRef[], provider: string) {
     : `${waiting[0]} waits for it.`;
 }
 
-/** "Nadia can connect it", "Nadia or Lee can connect it": for somebody who
+/** "Nadia can connect it.", "Nadia or Lee can turn it on.": for somebody who
  *  can't. */
-export function whoCanConnect(adminNames: string[]) {
+export function whoCan(
+  adminNames: string[],
+  what: "connect it" | "turn it on",
+) {
   const names =
     adminNames.length === 0 || adminNames.length > 2
       ? "A team admin"
       : adminNames.join(" or ");
-  return `${names} can connect it.`;
+  return `${names} can ${what}.`;
+}
+
+interface NeedsArgs {
+  needed: string[];
+  /** The services the team or the organization has. */
+  connected: string[];
+  adminNames: string[];
+  canChoose: boolean;
+  canConnect: boolean;
+}
+
+/** "Needs Google", and for one service who can help with it, when the person
+ *  can't. */
+export function describeNeedsFor({
+  needed,
+  connected,
+  adminNames,
+  canChoose,
+  canConnect,
+}: NeedsArgs) {
+  const needs = describeNeeds(needed);
+  if (!needs || needed.length > 1) return needs;
+  const isThere = connected.includes(needed[0]);
+  if (isThere ? canChoose : canConnect) return needs;
+  return `${needs}. ${whoCan(adminNames, isThere ? "turn it on" : "connect it")}`;
 }

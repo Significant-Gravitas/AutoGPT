@@ -13,6 +13,8 @@ interface Props {
     SharedCredentialMeta,
     "provider" | "service" | "service_name" | "service_icon"
   >;
+  /** In place of the service's name. */
+  title?: string;
   detail: string;
   /** Beside the name, such as "Quinn needs it". */
   mark?: ReactNode;
@@ -22,8 +24,14 @@ interface Props {
 
 /** A connection a team or an organization owns: the service, then which
  *  account it is and who uses it. */
-export function ConnectionRow({ connection, detail, mark, children }: Props) {
-  const name = serviceName(connection);
+export function ConnectionRow({
+  connection,
+  title,
+  detail,
+  mark,
+  children,
+}: Props) {
+  const name = title ?? serviceName(connection);
   return (
     <li aria-label={name} className="flex items-center gap-3 p-3">
       <span

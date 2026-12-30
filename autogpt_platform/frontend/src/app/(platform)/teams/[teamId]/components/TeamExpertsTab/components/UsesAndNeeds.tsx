@@ -8,10 +8,8 @@ import { ServiceLogos } from "./ServiceLogos";
 interface Props {
   title: string;
   providers: string[];
-  // "Needs Google", or null.
+  // "Needs Google", and who can help with it. Null when nothing is missing.
   needs: string | null;
-  // Who can connect it, for somebody who can't.
-  whoCan: string | null;
   canChoose: boolean;
   onOpen: () => void;
 }
@@ -22,43 +20,55 @@ export function UsesAndNeeds({
   title,
   providers,
   needs,
-  whoCan,
   canChoose,
   onOpen,
 }: Props) {
+  const isUrgent = needs !== null && canChoose;
+  const words = needs ?? (providers.length === 0 ? "No connections yet" : null);
+  // The arrow stays with the last word.
+  const cut = (words?.lastIndexOf(" ") ?? -1) + 1;
+  const arrow = (
+    <Icon
+      icon={ArrowRight01Icon}
+      size={14}
+      className="ml-0.5 inline align-text-bottom"
+    />
+  );
+
   return (
     <button
       type="button"
       title={title}
       onClick={onOpen}
-      className="mt-1.5 flex w-fit max-w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-md text-left focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+      className="mt-1.5 flex w-fit max-w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-md text-left text-foreground-secondary hover:text-foreground-base focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
     >
       <ServiceLogos providers={providers} />
-      {needs && canChoose ? (
-        <span className="flex items-center gap-1">
-          <Icon icon={Alert02Icon} size={14} tone="warning-strong" />
-          <Text as="span" variant="small" weight="medium" tone="warning-strong">
-            {needs}
-            {whoCan ? `. ${whoCan}` : null}{" "}
+      {words ? (
+        <span className="flex min-w-0 items-start gap-1">
+          {isUrgent ? (
             <Icon
-              icon={ArrowRight01Icon}
+              icon={Alert02Icon}
               size={14}
-              className="inline align-text-bottom"
+              tone="warning-strong"
+              className="mt-0.5 shrink-0"
             />
+          ) : null}
+          <Text
+            as="span"
+            variant="small"
+            weight={isUrgent || !needs ? "medium" : "normal"}
+            tone={isUrgent ? "warning-strong" : "inherit"}
+          >
+            {words.slice(0, cut)}
+            <span className="whitespace-nowrap">
+              {words.slice(cut)}
+              {arrow}
+            </span>
           </Text>
         </span>
-      ) : needs ? (
-        <Text as="span" variant="small" tone="secondary">
-          {needs}
-          {whoCan ? `. ${whoCan}` : null}
-        </Text>
-      ) : providers.length === 0 ? (
-        <span className="underline underline-offset-2">
-          <Text as="span" variant="small" weight="medium">
-            No connections yet
-          </Text>
-        </span>
-      ) : null}
+      ) : (
+        arrow
+      )}
     </button>
   );
 }

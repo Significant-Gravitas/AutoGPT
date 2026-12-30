@@ -16,6 +16,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
+import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import { ConnectServiceDialog } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/ConnectServiceDialog";
 import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import { ConnectButton } from "@/components/contextual/SharedConnections/ConnectButton";
@@ -24,10 +25,12 @@ import {
   accountLine,
   whoConnects,
 } from "@/components/contextual/SharedConnections/helpers";
+import { GetServiceDialog } from "@/components/contextual/SharedConnections/GiveConnection/GetServiceDialog";
+import { GiveConnectionDialog } from "@/components/contextual/SharedConnections/GiveConnection/GiveConnectionDialog";
 import { NothingConnected } from "@/components/contextual/SharedConnections/NothingConnected";
 
 import { MissingService } from "./MissingService";
-import { whatWaits, whoCanConnect } from "./helpers";
+import { whatWaits, whoCan } from "./helpers";
 import { useExpertConnections } from "./useExpertConnections";
 
 interface Props {
@@ -53,6 +56,13 @@ export function ExpertConnections(props: Props) {
   const isEmpty = ofTeam.length + ofOrg.length + missing.length === 0;
   const startOfSentence = teamInSentence(team.name, "The team");
   const inSentence = teamInSentence(team.name, "the team");
+
+  const asOwner: ConnectOwner = {
+    kind: "team",
+    id: team.id,
+    name: team.name,
+    memberCount: team.member_count,
+  };
 
   const groups = [
     { name: `${startOfSentence}'s`, connections: ofTeam },
@@ -86,10 +96,11 @@ export function ExpertConnections(props: Props) {
               sentence={`${startOfSentence} has none. ${
                 canConnect
                   ? whatWaits(expert.workflows, provider)
-                  : whoCanConnect(
+                  : whoCan(
                       (members ?? [])
                         .filter((member) => member.is_admin)
                         .map(firstName),
+                      "connect it",
                     )
               }`}
             >
@@ -145,7 +156,11 @@ export function ExpertConnections(props: Props) {
                       <Switch
                         aria-label={switchLabel(connection)}
                         checked={choice.isUsed(connection)}
-                        disabled={choice.isSwitching(connection)}
+                        disabled={
+                          choice.isSwitching(connection) ||
+                          (choice.planEnded !== null &&
+                            !choice.isUsed(connection))
+                        }
                         onCheckedChange={(isOn) =>
                           void choice.handleSwitch(connection, isOn)
                         }
@@ -174,25 +189,56 @@ export function ExpertConnections(props: Props) {
               connection.
             </Text>
           ) : null}
+          {canChoose && groups.length > 0 && choice.planEnded ? (
+            <Text variant="small" tone="muted">
+              {choice.planEnded}, so nothing new can be turned on until
+              it&apos;s renewed. Turning one off still works.
+            </Text>
+          ) : null}
+          {choice.failure ? (
+            <div role="alert">
+              <Text variant="body" tone="error-strong">
+                {choice.failure}
+              </Text>
+            </div>
+          ) : null}
         </>
       )}
       <ConnectServiceDialog
-        open={choice.isConnecting}
-        onOpenChange={choice.setIsConnecting}
+        open={choice.step === "connect"}
+        onOpenChange={(open) => choice.setStep(open ? "connect" : null)}
         initialProviderId={choice.wantedProvider}
-        askWhose={{
-          orgID,
-          preset: {
-            kind: "team",
-            id: team.id,
-            name: team.name,
-            memberCount: team.member_count,
-          },
-        }}
+        askWhose={{ orgID, preset: asOwner, isForOthers: true }}
         onGiven={(connection, owner) =>
           void choice.handleConnected(connection, owner)
         }
       />
+      {choice.wantedProvider ? (
+        <GetServiceDialog
+          provider={choice.wantedProvider}
+          team={asOwner}
+          own={choice.mine}
+          isOpen={choice.step === "get"}
+          onClose={() => choice.setStep(null)}
+          onGive={choice.giveOwn}
+          onConnect={() => choice.setStep("connect")}
+        />
+      ) : null}
+      {choice.own ? (
+        <GiveConnectionDialog
+          key={choice.own.id}
+          orgID={orgID}
+          connection={choice.own}
+          preset={asOwner}
+          expertName={canChoose ? expert.name : undefined}
+          isOpen={choice.step === "give"}
+          onClose={() => choice.setStep(null)}
+          onGiven={(connection, owner) =>
+            void choice.handleConnected(connection, owner)
+          }
+          onSignInInstead={() => choice.setStep("connect")}
+        />
+      ) : null}
     </div>
   );
 

@@ -10,17 +10,25 @@ import {
 import type { SharedCredentialMeta } from "@/app/api/__generated__/models/sharedCredentialMeta";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import { serviceName } from "@/components/contextual/IntegrationsPanel/helpers";
 import type { ConnectOwner } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/ConnectOwner";
 import {
   sayGiven,
   whatItHas,
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/owner/useGiveNewConnection";
 import { refreshConnections } from "@/components/contextual/SharedConnections/refreshConnections";
-import { useStoppedConnecting } from "@/components/contextual/SharedConnections/useStoppedConnecting";
+import {
+  whyItStays,
+  type OwnConnection,
+} from "@/components/contextual/SharedConnections/GiveConnection/helpers";
+import { useOwnConnections } from "@/components/contextual/SharedConnections/GiveConnection/useOwnConnections";
+import {
+  usePlanEnded,
+  useStoppedConnecting,
+} from "@/components/contextual/SharedConnections/useStoppedConnecting";
 import { useTeamConnections } from "@/components/contextual/SharedConnections/useTeamConnections";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 import { neededProviders } from "./helpers";
 
@@ -41,9 +49,17 @@ export function useExpertConnections({ orgID, orgName, team, expert }: Args) {
   });
   // What was just switched, until the server's own answer shows it.
   const [switched, setSwitched] = useState<Record<string, boolean>>({});
-  const [isConnecting, setIsConnecting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [step, setStep] = useState<"get" | "give" | "connect" | null>(null);
   const [wantedProvider, setWantedProvider] = useState<string | null>(null);
+  const [own, setOwn] = useState<OwnConnection | null>(null);
+  const givable = useOwnConnections(orgID).filter(
+    (connection) => !whyItStays(connection),
+  );
+  const ofProvider = (provider: string | null) =>
+    givable.filter((connection) => connection.provider === provider);
   const stopped = useStoppedConnecting({ orgID, orgName });
+  const planEnded = usePlanEnded({ orgID, orgName });
   const all = [...connections.ofTeam, ...connections.ofOrg];
 
   async function change(connectionID: string, isOn: boolean) {
@@ -65,31 +81,22 @@ export function useExpertConnections({ orgID, orgName, team, expert }: Args) {
     await refreshConnections(queryClient);
   }
 
-  function sayFailed() {
-    toast({
-      title: `Couldn't change what ${expert.name} uses`,
-      description: "Please try again.",
-      variant: "destructive",
-    });
+  function noteFailure(error: unknown) {
+    // A plan that is missing or has ended: the server says whom to ask.
+    const why =
+      error instanceof ApiError && error.status === 402
+        ? error.message
+        : "Please try again.";
+    setFailure(`Couldn't change what ${expert.name} uses. ${why}`);
   }
 
   async function handleSwitch(connection: SharedCredentialMeta, isOn: boolean) {
-    const service = serviceName(connection);
-    const keeper = connection.team_id ? team.name : orgName;
+    setFailure(null);
     setSwitched((before) => ({ ...before, [connection.id]: isOn }));
     try {
       await change(connection.id, isOn);
-      toast({
-        title: isOn
-          ? `${expert.name} can use ${service}`
-          : `${expert.name} no longer uses ${service}`,
-        description: isOn
-          ? `${keeper} keeps it either way.`
-          : `${keeper} keeps it.`,
-        variant: "success",
-      });
-    } catch {
-      sayFailed();
+    } catch (error) {
+      noteFailure(error);
     }
     setSwitched(({ [connection.id]: _, ...rest }) => rest);
   }
@@ -113,9 +120,9 @@ export function useExpertConnections({ orgID, orgName, team, expert }: Args) {
         description: `${expert.name} can use it.`,
         variant: "success",
       });
-    } catch {
+    } catch (error) {
       sayGiven(connection, owner);
-      sayFailed();
+      noteFailure(error);
     }
   }
 
@@ -136,13 +143,21 @@ export function useExpertConnections({ orgID, orgName, team, expert }: Args) {
     isSwitching: (connection: SharedCredentialMeta) =>
       connection.id in switched,
     handleSwitch,
+    failure,
     stopped,
-    isConnecting,
-    setIsConnecting,
+    planEnded,
+    step,
+    setStep,
     wantedProvider,
     connect: (provider: string | null) => {
       setWantedProvider(provider);
-      setIsConnecting(true);
+      setStep(ofProvider(provider).length > 0 ? "get" : "connect");
+    },
+    mine: ofProvider(wantedProvider),
+    own,
+    giveOwn: (connection: OwnConnection) => {
+      setOwn(connection);
+      setStep("give");
     },
     handleConnected,
   };
