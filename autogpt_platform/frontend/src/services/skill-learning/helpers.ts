@@ -17,7 +17,7 @@ export function skillDetailHref(args: {
   params.set("skill", args.skillName);
   if (args.versionId) params.set("version", args.versionId);
   if (!args.expertId) return `/settings/memory?${params.toString()}`;
-  return `/team/${args.expertId}?${params.toString()}`;
+  return `/experts/${args.expertId}?${params.toString()}`;
 }
 
 /** Restorable: not current, has content, and not invalidated or blocked. */
