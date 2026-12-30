@@ -138,7 +138,7 @@ jobs:
 
       - name: "Seed: load-store-agents (public marketplace exports)"
         run: |
-          uv run load-store-agents || {
+          uv run python -m test.load_store_agents || {
             echo "::warning title=seed-soft-failure::load-store-agents seeder failed; continuing without it."
             exit 0
           }

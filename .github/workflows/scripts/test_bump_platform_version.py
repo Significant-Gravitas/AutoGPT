@@ -220,6 +220,9 @@ class BumpRepository(unittest.TestCase):
         (self.root / bump.PACKAGE_JSON).write_text('{\n  "version": "0.3.4",\n')
         tag = "autogpt-platform-beta-v999.0.0"
         self.assertEqual(bump.main([tag, "--root", str(self.root)]), 1)
+        # The files before it stay as they were, too.
+        for path in (bump.PYPROJECT, bump.UV_LOCK):
+            self.assertEqual((self.root / path).read_text(), (REPO / path).read_text())
 
     def test_a_bad_tag_fails_the_run(self) -> None:
         self.assertEqual(bump.main(["v0.12.1", "--root", str(self.root)]), 1)

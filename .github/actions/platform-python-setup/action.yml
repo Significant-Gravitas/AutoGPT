@@ -23,9 +23,9 @@ runs:
     - name: Set up uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        # Keep this the same as in the backend's and the single-container Dockerfile,
-        # and fuzz/build.sh. The checksum is the one that the release has for
-        # uv-x86_64-unknown-linux-gnu.tar.gz.
+        # Keep this the same as in the backend's, the single-container and the
+        # .oss-scanner Dockerfile, and fuzz/build.sh. The checksum is the one that the
+        # release has for uv-x86_64-unknown-linux-gnu.tar.gz.
         version: "0.13.15"
         checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
         require-checksums: "true"
@@ -47,10 +47,8 @@ runs:
         UV_HTTP_RETRIES: "8"
         ATTEMPT_SECONDS: "150"
       run: |
-        # An install takes less than a minute. Now and then one never ends, last seen
-        # in the download of moviepy from GitHub. uv's own time limit doesn't see that
-        # if a few bytes still arrive, so stop it and start again. What it has already
-        # downloaded stays in its cache.
+        # uv's own time limit misses a download that still gets a few bytes now and
+        # then, so limit each attempt. What it has downloaded stays in its cache.
         for attempt in 1 2 3; do
           status=0
           timeout --kill-after=10 "$ATTEMPT_SECONDS" uv sync --locked || status=$?

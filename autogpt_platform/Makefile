@@ -65,7 +65,7 @@ test-data:
 	cd backend && uv run python test/test_data_creator.py
 
 load-store-agents:
-	cd backend && uv run load-store-agents
+	cd backend && uv run python -m test.load_store_agents
 
 help:
 	@echo "Usage: make <target>"
