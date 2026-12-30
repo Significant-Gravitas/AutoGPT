@@ -19,7 +19,11 @@ export function InvitationList({ invitations, onPick }: Props) {
         >
           <OrgTile name={invitation.org_name} size="large" />
           <div className="flex min-w-0 flex-1 flex-col">
-            <Text variant="body" weight="medium" className="truncate">
+            <Text
+              variant="body"
+              weight="medium"
+              className="line-clamp-2 break-words"
+            >
               {invitation.org_name} invited you
             </Text>
             <Text variant="small" tone="muted">
