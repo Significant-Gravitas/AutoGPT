@@ -10,7 +10,6 @@ import {
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
-import { Toaster } from "@/components/molecules/Toast/toaster";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { getQueryClient } from "@/lib/react-query/queryClient";
