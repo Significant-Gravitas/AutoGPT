@@ -1,3 +1,6 @@
+import { Clock01Icon } from "@hugeicons/core-free-icons";
+
+import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { CheckYourInbox } from "@/components/auth/CheckYourInbox/CheckYourInbox";
@@ -74,6 +77,24 @@ export function SignedOutView({
           />
         </SignupForm>
       </div>
+      <OpenForAWeek />
     </InviteCard>
+  );
+}
+
+// Signed out, the page can't tell whether the link still works.
+function OpenForAWeek() {
+  return (
+    <div className="flex items-start gap-3 border-t border-separator pt-4">
+      <Icon
+        icon={Clock01Icon}
+        size={16}
+        className="mt-0.5 shrink-0 text-foreground-secondary"
+      />
+      <Text variant="small" tone="secondary">
+        Invitations stay open for 7 days. If your email is older than that, ask
+        the person who invited you for a new one first.
+      </Text>
+    </div>
   );
 }
