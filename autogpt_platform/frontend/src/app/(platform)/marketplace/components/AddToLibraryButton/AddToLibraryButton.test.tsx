@@ -1,3 +1,4 @@
+import { getGetV2ListLibraryAgentsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getGetV2ListLibraryAgentsMockHandler,
   getGetV2ListLibraryAgentsResponseMock,
@@ -18,6 +19,7 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -419,6 +421,41 @@ describe("AddToLibraryButton", () => {
     expect(
       screen.queryByRole("menuitem", { name: "Add to Growth" }),
     ).toBeNull();
+  });
+
+  it("says the teams can't be loaded, also when the organization has the workflow, and keeps Try again's keys from the card behind it", async () => {
+    seedTeams([]);
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler(
+        getGetV2ListLibraryAgentsResponseMock({ agents: [LIB_AGENT] }),
+      ),
+    );
+    const openCard = vi.fn();
+    const queryClient = new QueryClient();
+    render(
+      <div onKeyDown={openCard} onClick={openCard}>
+        <AddToLibraryButton
+          creatorSlug="creator"
+          agentSlug="agent"
+          agentName="Test Agent"
+          agentGraphID="graph-1"
+        />
+      </div>,
+      { queryClient },
+    );
+    const add = screen.getByRole("button", {
+      name: "Add Test Agent to library",
+    });
+    const queryKey = getGetV2ListLibraryAgentsQueryKey();
+    await waitFor(() => expect(queryClient.isFetching({ queryKey })).toBe(0));
+    const retry = screen.getByRole("button", { name: /Try again$/ });
+    expect(add).toHaveProperty("disabled", true);
+
+    const before = useOrgTeamStore.getState().teamRetries;
+    act(() => retry.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(useOrgTeamStore.getState().teamRetries).toBe(before + 1);
+    expect(openCard).not.toHaveBeenCalled();
   });
 
   it("undoes an install with the returned destination scope after nav changes", async () => {

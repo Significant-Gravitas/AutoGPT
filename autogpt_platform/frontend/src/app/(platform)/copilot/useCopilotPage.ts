@@ -375,6 +375,7 @@ function useCopilotPageSession() {
     hasCreateTeams,
     createLinkScope: explicitCreateScope,
     isTeamContextReady,
+    createTeamsFailed,
     isChatTransportPending,
   };
 }
@@ -440,6 +441,7 @@ function useCopilotPageChat(
     hasCreateTeams,
     createLinkScope,
     isTeamContextReady,
+    createTeamsFailed,
     isChatTransportPending,
   } = session;
   const runtimeStream = "appendLocalUserRows" in stream ? stream : null;
@@ -812,6 +814,8 @@ function useCopilotPageChat(
     setPendingFileParts,
     isSendLocked:
       isExpertSendLocked || isChatTransportPending || !isTeamContextReady,
+    isPrefillLocked:
+      isExpertSendLocked || (!isTeamContextReady && !createTeamsFailed),
   });
 
   const { isKickoffStarting } = useExpertKickoff({
