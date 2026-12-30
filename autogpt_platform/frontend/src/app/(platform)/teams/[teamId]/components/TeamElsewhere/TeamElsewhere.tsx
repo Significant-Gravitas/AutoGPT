@@ -63,7 +63,7 @@ function FoundTeam({ team, org }: FoundTeamProps) {
       </div>
       <Button
         loading={isOpening}
-        className="max-w-full max-md:h-auto max-md:min-h-12 max-md:py-2.5 max-md:whitespace-normal"
+        className="max-w-full max-md:h-auto max-md:min-h-12 max-md:whitespace-normal"
         rightIcon={
           <Icon icon={ArrowRight02Icon} size={18} className="ml-1 shrink-0" />
         }
@@ -71,13 +71,13 @@ function FoundTeam({ team, org }: FoundTeamProps) {
       >
         {switchAndOpenLabel(org.name, team.name)}
       </Button>
-      <div className="flex w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-separator pt-4">
+      <div className="flex w-full flex-wrap items-baseline justify-center gap-x-2 gap-y-1 border-t border-separator pt-4">
         <Text variant="small" tone="secondary" className="min-w-0 break-words">
           {user?.email
             ? `Signed in as ${user.email}, in your personal account.`
             : "You're in your personal account."}
         </Text>
-        <Link href="/home" variant="secondary" className="text-caption">
+        <Link href="/home" variant="secondary">
           Go to Home
         </Link>
       </div>
