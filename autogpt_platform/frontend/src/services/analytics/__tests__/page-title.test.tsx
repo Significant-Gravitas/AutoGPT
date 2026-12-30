@@ -12,7 +12,14 @@ import {
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { type CaptureResult, PostHog } from "posthog-js";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { SetupAnalytics } from "../index";
 import { GooglePageTitle } from "../GooglePageTitle";
 import { reportPlainPageTitle } from "../page-title";
@@ -103,6 +110,16 @@ test("PostHog's page views have the page's title without the name", async () => 
   await openPage("Workflows");
   const sent: CaptureResult[] = [];
   const client = new PostHog();
+  const listen = vi.spyOn(window, "addEventListener");
+  onTestFinished(async () => {
+    await client.shutdown();
+    // Not part of shutting down: its idle timer, and what it listens to.
+    client.sessionManager?.destroy();
+    for (const listener of listen.mock.calls) {
+      window.removeEventListener(...listener);
+    }
+    listen.mockRestore();
+  });
   client.init("phc_test", {
     api_host: "https://posthog.test",
     persistence: "memory",
