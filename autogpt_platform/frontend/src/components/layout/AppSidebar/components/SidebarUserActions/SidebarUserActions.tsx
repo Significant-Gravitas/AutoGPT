@@ -57,7 +57,7 @@ export function SidebarUserActions() {
       divided
       className="sticky bottom-0 z-raised mt-auto shrink-0 px-4"
     >
-      <div className="flex w-full items-center justify-between group-data-[collapsible=icon]:-ml-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:items-start group-data-[collapsible=icon]:gap-1">
+      <div className="flex w-full items-center justify-between gap-2 group-data-[collapsible=icon]:-ml-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:items-start group-data-[collapsible=icon]:gap-1">
         {isCollapsed ? (
           <SidebarTooltip inheritDelay>
             <SidebarTooltipTrigger asChild>
@@ -76,7 +76,7 @@ export function SidebarUserActions() {
             a wallet that only appears once the sidebar is expanded is one
             new users never find. */}
         {profile && (
-          <div {...tourTarget("wallet")}>
+          <div {...tourTarget("wallet")} className="shrink-0">
             <Wallet key={profile.username} compact />
           </div>
         )}

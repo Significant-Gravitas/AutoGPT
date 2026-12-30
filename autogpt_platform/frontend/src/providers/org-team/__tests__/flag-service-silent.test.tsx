@@ -166,7 +166,7 @@ async function openInTeam() {
 // The menu's list of organizations, opening the menu if it is closed.
 async function switchList() {
   if (!screen.queryByTestId("account-menu-popover")) {
-    fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Open profile menu/ }));
     await pass(0);
   }
   expect(screen.getByTestId("account-menu-popover")).toBeDefined();

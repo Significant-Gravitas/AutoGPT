@@ -11,6 +11,7 @@ import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
 import { useOrganizationPlaces } from "../OrganizationSwitcher/useOrganizationPlaces";
 import { AccountLogoutOption } from "./components/AccountLogoutOption";
 import { AccountMenuActivityRow } from "./components/AccountMenuActivityRow";
+import { AccountMenuButton } from "./components/AccountMenuButton";
 import { AccountMenuCreateRow } from "./components/AccountMenuCreateRow";
 import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
@@ -18,7 +19,6 @@ import { AccountMenuPlaces } from "./components/AccountMenuPlaces";
 import { AccountMenuRow } from "./components/AccountMenuRow";
 import { AccountMenuTourRow } from "./components/AccountMenuTourRow";
 import { AccountMenuYourLine } from "./components/AccountMenuYourLine";
-import { InitialAvatar } from "./components/InitialAvatar";
 import { getAccountMenuIcon } from "./helpers";
 
 interface Props {
@@ -59,21 +59,11 @@ export function AccountMenu({
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="flex cursor-pointer items-center space-x-3 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-border-strong"
-          aria-label="Open profile menu"
+        <AccountMenuButton
+          person={{ name: userName, handle: userHandle, avatarSrc }}
           aria-controls={popupId}
           aria-haspopup="true"
-          data-testid="profile-popout-menu-trigger"
-        >
-          <InitialAvatar
-            src={avatarSrc}
-            name={userName}
-            username={userHandle}
-            className="h-8 w-8"
-          />
-        </button>
+        />
       </PopoverTrigger>
 
       <PopoverContent
