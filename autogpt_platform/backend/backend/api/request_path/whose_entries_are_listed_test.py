@@ -6,13 +6,16 @@ favorites agree with the list."""
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import pytest_asyncio
 from prisma.enums import OwnerType
 from pydantic import BaseModel
+from pytest_mock import MockerFixture
 
+from backend.api.features.library import db as library_db
 from backend.api.request_path.conftest import Account, Accounts
 from backend.api.request_path.team_experts_test import _listing
 from backend.data import graph as graph_db
@@ -52,6 +55,13 @@ class Seen(BaseModel):
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+
+
+@pytest.fixture(autouse=True)
+def nothing_in_the_background(mocker: MockerFixture) -> None:
+    """A saved workflow gets its picture and its place in the search after the answer."""
+    mocker.patch.object(library_db, "add_generated_agent_image", AsyncMock())
+    mocker.patch.object(library_db, "schedule_library_agent_embedding")
 
 
 @pytest_asyncio.fixture(loop_scope="session")
