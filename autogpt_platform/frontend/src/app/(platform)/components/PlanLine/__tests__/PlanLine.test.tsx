@@ -115,7 +115,7 @@ describe("The line of a plan that has stopped", () => {
     ["run", "Acme's plan ended on Dec 20. Runs start again when it's renewed."],
     [
       "schedule",
-      "Paused while Acme's plan is ended. It runs again by itself once the plan is renewed.",
+      "Paused because Acme's plan ended on Dec 20. It runs again by itself once the plan is renewed.",
     ],
     [
       "chat",
@@ -135,6 +135,33 @@ describe("The line of a plan that has stopped", () => {
       screen.getByText("Read-only until Acme's plan is renewed"),
     ).toBeDefined();
   });
+
+  it.each([
+    [
+      "none",
+      NONE,
+      "Acme has no plan yet, so nothing new can be connected until it has one. Removing still works.",
+    ],
+    [
+      "canceled",
+      CANCELED,
+      "Acme's plan was canceled, so nothing new can be connected until it has a new one. Removing still works.",
+    ],
+  ])(
+    "says by a Connect that the plan is %s, whatever the reader's chats run on",
+    async (_, state, sentence) => {
+      open({
+        plan: planForMember(state),
+        place: "connect",
+        hasOwnConnection: true,
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(
+          `${sentence} Ask Nicholas`,
+        ),
+      );
+    },
+  );
 
   it.each([
     [
