@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { useGetV2ListGrantsSharedWithMyTeams } from "@/app/api/__generated__/endpoints/grants/grants";
 import type { ReceivedGrantResponse } from "@/app/api/__generated__/models/receivedGrantResponse";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
@@ -26,6 +27,9 @@ export function useSharedWithTeamsSection() {
       select: (res) => res.data as ReceivedGrantResponse[],
     },
   });
+  const error: unknown = query.error;
+  // Refused, as after leaving the organization: asking again changes nothing.
+  const isRefused = error instanceof ApiError && error.status === 403;
   const grants = isShown ? (query.data ?? []) : [];
 
   return {
@@ -36,7 +40,7 @@ export function useSharedWithTeamsSection() {
       teams.find((team) => team.id === grant.principal_id),
     hasMore: !isExpanded && grants.length > SHOWN_AT_FIRST,
     showAll: () => setIsExpanded(true),
-    couldNotLoad: isShown && query.isError && !query.data,
+    couldNotLoad: isShown && query.isError && !query.data && !isRefused,
     isRetrying: query.isFetching,
     retry: () => void query.refetch(),
   };
