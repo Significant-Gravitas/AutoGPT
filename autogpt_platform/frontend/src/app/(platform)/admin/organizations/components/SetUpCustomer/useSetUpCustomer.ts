@@ -41,6 +41,7 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
   const { mutateAsync } = usePostAdminSetUpACustomer();
   const check = useAddressCheck(setups);
   const [step, setStep] = useState<Step>("buyer");
+  const [hasMoved, setHasMoved] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [isNewOne, setIsNewOne] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +67,7 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
 
   function goTo(next: Step) {
     setStep(next);
+    setHasMoved(true);
     setError(null);
     setFocus(null);
   }
@@ -162,6 +164,7 @@ export function useSetUpCustomer({ setups, onSaved }: Args) {
       goTo(terms ? "review" : "plan");
     },
     step,
+    hasMoved,
     goTo,
     form,
     update,

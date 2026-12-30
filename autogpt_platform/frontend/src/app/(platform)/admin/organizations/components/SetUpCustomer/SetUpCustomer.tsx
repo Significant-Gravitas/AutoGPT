@@ -56,6 +56,7 @@ export function SetUpCustomer({
     >
       <div className="flex flex-col gap-3">
         <StepCard
+          takesFocus={customer.hasMoved && !customer.refusal}
           number={1}
           title="Buyer"
           state={getState("buyer")}
@@ -70,6 +71,7 @@ export function SetUpCustomer({
           <BuyerStep customer={customer} onShowSetup={onShowSetup} />
         </StepCard>
         <StepCard
+          takesFocus={customer.hasMoved && !customer.refusal}
           number={2}
           title="Plan"
           state={getState("plan")}
@@ -80,6 +82,7 @@ export function SetUpCustomer({
           <PlanStep customer={customer} />
         </StepCard>
         <StepCard
+          takesFocus={customer.hasMoved && !customer.refusal}
           number={3}
           title="Review"
           state={getState("review")}

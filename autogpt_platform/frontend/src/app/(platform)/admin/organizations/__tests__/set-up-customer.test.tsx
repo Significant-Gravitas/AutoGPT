@@ -15,6 +15,7 @@ import {
   accounts,
   answers,
   EMAIL,
+  expectPrivate,
   findDialog,
   findRow,
   ORGANIZATION,
@@ -29,7 +30,7 @@ import {
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ user: { user_metadata: { name: "Dana Whitlock" } } }),
@@ -291,11 +292,11 @@ describe("Setting a customer up", () => {
     await fillIn(panel, null);
     const review = panel.getByRole("button", { name: "Review" });
     expect(review).toHaveProperty("disabled", true);
-    fireEvent.click(panel.getByRole("radio", { name: /A new one/ }));
+    fireEvent.click(panel.getByRole("radio", { name: /^A new one/ }));
     expect(review).toHaveProperty("disabled", true);
     type(panel, "Organization", "Acme Three");
     expect(review).toHaveProperty("disabled", false);
-    fireEvent.click(panel.getByRole("radio", { name: /Acme Two/ }));
+    fireEvent.click(panel.getByRole("radio", { name: /^Acme Two/ }));
     press(panel, "Review");
     expect(
       panel.getByText("They made it. The plan goes on it now."),
@@ -318,6 +319,74 @@ describe("Setting a customer up", () => {
     expect(
       receipt.getByText(/the Team plan and 15 seats, through/),
     ).toBeDefined();
+  });
+
+  it("says that the plan went on one they had made, and doesn't promise a welcome there", async () => {
+    accounts({ email: EMAIL });
+    saving({ body: { organization: GIVEN, organization_created: false } });
+    waiting(() => []);
+    const panel = await openPanel();
+    check(panel);
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Yes, it's theirs" }),
+    );
+    await fillIn(panel);
+    press(panel, "Review");
+    press(panel, "Set up Acme");
+
+    const receipt = await findDialog(`Acme is ready for ${EMAIL}`);
+    expect(
+      receipt.getByText(
+        "They had already created it without a plan, so the plan, seats and credits went there. Saved today at 2:14 PM by Dana.",
+      ),
+    ).toBeDefined();
+    expect(receipt.queryByText(/Home asks who is joining you/)).toBeNull();
+  });
+
+  // A last day is one UTC day, for staff ahead of UTC and behind it.
+  it.each(["Pacific/Kiritimati", "Pacific/Pago_Pago"])(
+    "saves and shows the day that was chosen in %s",
+    async (timeZone) => {
+      vi.stubEnv("TZ", timeZone);
+      try {
+        accounts();
+        const sent = saving({ body: { pending: SETUP } });
+        waiting(() => (sent.length ? [SETUP] : []));
+        const panel = await openPanel();
+        await goToReview(panel);
+        expect(panel.getByText("Jun 30, 2027")).toBeDefined();
+        expect(panel.getByText("189 days from today.")).toBeDefined();
+        press(panel, "Set up Acme");
+
+        const receipt = await findDialog(/^Saved\. Acme waits/);
+        expect(sent[0]).toMatchObject({ ends_at: "2027-07-01T00:00:00.000Z" });
+        expect(receipt.getByText("Jun 30, 2027")).toBeDefined();
+        expect(receipt.getByText(/through Jun 30, 2027/)).toBeDefined();
+        press(receipt, "Change it");
+        const change = await findDialog("Change this setup");
+        expect(change.getByLabelText("Last day")).toHaveProperty(
+          "value",
+          "2027-06-30",
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("moves the focus into the step that opens", async () => {
+    accounts();
+    waiting(() => []);
+    const panel = await openPanel();
+    await goToReview(panel);
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Review" }),
+    );
+    press(panel, "Change Plan");
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Plan" }),
+    );
   });
 
   it("shows the setup that waits for the address already, instead of a second one", async () => {
@@ -416,6 +485,8 @@ describe("Setting a customer up", () => {
     ],
     ["The plan's last day has already passed", "Plan"],
     ["This account already owns Acme, with a plan.", "Plan"],
+    // A company's name doesn't send staff anywhere.
+    ["Pinecrest is already waiting is being erased.", "Review"],
     ["Something new that no step knows.", "Review"],
   ])("opens the step a refusal is about: %s", async (detail, name) => {
     accounts();
@@ -536,7 +607,7 @@ describe("Setting a customer up", () => {
       "disabled",
       true,
     );
-    fireEvent.click(panel.getByRole("radio", { name: /A new one/ }));
+    fireEvent.click(panel.getByRole("radio", { name: /^A new one/ }));
     expect(
       panel.getByLabelText("Organization", { selector: "input" }),
     ).toHaveProperty("value", "Acme");
@@ -574,7 +645,10 @@ describe("Setting a customer up", () => {
     const receipt = await findDialog(/^Saved\. Acme waits/);
     press(receipt, "Change it");
     const change = await findDialog("Change this setup");
-    fireEvent.click(change.getAllByRole("button", { name: "Close" })[1]);
+    fireEvent.click(
+      // Not the ✕, which has the same name.
+      change.getByText("Close", { selector: '[data-slot="button-label"]' }),
+    );
     press(receipt, "Cancel setup");
     press(await findDialog("Cancel this setup?"), "Cancel setup");
 

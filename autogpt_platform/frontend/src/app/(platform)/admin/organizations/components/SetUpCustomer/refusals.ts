@@ -8,21 +8,28 @@ interface Place {
   isCheckedAgain?: boolean;
 }
 
-// By the server's own sentences (customer_setup_admin.py,
+// By the start of the server's own sentences (customer_setup_admin.py,
 // customer_setup_account.py and customer_setup_destination.py), as it gives a
-// refusal no other name.
+// refusal no other name. Further on, one can hold a company's name.
 const PLACES: [RegExp, Place][] = [
-  [/changed meanwhile/, { step: "buyer", isCheckedAgain: true }],
   [
-    /already waiting|More than one account|has a character that|is being erased/,
-    { step: "buyer" },
+    /^The account that signs in with this address changed meanwhile/,
+    { step: "buyer", isCheckedAgain: true },
   ],
-  [/payment reference/, { step: "plan", field: "invoice" }],
-  [/last day has already passed/, { step: "plan", field: "last-day" }],
+  [/^A setup for this address is already waiting/, { step: "buyer" }],
+  [/^More than one account signs in with this address/, { step: "buyer" }],
+  [/^(The email|Email) has a character that/, { step: "buyer" }],
+  [/^This account is being erased/, { step: "buyer" }],
   [
-    /^This account (already )?owns|^That organization can't take/,
-    { step: "plan" },
+    /^This payment reference (was|is) already/,
+    { step: "plan", field: "invoice" },
   ],
+  [
+    /^The plan's last day has already passed/,
+    { step: "plan", field: "last-day" },
+  ],
+  [/^This account (already )?owns/, { step: "plan" }],
+  [/^That organization can't take/, { step: "plan" }],
 ];
 
 /** The step that a refusal is about, to open it again. */

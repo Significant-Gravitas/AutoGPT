@@ -3,7 +3,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { Tick02Icon } from "@hugeicons/core-free-icons";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 
 interface Props {
   number: number;
@@ -13,6 +13,8 @@ interface Props {
   summary?: string;
   onChange: () => void;
   disabled?: boolean;
+  /** When it opens in place of another step, whose button is gone. */
+  takesFocus: boolean;
   children: ReactNode;
 }
 
@@ -23,9 +25,16 @@ export function StepCard({
   summary,
   onChange,
   disabled,
+  takesFocus,
   children,
 }: Props) {
   const titleID = useId();
+  const openRef = useRef<HTMLElement>(null);
+  const isOpen = state === "open";
+
+  useEffect(() => {
+    if (isOpen && takesFocus) openRef.current?.focus();
+  }, [isOpen, takesFocus]);
 
   if (state === "done") {
     return (
@@ -62,12 +71,13 @@ export function StepCard({
     );
   }
 
-  const isOpen = state === "open";
   return (
     <section
+      ref={openRef}
+      tabIndex={-1}
       aria-labelledby={titleID}
       className={cn(
-        "flex flex-col gap-3 rounded-2xl border border-border-base px-4",
+        "flex flex-col gap-3 rounded-2xl border border-border-base px-4 focus:outline-none",
         isOpen ? "py-4" : "py-3",
       )}
     >
