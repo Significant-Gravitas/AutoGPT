@@ -138,9 +138,15 @@ export class ShareServer {
   hold: Promise<void> | null = null;
   shares: Record<string, unknown>[] = [];
   stops: string[] = [];
+  /** Every request the box made. */
+  requests: string[] = [];
 
   listen() {
     server.use(
+      http.all(`${API}/*`, ({ request }) => {
+        if (/\/(orgs|graphs)\//.test(request.url))
+          this.requests.push(request.url);
+      }),
       http.get(`${API}/orgs/org-1/workspaces`, () => reply(this.teams)),
       http.get(`${API}/orgs/org-1/members`, () => reply(MEMBERS)),
       http.get(`${API}/graphs/graph-1/versions`, () => reply(this.versions)),

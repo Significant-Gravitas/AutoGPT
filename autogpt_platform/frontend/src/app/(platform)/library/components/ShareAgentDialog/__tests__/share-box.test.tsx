@@ -1,3 +1,4 @@
+import { server } from "@/mocks/mock-server";
 import { QueryClient } from "@tanstack/react-query";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -9,6 +10,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import type { ReactNode } from "react";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 import {
@@ -171,6 +173,7 @@ describe("the share box, first", () => {
       ["the newest one listed", 9, day(12, 21), "as it was yesterday"],
       ["one saved before that", 8, day(12, 22), "as it was on Dec 1"],
       ["one that isn't listed", 2, day(11, 5), "as it was earlier"],
+      ["one saved since the list was read", 10, day(12, 22), ""],
     ])(
       "never takes %s for today's, nor names a wrong day",
       async (_which, kept, sharedAt, words) => {
@@ -180,7 +183,9 @@ describe("the share box, first", () => {
         openBox();
 
         await waitFor(async () =>
-          expect((await rows())[1]).toContain(`4 members · ${words}Can view`),
+          expect((await rows())[1]).toContain(
+            `4 members${words && ` · ${words}`}Can view`,
+          ),
         );
       },
     );
@@ -359,7 +364,7 @@ describe("the share box, with many teams", () => {
     fireEvent.change(search, { target: { value: "zebra" } });
     expect(screen.getByText("No team matches “zebra”.")).toBeDefined();
     fireEvent.change(search, { target: { value: "HIR" } });
-    fireEvent.click(screen.getByRole("button", { name: /Hiring/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Hiring/ }));
 
     expect(
       within(await screen.findByTestId("share-picked-team")).getByText(
@@ -656,6 +661,11 @@ describe("when sharing fails", () => {
   });
 });
 
+async function openPillsShare() {
+  const card = await pick(/^Add Design/);
+  return within(card).getByRole("button", { name: "Share with Design" });
+}
+
 describe("stopping", () => {
   it("stops one team's access and offers the team again", async () => {
     acme.grants = [grant("sales"), grant("design")];
@@ -681,6 +691,10 @@ describe("stopping", () => {
       await screen.findByText("We couldn't stop sharing. Try again."),
     ).toBeDefined();
     expect(await rows()).toHaveLength(2);
+
+    fireEvent.click(await openPillsShare());
+    expect(await screen.findByText(/Nobody has been told/)).toBeDefined();
+    expect(screen.queryByText(/couldn't stop sharing/)).toBeNull();
   });
 
   it("shows it stopped when only the answer got lost", async () => {
@@ -767,6 +781,56 @@ describe("who may not share", () => {
     await waitFor(() => expect(acme.stops).toEqual(["grant-sales"]));
   });
 
+  it("joins the team from the box, and then offers teams", async () => {
+    let answer = 400;
+    server.use(
+      http.post("*/workspaces/platform/join", () => {
+        if (answer === 200) acme.standing = {};
+        return HttpResponse.json(PLATFORM, { status: answer });
+      }),
+    );
+    acme.teams = [GENERAL, { ...PLATFORM, is_member: false }, DESIGN];
+    acme.standing = {
+      may_share: false,
+      cannot_share_reason: "join_team",
+      team_to_join: { id: "platform", name: "Platform", can_join: true },
+    };
+    openBox();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join Platform" }),
+    );
+    expect(await screen.findByText("Couldn't join team")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Add a team" })).toBeNull();
+
+    answer = 200;
+    acme.teams = [GENERAL, PLATFORM, DESIGN];
+    fireEvent.click(screen.getByRole("button", { name: "Join Platform" }));
+    expect(await pillNames()).toContain("Add Design, 5 members");
+    expect(screen.queryByRole("button", { name: "Join Platform" })).toBeNull();
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().teams.map(({ id }) => id)).toContain(
+        "platform",
+      ),
+    );
+  });
+
+  it("says a private team's admin needs to add them, with no way to join", async () => {
+    acme.standing = {
+      may_share: false,
+      cannot_share_reason: "join_team",
+      team_to_join: { id: "platform", name: "Platform", can_join: false },
+    };
+    openBox();
+
+    expect(
+      await screen.findByText(
+        /^Platform is private, so one of its team admins needs to add you\./,
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Join/ })).toBeNull();
+  });
+
   it("offers no team when the workflow's team was deleted", async () => {
     acme.versions = { failsWith: 404 };
     acme.grants = [grant("sales")];
@@ -793,6 +857,7 @@ describe("with organizations off", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(setIsOpen).toHaveBeenCalledWith(false);
+    expect(acme.requests).toEqual([]);
   });
 
   it("shows nothing without an organization", () => {

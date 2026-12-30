@@ -126,7 +126,7 @@ export function useShareBox(orgId: string, graphId: string) {
       isLoading,
       isError:
         (!listing && grantsQuery.isError) ||
-        !teamsQuery.data ||
+        (!teamsQuery.data && teamsQuery.isError) ||
         isHistoryMissing,
       listing,
     }),
