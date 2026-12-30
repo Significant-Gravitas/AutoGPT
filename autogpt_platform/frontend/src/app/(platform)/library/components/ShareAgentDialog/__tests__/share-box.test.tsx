@@ -1,5 +1,7 @@
+import { QueryClient } from "@tanstack/react-query";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -208,6 +210,22 @@ describe("the share box, first", () => {
     expect(sales).not.toContain("as it");
     expect(screen.queryByText(/'s workflow/)).toBeNull();
     expect(await pillNames()).toContain("Add Design, 5 members");
+  });
+
+  it("offers no team until it knows whose workflow it is, and tries again", async () => {
+    const history = acme.versions;
+    acme.versions = { failsWith: 500 };
+    openBox();
+
+    expect(
+      await screen.findByText("We couldn't load who has this."),
+    ).toBeDefined();
+    expect(regionsInBox()).toHaveLength(0);
+
+    acme.versions = history;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await pillNames()).not.toContain("Add Platform, 4 members");
+    expect((await rows())[0]).toContain("Platform's workflow");
   });
 
   it("shows a workflow that is yours alone as yours", async () => {
@@ -694,6 +712,37 @@ describe("who may not share", () => {
       expect(
         within(screen.getByRole("dialog")).queryAllByRole("button"),
       ).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["while the box stays open", false],
+    ["on opening the box again", true],
+  ])(
+    "doesn't show who has it when a refresh after the refusal only fails, %s",
+    async (_when, opensAgain) => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      acme.grants = [grant("sales")];
+      const view = openBox(WORKFLOW, queryClient);
+      await rows();
+
+      acme.listing = { failsWith: 403 };
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText(/Only an admin of the team/);
+
+      acme.listing = { failsWith: 500 };
+      if (opensAgain) {
+        view.unmount();
+        openBox(WORKFLOW, queryClient);
+      } else {
+        await act(() => queryClient.invalidateQueries());
+      }
+      expect(
+        await screen.findByText("We couldn't load who has this."),
+      ).toBeDefined();
+      expect(regionsInBox()).toHaveLength(0);
     },
   );
 

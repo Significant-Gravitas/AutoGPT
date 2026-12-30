@@ -5,6 +5,7 @@ import { server } from "@/mocks/mock-server";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { render } from "@/tests/integrations/test-utils";
+import type { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { ShareAgentDialog } from "../ShareAgentDialog";
 
@@ -214,11 +215,15 @@ export function seedPerson(userId = "nicholas") {
   });
 }
 
-export function openBox(agent: LibraryAgent = WORKFLOW) {
+export function openBox(
+  agent: LibraryAgent = WORKFLOW,
+  queryClient?: QueryClient,
+) {
   return render(
     <>
       <ShareAgentDialog agent={agent} isOpen setIsOpen={() => {}} />
       <Toaster />
     </>,
+    { queryClient },
   );
 }
