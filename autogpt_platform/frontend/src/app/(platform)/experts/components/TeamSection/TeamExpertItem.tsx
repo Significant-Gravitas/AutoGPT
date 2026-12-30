@@ -37,7 +37,6 @@ export function TeamExpertItem({
   const actions = useTeamExpertActions(expert);
   const isPaused = expert.paused_at !== null;
   const { color } = getExpertCover(expert);
-  const isChatOff = !permissions.can_chat;
 
   const menu = (
     <TeamExpertMenu
@@ -54,9 +53,8 @@ export function TeamExpertItem({
       <SetupStatus
         expert={expert}
         isRetrying={actions.isRetryingSetup}
-        onRetry={
-          permissions.can_manage && !isReadOnly ? actions.retrySetup : undefined
-        }
+        isReadOnly={isReadOnly}
+        onRetry={permissions.can_manage ? actions.retrySetup : undefined}
       />
       {permissions.can_manage && expert.budgets ? (
         <EditBudgetDialog
@@ -94,16 +92,7 @@ export function TeamExpertItem({
           />
         }
         mark={isPaused ? { label: "Paused", tone: "warning" } : null}
-        actions={
-          <>
-            {isChatOff ? (
-              <Text variant="small" tone="muted" className="shrink-0">
-                Chat not ready yet
-              </Text>
-            ) : null}
-            {menu}
-          </>
-        }
+        actions={menu}
       >
         {rest}
       </ExpertRow>
@@ -138,11 +127,11 @@ export function TeamExpertItem({
         />
       </div>
       {rest}
-      {isChatOff ? (
+      {permissions.can_chat ? null : (
         <Text variant="small" tone="muted" className="mx-7 mb-5">
           Chat with a team&apos;s expert is not ready yet.
         </Text>
-      ) : null}
+      )}
     </article>
   );
 }

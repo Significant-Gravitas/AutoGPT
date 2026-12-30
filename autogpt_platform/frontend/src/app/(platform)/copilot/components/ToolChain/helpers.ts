@@ -14,10 +14,7 @@ import {
 import { capabilityTargetRow, capabilityTargetToolName } from "./capabilityRow";
 import { type ChainCategory, getCatalogLabel } from "./toolCatalog";
 import type { ToolDisplayContext } from "./toolCatalog.shared";
-import {
-  type ExpertsLabels,
-  getExpertsLabels,
-} from "@/services/experts/experts-label";
+import { type ExpertsLabels } from "@/services/experts/experts-label";
 import type { HeldRowInfo } from "./heldRow";
 import { heldAskText, heldToolName } from "./heldRow";
 import { asObject, integrationIconSrc } from "./resultHelpers";
@@ -247,7 +244,7 @@ function getRowCatalogLabel(row: ChainRow, context: ToolDisplayContext) {
 export function toChainRow(
   part: MessagePart,
   index: number,
-  labels?: ExpertsLabels,
+  labels: ExpertsLabels,
 ): ChainRow | null {
   const narration = narrationText(part);
   if (narration !== null) {
@@ -383,7 +380,7 @@ const CATEGORY_SUMMARY: Record<
 export function getChainHeading(
   rows: ChainRow[],
   isStreaming: boolean,
-  labels: ExpertsLabels = getExpertsLabels(false),
+  labels: ExpertsLabels,
 ): string {
   if (isStreaming) {
     const running = rows.findLast((r) => r.state === "running");

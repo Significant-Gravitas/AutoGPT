@@ -91,7 +91,7 @@ export function TeamChoiceMenu({
         aria-label={label}
         collisionPadding={16}
         variant="menu"
-        className="max-h-(--radix-popover-content-available-height) w-[21rem] overflow-y-auto"
+        className="max-h-(--radix-popover-content-available-height) w-[24rem] overflow-y-auto"
         onEscapeKeyDown={(event) => {
           // While an IME composes, Escape drops its candidate, not the menu.
           if (isComposingEvent(event)) event.preventDefault();

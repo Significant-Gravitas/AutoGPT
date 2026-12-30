@@ -12,12 +12,16 @@ import { ExpertTeamCard } from "./components/ExpertTeamCard/ExpertTeamCard";
 import { OwnExpertRow } from "./components/OwnExpertRow";
 import { SetupNeeded } from "./components/SetupNeeded/SetupNeeded";
 import { SoulDrawer } from "./components/SoulDrawer/SoulDrawer";
+import { getFilterLabel } from "./components/TeamRoster/TeamFilterMenu";
 import { TeamHeaderActions } from "./components/TeamHeaderActions";
 import { TeamPageHeader } from "./components/TeamPageHeader/TeamPageHeader";
 import { TeamRoster } from "./components/TeamRoster/TeamRoster";
 import { TeamRosterToolbar } from "./components/TeamRoster/TeamRosterToolbar";
 import { useTeamRosterView } from "./components/TeamRoster/useTeamRosterView";
-import { filterTeamExperts } from "./components/TeamSection/helpers";
+import {
+  filterTeamExperts,
+  isOwnOnlyFilter,
+} from "./components/TeamSection/helpers";
 import { TeamSection } from "./components/TeamSection/TeamSection";
 import { useTeamPage } from "./useTeamPage";
 
@@ -62,6 +66,11 @@ export default function TeamPage() {
     query: roster.query,
     filter: roster.filter,
   });
+  const ownOnlyFilter = isOwnOnlyFilter(roster.filter)
+    ? getFilterLabel(roster.filter)
+    : null;
+  const isTeamHidden =
+    roster.isNarrowed && !ownOnlyFilter && visibleTeamExperts.length === 0;
   const isNothingFound =
     !isLoading &&
     roster.isNarrowed &&
@@ -167,14 +176,13 @@ export default function TeamPage() {
             onAutopilotChat={() => openChat(null)}
           />
 
-          {company &&
-          teamSection.team &&
-          !(roster.isNarrowed && visibleTeamExperts.length === 0) ? (
+          {company && teamSection.team && !isTeamHidden ? (
             <TeamSection
               company={company}
               team={teamSection.team}
               section={teamSection}
               visibleExperts={visibleTeamExperts}
+              ownOnlyFilter={ownOnlyFilter}
               isReadOnly={isReadOnly}
               isRows={isRows}
             />

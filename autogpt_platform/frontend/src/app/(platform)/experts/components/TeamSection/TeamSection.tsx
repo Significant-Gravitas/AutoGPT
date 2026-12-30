@@ -25,6 +25,8 @@ interface Props {
   visibleExperts: TeamExpert[];
   isReadOnly: boolean;
   isRows: boolean;
+  /** The filter that is on, when it only finds the reader's own experts. */
+  ownOnlyFilter: string | null;
 }
 
 /** The experts of one team, picked in the heading. */
@@ -35,6 +37,7 @@ export function TeamSection({
   visibleExperts,
   isReadOnly,
   isRows,
+  ownOnlyFilter,
 }: Props) {
   const { permissions, isLoading, isError } = section;
   const isReader = permissions !== null && !permissions.can_manage;
@@ -45,29 +48,42 @@ export function TeamSection({
   const teamName = nameInSentence(team.name);
   const Placeholder = isRows ? ExpertRowSkeleton : ExpertTeamCardSkeleton;
 
+  const heading = (
+    <span className="flex min-w-0 items-center gap-2">
+      <TeamSwitch
+        company={company}
+        teams={section.teams}
+        team={team}
+        onPick={section.pick}
+      />
+      experts
+    </span>
+  );
+
+  if (ownOnlyFilter) {
+    return (
+      <section aria-label={`${team.name} experts`}>
+        <SectionHeading
+          title={heading}
+          sentence={`“${ownOnlyFilter}” looks at your own experts only.`}
+        />
+      </section>
+    );
+  }
+
+  // Nobody can be hired for everyone yet.
+  const isNothingHere =
+    team.isDefault && permissions !== null && section.experts.length === 0;
+
   return (
     <section
       aria-label={`${team.name} experts`}
       className="flex flex-col gap-4"
     >
       <SectionHeading
-        title={
-          <span className="flex min-w-0 items-center gap-2">
-            <TeamSwitch
-              company={company}
-              teams={section.teams}
-              team={team}
-              onPick={section.pick}
-            />
-            experts
-          </span>
-        }
-        count={permissions ? visibleExperts.length : null}
-        sentence={
-          permissions?.can_chat
-            ? `Everyone in ${teamName} can use these.`
-            : `Everyone in ${teamName} sees these.`
-        }
+        title={heading}
+        count={permissions && !isNothingHere ? visibleExperts.length : null}
+        sentence={isNothingHere ? undefined : whoSees()}
       />
 
       {isLoading ? (
@@ -125,6 +141,15 @@ export function TeamSection({
       ) : null}
     </section>
   );
+
+  function whoSees() {
+    if (permissions?.can_chat) return `Everyone in ${teamName} can use these.`;
+    const sees = `Everyone in ${teamName} sees these.`;
+    // A card has room to say it itself.
+    return isRows && section.experts.length > 0
+      ? `${sees} Chat with a team's expert is not ready yet.`
+      : sees;
+  }
 
   function emptyLine() {
     if (team.isDefault)

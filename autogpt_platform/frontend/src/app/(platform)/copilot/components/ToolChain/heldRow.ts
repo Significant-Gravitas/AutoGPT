@@ -36,8 +36,8 @@ export interface HeldRowInfo {
 export function applyHeldOutcome(
   row: ChainRow,
   outcomes: ReadonlyMap<string, HeldOutcome>,
-  answers: Readonly<Record<string, HeldAnswer>> = {},
-  labels?: ExpertsLabels,
+  answers: Readonly<Record<string, HeldAnswer>>,
+  labels: ExpertsLabels,
 ): ChainRow {
   const data = asObject(row.output);
   if (!row.tool || data?.type !== "approval_required") return row;

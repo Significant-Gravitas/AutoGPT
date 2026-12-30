@@ -10,7 +10,6 @@ import {
   FireExpertFooter,
   FireLine,
 } from "../FireExpertDialog/FireExpertDialogSections";
-import { getAutomationLine } from "../FireExpertDialog/helpers";
 import type { TeamExpertActions } from "./useTeamExpertActions";
 
 interface Props {
@@ -20,14 +19,15 @@ interface Props {
 }
 
 export function FireTeamExpertDialog({ expert, team, actions }: Props) {
-  const { data: routines, isError } = useListTeamExpertRoutines(
+  const { data: routineCount, isLoading } = useListTeamExpertRoutines(
     expert.organization_id,
     expert.team_id,
     expert.id,
     {
       query: {
         enabled: actions.isFireOpen,
-        select: (response) => okData(response)?.routines,
+        select: (response) =>
+          okData(response)?.routines.filter(({ enabled }) => enabled).length,
       },
       request: getTenantRequestInit(expert.organization_id, null),
     },
@@ -35,13 +35,6 @@ export function FireTeamExpertDialog({ expert, team, actions }: Props) {
   const { name } = expert;
   const teamName = nameInSentence(team.name);
   const count = team.memberCount ?? 0;
-
-  function getAutomations() {
-    if (isError)
-      return "We couldn't preview what pauses, but you can still fire them.";
-    if (!routines) return "Checking what will pause…";
-    return getAutomationLine(routines.filter(({ enabled }) => enabled).length);
-  }
 
   return (
     <Dialog
@@ -67,7 +60,13 @@ export function FireTeamExpertDialog({ expert, team, actions }: Props) {
                 : `${name} stops working for everyone in ${teamName}.`}
             </FireLine>
             <FireLine>Installed workflows stay with {teamName}.</FireLine>
-            <FireLine>{getAutomations()}</FireLine>
+            {routineCount ? (
+              <FireLine>
+                {routineCount === 1
+                  ? `${name}'s routine stops.`
+                  : `${name}'s ${routineCount} routines stop.`}
+              </FireLine>
+            ) : null}
             <FireLine>
               {name}&apos;s work stays {teamName}&apos;s.
             </FireLine>
@@ -75,7 +74,7 @@ export function FireTeamExpertDialog({ expert, team, actions }: Props) {
           <FireExpertFooter
             expertName={name}
             isFiring={actions.isFiring}
-            isPreviewLoading={!routines && !isError}
+            isPreviewLoading={isLoading}
             onClose={actions.closeFire}
             onFire={actions.fire}
           />

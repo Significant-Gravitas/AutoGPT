@@ -1,14 +1,12 @@
-import { useListTeamExperts } from "@/app/api/__generated__/endpoints/experts/experts";
-import { okData } from "@/app/api/helpers";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
-import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import {
   formatTeamSize,
   isPrivateTeam,
 } from "@/components/molecules/TeamRow/helpers";
 import { TeamChoiceMenu } from "@/components/molecules/TeamRow/TeamChoiceMenu";
 import { TeamRow } from "@/components/molecules/TeamRow/TeamRow";
+import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import type { Org, Team } from "@/services/org-team/store";
 import { ArrowDown01Icon, SquareLock01Icon } from "@hugeicons/core-free-icons";
 import { listNames } from "./helpers";
@@ -64,10 +62,7 @@ export function TeamSwitch({ company, teams, team, onPick }: Props) {
 
 // Asks for the team's experts itself, so only an open list asks for them all.
 function TeamWithExperts({ company, team }: { company: Org; team: Team }) {
-  const { data: experts } = useListTeamExperts(company.id, team.id, {
-    query: { select: (response) => okData(response)?.experts },
-    request: getTenantRequestInit(company.id, null),
-  });
+  const { experts } = useTeamExperts(company.id, team.id);
   const names = experts
     ? listNames(experts.map(({ name }) => name)) || "No experts yet"
     : null;

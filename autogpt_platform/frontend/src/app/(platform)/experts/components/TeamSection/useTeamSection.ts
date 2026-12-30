@@ -1,10 +1,5 @@
-import { useListTeamExperts } from "@/app/api/__generated__/endpoints/experts/experts";
-import { okData } from "@/app/api/helpers";
-import {
-  getLastUsedTeam,
-  getTenantRequestInit,
-} from "@/components/contextual/TeamPicker/helpers";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import {
   type Org,
   type Team,
@@ -12,7 +7,6 @@ import {
 } from "@/services/org-team/store";
 import { sortTeams } from "@/services/org-team/team-order";
 import { useState } from "react";
-import { SETUP_POLL_MS } from "../../helpers";
 
 /** The experts of one of the person's teams: the one they work in, until they
  *  pick another here. The pick is this page's own and is gone after it. */
@@ -34,34 +28,20 @@ export function useTeamSection(company: Org | null) {
       null)
     : null;
 
-  const query = useListTeamExperts(company?.id ?? "", team?.id ?? "", {
-    query: {
-      enabled: team !== null,
-      select: okData,
-      refetchInterval: ({ state }) =>
-        okData(state.data)?.experts.some(
-          (expert) => expert.setup_status === "installing",
-        )
-          ? SETUP_POLL_MS
-          : false,
-    },
-    request: getTenantRequestInit(company?.id, null),
-  });
-  // The server answers 403 while a team's experts are closed for the account.
-  const isClosed =
-    query.error instanceof ApiError && query.error.status === 403;
+  const { experts, isClosed, isError, ...rest } = useTeamExperts(
+    company?.id ?? null,
+    team?.id ?? null,
+  );
 
   return {
+    ...rest,
+    isError,
+    experts: experts ?? [],
     teams,
     // The heading comes with the first answer and then stays, since it is
     // where another team is picked.
-    team: !isClosed && (query.data || query.isError || pickedID) ? team : null,
+    team: !isClosed && (experts || isError || pickedID) ? team : null,
     pick: setPickedID,
-    experts: query.data?.experts ?? [],
-    permissions: query.data?.permissions ?? null,
-    isLoading: query.isPending,
-    isError: query.isError,
-    retry: () => void query.refetch(),
   };
 }
 

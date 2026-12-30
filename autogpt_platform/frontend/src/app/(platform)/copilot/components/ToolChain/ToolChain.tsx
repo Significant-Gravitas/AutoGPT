@@ -44,7 +44,7 @@ import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContex
 import { ChainRowView, rowHasContent } from "./ChainRowView";
 import { useNoteRunningSteps } from "./StepClock";
 import { applyHeldOutcome } from "./heldRow";
-import { useExpertsLabels } from "@/services/experts/experts-label";
+import { useChatExpertsLabels } from "@/app/(platform)/copilot/useChatExpertsLabels";
 import { useHeldAnswersStore } from "../ApprovalQueue/heldAnswersStore";
 import {
   type ChainRow,
@@ -270,7 +270,7 @@ export function ToolChain({
   );
 
   useCredentialFailureCounters({ entries: registrations });
-  const labels = useExpertsLabels();
+  const labels = useChatExpertsLabels();
 
   // Kept as a memo: the compiler folds this into the scope of everything
   // rendered below the early return, so without it the rows would be rebuilt

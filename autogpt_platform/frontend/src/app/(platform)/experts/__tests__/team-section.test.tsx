@@ -192,6 +192,10 @@ describe("One team's experts on the Experts page", () => {
         "An expert for everyone at Acme is not possible yet.",
       ),
     ).toBeDefined();
+    expect(within(section).queryByText(/sees these/)).toBeNull();
+    expect(within(section).getByRole("heading").textContent).toBe(
+      "GGeneralexperts",
+    );
   });
 
   it("lists your teams with their experts, and shows the one you pick", async () => {
@@ -249,6 +253,7 @@ describe("One team's experts on the Experts page", () => {
     serveMembers([
       ["Nadia Rahman", true],
       ["Lee Chen", true],
+      ["Kim Park", true],
       ["Sam Ortiz", false],
     ]);
     renderPage();
@@ -256,7 +261,7 @@ describe("One team's experts on the Experts page", () => {
     const section = await findSection("Design");
     expect(
       await within(section).findByText(
-        "Nadia and Lee manage Design's experts.",
+        "Nadia, Lee and Kim manage Design's experts.",
       ),
     ).toBeDefined();
   });
@@ -394,7 +399,7 @@ describe("One team's experts on the Experts page", () => {
       await screen.findByRole("menuitem", { name: "Fire Maria" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Fire Maria?" });
-    await within(dialog).findByText("1 automation will pause.");
+    await within(dialog).findByText("Maria's routine stops.");
     expect(
       within(dialog)
         .getAllByRole("listitem")
@@ -402,7 +407,7 @@ describe("One team's experts on the Experts page", () => {
     ).toEqual([
       "Maria stops working for all 4 members of Design.",
       "Installed workflows stay with Design.",
-      "1 automation will pause.",
+      "Maria's routine stops.",
       "Maria's work stays Design's.",
     ]);
 
@@ -416,6 +421,75 @@ describe("One team's experts on the Experts page", () => {
     await userEvent.click(confirm);
     expect(await screen.findByText("Design has no experts yet")).toBeDefined();
   });
+
+  it("says nothing about routines it couldn't count when firing", async () => {
+    server.use(
+      http.get(`${EXPERTS_URL}/:expertID/routines`, () =>
+        HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage();
+
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Fire Maria" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Fire Maria?" });
+    const confirm = within(dialog).getByTestId("fire-expert-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(dialog).queryByText(/pause|preview|routine/)).toBeNull();
+  });
+
+  it.each([
+    ["offers whoever manages them to retry a failed setup", MANAGER, 1],
+    ["only tells a member that a setup failed", MEMBER, 0],
+  ])("%s", async (_, may, retries) => {
+    permissions = may;
+    experts.design = [
+      teamExpert("Maria", {
+        setup_status: "failed",
+        setup_failures: ["Content Calendar"],
+      }),
+    ];
+    renderPage();
+
+    const section = await findSection("Design");
+    expect(
+      within(section).getByText("Couldn't install: Content Calendar"),
+    ).toBeDefined();
+    expect(
+      within(section).queryAllByRole("button", { name: "Retry setup" }),
+    ).toHaveLength(retries);
+  });
+
+  it.each(["Scheduled", "Needs setup"])(
+    "says that %s doesn't look at a team's experts",
+    async (filter) => {
+      renderPage();
+      const section = await findSection("Design");
+      await userEvent.click(
+        screen.getByRole("button", { name: /^Filter experts/ }),
+      );
+      await userEvent.click(
+        await screen.findByRole("menuitemradio", { name: filter }),
+      );
+
+      expect(
+        await within(section).findByText(
+          `“${filter}” looks at your own experts only.`,
+        ),
+      ).toBeDefined();
+      expect(within(section).getByRole("heading").textContent).toBe(
+        "DDesignexperts",
+      );
+      expect(within(section).queryByRole("article")).toBeNull();
+      expect(within(section).queryByText(/sees these/)).toBeNull();
+    },
+  );
 
   it("tries again when only the team's experts fail to load", async () => {
     let isDown = true;
@@ -491,7 +565,12 @@ describe("One team's experts on the Experts page", () => {
     const section = await findSection("Design");
     expect(
       within(section).getByRole("listitem", { name: "Maria" }).textContent,
-    ).toBe("MariaSEO Content ManagerChat not ready yet");
+    ).toBe("MariaSEO Content Manager");
+    expect(
+      within(section).getByText(
+        "Everyone in Design sees these. Chat with a team's expert is not ready yet.",
+      ),
+    ).toBeDefined();
 
     await userEvent.click(
       within(section).getByRole("button", {

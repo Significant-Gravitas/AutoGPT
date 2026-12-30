@@ -27,6 +27,7 @@ export function ExpertNotices({
       <SetupStatus
         expert={expert}
         isRetrying={isRetryingSetup}
+        isReadOnly={isReadOnly}
         onRetry={onRetrySetup}
       />
       {expert.schedules_paused_at ? (

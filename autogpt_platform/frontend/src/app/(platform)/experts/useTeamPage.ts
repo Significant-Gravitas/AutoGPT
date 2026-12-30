@@ -3,18 +3,14 @@ import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { useState } from "react";
+import { SETUP_POLL_MS } from "@/services/experts/useTeamExperts";
 import { useCompanyExperts } from "./useCompanyExperts";
 import {
   AUTOPILOT_CHAT_TARGET,
   ChatTarget,
   expertToChatTarget,
 } from "./components/ExpertChatDrawer/helpers";
-import {
-  getExpertSchedules,
-  getHiredExperts,
-  isSettingUp,
-  SETUP_POLL_MS,
-} from "./helpers";
+import { getExpertSchedules, getHiredExperts, isSettingUp } from "./helpers";
 
 export function useTeamPage() {
   const [pickerExpertId, setPickerExpertId] = useState<string | null>(null);

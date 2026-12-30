@@ -4,14 +4,14 @@ import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import type { Team } from "@/services/org-team/store";
 import type { TeamFilter } from "../../helpers";
 
-/** "Maria", "Maria and Jules", "Maria, Jules and 3 others". */
+/** "Maria and Jules", "Maria, Jules and Zara", "Maria, Jules and 3 others". */
 export function listNames(names: string[]) {
   const [first, second, ...rest] = names;
   if (!first) return "";
   if (!second) return first;
   if (rest.length === 0) return `${first} and ${second}`;
-  const others = rest.length === 1 ? "1 other" : `${rest.length} others`;
-  return `${first}, ${second} and ${others}`;
+  const last = rest.length === 1 ? rest[0] : `${rest.length} others`;
+  return `${first}, ${second} and ${last}`;
 }
 
 /** Who to ask about a team's experts, or null when it isn't known. */
@@ -40,10 +40,15 @@ interface FilterArgs {
   filter: TeamFilter;
 }
 
-/** As `filterExperts` for your own. A team's experts have no schedules in this
- *  list, so the filters about schedules find none of them. */
+/** The filters that read schedules, which the list of a team's experts doesn't
+ *  carry: they say nothing about those. */
+export function isOwnOnlyFilter(filter: TeamFilter) {
+  return filter === "scheduled" || filter === "needs-setup";
+}
+
+/** As `filterExperts` for your own. */
 export function filterTeamExperts({ experts, query, filter }: FilterArgs) {
-  if (filter === "scheduled" || filter === "needs-setup") return [];
+  if (isOwnOnlyFilter(filter)) return [];
   const needle = query.trim().toLowerCase();
   return experts.filter(
     (expert) =>

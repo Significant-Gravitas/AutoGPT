@@ -8,11 +8,18 @@ interface Props {
     "name" | "setup_status" | "setup_failures" | "source_template_id"
   >;
   isRetrying: boolean;
+  /** Setting up hires again, which the company's ended plan doesn't allow. */
+  isReadOnly: boolean;
   /** Left out for someone who may not. */
   onRetry?: () => void;
 }
 
-export function SetupStatus({ expert, isRetrying, onRetry }: Props) {
+export function SetupStatus({
+  expert,
+  isRetrying,
+  isReadOnly,
+  onRetry,
+}: Props) {
   if (expert.setup_status === "installing") {
     return (
       <div
@@ -42,6 +49,7 @@ export function SetupStatus({ expert, isRetrying, onRetry }: Props) {
           variant="secondary"
           size="small"
           loading={isRetrying}
+          disabled={isReadOnly}
           onClick={onRetry}
         >
           Retry setup
