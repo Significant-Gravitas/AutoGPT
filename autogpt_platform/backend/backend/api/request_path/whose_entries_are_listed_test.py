@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from backend.api.features.library import db as library_db
+from backend.api.features.search import service as search_service
 from backend.api.request_path.conftest import USER_HEADER, Account, Accounts
 from backend.api.request_path.team_experts_test import _listing
 from backend.data import graph as graph_db
@@ -67,6 +68,13 @@ def nothing_in_the_background(mocker: MockerFixture) -> None:
     """A saved workflow gets its picture and its place in the search after the answer."""
     mocker.patch.object(library_db, "add_generated_agent_image", AsyncMock())
     mocker.patch.object(library_db, "schedule_library_agent_embedding")
+
+
+@pytest.fixture(autouse=True)
+def nothing_from_the_marketplace(mocker: MockerFixture) -> None:
+    """The search at the top asks the marketplace too, whose listings are everybody's,
+    and an embedding service."""
+    mocker.patch.object(search_service, "_search_bucket", AsyncMock(return_value=[]))
 
 
 @pytest_asyncio.fixture(loop_scope="session")
