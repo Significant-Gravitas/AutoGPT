@@ -271,6 +271,7 @@ describe("A member's team place", () => {
 
   it("offers to copy one of its workflows into the team first", async () => {
     openTeam(DESIGN);
+    syncMemberTeams(ORG_ID, [GENERAL, DESIGN]);
 
     render(<TeamPlacePage />);
     await userEvent.click(
