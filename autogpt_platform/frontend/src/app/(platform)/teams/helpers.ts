@@ -104,14 +104,13 @@ export function formatWorkflows(team: TeamResponse) {
     : countLabel(team.workflow_count, "workflow");
 }
 
-/** The grey line under a team's name in the list. */
+/** What a team in the list is for, or why the reader can't be told. */
 export function describeRow(team: TeamResponse, orgName: string) {
   if (!team.is_member && isPrivate(team)) {
     return "You're not in it. You can add people and change it.";
   }
   const purpose = team.description?.trim();
-  if (purpose) return purpose;
-  return team.is_default ? generalPurpose(orgName) : formatWorkflows(team);
+  return purpose || (team.is_default ? generalPurpose(orgName) : "");
 }
 
 /** Who can start a team, by first name: "Nicholas, Elena or Jonas", and no
