@@ -309,6 +309,19 @@ describe("The Experts page in a company", () => {
     await screen.findByText("Couldn't load General's experts.");
     expect(screen.getByText(ofYourOwn)).toBeDefined();
 
+    // Nor does a filter that only looks at your own.
+    async function filterBy(name: string) {
+      await userEvent.click(
+        screen.getByRole("button", { name: /^Filter experts/ }),
+      );
+      await userEvent.click(await screen.findByRole("menuitemradio", { name }));
+    }
+    await filterBy("Scheduled");
+    await screen.findByText("“Scheduled” looks at your own experts only.");
+    expect(screen.getByText("Couldn't load General's experts.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+    await filterBy("All experts");
+
     // On their way again.
     isDown = false;
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));

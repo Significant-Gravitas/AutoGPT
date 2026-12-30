@@ -62,13 +62,32 @@ export function TeamSection({
     </span>
   );
 
+  const failure =
+    isError && !permissions ? (
+      <div
+        role="alert"
+        className={`flex items-center gap-3 ${SECTION_INSET_CLASS}`}
+      >
+        <Text variant="body" tone="muted">
+          Couldn&apos;t load {teamName}&apos;s experts.
+        </Text>
+        <Button variant="secondary" size="small" onClick={section.retry}>
+          Try again
+        </Button>
+      </div>
+    ) : null;
+
   if (ownOnlyFilter) {
     return (
-      <section aria-label={`${team.name} experts`}>
+      <section
+        aria-label={`${team.name} experts`}
+        className="flex flex-col gap-4"
+      >
         <SectionHeading
           title={heading}
           sentence={`“${ownOnlyFilter}” looks at your own experts only.`}
         />
+        {failure}
       </section>
     );
   }
@@ -103,19 +122,7 @@ export function TeamSection({
         </ExpertList>
       ) : null}
 
-      {isError && !permissions ? (
-        <div
-          role="alert"
-          className={`flex items-center gap-3 ${SECTION_INSET_CLASS}`}
-        >
-          <Text variant="body" tone="muted">
-            Couldn&apos;t load {teamName}&apos;s experts.
-          </Text>
-          <Button variant="secondary" size="small" onClick={section.retry}>
-            Try again
-          </Button>
-        </div>
-      ) : null}
+      {failure}
 
       {permissions && visibleExperts.length > 0 ? (
         <ExpertList isRows={isRows}>
