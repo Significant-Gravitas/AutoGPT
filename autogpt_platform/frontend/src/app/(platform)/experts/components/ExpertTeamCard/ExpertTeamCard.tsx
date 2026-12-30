@@ -22,6 +22,7 @@ import { SpendMeter } from "./components/SpendMeter";
 import {
   getExpertRosterStatus,
   getWeeklySpend,
+  getThisWeekSpendLabel,
   getWeeklySpendLabel,
 } from "../../helpers";
 import { CardStat } from "../CardStats";
@@ -195,6 +196,7 @@ export function ExpertTeamCard({
 
       <EditBudgetDialog
         expert={expert}
+        note={`This week: ${getThisWeekSpendLabel(expert)}`}
         open={isBudgetOpen}
         onClose={closeBudget}
       />

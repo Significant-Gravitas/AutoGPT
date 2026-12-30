@@ -25,6 +25,15 @@ export function whoManages(team: Team, members: TeamMemberResponse[]) {
   return `${listNames(admins.map((name) => name.split(" ")[0]))} manage ${experts}`;
 }
 
+/** Whose spending a limit counts. */
+export function describeShare(team: Team) {
+  const name = nameInSentence(team.name);
+  const count = team.memberCount ?? 0;
+  return count > 1
+    ? `All ${count} members of ${name} share this limit.`
+    : `Everyone in ${name} shares this limit.`;
+}
+
 interface FilterArgs {
   experts: TeamExpert[];
   query: string;

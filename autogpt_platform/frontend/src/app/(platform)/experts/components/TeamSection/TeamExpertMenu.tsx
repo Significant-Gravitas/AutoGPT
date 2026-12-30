@@ -13,6 +13,7 @@ import {
   MoreVerticalIcon,
   PauseIcon,
   PlayIcon,
+  Wallet01Icon,
 } from "@hugeicons/core-free-icons";
 import type { TeamExpertActions } from "./useTeamExpertActions";
 
@@ -34,8 +35,9 @@ export function TeamExpertMenu({
   isReadOnly,
   isQuiet = false,
 }: Props) {
-  if (!permissions.can_stop) return null;
-  const canResume = isPaused && permissions.can_manage;
+  const { can_manage: canManage, can_stop: canStop } = permissions;
+  if (!canManage && !canStop) return null;
+  const canResume = isPaused && canManage;
 
   return (
     <DropdownMenu>
@@ -51,7 +53,7 @@ export function TeamExpertMenu({
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" sideOffset={6}>
-        {isPaused ? null : (
+        {isPaused || !canStop ? null : (
           <DropdownMenuItem
             disabled={actions.isChanging}
             onSelect={actions.pause}
@@ -73,7 +75,15 @@ export function TeamExpertMenu({
             </span>
           </DropdownMenuItem>
         ) : null}
-        {isPaused && !canResume ? null : <DropdownMenuSeparator />}
+        {canManage ? (
+          <DropdownMenuItem onSelect={actions.openBudget}>
+            <span className="flex items-center gap-2">
+              <Icon icon={Wallet01Icon} size={14} />
+              Edit budget
+            </span>
+          </DropdownMenuItem>
+        ) : null}
+        {isPaused && !canManage ? null : <DropdownMenuSeparator />}
         <DropdownMenuItem onSelect={actions.openFire} tone="error-strong">
           <span className="flex items-center gap-2">
             <Icon icon={Logout03Icon} size={14} />

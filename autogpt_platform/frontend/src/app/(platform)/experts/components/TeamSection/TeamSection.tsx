@@ -117,9 +117,11 @@ export function TeamSection({
           </Text>
         </div>
       ) : managers ? (
-        <Text variant="small" tone="muted" className={SECTION_INSET_CLASS}>
-          {managers}
-        </Text>
+        <div className={SECTION_INSET_CLASS}>
+          <Text variant="small" tone="muted">
+            {managers}
+          </Text>
+        </div>
       ) : null}
     </section>
   );

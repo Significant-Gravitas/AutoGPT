@@ -1,7 +1,8 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { expertPastel } from "@/components/molecules/ExpertAvatar/colors";
+import { cn } from "@/lib/utils";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 interface Props {
   /** Without one, the row leads nowhere. */
@@ -35,9 +36,11 @@ export function ExpertRow({
   const body = (
     <>
       <span
-        className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-surface-hover"
-        // oxlint-disable-next-line design-system/no-inline-styles -- the wash is per-expert data (a pastel of the expert's hex)
-        style={color ? { backgroundColor: expertPastel(color) } : undefined}
+        className={cn(
+          "flex size-12 shrink-0 items-center justify-center rounded-xl",
+          color ? "bg-(--wash)" : "bg-surface-hover",
+        )}
+        style={{ "--wash": color && expertPastel(color) } as CSSProperties}
       >
         {face}
       </span>

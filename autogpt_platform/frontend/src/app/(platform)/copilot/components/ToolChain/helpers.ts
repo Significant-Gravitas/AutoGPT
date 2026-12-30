@@ -14,7 +14,10 @@ import {
 import { capabilityTargetRow, capabilityTargetToolName } from "./capabilityRow";
 import { type ChainCategory, getCatalogLabel } from "./toolCatalog";
 import type { ToolDisplayContext } from "./toolCatalog.shared";
-import type { ExpertsLabels } from "@/services/experts/experts-label";
+import {
+  type ExpertsLabels,
+  getExpertsLabels,
+} from "@/services/experts/experts-label";
 import type { HeldRowInfo } from "./heldRow";
 import { heldAskText, heldToolName } from "./heldRow";
 import { asObject, integrationIconSrc } from "./resultHelpers";
@@ -338,7 +341,10 @@ export function toChainRow(
   return null;
 }
 
-const CATEGORY_SUMMARY: Record<ChainRow["category"], string> = {
+const CATEGORY_SUMMARY: Record<
+  Exclude<ChainRow["category"], "team">,
+  string
+> = {
   reasoning: "thought it through",
   bash: "ran commands",
   web: "searched the web",
@@ -367,7 +373,6 @@ const CATEGORY_SUMMARY: Record<ChainRow["category"], string> = {
   integration: "connected integrations",
   feature: "handled feature requests",
   question: "asked you questions",
-  team: "changed the team",
   info: "checked your account",
   narration: "",
   other: "used tools",
@@ -378,6 +383,7 @@ const CATEGORY_SUMMARY: Record<ChainRow["category"], string> = {
 export function getChainHeading(
   rows: ChainRow[],
   isStreaming: boolean,
+  labels: ExpertsLabels = getExpertsLabels(false),
 ): string {
   if (isStreaming) {
     const running = rows.findLast((r) => r.state === "running");
@@ -394,7 +400,8 @@ export function getChainHeading(
   const seenPhrases = new Set<string>();
   for (const row of rows) {
     if (row.category === "narration") continue;
-    const phrase = CATEGORY_SUMMARY[row.category];
+    const phrase =
+      row.category === "team" ? labels.changed : CATEGORY_SUMMARY[row.category];
     if (!seenPhrases.has(phrase)) {
       seenPhrases.add(phrase);
       phrases.push(phrase);

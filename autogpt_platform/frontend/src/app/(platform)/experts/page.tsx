@@ -127,7 +127,8 @@ export default function TeamPage() {
           />
         ) : null}
 
-        {isSearchShown ? (
+        {/* What narrows the list stays in sight, whatever the width. */}
+        {isSearchShown || roster.isNarrowed ? (
           <TeamRosterToolbar
             query={roster.query}
             onQueryChange={roster.setQuery}

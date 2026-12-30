@@ -16,6 +16,7 @@ import { useState } from "react";
 export function useTeamExpertActions(expert: TeamExpert) {
   const queryClient = useQueryClient();
   const [isFireOpen, setIsFireOpen] = useState(false);
+  const [isBudgetOpen, setIsBudgetOpen] = useState(false);
   const place = { orgId: expert.organization_id, wsId: expert.team_id };
   const target = { ...place, expertId: expert.id };
   const request = getTenantRequestInit(expert.organization_id, null);
@@ -64,6 +65,9 @@ export function useTeamExpertActions(expert: TeamExpert) {
       });
     },
     isRetryingSetup: setup.isPending,
+    isBudgetOpen,
+    openBudget: () => setIsBudgetOpen(true),
+    closeBudget: () => setIsBudgetOpen(false),
     isFireOpen,
     openFire: () => setIsFireOpen(true),
     closeFire: () => setIsFireOpen(false),

@@ -305,7 +305,54 @@ describe("One team's experts on the Experts page", () => {
     await screen.findByRole("menuitem", { name: "Resume" });
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Resume", "Fire Maria"]);
+    ).toEqual(["Resume", "Edit budget", "Fire Maria"]);
+  });
+
+  it("changes the limits the team shares", async () => {
+    const saved: unknown[] = [];
+    experts.design = [
+      teamExpert("Maria", {
+        budgets: {
+          weekly: null,
+          daily: 1000,
+          five_hour: null,
+          approval_threshold: 250,
+        },
+      }),
+    ];
+    server.use(
+      http.patch(
+        `${EXPERTS_URL}/:expertID/budget`,
+        async ({ params, request }) => {
+          saved.push([params.expertID, await request.json()]);
+          return HttpResponse.json({ expert: experts.design[0], permissions });
+        },
+      ),
+    );
+    renderPage();
+
+    const section = await findSection("Design");
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Maria actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Edit budget" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Budget limits" });
+    expect(
+      within(dialog).getByText("All 4 members of Design share this limit."),
+    ).toBeDefined();
+    const weekly = within(dialog).getByLabelText("Weekly budget");
+    // No limit, which is what an empty field doesn't mean.
+    expect((weekly as HTMLInputElement).value).toBe("0");
+    await userEvent.clear(weekly);
+    await userEvent.type(weekly, "25");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+    await waitFor(() =>
+      expect(saved).toEqual([["expert-maria", { weekly_budget: 2500 }]]),
+    );
   });
 
   it("lets someone who may only stop a paused expert do no more than fire it", async () => {
