@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/nextjs";
 
 import { getGetFeatureFlagsMockHandler200 } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import { AccountMenuButton } from "./AccountMenuButton";
 
@@ -39,6 +41,13 @@ function openPlace({ id }: Org, orgs = [OWN, ACME, LONG_NAME]) {
   };
 }
 
+const STORY_USER: User = {
+  id: "story-user",
+  email: "sam@example.com",
+  role: "authenticated",
+  user_metadata: {},
+};
+
 interface Args {
   personName: string;
   /** As in the rail the sidebar folds to. */
@@ -58,6 +67,17 @@ const meta: Meta<Args> = {
         }),
       ],
     },
+  },
+  // The flags are asked for once somebody is signed in.
+  beforeEach() {
+    useAuthStore.setState({
+      user: STORY_USER,
+      hasLoadedUser: true,
+      isUserLoading: false,
+    });
+    return () => {
+      useAuthStore.setState({ user: null, hasLoadedUser: false });
+    };
   },
   render: ({ personName, isFolded }) => (
     <div
