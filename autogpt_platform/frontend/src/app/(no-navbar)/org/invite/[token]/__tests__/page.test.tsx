@@ -1,7 +1,15 @@
 import { http, HttpResponse } from "msw";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetV1CheckIfOnboardingIsCompletedMockHandler } from "@/app/api/__generated__/endpoints/onboarding/onboarding.msw";
@@ -18,6 +26,7 @@ import type { UserInvitationResponse } from "@/app/api/__generated__/models/user
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -537,6 +546,100 @@ describe("the question on the page", () => {
 });
 
 describe("one step before someone with a role joins", () => {
+  let isConfirmed: boolean;
+
+  beforeEach(() => {
+    isConfirmed = false;
+    server.use(
+      http.get("*/api/auth/get-session", ({ request }) => {
+        const isFresh =
+          new URL(request.url).searchParams.get("disableCookieCache") ===
+          "true";
+        return HttpResponse.json({
+          session: { id: "session-sam" },
+          user: {
+            id: "user-sam",
+            email: "sam@example.com",
+            emailVerified: isFresh && isConfirmed,
+          },
+        });
+      }),
+    );
+  });
+
+  function comeBack() {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+
+  async function sendTheLink() {
+    server.use(
+      http.post("*/api/auth/send-verification-email", () =>
+        HttpResponse.json({ status: true }),
+      ),
+    );
+    await heading("One step before you join Acme Inc");
+    await userEvent.click(button("Email me a link"));
+    await screen.findByRole("button", { name: "I've confirmed it" });
+  }
+
+  it("asks the question once the link was opened, whatever this browser still remembers", async () => {
+    isConfirmed = true;
+    signIn("sam@example.com", false);
+    answerDetails(detailsWith({ is_admin: true }));
+    openPage();
+
+    expect(await heading("Join Acme Inc?")).toBeDefined();
+    expect(screen.queryByText(/One step before/)).toBeNull();
+  });
+
+  it("moves on when they come back from confirming in another tab", async () => {
+    signIn("sam@example.com", false);
+    answerDetails(detailsWith({ is_admin: true }));
+    openPage();
+    await sendTheLink();
+
+    isConfirmed = true;
+    comeBack();
+
+    expect(await heading("Join Acme Inc?")).toBeDefined();
+  });
+
+  it("takes their word for it only when the server agrees", async () => {
+    signIn("sam@example.com", false);
+    answerDetails(detailsWith({ is_admin: true }));
+    openPage();
+    await sendTheLink();
+
+    await userEvent.click(button("I've confirmed it"));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Your address isn't confirmed yet",
+        }),
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "Join Acme Inc" })).toBeNull();
+
+    isConfirmed = true;
+    await userEvent.click(button("I've confirmed it"));
+    expect(await heading("Join Acme Inc?")).toBeDefined();
+  });
+
+  it("still opens when the address can't be checked", async () => {
+    server.use(
+      http.get("*/api/auth/get-session", () =>
+        HttpResponse.json({ message: "Down" }, { status: 500 }),
+      ),
+    );
+    signIn("sam@example.com", false);
+    answerDetails(detailsWith({ is_admin: true }));
+    openPage();
+
+    expect(await heading("One step before you join Acme Inc")).toBeDefined();
+  });
+
   it.each([
     [
       { is_admin: true },
@@ -578,7 +681,9 @@ describe("one step before someone with a role joins", () => {
     );
     openPage();
     await heading("One step before you join Acme Inc");
-    await userEvent.click(button("Email me a link"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    fireEvent.click(button("Email me a link"));
 
     // The test DOM reads the possible line break after the @ as a space.
     expect(
@@ -587,6 +692,8 @@ describe("one step before someone with a role joins", () => {
       }),
     ).toBeDefined();
     expect(button("Resend email in 60s")).toBeDefined();
+    act(() => void vi.advanceTimersByTime(1_000));
+    expect(button("Resend email in 59s")).toBeDefined();
     expect(asked).toHaveBeenCalledWith({
       email: "sam@example.com",
       callbackURL: `/auth/callback?method=email&next=${encodeURIComponent(`/org/invite/${TOKEN}`)}`,

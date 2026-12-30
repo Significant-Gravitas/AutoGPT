@@ -23,7 +23,13 @@ import {
 import { useEnterJoinedOrganization } from "@/services/org-team/useEnterJoinedOrganization";
 import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 
-import { getLoginRedirect, resolveView, TOKEN_PATTERN } from "./helpers";
+import {
+  getLoginRedirect,
+  hasRole,
+  resolveView,
+  TOKEN_PATTERN,
+} from "./helpers";
+import { useConfirmedAddress } from "./useConfirmedAddress";
 
 export function useOrgInvitePage() {
   const params = useParams();
@@ -56,6 +62,19 @@ export function useOrgInvitePage() {
       select: (res) => okData(res)?.is_completed,
     },
   });
+
+  const isAddressInDoubt =
+    user?.email_verified === false || needsVerifiedEmail(refusal);
+  const address = useConfirmedAddress({
+    user,
+    isNeeded: isAddressInDoubt && !!details && hasRole(details),
+  });
+  // What the server said before the address was confirmed.
+  const [wasConfirmed, setWasConfirmed] = useState(false);
+  if (address.isConfirmed && !wasConfirmed) {
+    setWasConfirmed(true);
+    setRefusal(null);
+  }
 
   function forgetWaitingInvitations() {
     void queryClient.invalidateQueries({
@@ -124,12 +143,12 @@ export function useOrgInvitePage() {
   return {
     view: resolveView({
       hasToken: Boolean(token),
-      isUserLoading: isUserLoading || isRetrying,
+      isUserLoading:
+        isUserLoading || isRetrying || (address.isOpening && !refusal),
       isSignedIn: Boolean(user),
       details,
       detailsError: detailsQuery.error,
-      isAddressUnproven:
-        user?.email_verified === false || needsVerifiedEmail(refusal),
+      isAddressUnproven: isAddressInDoubt && !address.isConfirmed,
       hasJoined,
       hasDeclined,
     }),
@@ -149,6 +168,8 @@ export function useOrgInvitePage() {
     handleEnter,
     handleSignedUp,
     handleSwitchAccount,
+    isCheckingAddress: address.isChecking,
+    handleCheckAddress: address.handleCheck,
     handleGoHome: () => router.push(HOME_PATH),
     handleRetry: () => void detailsQuery.refetch(),
     askToDecline: () => {
