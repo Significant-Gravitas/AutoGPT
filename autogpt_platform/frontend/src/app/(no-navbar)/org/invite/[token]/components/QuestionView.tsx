@@ -1,4 +1,5 @@
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
+import { InvitedBy } from "@/components/contextual/InvitationSheet/components/InvitedBy";
 import { InvitationAnswer } from "@/components/contextual/InvitationSheet/components/InvitationAnswer";
 import {
   formatInvitationDay,
@@ -8,7 +9,6 @@ import {
 
 import type { useOrgInvitePage } from "../useOrgInvitePage";
 import { InviteCard, InviteHeading } from "./InviteCard";
-import { InvitedBy } from "./InvitedBy";
 import { SignedInAs } from "./SignedInAs";
 
 interface Props {
@@ -21,7 +21,8 @@ export function QuestionView({ page, details }: Props) {
   return (
     <InviteCard>
       <InvitedBy
-        details={details}
+        orgName={details.org_name}
+        sender={details.invited_by}
         line={`invited you as ${invitedRole(details)}`}
       />
       <InviteHeading title={`Join ${org_name}?`}>

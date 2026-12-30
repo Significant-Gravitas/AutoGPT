@@ -14,6 +14,7 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import type { InvitationRefusalCode } from "@/app/api/__generated__/models/invitationRefusalCode";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import {
   getInvitationHref,
@@ -77,6 +78,7 @@ const ACME: UserInvitationResponse = {
   org_slug: "acme",
   is_admin: false,
   is_billing_manager: false,
+  invited_by: "Nicholas",
   expires_at: new Date("2026-12-28T12:00:00Z"),
   created_at: new Date("2026-12-21T12:00:00Z"),
 };
@@ -145,7 +147,11 @@ let answered: string[] = [];
 let listedFor: (string | null)[] = [];
 let urlUpdates: URLSearchParams[] = [];
 
-function mockAnswer(verb: "accept" | "decline", refusal?: string) {
+function mockAnswer(
+  verb: "accept" | "decline",
+  refusal?: string,
+  code: InvitationRefusalCode = "no_longer_available",
+) {
   server.use(
     http.post(
       `/api/proxy/api/invitations/by-id/:invitationId/${verb}`,
@@ -153,7 +159,10 @@ function mockAnswer(verb: "accept" | "decline", refusal?: string) {
         const id = String(params.invitationId);
         answered.push(`${verb} ${id}`);
         if (refusal) {
-          return HttpResponse.json({ detail: refusal }, { status: 409 });
+          return HttpResponse.json(
+            { detail: refusal, code },
+            { status: 409 },
+          );
         }
         const invitation = waiting.find((each) => each.id === id);
         waiting = waiting.filter((each) => each.id !== id);
@@ -481,7 +490,7 @@ describe("the invitation's sheet", () => {
   });
 
   it("gives the server's reason when joining is refused, and can be tried again", async () => {
-    const reason = "All 5 seats on this organization's plan are taken.";
+    const reason = "Invitation is no longer available";
     mockAnswer("accept", reason);
     const dialog = await openAcme();
     await press(dialog, "Join Acme");
@@ -497,6 +506,20 @@ describe("the invitation's sheet", () => {
     expect(
       await within(dialog).findByRole("heading", { name: "You're in Acme" }),
     ).toBeDefined();
+  });
+
+  it("says who sent it, and who can make room when no seat is free", async () => {
+    mockAnswer("accept", "All 5 seats are taken.", "no_free_seat");
+    const dialog = await openAcme();
+    expect(
+      within(dialog).getByText("invited you as a member").parentElement
+        ?.textContent,
+    ).toMatch(/^Nicholas/);
+    await press(dialog, "Join Acme");
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "Acme has no free seat right now. Ask Nicholas to make room, then try again.",
+    );
   });
 
   it("gives the server's reason when declining is refused", async () => {
@@ -553,7 +576,7 @@ describe("the welcome after joining", () => {
     const dialog = await join();
 
     expect(answered).toEqual(["accept inv-acme"]);
-    expect(within(dialog).getByText("You're a member.")).toBeDefined();
+    expect(within(dialog).getByText("Nicholas invited you. You're a member.")).toBeDefined();
     const rows = await within(dialog).findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
       expect.stringContaining("GeneralEveryone at Acme · 13 members"),

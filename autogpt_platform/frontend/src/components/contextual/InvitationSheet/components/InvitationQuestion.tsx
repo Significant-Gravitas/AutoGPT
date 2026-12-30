@@ -1,7 +1,6 @@
 import type { ComponentProps } from "react";
 
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
-import { OrgTile } from "@/components/atoms/OrgTile/OrgTile";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   formatInvitationDay,
@@ -10,6 +9,7 @@ import {
 } from "@/services/org-team/invitation-words";
 
 import { InvitationAnswer } from "./InvitationAnswer";
+import { InvitedBy } from "./InvitedBy";
 
 interface Props
   extends Omit<
@@ -23,22 +23,11 @@ export function InvitationQuestion({ invitation, ...answer }: Props) {
   const { org_name } = invitation;
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-3">
-        <OrgTile name={org_name} size="large" />
-        <div className="flex min-w-0 flex-col">
-          <Text
-            variant="body"
-            weight="medium"
-            tone="primary"
-            className="break-words"
-          >
-            {org_name}
-          </Text>
-          <Text variant="small" tone="secondary">
-            invited you as {invitedRole(invitation)}
-          </Text>
-        </div>
-      </div>
+      <InvitedBy
+        orgName={org_name}
+        sender={invitation.invited_by ?? null}
+        line={`invited you as ${invitedRole(invitation)}`}
+      />
       <Text variant="body" tone="secondary" className="break-words">
         {joiningMeans(org_name, invitation)} Your own work stays yours, and you
         can switch between the two at any time.

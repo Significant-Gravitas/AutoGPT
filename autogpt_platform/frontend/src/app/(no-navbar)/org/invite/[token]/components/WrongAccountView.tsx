@@ -1,11 +1,11 @@
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
+import { InvitedBy } from "@/components/contextual/InvitationSheet/components/InvitedBy";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 
 import { switchLabel } from "../copy";
 import { InviteCard, InviteHeading } from "./InviteCard";
-import { InvitedBy } from "./InvitedBy";
 
 interface Props {
   details: InvitationDetailsResponse;
@@ -22,7 +22,8 @@ export function WrongAccountView({
 }: Props) {
   return (
     <InviteCard>
-      <InvitedBy details={details} line="An invitation to join" />
+      <InvitedBy orgName={details.org_name}
+        sender={details.invited_by} line="An invitation to join" />
       <InviteHeading title={`This invitation is for ${details.email}`}>
         You&apos;re signed in as {userEmail}, so it won&apos;t open from here.
       </InviteHeading>

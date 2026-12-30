@@ -80,7 +80,7 @@ export function useInvitationSheet({ onDone }: Args) {
     try {
       await accept.mutateAsync({ invitationId: picked.id });
     } catch (error) {
-      setRefusal(invitationRefusal(error));
+      setRefusal(invitationRefusal(error, picked));
       return;
     }
     setJoined(picked);
@@ -96,7 +96,7 @@ export function useInvitationSheet({ onDone }: Args) {
       await decline.mutateAsync({ invitationId: picked.id });
     } catch (error) {
       setIsDeclining(false);
-      setRefusal(invitationRefusal(error));
+      setRefusal(invitationRefusal(error, picked));
       return;
     }
     toast({

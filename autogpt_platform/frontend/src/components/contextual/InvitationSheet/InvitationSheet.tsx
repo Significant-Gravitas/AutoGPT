@@ -45,6 +45,7 @@ export function InvitationSheet({ isNewAccount, onDone }: Props) {
             orgId={picked.org_id}
             orgName={picked.org_name}
             role={picked}
+            invitedBy={picked.invited_by}
             isNewAccount={isNewAccount}
             isInSheet
             isEntering={sheet.isEntering}

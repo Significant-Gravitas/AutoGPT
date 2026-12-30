@@ -329,11 +329,17 @@ and converting a personal organization, drop the cached copy at once.
   or resending an invitation drops the cached access answers of the accounts
   it reaches, and the join page and Accept ask the database again before a
   cached "no" stands.
+- A refused answer to an invitation carries a `code` beside its sentence
+  (`orgs/invitation_refusal.py`), so a page can say it in words of its own:
+  `no_plan` when the organization's plan has ended or is missing, `no_free_seat`
+  when its seats are taken, and one for each other reason. One that isn't found
+  is a plain 404. Inviting without a free seat is refused with the same two.
 - "My invitations" in organization settings accepts or declines by id
   (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
   end of it. Without the link's token, the account must have proved its email
   address is its own (its sign-in is marked verified, and is for that address);
-  until it has, its list (`GET /api/invitations/pending`) is empty.
+  until it has, its list (`GET /api/invitations/pending`) is empty. The list says
+  who sent each one, as the email and its link do.
 
 ### Turning it off
 

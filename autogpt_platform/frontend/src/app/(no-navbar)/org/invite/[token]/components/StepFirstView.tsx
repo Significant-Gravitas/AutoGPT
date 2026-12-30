@@ -2,6 +2,7 @@ import { Mail01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
+import { InvitedBy } from "@/components/contextual/InvitationSheet/components/InvitedBy";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useSendVerificationEmail } from "@/components/auth/useSendVerificationEmail";
@@ -9,7 +10,6 @@ import { invitedRole } from "@/services/org-team/invitation-words";
 
 import { theSender, whyConfirm } from "../copy";
 import { InviteCard, InviteHeading } from "./InviteCard";
-import { InvitedBy } from "./InvitedBy";
 import { SignedInAs } from "./SignedInAs";
 
 interface Props {
@@ -40,7 +40,8 @@ export function StepFirstView({
   return (
     <InviteCard>
       <InvitedBy
-        details={details}
+        orgName={details.org_name}
+        sender={details.invited_by}
         line={`invited you as ${invitedRole(details)}`}
       />
       <div aria-live="polite">
