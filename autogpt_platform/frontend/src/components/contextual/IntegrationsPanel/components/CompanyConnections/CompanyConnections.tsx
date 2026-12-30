@@ -38,11 +38,13 @@ export function CompanyConnections({ company }: Props) {
           sentence={`Everyone at ${name} can use these`}
         >
           {canConnect && connections.length > 0 ? (
-            <ConnectButton
-              name={name}
-              stopped={list.stopped}
-              onClick={() => list.setIsConnecting(true)}
-            />
+            <div className="flex flex-col gap-1 sm:items-end">
+              <ConnectButton
+                name={name}
+                stopped={list.stopped}
+                onClick={() => list.setIsConnecting(true)}
+              />
+            </div>
           ) : null}
         </SectionHeading>
         {list.isLoading ? (
