@@ -264,7 +264,7 @@ describe("A team's settings", () => {
     expect(await screen.findByText("Private")).toBeDefined();
   });
 
-  it("opens a private team up without asking", async () => {
+  it("asks before a private team opens to everyone, counting who starts seeing it", async () => {
     openPage({ join_policy: "PRIVATE" });
     const dialog = await openSettings();
 
@@ -273,7 +273,66 @@ describe("A team's settings", () => {
     );
     await userEvent.click(dialog.getByRole("button", { name: "Save" }));
 
+    expect(
+      await dialog.findByRole("heading", {
+        name: "Open Design to everyone at Acme?",
+      }),
+    ).toBeDefined();
+    const group = within(dialog.getByRole("listitem"));
+    expect(group.getByText("Can see it and join")).toBeDefined();
+    // Priya. Elena isn't in the team either, but sees every team already.
+    expect(await group.findByText("1")).toBeDefined();
+    expect(
+      group.getByText(
+        "Design joins their list of teams, with its name, what it's for and who is in it. Whoever joins can use its workflows, experts and connections.",
+      ),
+    ).toBeDefined();
+    expect(
+      dialog.getByText(
+        "Nobody is added now. People who join stay in if you make it private again.",
+      ),
+    ).toBeDefined();
+    expect(sent).toEqual([]);
+
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Keep it private" }),
+    );
+    expect(
+      dialog.getByRole<HTMLInputElement>("radio", {
+        name: "Only people who are added",
+      }).checked,
+    ).toBe(true);
+    expect(sent).toEqual([]);
+
+    await userEvent.click(
+      dialog.getByRole("radio", { name: "Anyone at Acme" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      await dialog.findByRole("button", { name: "Open Design" }),
+    );
+
     await waitFor(() => expect(sent).toEqual([{ join_policy: "OPEN" }]));
+    expect(await screen.findByText("Team updated")).toBeDefined();
+  });
+
+  it("asks without a number when it can't read who is in the team", async () => {
+    openPage({ join_policy: "PRIVATE" });
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/workspaces/:wsId/members", () =>
+        HttpResponse.json({ detail: "no" }, { status: 403 }),
+      ),
+    );
+    const dialog = await openSettings();
+    await userEvent.click(
+      dialog.getByRole("radio", { name: "Anyone at Acme" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    const group = within(await dialog.findByRole("listitem"));
+    expect(group.getByText("Can see it and join")).toBeDefined();
+    expect(group.queryByText(/^\d+$/)).toBeNull();
+    expect(dialog.getByRole("button", { name: "Open Design" })).toBeDefined();
   });
 
   it("lets a team admin say who manages the team's experts", async () => {
