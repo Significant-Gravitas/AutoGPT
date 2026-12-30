@@ -5,6 +5,7 @@ import {
   getGetHomeDashboardResponseMock200,
 } from "@/app/api/__generated__/endpoints/home/home.msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
   assistantTextChunks,
@@ -200,6 +201,8 @@ beforeEach(() => {
   useCopilotStreamStore.getState().resetAll();
   sessionStorage.clear();
   resetTarget();
+  // A new chat waits for a loaded organization to start in.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   storage.set(Key.COPILOT_LOCAL_PC_WARNING_ACKED, "user-1");
   server.use(
     ...budgetHandlers({ usage: ROOM_LEFT }),
@@ -305,7 +308,7 @@ describe("the computer list on the new chat page", () => {
     await user.click(
       await screen.findByRole("menuitem", { name: "Connect a computer" }),
     );
-    await screen.findByText("Waiting for a signed-in executor…");
+    await screen.findByText("Waiting for a signed-in computer…");
 
     expect(await requestsOverHalfAMinute()).toBeGreaterThanOrEqual(
       POLLED_THROUGHOUT,

@@ -1,9 +1,11 @@
 import { Drawer } from "expo-router/drawer";
 import type { ReactNode } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 
 import { PageFrame } from "@/components/PageFrame";
 import { AppDrawerContent } from "@/features/drawer/AppDrawerContent";
+import { PushGate } from "@/features/push/PushGate";
+import { TaskActivityGate } from "@/features/taskActivity/TaskActivityGate";
 import { createStyles } from "@/lib/theme";
 
 export default function AppLayout() {
@@ -42,6 +44,8 @@ export default function AppLayout() {
         <Drawer.Screen name="memory" />
         <Drawer.Screen name="plan" />
       </Drawer>
+      {Platform.OS === "web" ? null : <PushGate />}
+      {Platform.OS === "ios" ? <TaskActivityGate /> : null}
     </View>
   );
 }

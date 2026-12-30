@@ -7,6 +7,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { CredentialMentionEditor } from "../CredentialMentionEditor";
 import { useChatMentions } from "../../ChatInput/useChatMentions";
 import { connectedIntegrationsFromCredentials } from "../../ChatInput/helpers";
@@ -99,6 +100,18 @@ describe("account badge composer", () => {
     expect(onSend).toHaveBeenCalledWith(
       "Check [Work Gmail](credential://google/work-credential-id) ",
     );
+  });
+
+  it("keeps the message out of session replays", () => {
+    const { container } = render(
+      <Composer onSend={vi.fn()} initialValue={`Check ${WORK} now`} />,
+    );
+
+    expect(screen.getByRole("textbox").tagName).toBe("DIV");
+    expect(screen.getByRole("textbox").classList).toContain(HIDDEN_FROM_REPLAY);
+    expect(
+      container.querySelector('input[name="message"]')?.classList,
+    ).toContain(HIDDEN_FROM_REPLAY);
   });
 
   it("removes an account reference when its badge is deleted", async () => {

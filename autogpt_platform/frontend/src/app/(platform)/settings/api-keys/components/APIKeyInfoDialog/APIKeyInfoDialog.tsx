@@ -6,10 +6,9 @@ import { format } from "date-fns";
 import type { APIKeyInfo } from "@/app/api/__generated__/models/aPIKeyInfo";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { SCOPE_API_VERSION } from "@/lib/api-key-scopes";
+import { humanizePermission, SCOPE_API_VERSION } from "@/lib/api-key-scopes";
 
 import { maskAPIKey } from "../APIKeyList/helpers";
-import { humanizePermission } from "../CreateAPIKeyDialog/schema";
 
 interface Props {
   open: boolean;

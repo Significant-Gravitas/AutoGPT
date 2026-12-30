@@ -1,0 +1,48 @@
+"use client";
+
+import { parseAsStringLiteral, useQueryState } from "nuqs";
+
+import { useGetV2GetWorkspaceDetails } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { okData } from "@/app/api/helpers";
+
+import { useTeamRights } from "../../../useTeamRights";
+import { TEAM_TABS, isTeamUnavailable } from "../../helpers";
+import { useRecordTeamUse } from "./useRecordTeamUse";
+
+interface Args {
+  orgID: string;
+  teamID: string;
+}
+
+export function useTeamPlaceView({ orgID, teamID }: Args) {
+  const [tab, setTab] = useQueryState(
+    "tab",
+    parseAsStringLiteral(TEAM_TABS).withDefault("chats"),
+  );
+  const teamQuery = useGetV2GetWorkspaceDetails(orgID, teamID, {
+    query: {
+      select: okData,
+      // A team the server hides answers the same every time: say so at once.
+      retry: (failures, error) => !isTeamUnavailable(error) && failures < 3,
+    },
+  });
+  const team = teamQuery.data ?? null;
+  const isMember = team?.is_member === true;
+  const isUnavailable = isTeamUnavailable(teamQuery.error);
+
+  const { canChange } = useTeamRights(orgID);
+
+  useRecordTeamUse({ orgID, teamID, isMember });
+
+  return {
+    team,
+    isMember,
+    tab,
+    setTab,
+    isLoading: teamQuery.isLoading,
+    isUnavailable,
+    isError: teamQuery.isError && !isUnavailable,
+    refetch: teamQuery.refetch,
+    canChange: team !== null && canChange(team),
+  };
+}

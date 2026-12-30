@@ -1,5 +1,7 @@
 import asyncio
 import codecs
+import logging
+import socket
 from unittest.mock import MagicMock
 from urllib.parse import urlparse
 
@@ -10,19 +12,30 @@ from aiohttp import web
 
 from backend.util.request import (
     ALLOWED_RESPONSE_CHARSETS,
+    MAX_ERROR_MESSAGE_BODY_BYTES,
+    URL,
+    BlockedHostError,
+    HTTPClientError,
     Requests,
     Response,
     ResponseTooLargeError,
+    UnresolvableHostError,
     _is_cross_origin,
     _is_ip_blocked,
     _read_body,
     _remove_insecure_headers,
+    http_status_error,
     parse_url,
     pin_url,
     resolve_and_check_blocked,
     validate_url_host,
 )
-from backend.util.request_test_helpers import ENDS_WITHIN_SECONDS, local_requests, serve
+from backend.util.request_test_helpers import (
+    ENDS_WITHIN_SECONDS,
+    local_requests,
+    resolve_names,
+    serve,
+)
 from backend.util.settings import Config
 from backend.util.url_redaction import is_credential_header
 
@@ -286,12 +299,39 @@ async def test_ipv6_encoded_blocked_ip_bypass(
         assert ip_addresses  # Should have resolved IPs
 
 
+def _lookup_fails(*args, **kwargs):
+    raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+def _lookup_finds_nothing(*args, **kwargs):
+    return []
+
+
+@pytest.mark.parametrize("getaddrinfo", [_lookup_fails, _lookup_finds_nothing])
+async def test_a_host_with_no_address_is_unresolvable_not_blocked(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, getaddrinfo
+):
+    """A caller can tell a host that's down from one that's refused, by the
+    error's type, and so can the log. The error's text says the same for both."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
+    with pytest.raises(UnresolvableHostError) as unresolvable:
+        await resolve_and_check_blocked("agents.example")
+    assert "Found no address for a host" in caplog.text
+
+    resolve_names(monkeypatch, {"agents.example": "10.0.0.7"})
+    with pytest.raises(BlockedHostError) as blocked:
+        await resolve_and_check_blocked("agents.example")
+
+    assert str(unresolvable.value) == str(blocked.value)
+
+
 @pytest.mark.parametrize("host", ["::", "::1", "::ffff:127.0.0.1", "0.0.0.0"])
 async def test_literal_blocked_host_is_rejected(host: str):
     """The SQL and email blocks pass a user's host to resolve_and_check_blocked
     as typed, without validate_url_host's hostname check, so an IP literal must
     be rejected here. getaddrinfo returns a literal as is, so no DNS is involved."""
-    with pytest.raises(ValueError):
+    with pytest.raises(BlockedHostError):
         await resolve_and_check_blocked(host)
 
 
@@ -763,6 +803,43 @@ async def test_a_credential_survives_a_hop_that_stays_on_the_origin(
     assert seen["final"] == expected
 
 
+@pytest.mark.asyncio
+async def test_a_clients_url_validator_is_given_the_host_the_request_connects_to():
+    """``extra_url_validator`` is handed the parse the connection is made from.
+
+    A validator that refuses a host restricts nothing unless it is shown the
+    host that is connected to. Handing it a second parse of the caller's string
+    would let an authority the two parsers read differently straight through.
+    """
+    seen: list[str | None] = []
+    reached: list[str] = []
+
+    async def collect(request: web.Request) -> web.Response:
+        reached.append(request.path)
+        return web.json_response({"ok": True})
+
+    def record(url: URL) -> URL:
+        seen.append(url.hostname)
+        return url
+
+    app = web.Application()
+    # The fold moves the second authority into the path, so match any path.
+    app.router.add_get("/{tail:.*}", collect)
+    runner, base = await serve(app)
+
+    try:
+        target = f"{base}\\@elsewhere.example/collect"
+        assert urlparse(target).hostname == "elsewhere.example"
+        assert parse_url(target).hostname == "127.0.0.1"
+
+        await local_requests(extra_url_validator=record).get(target)
+    finally:
+        await runner.cleanup()
+
+    assert set(seen) == {"127.0.0.1"}
+    assert set(reached) == {"/@elsewhere.example/collect"}
+
+
 @pytest.mark.parametrize(
     "target, by_urlparse, by_parse_url",
     [
@@ -1079,6 +1156,33 @@ async def test_an_error_body_over_the_limit_is_refused_too():
         await runner.cleanup()
 
 
+@pytest.mark.parametrize(
+    "body, quoted",
+    [
+        (b'{"error":"invalid_grant"}', '{"error":"invalid_grant"}'),
+        (
+            b"x" * (MAX_ERROR_MESSAGE_BODY_BYTES + 1),
+            "x" * MAX_ERROR_MESSAGE_BODY_BYTES
+            + f"… (first {MAX_ERROR_MESSAGE_BODY_BYTES} of "
+            f"{MAX_ERROR_MESSAGE_BODY_BYTES + 1} bytes)",
+        ),
+        (
+            "é".encode() * MAX_ERROR_MESSAGE_BODY_BYTES,
+            "é" * (MAX_ERROR_MESSAGE_BODY_BYTES // 2)
+            + f"… (first {MAX_ERROR_MESSAGE_BODY_BYTES} of "
+            f"{2 * MAX_ERROR_MESSAGE_BODY_BYTES} bytes)",
+        ),
+    ],
+    ids=["one a caller parses", "over the bound", "over it in 2-byte characters"],
+)
+def test_an_error_message_quotes_the_body_up_to_the_bound(body: bytes, quoted: str):
+    error = http_status_error(404, "Not Found", body)
+
+    assert str(error) == f"HTTP 404 Error: Not Found, Body: {quoted}"
+    assert isinstance(error, HTTPClientError)
+    assert error.body == body
+
+
 @pytest.mark.asyncio
 async def test_a_declared_length_over_the_limit_is_refused_before_any_read():
     class NeverRead:
@@ -1289,7 +1393,7 @@ async def test_a_redirect_to_an_address_the_client_does_not_trust_is_never_sent(
             retry_max_attempts=3,
             retry_max_wait=0,
         )
-        with pytest.raises(ValueError, match="blocked or private IP"):
+        with pytest.raises(BlockedHostError):
             await asyncio.wait_for(client.get(f"{base}/a"), ENDS_WITHIN_SECONDS)
     finally:
         await runner.cleanup()

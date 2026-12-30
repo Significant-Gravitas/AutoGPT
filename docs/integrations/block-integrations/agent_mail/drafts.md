@@ -1,7 +1,16 @@
+---
+description: Create, review, edit, send and delete email drafts in AgentMail, including drafts scheduled to send later.
+layout:
+  description:
+    visible: false
+---
+
 # Agent Mail Drafts
 <!-- MANUAL: file_description -->
 Blocks for creating, reviewing, editing, sending, and deleting email drafts in AgentMail. Drafts enable human-in-the-loop review, scheduled sending, and multi-step email composition workflows.
 <!-- END MANUAL -->
+
+[AgentMail on AutoGPT](https://agpt.co/integrations/agentmail/)
 
 ## Agent Mail Create Draft
 

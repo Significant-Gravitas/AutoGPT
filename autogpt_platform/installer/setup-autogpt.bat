@@ -204,6 +204,17 @@ echo The backend has not answered yet. It may still be starting: check
 echo "docker compose logs -f rest_server".
 :backend_ready
 
+REM `autogpt-shim auth` signs a computer in through an OAuth app this database
+REM has to hold, and nothing else creates it on a fresh install. Idempotent, so
+REM a re-run changes nothing. Not fatal: only connecting a computer needs it.
+echo Registering the Local PC app...
+docker compose exec -T rest_server python -m backend.cli.register_local_executor_app
+if errorlevel 1 (
+    echo Could not register the Local PC app. Connecting a computer will fail until it is.
+    echo Retry with: docker compose exec rest_server python -m backend.cli.register_local_executor_app
+    echo Or, once signed in as an admin, use Admin ^> OAuth Apps ^> Register the Local PC app.
+)
+
 echo =============================
 echo      Setup Complete!
 echo =============================

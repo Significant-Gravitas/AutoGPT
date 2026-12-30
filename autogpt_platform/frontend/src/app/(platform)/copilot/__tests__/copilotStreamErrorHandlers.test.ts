@@ -72,6 +72,41 @@ describe("handleStreamError", () => {
     expect(onReconnect).not.toHaveBeenCalled();
   });
 
+  it("says why a send was refused while another reply runs, only for a caller that gives it back", () => {
+    const reason = "Otto is still answering someone else in this chat.";
+    const refused = Object.assign(
+      new Error(JSON.stringify({ detail: reason })),
+      {
+        status: 409,
+      },
+    );
+    const onConflict = vi.fn();
+    handleStreamError({
+      error: refused,
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      onConflict,
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(onConflict).toHaveBeenCalledOnce();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Message not sent",
+        description: reason,
+      }),
+    );
+
+    // A kickoff has no message to give back, and keeps its old path.
+    mockToast.mockClear();
+    handleStreamError({
+      error: refused,
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
   it("routes rate-limit messages (case-insensitive 'usage limit') to onRateLimit", () => {
     const onRateLimit = vi.fn();
     const onReconnect = vi.fn();
@@ -105,6 +140,37 @@ describe("handleStreamError", () => {
         title: "Authentication error",
         variant: "destructive",
       }),
+    );
+  });
+
+  it("toasts an auth error when 401 is a whole word in the error's text", () => {
+    handleStreamError({
+      error: new Error("Request failed: HTTP 401"),
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Authentication error" }),
+    );
+  });
+
+  it("does not take 401 inside an id for an auth error", () => {
+    handleStreamError({
+      error: new Error(
+        JSON.stringify({
+          detail: {
+            code: "onboarding_interview_closed",
+            call_id: "a4019f3c5e6d7b8a9c0d1e2f3a4b5c6d",
+          },
+        }),
+      ),
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(mockToast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Authentication error" }),
     );
   });
 
@@ -199,6 +265,36 @@ describe("handleStreamError", () => {
     expect(onRateLimit).not.toHaveBeenCalled();
     expect(onReconnect).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "the backend's own message",
+      "[code:local_pc_executor_unavailable] Your Local PC executor isn't connected. Start it on your computer, then try again.",
+    ],
+    ["the code alone", "[code:local_pc_executor_unavailable]"],
+  ])(
+    "says a Local PC chat's computer isn't connected, given %s",
+    (_given, errorText) => {
+      const onRateLimit = vi.fn();
+      const onReconnect = vi.fn();
+      handleStreamError({
+        error: new Error(errorText),
+        onRateLimit,
+        onReconnect,
+        isUserStoppingRef: makeRef(false),
+      });
+
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Your computer isn't connected",
+          description:
+            "Your Local PC executor isn't connected. Start it on your computer, then try again.",
+        }),
+      );
+      expect(onRateLimit).not.toHaveBeenCalled();
+      expect(onReconnect).not.toHaveBeenCalled();
+    },
+  );
 
   it("names a platform provider outage without routing it to a usage limit", () => {
     const onRateLimit = vi.fn();

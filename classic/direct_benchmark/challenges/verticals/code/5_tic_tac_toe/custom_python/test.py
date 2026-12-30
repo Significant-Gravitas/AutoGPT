@@ -1,4 +1,5 @@
 import subprocess
+import sys
 
 import pytest
 
@@ -6,7 +7,7 @@ import pytest
 def run_game_with_inputs(inputs):
     # Start the game process
     process = subprocess.Popen(
-        ["python", "tic_tac_toe.py"],
+        [sys.executable, "tic_tac_toe.py"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -38,4 +39,4 @@ def test_game(inputs, expected_output):
 
 
 if __name__ == "__main__":
-    pytest.main([__file__])
+    sys.exit(pytest.main([__file__]))

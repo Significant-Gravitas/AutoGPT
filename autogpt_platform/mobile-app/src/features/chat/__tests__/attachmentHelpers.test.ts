@@ -1,15 +1,18 @@
 import {
   admitPicks,
+  imageTypeFromName,
   MAX_ATTACHMENT_BYTES,
   messageFiles,
   nameFromUri,
   readyFiles,
   REJECTED_MESSAGE,
+  shrinkFormat,
   STORAGE_FULL_MESSAGE,
   TOO_LARGE_MESSAGE,
   TOO_MANY_MESSAGE,
   UPLOAD_FAILED_MESSAGE,
   uploadErrorMessage,
+  withExtension,
   type Attachment,
 } from "../attachmentHelpers";
 import { PLAN_REQUIRED_MESSAGE } from "../chatErrors";
@@ -36,6 +39,11 @@ describe("admitPicks", () => {
     const result = admitPicks(0, [big, ...picks(1)]);
     expect(result.accepted.map((pick) => pick.name)).toEqual(["f0"]);
     expect(result.notice).toBe(TOO_LARGE_MESSAGE);
+  });
+
+  it("lets a photo over 25 MB through, to be measured once shrunk", () => {
+    const photo = { name: "photo", size: MAX_ATTACHMENT_BYTES + 1, shrinkFirst: true };
+    expect(admitPicks(0, [photo]).accepted).toHaveLength(1);
   });
 
   it("lets a file of unknown size through", () => {
@@ -95,5 +103,50 @@ describe("messageFiles", () => {
   it("is empty for anything else", () => {
     expect(messageFiles(undefined)).toEqual({ fileIDs: [], fileNames: [] });
     expect(messageFiles({ fileIDs: "f1" })).toEqual({ fileIDs: [], fileNames: [] });
+  });
+});
+
+describe("shrinkFormat", () => {
+  it.each([
+    ["image/jpeg", "jpeg"],
+    ["image/heic", "jpeg"],
+    ["image/HEIF", "jpeg"],
+    ["image/webp", "jpeg"],
+    ["image/png", "png"],
+    ["image/gif", null],
+    ["image/svg+xml", null],
+    ["application/pdf", null],
+  ])("saves %s as %s", (mimeType, format) => {
+    expect(shrinkFormat(mimeType)).toBe(format);
+  });
+});
+
+describe("withExtension", () => {
+  it("swaps the extension", () => {
+    expect(withExtension("IMG_0001.HEIC", "jpg")).toBe("IMG_0001.jpg");
+  });
+
+  it("adds one to a name without", () => {
+    expect(withExtension("photo", "jpg")).toBe("photo.jpg");
+  });
+
+  it("keeps a leading dot as part of the name", () => {
+    expect(withExtension(".hidden", "png")).toBe(".hidden.png");
+  });
+});
+
+describe("imageTypeFromName", () => {
+  it.each([
+    ["IMG_0001.HEIC", "image/heic"],
+    ["shot.PNG", "image/png"],
+    ["loop.gif", "image/gif"],
+    ["photo.jpeg", "image/jpeg"],
+  ])("reads %s as %s", (name, type) => {
+    expect(imageTypeFromName(name)).toBe(type);
+  });
+
+  it("gives nothing for a name it can't read", () => {
+    expect(imageTypeFromName("photo")).toBeUndefined();
+    expect(imageTypeFromName("notes.txt")).toBeUndefined();
   });
 });

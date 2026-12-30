@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 18 June to 9 July 2026: a Files page with folders, shareable chat links and AutoPilot in your Discord server."
+layout:
+  description:
+    visible: false
+---
+
 # Organize files, share your work, connect Discord
 
 *June 18 – July 9, 2026*

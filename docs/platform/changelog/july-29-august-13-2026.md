@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 29 July to 13 August 2026: one-container self-hosting, Claude Sonnet 5 in LLM blocks and screenshots pasted into chat."
+layout:
+  description:
+    visible: false
+---
+
 # Paste screenshots into chat, talk through onboarding, self-host in one container
 
 *July 29 – August 13, 2026*

@@ -20,6 +20,7 @@ import prisma.models
 import prisma.types
 
 from backend.data import db
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
 logger = logging.getLogger(__name__)
@@ -110,8 +111,29 @@ async def _backfill_batch(
             )
         return len(rows)
     if rows:
+        await _tag_personal_orgs(rows)
         await prisma.models.ActivityEvent.prisma().create_many(data=rows)
     return len(rows)
+
+
+async def _tag_personal_orgs(
+    rows: list[prisma.types.ActivityEventCreateWithoutRelationsInput],
+) -> None:
+    """Put each row its session gives no org in its owner's personal org, as
+    ``create_activity_event`` does, looking each owner's up once.
+
+    A dry run, which writes nothing, skips this: the lookup makes a personal
+    org for an owner who has none.
+    """
+    untagged = [row for row in rows if not row.get("organizationId")]
+    # One owner at a time, on purpose: a lookup can create the owner's
+    # personal org, and a batch can name many owners.
+    personal_orgs = {
+        user_id: (await tenancy_for_new_row(user_id, None))[0]
+        for user_id in {row["userId"] for row in untagged}
+    }
+    for row in untagged:
+        row["organizationId"] = personal_orgs[row["userId"]]
 
 
 async def _main() -> None:

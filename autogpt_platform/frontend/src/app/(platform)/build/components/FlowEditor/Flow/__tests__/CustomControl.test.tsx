@@ -2,6 +2,7 @@ import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { fireEvent, render } from "@testing-library/react";
 import { ReactElement } from "react";
 import { describe, expect, test, vi } from "vitest";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
 vi.mock("@xyflow/react", () => ({
   useReactFlow: () => ({
@@ -31,7 +32,15 @@ vi.mock("next/navigation", () => ({
 import { CustomControls } from "../components/CustomControl";
 
 function renderControls(ui: ReactElement) {
-  return render(<TooltipProvider>{ui}</TooltipProvider>);
+  return render(
+    <NuqsTestingAdapter>
+      <TooltipProvider>{ui}</TooltipProvider>
+    </NuqsTestingAdapter>,
+  );
+}
+
+function iconOf(button: HTMLButtonElement) {
+  return button.querySelector("svg")!.parentElement!;
 }
 
 describe("CustomControls", () => {
@@ -46,6 +55,9 @@ describe("CustomControls", () => {
     );
     expect(lockButton).not.toBeNull();
     expect(lockButton!.disabled).toBe(false);
+    expect(iconOf(lockButton!).className).toContain(
+      "text-foreground-secondary",
+    );
 
     fireEvent.click(lockButton!);
     expect(setIsLocked).toHaveBeenCalledWith(true);
@@ -62,6 +74,8 @@ describe("CustomControls", () => {
     );
     expect(lockButton).not.toBeNull();
     expect(lockButton!.disabled).toBe(true);
+    // It takes the grey of the button that is off.
+    expect(iconOf(lockButton!).className).not.toContain("text-foreground");
     expect(lockButton!.textContent).toContain(
       "Canvas is locked because this is a read-only workflow",
     );

@@ -1,7 +1,16 @@
+---
+description: Resolve free-text queries into the exact filter values DataForB2B's search endpoints expect, so search filters match real records.
+layout:
+  description:
+    visible: false
+---
+
 # DataForB2B Typeahead
 <!-- MANUAL: file_description -->
 Resolve free-text queries into the exact filter values DataForB2B's search endpoints expect, so structured search filters match real records instead of failing silently on typos or near-misses.
 <!-- END MANUAL -->
+
+[DataForB2B on AutoGPT](https://agpt.co/integrations/dataforb2b/)
 
 ## Search Filter Typeahead
 

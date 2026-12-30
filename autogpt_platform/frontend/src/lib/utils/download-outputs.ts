@@ -2,6 +2,7 @@ import type {
   OutputRenderer,
   OutputMetadata,
 } from "@/components/contextual/OutputRenderers/types";
+import { listWorkspaceURIs } from "@/lib/workspace-uri";
 
 export interface DownloadItem {
   value: unknown;
@@ -107,6 +108,11 @@ type FetchResult = {
   sourceUrl: string | null;
 };
 
+function splitFileList(item: DownloadItem): DownloadItem[] {
+  const uris = listWorkspaceURIs(item.value);
+  return uris.length > 1 ? uris.map((value) => ({ ...item, value })) : [item];
+}
+
 export async function downloadOutputs(items: DownloadItem[]) {
   if (items.length === 0) return;
 
@@ -123,7 +129,7 @@ export async function downloadOutputs(items: DownloadItem[]) {
     downloadContent: { data: unknown; filename: string };
   }> = [];
 
-  for (const item of items) {
+  for (const item of items.flatMap(splitFileList)) {
     if (item.renderer.isConcatenable(item.value, item.metadata)) {
       const copyContent = item.renderer.getCopyContent(
         item.value,

@@ -1,7 +1,16 @@
+---
+description: Check on or wait for Exa research tasks, which now run on Exa Agent because Exa retired its Research API.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Research Queries
 <!-- MANUAL: file_description -->
 Blocks for checking on and waiting for Exa research tasks, which now run on Exa Agent because Exa retired its Research API.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Get Research
 

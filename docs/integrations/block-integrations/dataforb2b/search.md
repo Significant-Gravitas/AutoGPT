@@ -1,7 +1,16 @@
+---
+description: Search companies and people in DataForB2B's B2B database by structured filters to build target-account and prospect lists.
+layout:
+  description:
+    visible: false
+---
+
 # DataForB2B Search
 <!-- MANUAL: file_description -->
 Blocks for searching companies and people by structured filters using DataForB2B's B2B database — build target-account and prospect lists for sales, recruiting, and account-based marketing.
 <!-- END MANUAL -->
+
+[DataForB2B on AutoGPT](https://agpt.co/integrations/dataforb2b/)
 
 ## Company Search
 

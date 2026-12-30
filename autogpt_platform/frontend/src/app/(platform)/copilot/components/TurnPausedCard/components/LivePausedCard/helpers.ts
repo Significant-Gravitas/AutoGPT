@@ -117,6 +117,18 @@ export function atResetOutcome(error: unknown): AtResetOutcome {
       description: "Upgrade to keep going.",
     };
   }
+  // A plan that doesn't allow it, or an organization they can't act in: the
+  // server's words say which.
+  if (
+    (failure?.status === 402 || failure?.status === 403) &&
+    typeof failure.detail === "string"
+  ) {
+    return {
+      kind: "failed",
+      title: "Couldn't set the resume",
+      description: failure.detail,
+    };
+  }
   return {
     kind: "failed",
     title:

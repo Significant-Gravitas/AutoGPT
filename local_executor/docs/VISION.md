@@ -7,9 +7,9 @@
 > this package; the rest is not. By section:
 >
 > - **1. Shell + file access**: built. File access is always on and is
->   jailed to the folder chosen for the chat. Shell is off by default
->   (`--enable-shell`).
-> - **2. Computer use**: built, off by default (`--enable-computer-use`).
+>   jailed to the folder chosen for the chat. Shell is on unless turned
+>   off (`--disable-shell`).
+> - **2. Computer use**: built, on unless turned off (`--disable-computer-use`).
 >   See [COMPUTER_USE.md](COMPUTER_USE.md).
 > - **3. Resident daemon**: partly built. `autogpt-shim install` writes an
 >   autostart entry (launchd, systemd or Task Scheduler), and the daemon

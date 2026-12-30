@@ -48,7 +48,7 @@ async def test_queued_approvals_charge_their_original_allowances(
     user_id, generation = enrollment.user_id, str(uuid4())
     await _start_trial(enrollment.id, user_id)
     monkeypatch.setattr(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)
+        "backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)
     )
     monkeypatch.setattr(turn_queue, "track_user_message", MagicMock())
     monkeypatch.setattr(
@@ -89,7 +89,7 @@ async def test_queued_approvals_charge_their_original_allowances(
 
         monkeypatch.setattr("backend.copilot.active_turns.acquire_turn_slot", full)
         await held.wake(user_id, session.session_id)
-        queued = await chat_db.get_latest_user_message_in_session(session.session_id)
+        queued = await chat_db.get_queued_chat_message(session.session_id)
         expected_paid = TrialCostContext(
             user_id=user_id, trial_id=None, generation=generation
         )

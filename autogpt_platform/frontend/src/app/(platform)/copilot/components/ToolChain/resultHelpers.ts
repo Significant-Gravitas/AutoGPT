@@ -225,6 +225,73 @@ export function formatWhen(iso: string): string {
   return DATE_TIME_FORMATTER.format(date);
 }
 
+export interface RunSchedule {
+  scheduleID: string;
+  name: string;
+  workflowName: string | null;
+  // The call found this schedule already there, so it created nothing.
+  alreadyScheduled: boolean;
+  nextRunTime: string | null;
+  href: string | null;
+}
+
+// The schedule a run_agent call set up, or null for a reply about a run.
+export function scheduleFromRunOutput(
+  output: Record<string, unknown>,
+  input: Record<string, unknown> | null,
+): RunSchedule | null {
+  const scheduleID = runScheduleID(output);
+  if (!scheduleID) return null;
+  const workflowName = str(output, "graph_name");
+  const libraryAgentID = str(output, "library_agent_id");
+  return {
+    scheduleID,
+    name:
+      str(output, "name") ??
+      (input ? str(input, "schedule_name") : null) ??
+      workflowName ??
+      "Schedule",
+    workflowName,
+    alreadyScheduled: output.already_scheduled === true,
+    nextRunTime: str(output, "next_run_time"),
+    href: libraryAgentID
+      ? `/library/agents/${encodeURIComponent(libraryAgentID)}?activeTab=scheduled&activeItem=${encodeURIComponent(scheduleID)}`
+      : appLink(str(output, "library_agent_link")),
+  };
+}
+
+// A link a reply carries, kept only when it is a page of this app: a full or
+// protocol-relative URL could send the user anywhere.
+export function appLink(link: string | null): string | null {
+  return link && /^\/(?![/\\])/.test(link) ? link : null;
+}
+
+// What the schedule card says under its name: what the schedule runs, and that
+// the call found it already there rather than making a second one.
+export function scheduleDetail(schedule: RunSchedule): string | null {
+  const runs = schedule.workflowName ? `Runs ${schedule.workflowName}` : null;
+  if (!schedule.alreadyScheduled) return runs;
+  return runs ? `Already scheduled · ${runs}` : "Already scheduled";
+}
+
+// Chats saved before schedules got their own reply hold a run's reply with
+// status SCHEDULED and the schedule's id in execution_id. Every reader of a
+// run_agent reply asks this, so none takes such a schedule for a run.
+export function isLegacyScheduleReply(
+  output: Record<string, unknown>,
+): boolean {
+  return (
+    output.type !== "schedule_created" &&
+    str(output, "status")?.toUpperCase() === "SCHEDULED"
+  );
+}
+
+function runScheduleID(output: Record<string, unknown>): string | null {
+  if (output.type === "schedule_created") return str(output, "schedule_id");
+  if (isLegacyScheduleReply(output)) return str(output, "execution_id");
+  return null;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;

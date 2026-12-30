@@ -39,8 +39,10 @@ ApplyStats = dict[str, int | str | IngestionDrainStatus | DreamOperationsSnapsho
 
 
 class BatchPass(BaseModel):
-    """One batch pass as a callback sees it: whose it is, the admin job it
-    reports to (empty when there is none), and the model each phase ran on."""
+    """One batch pass as a callback sees it: whose it is (the owner, the
+    expert, and the saved organization of the memory scope it runs on, None
+    for the owner's personal one), the admin job it reports to (empty when
+    there is none), and the model each phase ran on."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -49,18 +51,29 @@ class BatchPass(BaseModel):
     pass_id: str
     job_id: str
     phase_models: dict[str, str]
+    organization_id: str | None = None
+
+    @property
+    def memory_scope(self) -> MemoryScope:
+        """The memory scope the pass runs on: its lock, graph and markers.
+        Raises ``ValueError`` for an invalid id."""
+        return MemoryScope.build(self.user_id, self.expert_id, self.organization_id)
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "BatchPass":
         """The pass a pending entry's payload names. Missing fields read as
         empty; the handler turns those into a dead end."""
         expert_id = payload.get("expert_id")
+        organization_id = payload.get("organization_id")
         return cls(
             user_id=str(payload.get("user_id") or ""),
             expert_id=str(expert_id) if expert_id is not None else None,
             pass_id=str(payload.get("pass_id") or ""),
             job_id=str(payload.get("job_id") or ""),
             phase_models=_phase_models(payload.get("phase_models")),
+            organization_id=(
+                str(organization_id) if organization_id is not None else None
+            ),
         )
 
 
@@ -113,7 +126,7 @@ async def clean_up_after(
     the success tail an exception would fire AFTER ``mark_complete`` and the
     crash guard would rewrite a completed job to errored."""
     try:
-        scope = MemoryScope.build(bp.user_id, bp.expert_id)
+        scope = bp.memory_scope
     except ValueError:
         logger.warning(
             f"Dream pass {bp.pass_id}: invalid memory scope for user "
@@ -197,7 +210,7 @@ async def release_lock(bp: BatchPass) -> bool:
     AFTER ``mark_complete`` and the crash guard would rewrite a completed
     job to errored."""
     try:
-        scope = MemoryScope.build(bp.user_id, bp.expert_id)
+        scope = bp.memory_scope
     except ValueError:
         logger.warning(
             "Invalid memory scope for disowned dream lock of user %s — "

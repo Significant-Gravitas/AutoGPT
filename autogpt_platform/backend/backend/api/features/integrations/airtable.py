@@ -5,12 +5,12 @@ import logging
 from typing import Annotated, Literal
 
 import aiohttp
-from autogpt_libs.auth import get_user_id
 from fastapi import APIRouter, Depends, HTTPException, Path, Security, status
 from pydantic import BaseModel
 
+from backend.api.credential_scope import credential_user_id
 from backend.blocks.airtable._api import list_bases
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import Credentials, is_sdk_default
 from backend.integrations.credentials_store import provider_matches
 from backend.integrations.creds_manager import IntegrationCredentialsManager
@@ -55,7 +55,8 @@ class AirtableBasesResponse(BaseModel):
 )
 async def list_airtable_bases(
     cred_id: Annotated[str, Path(title="The Airtable credential to list with")],
-    user_id: Annotated[str, Security(get_user_id)],
+    # Looks the connection up in the request's organization.
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> AirtableBasesResponse:
     try:
         # Getting an OAuth credential may refresh it, which Airtable can refuse.

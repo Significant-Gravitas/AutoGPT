@@ -25,6 +25,7 @@ def track_user_message(
     expert_id: str | None = None,
     origin: str | None = None,
     source_platform: str | None = None,
+    surface: str | None = None,
 ) -> None:
     """Track when a user sends a message in chat.
 
@@ -40,6 +41,8 @@ def track_user_message(
             automation turns are not sent
         source_platform: The bot platform the message came from (slack,
             discord, ...); unset for the web app
+        surface: A chat that is not ordinary chat (``analytics_surface``);
+            unset, the event carries no ``surface``
     """
     product_analytics.track_chat_turn(
         user_id=user_id,
@@ -48,6 +51,7 @@ def track_user_message(
         origin=origin,
         source_platform=source_platform,
         message_length=message_length,
+        surface=surface,
     )
 
 

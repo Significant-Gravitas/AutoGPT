@@ -1,0 +1,362 @@
+"""Reading and changing the experts a team owns.
+
+Everyone who may see the team reads them; who may do more is
+`TeamExpertStanding`. A member chats with them where approvals are enforced
+(`team_expert_chats`), and whoever manages them sets up their routines
+(`team_expert_routines`). They have no memory or skills yet: those still belong to
+a person, so what serves them asks for the person's own expert and doesn't find a
+team's.
+
+Every write raises NotFoundError for a team or an expert the caller may not
+see, and NotAuthorizedError when they may see it and their role refuses.
+"""
+
+import prisma.models
+from prisma.types import ExpertUpdateManyMutationInput
+
+from backend.api.features.experts.experts_db import WORKFLOW_INCLUDE
+from backend.api.features.experts.models import ExpertSoulUpdate
+from backend.api.features.experts.routine_responsibility import (
+    STILL_ON,
+    Managers,
+    why_nobody,
+)
+from backend.api.features.experts.spend_approval import approval_needed_by_team
+from backend.api.features.experts.team_expert_models import (
+    TeamExpert,
+    TeamExpertBudgetUpdate,
+    TeamExpertDetail,
+    TeamExpertList,
+    TeamExpertPermissions,
+)
+from backend.api.features.experts.team_expert_writes import (
+    EXPERT_NOT_FOUND,
+    TEAM_NOT_FOUND,
+    changing_team_experts,
+)
+from backend.api.features.orgs.rollout import (
+    org_collaboration_enabled,
+    team_expert_chats_enabled,
+)
+from backend.copilot.autopilot_mode import AutopilotMode
+from backend.copilot.scheduled_chats.forget import forget_failures
+from backend.data.expert_access import (
+    ROUTINES_WHEN_ARCHIVED,
+    TeamExpertStanding,
+    expert_access,
+    team_expert_standing,
+    team_experts_where,
+)
+from backend.data.team_expert_connections import ConnectionPlace, granted_rows
+from backend.integrations.credential_scope import TeamExpertActor
+from backend.integrations.expert_connections import team_expert_actor
+from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+
+
+async def list_team_experts(
+    user_id: str, organization_id: str, team_id: str
+) -> TeamExpertList:
+    """The team's experts that aren't archived, oldest first.
+
+    Raises:
+        NotFoundError: no such team, or *user_id* may not see it.
+    """
+    standing = await team_standing(user_id, organization_id, team_id)
+    rows = await prisma.models.Expert.prisma().find_many(
+        where={**team_experts_where(standing), "isArchived": False},
+        include=WORKFLOW_INCLUDE,
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    )
+    services = await _connected_services(standing, rows)
+    waiting = await _need_someone_responsible(standing, rows)
+    return TeamExpertList(
+        experts=[
+            TeamExpert.of(
+                row,
+                standing,
+                services.get(row.id, []),
+                needs_someone_responsible=row.id in waiting,
+            )
+            for row in rows
+        ],
+        permissions=await permissions_of(user_id, standing),
+    )
+
+
+async def get_team_expert(
+    user_id: str, organization_id: str, team_id: str, expert_id: str
+) -> TeamExpertDetail:
+    """One of the team's experts that isn't archived.
+
+    Raises:
+        NotFoundError: no such team or expert, or *user_id* may not see it.
+    """
+    standing = await team_standing(user_id, organization_id, team_id)
+    row = await prisma.models.Expert.prisma().find_first(
+        where={"id": expert_id, **team_experts_where(standing), "isArchived": False},
+        include=WORKFLOW_INCLUDE,
+    )
+    if row is None:
+        raise NotFoundError(EXPERT_NOT_FOUND)
+    services = await _connected_services(standing, [row])
+    expert = TeamExpert.of(
+        row,
+        standing,
+        services.get(row.id, []),
+        needs_someone_responsible=bool(
+            await _need_someone_responsible(standing, [row])
+        ),
+    )
+    return TeamExpertDetail(
+        expert=expert,
+        permissions=await permissions_of(user_id, standing),
+        # Said to those who see its limits.
+        waits_for_spend_approval=(
+            expert.budgets is not None
+            and await approval_needed_by_team(row) is not None
+        ),
+    )
+
+
+async def update_profile(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    profile: ExpertSoulUpdate,
+) -> None:
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        await change.update(
+            expert_id,
+            {
+                "name": profile.name,
+                "identity": profile.identity,
+                "voicePreferences": profile.voice_preferences,
+                "boundaries": profile.boundaries,
+            },
+        )
+        await change.record(
+            "TEAM_EXPERT_CHANGED",
+            expert_id,
+            changed=sorted(ExpertSoulUpdate.model_fields),
+        )
+
+
+async def update_avatar(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    avatar_url: str | None,
+) -> None:
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        await change.update(expert_id, {"avatarUrl": avatar_url})
+        await change.record("TEAM_EXPERT_CHANGED", expert_id, changed=["avatar_url"])
+
+
+async def update_budget(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    budget: TeamExpertBudgetUpdate,
+) -> None:
+    """Write the caps the request named; the rest keep their value."""
+    named = budget.model_fields_set
+    data: ExpertUpdateManyMutationInput = {}
+    if "weekly_budget" in named:
+        data["weeklyBudget"] = budget.weekly_budget
+    if "daily_budget" in named:
+        data["dailyBudget"] = budget.daily_budget or None
+    if "five_hour_budget" in named:
+        data["fiveHourBudget"] = budget.five_hour_budget or None
+    if "approval_threshold" in named:
+        data["spendApprovalThreshold"] = budget.approval_threshold
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        if not data:
+            await change.expert(expert_id)
+            return
+        await change.update(expert_id, data)
+        values = {"approvalThreshold": budget.approval_threshold}
+        await change.record(
+            "TEAM_EXPERT_CHANGED",
+            expert_id,
+            changed=sorted(named),
+            **(values if "approval_threshold" in named else {}),
+        )
+
+
+async def update_mode(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    mode: AutopilotMode | None,
+) -> None:
+    """Set the approval mode the members' new chats with it start on, which is
+    also the loosest any may have; None puts back the platform's default. An open
+    chat in a looser one moves to it at its next turn."""
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        await change.update(expert_id, {"autopilotMode": mode})
+        await change.record(
+            "TEAM_EXPERT_CHANGED", expert_id, changed=["autopilot_mode"]
+        )
+
+
+async def pause(
+    user_id: str, organization_id: str, team_id: str, expert_id: str
+) -> None:
+    """Pause the expert: it runs no routine or workflow and spends nothing, in a chat
+    either. One already paused stays so."""
+    async with changing_team_experts(
+        user_id, organization_id, team_id, "stop"
+    ) as change:
+        if await change.start_pause(expert_id):
+            await change.record("TEAM_EXPERT_PAUSED", expert_id)
+
+
+async def archive(
+    user_id: str, organization_id: str, team_id: str, expert_id: str
+) -> None:
+    """Archive the expert, take its connections away, as nobody can while it's
+    archived, and switch its routines off. Hiring its template for the team again
+    brings it back like that. One already archived stays so."""
+    async with changing_team_experts(
+        user_id, organization_id, team_id, "stop"
+    ) as change:
+        await change.lock_team()
+        routines: list[prisma.models.ExpertRoutine] = []
+        archived = await change.tx.expert.update_many(
+            where={
+                "id": expert_id,
+                **team_experts_where(change.standing),
+                "isArchived": False,
+            },
+            data={"isArchived": True},
+        )
+        if archived:
+            await change.tx.expertcredential.delete_many(where={"expertId": expert_id})
+            routines = await change.tx.expertroutine.find_many(
+                where={"expertId": expert_id}
+            )
+            await change.tx.expertroutine.update_many(
+                where={"expertId": expert_id}, data=ROUTINES_WHEN_ARCHIVED
+            )
+            await change.record("TEAM_EXPERT_ARCHIVED", expert_id)
+        elif not await change.tx.expert.count(
+            where={"id": expert_id, **team_experts_where(change.standing)}
+        ):
+            raise NotFoundError(EXPERT_NOT_FOUND)
+    for routine in routines:
+        await forget_failures(routine)
+
+
+class TeamExpertChatRefused(Exception):
+    """*user_id* may see the team's expert and can't chat with it."""
+
+
+async def team_expert_for_chat(user_id: str, expert_id: str) -> TeamExpertActor | None:
+    """The team's expert that *user_id* may start a chat with, or go on with one;
+    None when there is none they may see.
+
+    Raises:
+        TeamExpertChatRefused: they may see it, and may not chat with it.
+    """
+    chats = await team_expert_chats_enabled(user_id)
+    if chats:
+        try:
+            return await team_expert_actor(user_id, expert_id)
+        except ExpertNotFoundError:
+            pass
+    refusal = await _chat_refusal(user_id, expert_id, chats=chats)
+    if refusal is not None:
+        raise TeamExpertChatRefused(refusal)
+    return None
+
+
+async def permissions_of(
+    user_id: str, standing: TeamExpertStanding
+) -> TeamExpertPermissions:
+    chats = await team_expert_chats_enabled(user_id)
+    return TeamExpertPermissions.of(standing, chats=chats)
+
+
+async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | None:
+    """Why, when the expert is one a team they may see owns; None when it isn't,
+    and so is simply not found."""
+    row = await prisma.models.Expert.prisma().find_unique(where={"id": expert_id})
+    if (
+        row is None
+        or row.isArchived
+        or row.organizationId is None
+        or row.teamId is None
+        or not (chats or await org_collaboration_enabled(user_id))
+    ):
+        return None
+    standing = await team_expert_standing(user_id, row.organizationId, row.teamId)
+    if standing is None or expert_access(user_id, row, standing) is None:
+        return None
+    if chats:
+        return f"{row.name} belongs to a team. Join the team to chat with it."
+    return (
+        f"{row.name} belongs to a team, which decides what it asks about first. "
+        "Approvals aren't on for your account yet, so you can't chat with it. Chat "
+        "with Otto or one of your own experts instead."
+    )
+
+
+async def _connected_services(
+    standing: TeamExpertStanding, experts: list[prisma.models.Expert]
+) -> dict[str, list[str]]:
+    """Per expert, the providers of the connections it may use now, each once."""
+    grants = await prisma.models.ExpertCredential.prisma().find_many(
+        where={"expertId": {"in": [expert.id for expert in experts]}},
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    )
+    live = {
+        row.id: row.provider
+        for row in await granted_rows(
+            ConnectionPlace(
+                organization_id=standing.organization_id, team_id=standing.team_id
+            ),
+            [grant.credentialId for grant in grants],
+        )
+    }
+    services: dict[str, list[str]] = {}
+    for grant in grants:
+        provider = live.get(grant.credentialId)
+        named = services.setdefault(grant.expertId, [])
+        if provider is not None and provider not in named:
+            named.append(provider)
+    return services
+
+
+async def _need_someone_responsible(
+    standing: TeamExpertStanding, experts: list[prisma.models.Expert]
+) -> set[str]:
+    """The experts with a routine that waits for somebody to take it over, as Home
+    asks those who manage them to."""
+    routines = await prisma.models.ExpertRoutine.prisma().find_many(
+        where={"expertId": {"in": [expert.id for expert in experts]}, **STILL_ON}
+    )
+    managers = Managers(standing.organization_id)
+    return {
+        routine.expertId
+        for routine in routines
+        if routine.expertId is not None
+        and await why_nobody(routine, standing.team_id, managers)
+    }
+
+
+async def team_standing(
+    user_id: str, organization_id: str, team_id: str
+) -> TeamExpertStanding:
+    """What *user_id* may do with the team's experts.
+
+    Raises:
+        NotFoundError: no such team, or they may not see it.
+    """
+    standing = await team_expert_standing(user_id, organization_id, team_id)
+    if standing is None:
+        raise NotFoundError(TEAM_NOT_FOUND)
+    return standing

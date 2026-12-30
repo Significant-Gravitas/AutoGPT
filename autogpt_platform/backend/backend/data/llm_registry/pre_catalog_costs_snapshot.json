@@ -695,7 +695,7 @@
       "creator_name": "Qwen",
       "display_name": "Qwen 3 Coder",
       "max_output_tokens": 262144,
-      "price_tier": 3,
+      "price_tier": 1,
       "provider": "open_router",
       "provider_name": "OpenRouter"
     },
@@ -1130,6 +1130,12 @@
       "input": 300.0,
       "output": 1200.0
     },
+    "qwen/qwen3-coder": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 45.0,
+      "output": 150.0
+    },
     "x-ai/grok-3": {
       "cache_creation": 0.0,
       "cache_read": 0.0,
@@ -1160,11 +1166,59 @@
       "input": 300.0,
       "output": 900.0
     },
+    "x-ai/grok-4.20-multi-agent": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 187.5,
+      "output": 375.0
+    },
     "x-ai/grok-code-fast-1": {
       "cache_creation": 0.0,
       "cache_read": 0.0,
       "input": 30.0,
       "output": 225.0
+    },
+    "z-ai/glm-4.6": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 90.0,
+      "output": 330.0
+    },
+    "z-ai/glm-4.6v": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 45.0,
+      "output": 135.0
+    },
+    "z-ai/glm-4.7": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 90.0,
+      "output": 330.0
+    },
+    "z-ai/glm-4.7-flash": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 9.075,
+      "output": 60.0
+    },
+    "z-ai/glm-5": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 150.0,
+      "output": 480.0
+    },
+    "z-ai/glm-5-turbo": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 180.0,
+      "output": 600.0
+    },
+    "z-ai/glm-5v-turbo": {
+      "cache_creation": 0.0,
+      "cache_read": 0.0,
+      "input": 180.0,
+      "output": 600.0
     }
   }
 }

@@ -15,7 +15,7 @@ const GHOST =
   "bg-transparent border-transparent hover:bg-surface-muted hover:border-surface-muted disabled:text-surface-active";
 
 // Text colour over the variant's own: the shared tones (see
-// src/components/styles/tones.ts), and four for a ghost Button that also
+// src/components/styles/tones.ts), and those of a ghost Button that also
 // change on hover.
 const BUTTON_TONES = {
   ...tones,
@@ -29,6 +29,8 @@ const BUTTON_TONES = {
   // A small icon action on a file: preview turns blue, clear turns red.
   "quiet-info": "text-foreground-tertiary hover:text-info-foreground",
   "quiet-remove": "text-foreground-tertiary hover:text-error-hover",
+  // An icon action on a yellow notice, whose fill hides the usual hover.
+  "on-warning": "hover:border-orange/25 hover:bg-orange/25",
 } as const;
 
 // Corner radius, from the radius tokens. A look that squares controls
@@ -44,7 +46,7 @@ const BUTTON_SHAPES = {
 // toggle's and the floating button's squarer corner. A link has no box, so
 // no shape (it keeps the Link atom's `rounded-sm` focus ring).
 export function defaultButtonShape(variant: string | null | undefined) {
-  if (variant === "link") return null;
+  if (variant === "link" || variant === "link-quiet") return null;
   if (variant === "toggle" || variant === "floating") return "sharp";
   return undefined;
 }
@@ -79,7 +81,7 @@ export const extendedButtonVariants = cva(
         // An icon action in a toolbar such as the chat composer: no box
         // until hovered, faded while disabled.
         tray: "bg-transparent border-transparent text-foreground-base hover:bg-surface-hover hover:border-transparent disabled:opacity-40 !min-w-0",
-        icon: "bg-surface text-foreground-emphasis border border-border-base shadow-sm hover:bg-surface-muted hover:border-border-strong disabled:shadow-none !min-w-0",
+        icon: "bg-surface text-foreground-emphasis border border-border-base shadow-sm hover:bg-surface-muted hover:border-border-strong disabled:border-separator disabled:bg-surface-muted disabled:text-foreground-disabled disabled:shadow-none !min-w-0",
         toggle:
           "bg-transparent border-transparent text-foreground-tertiary hover:bg-transparent hover:border-transparent hover:text-foreground-emphasis aria-pressed:bg-surface-hover aria-pressed:text-foreground-strong disabled:opacity-50",
         // An icon action floating over a cover image.
@@ -90,6 +92,14 @@ export const extendedButtonVariants = cva(
           linkVariantClasses.secondary,
           linkFocusClasses,
           "inline-flex items-center gap-2 border-none bg-transparent px-0 py-0 text-left disabled:opacity-50",
+        ),
+        // A quiet link beside content, e.g. a row's Edit: underlined only
+        // on hover or keyboard focus. Pair it with a `tone`.
+        "link-quiet": cn(
+          linkBaseClasses,
+          linkVariantClasses.primary,
+          linkFocusClasses,
+          "inline-flex items-center gap-2 border-none bg-transparent px-0 py-0 text-left focus-visible:underline disabled:opacity-50",
         ),
       },
       size: {

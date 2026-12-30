@@ -1,7 +1,16 @@
+---
+description: Create and list Airtable bases, the top-level containers for tables and records.
+layout:
+  description:
+    visible: false
+---
+
 # Airtable Bases
 <!-- MANUAL: file_description -->
 Blocks for creating and managing Airtable bases, which are the top-level containers for tables, records, and data in Airtable.
 <!-- END MANUAL -->
+
+[Airtable on AutoGPT](https://agpt.co/integrations/airtable/)
 
 ## Airtable Create Base
 

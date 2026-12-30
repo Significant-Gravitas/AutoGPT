@@ -1,7 +1,16 @@
+---
+description: Validate email deliverability with ZeroBounce.
+layout:
+  description:
+    visible: false
+---
+
 # Zerobounce Validate Emails
 <!-- MANUAL: file_description -->
 Blocks for validating email deliverability using ZeroBounce.
 <!-- END MANUAL -->
+
+[ZeroBounce on AutoGPT](https://agpt.co/integrations/zerobounce/)
 
 ## Validate Emails
 

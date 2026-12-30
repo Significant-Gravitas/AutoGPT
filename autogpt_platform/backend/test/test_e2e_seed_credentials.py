@@ -1,8 +1,10 @@
+from contextlib import asynccontextmanager
 from test import e2e_test_data
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import bcrypt
 import pytest
 from cryptography.fernet import Fernet
 
@@ -122,7 +124,7 @@ async def test_command_routes_without_reseeding_cached_data(monkeypatch, refresh
     monkeypatch.setattr(e2e_test_data, "prisma", db)
     monkeypatch.setattr(e2e_test_data, "TestDataCreator", factory)
     monkeypatch.setattr(e2e_test_data, "refresh_seeded_credentials", refresh)
-    monkeypatch.setattr(e2e_test_data, "get_openai_client", lambda: client)
+    monkeypatch.setattr(e2e_test_data, "get_embedding_client", lambda: client)
     args = ["e2e_test_data.py"]
     if refresh_only:
         args.append("--refresh-credentials-only")
@@ -152,3 +154,127 @@ async def test_refresh_command_disconnects_and_propagates_failure(monkeypatch):
     with pytest.raises(ValueError, match="invalid seeded credential"):
         await e2e_test_data.main()
     db.disconnect.assert_awaited_once()
+
+
+SEED_EMAIL = "e2e.qa.auth@example.com"
+SEED_PASSWORD = "testpassword123"  # pragma: allowlist secret
+
+
+@pytest.fixture
+def auth_tx(monkeypatch):
+    tx = SimpleNamespace(
+        authuser=SimpleNamespace(
+            find_unique=AsyncMock(return_value=None),
+            create=AsyncMock(side_effect=lambda data: SimpleNamespace(**data)),
+        ),
+        authaccount=SimpleNamespace(
+            find_many=AsyncMock(return_value=[]),
+            create=AsyncMock(),
+            update=AsyncMock(),
+        ),
+        exits=[],
+    )
+
+    @asynccontextmanager
+    async def transaction():
+        try:
+            yield tx
+        except BaseException as e:
+            tx.exits.append(e)
+            raise
+        tx.exits.append(None)
+
+    monkeypatch.setattr(e2e_test_data, "transaction", transaction)
+    monkeypatch.setattr(e2e_test_data, "prisma", SimpleNamespace())
+    return tx
+
+
+def _signs_in(password_hash):
+    return bcrypt.checkpw(SEED_PASSWORD.encode(), password_hash.encode())
+
+
+async def test_new_user_and_credential_are_created_in_one_transaction(auth_tx):
+    user_id = await e2e_test_data.TestDataCreator._ensure_auth_user(
+        SEED_EMAIL, SEED_PASSWORD
+    )
+    auth_tx.authuser.find_unique.assert_awaited_once_with(where={"email": SEED_EMAIL})
+    auth_tx.authuser.create.assert_awaited_once()
+    account = auth_tx.authaccount.create.await_args.kwargs["data"]
+    assert account["userId"] == account["accountId"] == user_id
+    assert account["providerId"] == "credential"
+    assert _signs_in(account["password"])
+    auth_tx.authaccount.update.assert_not_awaited()
+    assert auth_tx.exits == [None]
+
+
+async def test_failed_credential_create_aborts_the_transaction(auth_tx):
+    auth_tx.authaccount.create.side_effect = RuntimeError("insert failed")
+    with pytest.raises(RuntimeError, match="insert failed"):
+        await e2e_test_data.TestDataCreator._ensure_auth_user(SEED_EMAIL, SEED_PASSWORD)
+    auth_tx.authuser.create.assert_awaited_once()
+    assert [type(e) for e in auth_tx.exits] == [RuntimeError]
+
+
+async def test_existing_user_without_credential_gets_one(auth_tx):
+    auth_tx.authuser.find_unique.return_value = SimpleNamespace(id="user-1")
+    assert (
+        await e2e_test_data.TestDataCreator._ensure_auth_user(SEED_EMAIL, SEED_PASSWORD)
+        == "user-1"
+    )
+    auth_tx.authuser.create.assert_not_awaited()
+    auth_tx.authaccount.find_many.assert_awaited_once_with(
+        where={"userId": "user-1", "providerId": "credential"}
+    )
+    account = auth_tx.authaccount.create.await_args.kwargs["data"]
+    assert account["userId"] == account["accountId"] == "user-1"
+    assert _signs_in(account["password"])
+
+
+@pytest.mark.parametrize(
+    "stored_password",
+    [
+        bcrypt.hashpw(b"another-password", bcrypt.gensalt(4)).decode(),
+        "c2FsdA==:not-a-bcrypt-hash",
+        None,
+    ],
+    ids=["other_password", "other_algorithm", "no_password"],
+)
+async def test_existing_stale_credential_is_reset(auth_tx, stored_password):
+    auth_tx.authuser.find_unique.return_value = SimpleNamespace(id="user-1")
+    auth_tx.authaccount.find_many.return_value = [
+        SimpleNamespace(id="account-1", password=stored_password)
+    ]
+    await e2e_test_data.TestDataCreator._ensure_auth_user(SEED_EMAIL, SEED_PASSWORD)
+    auth_tx.authaccount.create.assert_not_awaited()
+    update = auth_tx.authaccount.update.await_args.kwargs
+    assert update["where"] == {"id": "account-1"}
+    assert _signs_in(update["data"]["password"])
+
+
+async def test_every_stale_duplicate_credential_is_reset(auth_tx):
+    matching = bcrypt.hashpw(SEED_PASSWORD.encode(), bcrypt.gensalt(4)).decode()
+    auth_tx.authuser.find_unique.return_value = SimpleNamespace(id="user-1")
+    auth_tx.authaccount.find_many.return_value = [
+        SimpleNamespace(id="account-1", password=matching),
+        SimpleNamespace(id="account-2", password=None),
+        SimpleNamespace(id="account-3", password="not-a-bcrypt-hash"),
+    ]
+    await e2e_test_data.TestDataCreator._ensure_auth_user(SEED_EMAIL, SEED_PASSWORD)
+    auth_tx.authaccount.create.assert_not_awaited()
+    updates = [call.kwargs for call in auth_tx.authaccount.update.await_args_list]
+    assert [u["where"] for u in updates] == [{"id": "account-2"}, {"id": "account-3"}]
+    assert all(_signs_in(u["data"]["password"]) for u in updates)
+
+
+async def test_existing_matching_credential_is_left_alone(auth_tx):
+    auth_tx.authuser.find_unique.return_value = SimpleNamespace(id="user-1")
+    auth_tx.authaccount.find_many.return_value = [
+        SimpleNamespace(
+            id="account-1",
+            password=bcrypt.hashpw(SEED_PASSWORD.encode(), bcrypt.gensalt(4)).decode(),
+        )
+    ]
+    await e2e_test_data.TestDataCreator._ensure_auth_user(SEED_EMAIL, SEED_PASSWORD)
+    auth_tx.authuser.create.assert_not_awaited()
+    auth_tx.authaccount.create.assert_not_awaited()
+    auth_tx.authaccount.update.assert_not_awaited()

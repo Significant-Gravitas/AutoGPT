@@ -137,11 +137,17 @@ async def test_async_nodes_manager_initialize_forwards_redis81_kwargs() -> None:
         address_remap=remap,
     )
 
+    seen_startup_nodes: list[tuple[str, int]] | None = None
+    seen_failed_node: str | None = None
+
     async def fake_super_initialize(
         self: AsyncNodesManager,
         additional_startup_nodes_info: list[tuple[str, int]] | None = None,
         last_failed_node_name: str | None = None,
     ) -> None:
+        nonlocal seen_startup_nodes, seen_failed_node
+        seen_startup_nodes = additional_startup_nodes_info
+        seen_failed_node = last_failed_node_name
         self.nodes_cache[cached_node.name] = cached_node
         self.default_node = default_node
 
@@ -154,6 +160,8 @@ async def test_async_nodes_manager_initialize_forwards_redis81_kwargs() -> None:
         )
 
     assert mock_init is fake_super_initialize
+    assert seen_startup_nodes == [("127.0.0.1", 7003)]
+    assert seen_failed_node == "127.0.0.1:7000"
     assert startup_node.__class__ is _AsyncClusterNode
     assert cached_node.__class__ is _AsyncClusterNode
     assert default_node.__class__ is _AsyncClusterNode

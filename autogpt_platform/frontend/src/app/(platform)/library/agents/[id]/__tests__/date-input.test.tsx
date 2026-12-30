@@ -143,7 +143,6 @@ function mockLibrary({
               credentials_input_name: null,
             }
           : null,
-        has_sensitive_action: false,
         has_human_in_the_loop: false,
         recommended_schedule_cron: null,
       }),

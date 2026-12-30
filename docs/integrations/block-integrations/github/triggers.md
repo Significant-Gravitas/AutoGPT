@@ -1,7 +1,16 @@
+---
+description: Start workflows from GitHub webhook events such as pull requests, issues, releases, discussions and stars.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Triggers
 <!-- MANUAL: file_description -->
 Blocks for triggering workflows from GitHub webhook events like pull requests, issues, releases, and stars.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Discussion Trigger
 

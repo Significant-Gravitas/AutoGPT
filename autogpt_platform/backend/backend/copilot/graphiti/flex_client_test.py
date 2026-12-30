@@ -63,12 +63,16 @@ async def test_completion_sends_service_tier_in_extra_body():
 
 
 @pytest.mark.asyncio
-async def test_reasoning_model_skips_temperature_keeps_flex():
-    """gpt-5 family doesn't accept temperature, but still gets the flex tag."""
+@pytest.mark.parametrize(
+    "model", ["gpt-5-thinking", "gpt-6.1-terra", "openai/gpt-6.2-sol"]
+)
+async def test_reasoning_model_skips_temperature_keeps_flex(model: str):
+    """The gpt-5 and gpt-6 families don't accept temperature, but still get
+    the flex tag."""
     client, parse_mock, chat_create_mock = _make_client_with_stub_openai()
 
     await client._create_structured_completion(
-        model="gpt-5-thinking",
+        model=model,
         messages=[{"role": "user", "content": "hi"}],
         temperature=0.5,
         max_tokens=128,
@@ -84,11 +88,39 @@ async def test_reasoning_model_skips_temperature_keeps_flex():
     assert parse_kwargs["extra_body"] == {"service_tier": "flex"}
 
     await client._create_completion(
-        model="gpt-5-thinking",
+        model=model,
         messages=[{"role": "user", "content": "hi"}],
         temperature=0.5,
         max_tokens=128,
     )
     chat_kwargs = chat_create_mock.await_args.kwargs
-    assert chat_kwargs["temperature"] is None
+    assert "temperature" not in chat_kwargs
     assert chat_kwargs["extra_body"] == {"service_tier": "flex"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model, effort",
+    [
+        ("gpt-6.1-terra", "none"),
+        ("openai/gpt-6.2-sol", "low"),
+        ("gpt-5-thinking", "minimal"),
+    ],
+)
+async def test_graphiti_default_reasoning_is_sent_as_a_real_effort(
+    model: str, effort: str
+):
+    """graphiti-core's default reasoning, "auto", is a sentinel the API
+    refuses: the request carries the model's least effort instead."""
+    client, parse_mock, _ = _make_client_with_stub_openai()
+
+    await client._create_structured_completion(
+        model=model,
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.5,
+        max_tokens=128,
+        response_model=_DummyResponseModel,
+        reasoning="auto",
+    )
+
+    assert parse_mock.await_args.kwargs["reasoning"] == {"effort": effort}
