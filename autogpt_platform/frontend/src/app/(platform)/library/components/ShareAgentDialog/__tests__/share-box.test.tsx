@@ -47,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 const regionsInBox = () =>
@@ -132,6 +133,31 @@ describe("the share box, first", () => {
 
     await waitFor(async () =>
       expect((await rows())[1]).toContain(`4 members · ${words}`),
+    );
+  });
+
+  describe("when the history leaves out the oldest versions", () => {
+    beforeEach(() => {
+      // An older version was made the current one again; it isn't listed.
+      acme.versions = [version(9, day(12, 20)), version(8, day(12, 1))];
+    });
+
+    it.each([
+      ["the newest one listed", 9, day(12, 21), "as it was yesterday"],
+      ["one saved before that", 8, day(12, 22), "as it was on Dec 1"],
+      ["one that isn't listed", 2, day(11, 5), "as it was earlier"],
+    ])(
+      "never takes %s for today's, nor names a wrong day",
+      async (_which, kept, sharedAt, words) => {
+        acme.grants = [
+          grant("sales", { agent_graph_version: kept, created_at: sharedAt }),
+        ];
+        openBox();
+
+        await waitFor(async () =>
+          expect((await rows())[1]).toContain(`4 members · ${words}Can view`),
+        );
+      },
     );
   });
 
@@ -360,6 +386,37 @@ describe("sharing with a team", () => {
     expect(await pillNames()).not.toContain("Add Design, 5 members");
   });
 
+  it("moves between keeping it and every change with the arrow keys", async () => {
+    openBox();
+    const card = await pick(/^Add Design/);
+    const choice = (name: RegExp) => within(card).getByRole("radio", { name });
+    const keeps = /^Design keeps it as it is today/;
+    const gets = /^Design gets every change/;
+    expect(choice(keeps).tabIndex).toBe(0);
+    expect(choice(gets).tabIndex).toBe(-1);
+
+    choice(keeps).focus();
+    for (const [key, name] of [
+      ["ArrowDown", gets],
+      ["ArrowDown", keeps],
+      ["ArrowUp", gets],
+      ["ArrowLeft", keeps],
+      ["ArrowRight", gets],
+    ] as const) {
+      fireEvent.keyDown(document.activeElement as Element, { key });
+      expect(document.activeElement).toBe(choice(name));
+      expect(choice(name).getAttribute("aria-checked")).toBe("true");
+      expect(choice(name).tabIndex).toBe(0);
+    }
+    expect(acme.shares).toEqual([]);
+
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Share with Design" }),
+    );
+    await waitFor(() => expect(acme.shares).toHaveLength(1));
+    expect(acme.shares[0]).toMatchObject({ follow_latest: true });
+  });
+
   it("shares to view, with every change, when that is chosen", async () => {
     openBox();
     const card = await pick(/^Add Design/);
@@ -422,7 +479,6 @@ describe("sharing with a team", () => {
       organizationId: "org-1",
       teamId: "design",
     });
-    vi.unstubAllGlobals();
   });
 
   it("undoes a share by stopping it", async () => {
@@ -447,12 +503,11 @@ describe("sharing with a team", () => {
     acme.hold = new Promise((resolve) => (letGo = resolve));
     openBox();
     const card = await pick(/^Add Design/);
-    fireEvent.click(
-      within(card).getByRole("button", { name: "Share with Design" }),
-    );
-
-    await waitFor(() => expect(acme.shares).toHaveLength(1));
     try {
+      fireEvent.click(
+        within(card).getByRole("button", { name: "Share with Design" }),
+      );
+      await waitFor(() => expect(acme.shares).toHaveLength(1));
       expect(card.hasAttribute("disabled")).toBe(true);
       expect(
         within(card).getByRole("radio", {

@@ -9,11 +9,14 @@ type Terms = Pick<
 >;
 
 /** What a team has of a workflow. `words` say it: "gets every change", "as it
- *  is today", "as it was on Dec 11"; `since` is that day alone, "Dec 11". */
+ *  is today", "as it was on Dec 11"; `since` is that day alone, "Dec 11". The
+ *  server lists only a workflow's newest 50 versions, so the current one can
+ *  be missing after a return to an old one, and so can the one the team has:
+ *  then no day is named. */
 export type Kept =
   | { kind: "every-change"; words: string }
   | { kind: "today"; words: string }
-  | { kind: "older"; words: string; since: string }
+  | { kind: "older"; words: string; since: string | null }
   /** The workflow's history isn't known. */
   | { kind: "unknown"; words: null };
 
@@ -24,11 +27,10 @@ export function describeKept(
 ): Kept {
   if (terms.follow_latest)
     return { kind: "every-change", words: "gets every change" };
-  const current = currentVersion(versions);
+  if (versions.length === 0) return { kind: "unknown", words: null };
   const kept = versions.find((v) => v.version === terms.agent_graph_version);
-  if (!current || !kept) return { kind: "unknown", words: null };
-  if (current.version === kept.version)
-    return { kind: "today", words: "as it is today" };
+  if (!kept) return { kind: "older", words: "as it was earlier", since: null };
+  if (kept.is_active) return { kind: "today", words: "as it is today" };
   const day = formatDayInSentence(dayToName(terms, kept, versions), now);
   if (day === "today")
     return {
@@ -47,6 +49,12 @@ export function describeKept(
  *  team has, or coming from every change, the workflow as it is today. */
 export function keptIfNotEveryChange(kept: Kept) {
   return kept.kind === "older" ? kept.words : "as it is today";
+}
+
+export function sendChangesWords(since: string | null) {
+  return since
+    ? `Send them the changes since ${since}`
+    : "Send them the changes";
 }
 
 export function currentVersion<V extends Version>(

@@ -39,6 +39,7 @@ export function CronSchedulerDialog({
     teamId,
     setTeamId,
     hasTeams,
+    teamsFailed,
     isReady,
   } = useCronSchedulerDialog({
     open,
@@ -68,6 +69,7 @@ export function CronSchedulerDialog({
 
           <TeamPicker
             hasTeams={hasTeams}
+            teamsFailed={teamsFailed}
             value={teamId}
             onChange={setTeamId}
             className="max-w-80"
