@@ -277,6 +277,38 @@ async def test_a_teams_entry_is_nobodys_own(
     assert {read for read, sign_in in seen.items() if sign_in is None} == in_library
 
 
+async def test_an_entry_from_the_marketplace_shows_a_file_its_reader_may_use(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """The team's workflow is listed, and the member has an entry of it of their own."""
+    listed = await _published(scene.maker, scene.graph_id)
+    headers = scene.headers(scene.member)
+    try:
+        await prisma.libraryagent.create(
+            data={
+                "userId": scene.member.user_id,
+                "agentGraphId": scene.graph_id,
+                "agentGraphVersion": 1,
+                "organizationId": scene.org_id,
+                "teamId": scene.team_id,
+            }
+        )
+
+        async def shown() -> str | None:
+            read = await api.get(
+                f"/api/library/agents/marketplace/{listed}", headers=headers
+            )
+            assert read.status_code == 200, read.text
+            return _default(read.json())
+
+        assert await shown() is None
+        await _give(api, scene)
+        assert await shown() == scene.sign_in
+    finally:
+        # A workflow can't be deleted while a listing names it.
+        await prisma.storelisting.delete_many(where={"agentGraphId": scene.graph_id})
+
+
 async def test_a_page_asks_once_and_only_about_picked_files(
     api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
 ) -> None:
@@ -1016,14 +1048,15 @@ async def _stored(graph_id: str, version: int) -> list[Any]:
 
 
 async def _published(publisher: Account, graph_id: str) -> str:
-    """Its approved marketplace listing's version."""
+    """Its approved marketplace listing's version, where the workflow is."""
+    graph = await prisma.agentgraph.find_first_or_raise(where={"id": graph_id})
     await ensure_profile(publisher.user_id, f"{publisher.user_id}@example.com")
     listing = await prisma.storelisting.create(
         data={
             "slug": f"plan-{graph_id[:8]}",
             "agentGraphId": graph_id,
             "owningUserId": publisher.user_id,
-            "owningOrgId": publisher.org_id,
+            "owningOrgId": graph.organizationId,
             "hasApprovedVersion": True,
         }
     )
@@ -1039,8 +1072,8 @@ async def _published(publisher: Account, graph_id: str) -> str:
             "imageUrls": [],
             "categories": [],
             "submissionStatus": SubmissionStatus.APPROVED,
-            "organizationId": publisher.org_id,
-            "teamId": publisher.team_id,
+            "organizationId": graph.organizationId,
+            "teamId": graph.teamId,
         }
     )
     await prisma.storelisting.update(

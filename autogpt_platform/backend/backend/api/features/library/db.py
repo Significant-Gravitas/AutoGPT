@@ -757,7 +757,13 @@ async def get_library_agent_by_store_version_id(
     schedule_info = await _fetch_schedule_info(
         user_id, graph_id=agent.agentGraphId, exact_scope=True
     )
-    return library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
+    sign_ins = await usable_by_place(user_id, [(agent, ())])
+    return library_model.LibraryAgent.from_db(
+        agent,
+        schedule_info=schedule_info,
+        reader_id=user_id,
+        usable_sign_ins=sign_ins[agent.organizationId],
+    )
 
 
 async def get_library_agent_scopes(
