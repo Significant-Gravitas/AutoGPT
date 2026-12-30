@@ -62,9 +62,10 @@ export const NewSaveControl = () => {
       <PopoverContent
         side="right"
         sideOffset={15}
+        collisionPadding={8}
         align="start"
         data-id="save-control-popover-content"
-        className="w-96 max-w-[400px] rounded-xlarge border-border-base text-foreground-base"
+        className="w-96 max-w-(--radix-popover-content-available-width) rounded-xlarge border-border-base text-foreground-base"
       >
         <Card variant="outlined" className="border-none">
           <FormProvider {...form}>
