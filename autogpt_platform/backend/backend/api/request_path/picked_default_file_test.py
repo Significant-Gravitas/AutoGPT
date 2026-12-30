@@ -32,6 +32,7 @@ from backend.data import graph as graph_db
 from backend.data import tenancy
 from backend.data.auth.api_key import create_api_key
 from backend.data.db import prisma
+from backend.data.db_manager import DatabaseManagerAsyncClient
 from backend.data.execution import ExecutionContext, GraphExecution
 from backend.data.model import OAuth2Credentials
 from backend.data.org_credit import OrgCreditModel
@@ -41,12 +42,12 @@ from backend.executor import utils as execution_utils
 from backend.integrations import picked_files
 from backend.integrations.credential_scope import TeamExpertActor, acting_as
 from backend.integrations.creds_manager import IntegrationCredentialsManager
-from backend.util.clients import get_database_manager_async_client
 from backend.util.exceptions import (
     PICKED_FILES_UNAVAILABLE_MESSAGE,
     GraphValidationError,
 )
 from backend.util.json import SafeJson
+from backend.util.service import get_service_client
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -290,6 +291,7 @@ async def test_a_page_asks_once_and_only_about_picked_files(
     entry = await prisma.libraryagent.find_first_or_raise(
         where={"agentGraphId": graph_id}
     )
+    assert ordinary.input_default["value"] in await _stored(graph_id, 1)
     asked = mocker.spy(
         picked_files.shared_credential_access_db(), "usable_credential_ids"
     )
@@ -396,7 +398,8 @@ async def test_a_teams_expert_is_shown_no_picked_file_from_another_process(
     await _give(api, scene)
 
     async def shown() -> set[str | None]:
-        db = get_database_manager_async_client()
+        # Not the process's own, which an earlier test may have made for another port.
+        db = get_service_client(DatabaseManagerAsyncClient)
         where = {"organization_id": scene.org_id}
         person = scene.member.user_id
         graph = await db.get_graph(scene.graph_id, None, person, **where)
@@ -705,9 +708,7 @@ async def test_a_save_brings_back_no_file_of_another_version(
 async def test_a_page_goes_by_each_entrys_own_organization(
     api: httpx.AsyncClient, accounts: Accounts, scene: Scene
 ) -> None:
-    """In another one, where the maker and the member are too, the sign-in was given to
-    nobody."""
-    await _give(api, scene)
+    """In another one, where the maker and the member are too, nobody has the sign-in."""
     owner = await accounts.personal()
     other_org, general = await accounts.team_org(owner)
     for person in (scene.maker, scene.member):
@@ -725,12 +726,15 @@ async def test_a_page_goes_by_each_entrys_own_organization(
         where={"agentGraphId": graph_id}
     )
 
-    page = await get_library_agents_by_ids(
-        [scene.entry_id, entry.id], scene.member.user_id
-    )
+    async def shown(person: Account) -> list[str | None]:
+        page = await get_library_agents_by_ids(
+            [scene.entry_id, entry.id], person.user_id
+        )
+        return [_default(item.model_dump(mode="json")) for item in page]
 
-    shown = [_default(item.model_dump(mode="json")) for item in page]
-    assert shown == [scene.sign_in, None]
+    assert await shown(scene.maker) == [scene.sign_in, None]
+    await _give(api, scene)
+    assert await shown(scene.member) == [scene.sign_in, None]
 
 
 async def test_a_default_given_as_a_model_keeps_its_sign_in() -> None:
