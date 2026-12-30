@@ -5,6 +5,7 @@ import {
 } from "@/components/molecules/Popover/Popover";
 import { environment } from "@/services/environment";
 import * as React from "react";
+import { useIsPlaceChipShown } from "@/app/(platform)/PlatformChrome/components/PlaceChip/useHasPlaceChip";
 import { cn } from "@/lib/utils";
 import { MenuItemGroup } from "../../helpers";
 import { useOptionalSidebar } from "@/components/molecules/Sidebar/Sidebar";
@@ -45,11 +46,11 @@ export function AccountMenu({
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
-  const { isOn, isAlone, active, listState } = useOrganizationPlaces();
-  // On a phone the chip on the page holds them. There is none while no place is
-  // open: the list couldn't load, or the one that was open is lost.
-  const isChipMissing = listState !== "loading" && !isAlone && active === null;
-  const showsPlaces = isOn && (!isPhone || isChipMissing);
+  const { isOn, isAlone, listState } = useOrganizationPlaces();
+  const isChipShown = useIsPlaceChipShown();
+  // On a phone the chip on the page holds them, while it is there.
+  const showsPlaces =
+    isOn && (!isPhone || (!isChipShown && !isAlone && listState !== "loading"));
   // With no other place there is no chip.
   const isAloneOnPhone = isOn && isPhone && isAlone;
   const person = {

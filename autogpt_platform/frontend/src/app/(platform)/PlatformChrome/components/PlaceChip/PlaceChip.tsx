@@ -12,26 +12,25 @@ import { useExpertsLabels } from "@/services/experts/experts-label";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { useIsChatSession } from "../../useIsChatSession";
 import { PlaceSheet } from "./components/PlaceSheet";
 import { getPageName } from "./helpers";
-import { useIsHomeScrolled } from "./useIsHomeScrolled";
+import { useHasPlaceChip, useIsPlaceChipShown } from "./useHasPlaceChip";
 
 /** On a phone, where the person is, beside the page's name. It opens the way
  *  to their other places. */
 export function PlaceChip() {
   const pathname = usePathname();
-  const isChatSession = useIsChatSession();
-  const { isAlone, active } = useOrganizationPlaces();
+  const { active } = useOrganizationPlaces();
+  const hasPlaceChip = useHasPlaceChip();
   useAskForOwnPlace();
-  if (isAlone || !active || isChatSession) return null;
-  // Another page or place starts at its top.
+  if (!hasPlaceChip || !active) return null;
+  // Keyed so that the sheet closes when the page or the organization changes.
   return <Chip key={`${pathname}:${active.id}`} pathname={pathname} />;
 }
 
 function Chip({ pathname }: { pathname: string }) {
   const [isOpen, setIsOpen] = useState(false);
-  const isHomeScrolled = useIsHomeScrolled();
+  const isShown = useIsPlaceChipShown();
   const { active, organizations, isInOrganization, isInOwnPlace } =
     useOrganizationPlaces();
   const { data: profile } = useOwnProfile();
@@ -58,7 +57,7 @@ function Chip({ pathname }: { pathname: string }) {
           {pageName} in
         </Text>
       ) : null}
-      {isHomeScrolled ? null : (
+      {isShown ? (
         <button
           type="button"
           aria-haspopup="dialog"
@@ -101,7 +100,7 @@ function Chip({ pathname }: { pathname: string }) {
             aria-hidden
           />
         </button>
-      )}
+      ) : null}
       <PlaceSheet
         title={placeName}
         organization={isInOrganization ? active : null}
