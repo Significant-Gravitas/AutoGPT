@@ -13,6 +13,7 @@ from backend.data.org_plan import (
     full_access_until,
     plan_grace_days,
 )
+from backend.data.org_plan_summary import OWNER_OF_ORG
 from backend.util.models import MAX_PAGE
 from backend.util.sql import escape_like
 
@@ -28,9 +29,11 @@ ListedPlanState = Literal["active", "ending", "grace", "ended", "canceled"]
 class OrgPlanSearch(BaseModel):
     """Sent in the body, as an address in the URL would reach the access logs."""
 
-    search: str = Field(
+    # Out of its repr, and a name the error reports filter (``util/metrics.py``).
+    name_or_email: str = Field(
         default="",
         max_length=320,
+        repr=False,
         description="Part of the organization's name or of its owner's email.",
     )
     states: list[ListedPlanState] = Field(
@@ -82,14 +85,31 @@ class OrgPlanPage(BaseModel):
 
 
 async def list_org_plans(asked: OrgPlanSearch) -> OrgPlanPage:
-    """The live team organizations with a plan, by its last day.
+    """The live team organizations with a plan, by its last day. Without archived
+    ones, where a plan counts for nothing.
 
     Raises:
         ValueError: the search holds a NUL character (the API answers 400).
+        OrgPlansUnreadableError: the database couldn't answer.
     """
+    try:
+        return await _listed(asked)
+    except ValueError:
+        raise
+    except Exception as error:
+        # Reported without its frames, whose variables hold what was searched for.
+        failure = type(error).__name__
+    raise OrgPlansUnreadableError(f"The list of plans couldn't be read: {failure}")
+
+
+class OrgPlansUnreadableError(Exception):
+    pass
+
+
+async def _listed(asked: OrgPlanSearch) -> OrgPlanPage:
     now = datetime.now(UTC)
     found = [
-        f"%{escape_like(asked.search.strip())}%",
+        f"%{escape_like(asked.name_or_email.strip())}%",
         [tier.value for tier in PLAN_TIERS],
         ACTIVE_STATUS,
         now.isoformat(),
@@ -137,19 +157,14 @@ WITH plans AS (
            END AS state
     FROM {schema_prefix}"OrganizationSubscription" s
     JOIN {schema_prefix}"Organization" o ON o."id" = s."organizationId"
-    LEFT JOIN LATERAL (
-        SELECT u."id", u."email"
-        FROM {schema_prefix}"OrgMember" m
-        JOIN {schema_prefix}"User" u ON u."id" = m."userId"
-        WHERE m."orgId" = o."id" AND m."isOwner" AND m."status" = 'ACTIVE'
-        ORDER BY m."createdAt", m."id"
-        LIMIT 1
-    ) owner ON TRUE
-    WHERE NOT o."isPersonal" AND o."deletedAt" IS NULL
+    LEFT JOIN LATERAL ({owner}) owner ON TRUE
+    WHERE NOT o."isPersonal" AND o."deletedAt" IS NULL AND o."archivedAt" IS NULL
       AND s."planTier" = ANY($2::text[])
       AND (o."name" ILIKE $1 OR owner."email" ILIKE $1)
 )
-"""
+""".replace(
+    "{owner}", OWNER_OF_ORG.replace("{org}", 'o."id"')
+)
 _COUNTS = _PLANS + "SELECT state, COUNT(*)::int AS plans FROM plans GROUP BY state"
 # Seats and the switch are read for the page's rows alone.
 _PAGE = (

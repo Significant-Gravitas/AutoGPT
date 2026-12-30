@@ -59,7 +59,7 @@ async def customers(shop: Shop) -> AsyncIterator[Customers]:
 async def test_the_soonest_last_day_comes_first_and_each_state_is_counted(
     shop: Shop, customers: Customers
 ) -> None:
-    listed = await _search(shop, search=customers.word)
+    listed = await _search(shop, name_or_email=customers.word)
 
     assert _names(listed) == [
         "Last year",
@@ -85,9 +85,16 @@ async def test_the_soonest_last_day_comes_first_and_each_state_is_counted(
     assert (listed["counts"], listed["total"]) == (counts, 8)
 
     over = await _search(
-        shop, search=customers.word, states=["ended", "canceled"], latest_first=True
+        shop,
+        name_or_email=customers.word,
+        states=["ended", "canceled"],
+        latest_first=True,
     )
     assert _names(over) == ["Called off", "Yesterday", "Last year"]
+    latest = await _search(
+        shop, name_or_email=customers.word, states=["active"], latest_first=True
+    )
+    assert _names(latest) == ["Next year", "In 31 days", "Runs on"]
     # Every tab's number, whichever one is open.
     assert (over["counts"], over["total"]) == (counts, 3)
 
@@ -96,7 +103,7 @@ async def test_grace_days_keep_a_plan_that_is_past_its_last_day(
     shop: Shop, customers: Customers, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(org_plan.settings.config, "org_plan_grace_days", 7)
-    listed = await _search(shop, search=customers.word, states=["grace"])
+    listed = await _search(shop, name_or_email=customers.word, states=["grace"])
 
     assert _names(listed) == ["Yesterday"]
     (plan,) = listed["plans"]
@@ -104,6 +111,10 @@ async def test_grace_days_keep_a_plan_that_is_past_its_last_day(
         datetime.fromisoformat(plan[key]) for key in ("ends_at", "full_access_until")
     ]
     assert until - ends == timedelta(days=7)
+    record = await shop.send(
+        shop.staff, "GET", f"/api/admin/org-plans/orgs/{plan['org_id']}"
+    )
+    assert record.json()["plan"]["in_effect"] is True
 
 
 async def test_a_state_says_what_the_plan_counts_for(
@@ -130,7 +141,7 @@ async def test_a_state_says_what_the_plan_counts_for(
         data={"organizationId": org_id, "grantedByUserId": shop.staff}
     )
 
-    listed = await _search(shop, search=customers.word)
+    listed = await _search(shop, name_or_email=customers.word)
     for row in listed["plans"]:
         answered = await shop.send(
             shop.staff, "GET", f"/api/admin/org-plans/orgs/{row['org_id']}"
@@ -157,8 +168,8 @@ async def test_a_search_is_for_the_name_or_the_owners_address_as_typed(
         where={"orgId": customers.ids["Tomorrow"], "isOwner": True}
     )
     address = f"{owner.userId}@EXAMPLE.com"
-    assert _names(await _search(shop, search=f" {address} ")) == ["Tomorrow"]
-    assert _names(await _search(shop, search=f"TOMORROW {customers.word}")) == [
+    assert _names(await _search(shop, name_or_email=f" {address} ")) == ["Tomorrow"]
+    assert _names(await _search(shop, name_or_email=f"TOMORROW {customers.word}")) == [
         "Tomorrow"
     ]
     # Not a pattern.
@@ -166,12 +177,12 @@ async def test_a_search_is_for_the_name_or_the_owners_address_as_typed(
         f"%{customers.word}",
         customers.word.replace(customers.word[3], "_"),
     ):
-        assert (await _search(shop, search=pattern))["total"] == 0
+        assert (await _search(shop, name_or_email=pattern))["total"] == 0
 
 
 async def test_the_pages_hold_each_once(shop: Shop, customers: Customers) -> None:
     pages = [
-        await _search(shop, search=customers.word, page=page, page_size=3)
+        await _search(shop, name_or_email=customers.word, page=page, page_size=3)
         for page in (1, 2, 3, 4)
     ]
     assert [len(page["plans"]) for page in pages] == [3, 3, 2, 0]
@@ -183,7 +194,15 @@ async def test_the_pages_hold_each_once(shop: Shop, customers: Customers) -> Non
 async def test_only_live_team_organizations_with_a_plan_are_in_it(
     shop: Shop, customers: Customers
 ) -> None:
-    gone, own, planless = [customers.ids[name] for name in list(PLANS)[:3]]
+    gone, own, planless, archived, no_tier = [
+        customers.ids[name] for name in list(PLANS)[:5]
+    ]
+    await prisma.organization.update(
+        where={"id": archived}, data={"archivedAt": datetime.now(UTC)}
+    )
+    await prisma.organizationsubscription.update(
+        where={"organizationId": no_tier}, data={"planTier": "NO_TIER"}
+    )
     await prisma.organization.update(
         where={"id": gone}, data={"deletedAt": datetime.now(UTC)}
     )
@@ -193,9 +212,10 @@ async def test_only_live_team_organizations_with_a_plan_are_in_it(
     await prisma.organizationsubscription.update(
         where={"organizationId": planless}, data={"planTier": None}
     )
-    listed = await _search(shop, search=customers.word)
-    assert {gone, own, planless}.isdisjoint(p["org_id"] for p in listed["plans"])
-    assert listed["total"] == 5
+    listed = await _search(shop, name_or_email=customers.word)
+    left_out = {gone, own, planless, archived, no_tier}
+    assert left_out.isdisjoint(p["org_id"] for p in listed["plans"])
+    assert listed["total"] == 3
 
 
 async def test_only_staff_read_it(shop: Shop, customers: Customers) -> None:
@@ -207,7 +227,7 @@ async def test_only_staff_read_it(shop: Shop, customers: Customers) -> None:
         "POST",
         URL,
         org_id=customers.ids["Tomorrow"],
-        json={"search": customers.word},
+        json={"name_or_email": customers.word},
     )
     assert answered.status_code == 403, answered.text
     assert customers.word not in answered.text

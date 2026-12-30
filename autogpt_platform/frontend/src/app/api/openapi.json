@@ -41158,10 +41158,10 @@
       },
       "OrgPlanSearch": {
         "properties": {
-          "search": {
+          "name_or_email": {
             "type": "string",
             "maxLength": 320,
-            "title": "Search",
+            "title": "Name Or Email",
             "description": "Part of the organization's name or of its owner's email.",
             "default": ""
           },
