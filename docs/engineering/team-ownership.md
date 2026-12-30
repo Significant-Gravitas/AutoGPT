@@ -57,7 +57,9 @@ members; everybody else reads that of an open team or one they are in
 (`GET /api/orgs/{org_id}/workspaces/{ws_id}/members`).
 Two things follow their own rule: removing a connection (below), and
 sharing (`backend/api/features/orgs/grant_access.py`). A person may share
-their own workflow, and a team's admins may share the team's. The org's
+their own workflow, and a team's admins may share the team's. The member who made a
+team's workflow (its first version) and is still in that team may share it with other
+teams they are in, and change or stop the shares they made; they see all of its shares. The org's
 owner and admins may share a workflow in the org's home, and one that lives
 in a team only while they're an active member of that team, in a role there
 that sees its workflows; their org role then lets them share it, so they

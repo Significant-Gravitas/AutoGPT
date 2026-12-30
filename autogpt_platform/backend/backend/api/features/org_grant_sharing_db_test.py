@@ -66,8 +66,9 @@ JOIN = CannotShareReason.JOIN_TEAM
 
 
 class Org(BaseModel):
-    """A team organization: Research owns `teams` and holds `persons`, a
-    workflow its maker owns from before new work belonged to its team; Design
+    """A team organization: Research owns `teams`, which its researcher made, and
+    holds `persons`, a workflow its maker owns from before new work belonged to
+    its team; Design
     owns `others`; the organization owns `orgs`, in its home."""
 
     id: str
@@ -110,9 +111,7 @@ async def test_a_plain_member_of_the_owning_team_may_not_where_its_admin_may(
         await _as(org.research_admin, org, org.research), org.teams, org.design
     )
 
-    await _assert_refused(
-        await _as(org.researcher, org, org.research), grant, TEAM_ADMINS
-    )
+    await _assert_refused(await _as(org.maker, org, org.research), grant, TEAM_ADMINS)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -364,18 +363,18 @@ async def test_a_team_admin_is_refused_once_removed_from_the_team_or_its_admins(
 
     await team_db.update_team_member(
         org.research,
-        org.researcher,
+        org.maker,
         is_admin=True,
         is_billing_manager=None,
         org_id=org.id,
         requesting_user_id=org.owner,
     )
-    as_promoted = await _as(org.researcher, org, org.research)
+    as_promoted = await _as(org.maker, org, org.research)
     assert as_promoted.is_team_admin
     grant = await _share(as_promoted, org.teams, org.design)
     await team_db.update_team_member(
         org.research,
-        org.researcher,
+        org.maker,
         is_admin=False,
         is_billing_manager=None,
         org_id=org.id,
@@ -431,7 +430,7 @@ async def test_an_admin_who_lost_their_standing_is_refused_as_anyone_else(
     "caller, answer",
     [
         ("research_admin", (True, None, None)),
-        ("researcher", (403, f"Only {TEAM_ADMINS} can see who it's shared with")),
+        ("maker", (403, f"Only {TEAM_ADMINS} can see who it's shared with")),
     ],
     ids=["team_admin", "plain_member"],
 )
