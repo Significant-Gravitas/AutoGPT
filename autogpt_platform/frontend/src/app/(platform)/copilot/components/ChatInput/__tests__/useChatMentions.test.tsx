@@ -390,6 +390,74 @@ describe("useChatMentions", () => {
     );
   });
 
+  it("matches single-word and multi-word service aliases in @ mentions", () => {
+    const integrations = connectedIntegrationsFromCredentials([
+      {
+        id: "msft-1",
+        provider: "microsoft",
+        type: "oauth2",
+        title: "Work Account",
+        username: null,
+        scopes: null,
+        service: "microsoft",
+      },
+      {
+        id: "hl-1",
+        provider: "mcp",
+        type: "oauth2",
+        title: "Agency CRM",
+        username: null,
+        scopes: null,
+        service: "highlevel",
+        service_name: "HighLevel",
+      },
+      {
+        id: "qb-1",
+        provider: "quickbooks",
+        type: "oauth2",
+        title: "Acme Books",
+        username: null,
+        scopes: null,
+        service: "quickbooks",
+      },
+      {
+        id: "sam-1",
+        provider: "sam_gov",
+        type: "api_key",
+        title: "Federal Contracts",
+        username: null,
+        scopes: null,
+        service: "sam_gov",
+      },
+    ]);
+
+    const cases: [string, string][] = [
+      ["@outlook", "msft-1"],
+      ["@gohighlevel", "hl-1"],
+      ["@go high level", "hl-1"],
+      ["@leadconnector", "hl-1"],
+      ["@qbo", "qb-1"],
+      ["@intuit", "qb-1"],
+      ["@quickbooks online", "qb-1"],
+      ["@samgov", "sam-1"],
+    ];
+
+    for (const [mention, expectedId] of cases) {
+      const { result, unmount } = renderMentions({
+        value: `check ${mention}`,
+        includeWorkspaceFiles: false,
+        integrations,
+      });
+      act(() => result.current.detect(fakeTextarea(`check ${mention}`)));
+      expect(result.current.isOpen).toBe(true);
+      expect(result.current.options[0]).toMatchObject({
+        kind: "integration",
+        integration: { credentialId: expectedId },
+      });
+      unmount();
+    }
+  });
+
   it("offers only the way to connect one when workspace files are off and nothing is connected", () => {
     const { result } = renderMentions({
       value: "hi @",
