@@ -198,6 +198,11 @@ one of these in `frontend/.env`:
   `@domains` allowed to sign up, for example `@example.com,me@example.org`.
 - `AUTH_ALLOW_NEW_ACCOUNTS=false`: no new accounts at all, once yours exists.
 
+The allowlist only covers new accounts. To hold existing accounts to it as well,
+set `AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN=true`: an account whose address isn't on
+the list can then no longer sign in. Put your own address on the list first.
+Anyone already signed in stays signed in, and API keys keep working.
+
 Sign-up does not check email addresses unless you set
 `AUTH_REQUIRE_EMAIL_VERIFICATION=true`. That, and password reset, need the
 backend's mailer: set `POSTMARK_SERVER_API_TOKEN` and `POSTMARK_SENDER_EMAIL`

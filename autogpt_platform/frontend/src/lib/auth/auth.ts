@@ -80,8 +80,12 @@ import {
 import { signInCode } from "./sign-in-code-plugin";
 import { SIGNING_KEY_OPTIONS } from "./signing-keys";
 import {
+  holdsSignInsToAllowlist,
+  isSignInAllowed,
   isSignupAllowed,
   readSignupGateConfig,
+  SIGN_IN_NOT_ALLOWED_CODE,
+  SIGN_IN_NOT_ALLOWED_MESSAGE,
   SIGN_UP_NOT_ALLOWED_CODE,
 } from "./signup-gate";
 import { supabaseBridge } from "./supabase-bridge";
@@ -164,7 +168,12 @@ type HookContext = {
   body?: unknown;
   headers?: Headers;
   request?: Request;
-  context?: { options: BetterAuthOptions };
+  context?: {
+    options: BetterAuthOptions;
+    internalAdapter?: {
+      findUserById: (id: string) => Promise<{ email: string } | null>;
+    };
+  };
 } | null;
 
 // An admin creating an account (or acting as one) is not that account signing
@@ -406,13 +415,14 @@ export const auth = betterAuth({
         }),
       },
     },
-    // Every sign-in method ends in a session, so this is where an IP block
-    // refuses it and where its IP is logged. An impersonation session carries
-    // the admin's IP, so it is neither.
+    // Every sign-in method ends in a session, so this is where an IP block or
+    // the allowlist refuses it and where its IP is logged. An impersonation
+    // session is the admin's, with the admin's IP, so it is none of these.
     session: {
       create: {
         before: async (
           session: {
+            userId: string;
             ipAddress?: string | null;
             impersonatedBy?: string | null;
           },
@@ -423,6 +433,7 @@ export const auth = betterAuth({
             authDbPool,
             getTrustedClientIP(session.ipAddress),
           );
+          await assertSignInPolicy(session.userId, ctx);
         },
         after: async (
           session: {
@@ -658,6 +669,22 @@ function assertSignUpPolicy(email: string, ctx: { path?: string } | null) {
       message: decision.reason ?? "Signups are not allowed.",
     });
   }
+}
+
+// With AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN on, an account whose address isn't on
+// the allowlist gets no session, however it signs in (signup-gate.ts).
+async function assertSignInPolicy(
+  userId: string,
+  ctx: NonNullable<HookContext>,
+) {
+  const config = readSignupGateConfig();
+  if (!holdsSignInsToAllowlist(config)) return;
+  const user = await ctx.context?.internalAdapter?.findUserById(userId);
+  if (user && isSignInAllowed(user.email, config)) return;
+  throw new APIError("FORBIDDEN", {
+    code: SIGN_IN_NOT_ALLOWED_CODE,
+    message: SIGN_IN_NOT_ALLOWED_MESSAGE,
+  });
 }
 
 // The session a hook's endpoint will see, a bearer token included: hooks.before

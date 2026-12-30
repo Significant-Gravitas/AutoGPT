@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isSignInAllowed,
   isSignupAllowed,
   parseAllowlist,
   readSignupGateConfig,
@@ -25,7 +26,11 @@ describe("parseAllowlist", () => {
 describe("readSignupGateConfig", () => {
   it("is open by default (prod posture) when env is unset", () => {
     const cfg = readSignupGateConfig({});
-    expect(cfg).toEqual({ allowNewAccounts: true, allowlist: [] });
+    expect(cfg).toEqual({
+      allowNewAccounts: true,
+      allowlist: [],
+      enforceOnSignIn: false,
+    });
   });
 
   it("only an explicit 'false' disables new accounts", () => {
@@ -55,7 +60,25 @@ describe("readSignupGateConfig", () => {
   });
 });
 
-const open: SignupGateConfig = { allowNewAccounts: true, allowlist: [] };
+describe("AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN", () => {
+  it.each([
+    [undefined, false],
+    ["false", false],
+    ["1", false],
+    ["true", true],
+  ])("reads %s as %s", (value, expected) => {
+    expect(
+      readSignupGateConfig({ AUTH_ENFORCE_ALLOWLIST_ON_SIGN_IN: value })
+        .enforceOnSignIn,
+    ).toBe(expected);
+  });
+});
+
+const open: SignupGateConfig = {
+  allowNewAccounts: true,
+  allowlist: [],
+  enforceOnSignIn: false,
+};
 
 describe("isSignupAllowed", () => {
   it("allows anyone when open (no allowlist, accounts enabled)", () => {
@@ -64,6 +87,7 @@ describe("isSignupAllowed", () => {
 
   it("blocks everyone when new accounts are disabled, even if allowlisted", () => {
     const cfg: SignupGateConfig = {
+      ...open,
       allowNewAccounts: false,
       allowlist: ["me@example.com"],
     };
@@ -75,6 +99,7 @@ describe("isSignupAllowed", () => {
 
   it("allows an exact email match on the allowlist", () => {
     const cfg: SignupGateConfig = {
+      ...open,
       allowNewAccounts: true,
       allowlist: ["dev@example.com"],
     };
@@ -84,6 +109,7 @@ describe("isSignupAllowed", () => {
 
   it("allows a domain match via @domain entries", () => {
     const cfg: SignupGateConfig = {
+      ...open,
       allowNewAccounts: true,
       allowlist: ["@agpt.co"],
     };
@@ -93,6 +119,7 @@ describe("isSignupAllowed", () => {
 
   it("rejects an email that matches no allowlist entry", () => {
     const cfg: SignupGateConfig = {
+      ...open,
       allowNewAccounts: true,
       allowlist: ["@agpt.co", "vip@example.com"],
     };
@@ -104,9 +131,44 @@ describe("isSignupAllowed", () => {
   it("does not treat a domain entry as an email match or vice versa", () => {
     expect(
       isSignupAllowed("agpt.co@evil.com", {
+        ...open,
         allowNewAccounts: true,
         allowlist: ["@agpt.co"],
       }).allowed,
     ).toBe(false);
+  });
+});
+
+describe("isSignInAllowed", () => {
+  const listed: SignupGateConfig = {
+    ...open,
+    allowlist: ["@agpt.co", "vip@example.com"],
+  };
+  const enforced: SignupGateConfig = { ...listed, enforceOnSignIn: true };
+
+  it("ignores the allowlist unless told to enforce it", () => {
+    expect(isSignInAllowed("random@example.com", listed)).toBe(true);
+  });
+
+  it("lets everyone in when there is no allowlist", () => {
+    expect(
+      isSignInAllowed("random@example.com", { ...open, enforceOnSignIn: true }),
+    ).toBe(true);
+  });
+
+  it("lets only listed addresses and domains in when enforced", () => {
+    expect(isSignInAllowed("Someone@AGPT.co", enforced)).toBe(true);
+    expect(isSignInAllowed("vip@example.com", enforced)).toBe(true);
+    expect(isSignInAllowed("random@example.com", enforced)).toBe(false);
+    expect(isSignInAllowed("a@sub.agpt.co", enforced)).toBe(false);
+  });
+
+  it("still lets listed accounts in when new accounts are off", () => {
+    expect(
+      isSignInAllowed("vip@example.com", {
+        ...enforced,
+        allowNewAccounts: false,
+      }),
+    ).toBe(true);
   });
 });

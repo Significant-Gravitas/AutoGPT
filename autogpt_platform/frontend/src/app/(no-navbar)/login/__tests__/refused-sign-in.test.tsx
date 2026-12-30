@@ -47,6 +47,14 @@ describe("LoginPage after a refused social sign-in", () => {
     expect(screen.queryByText(/555-0100/)).toBeNull();
   });
 
+  test("an account off an enforced allowlist is told why", async () => {
+    renderLoginPage("error=SIGN_IN_NOT_ALLOWED");
+
+    expect(
+      await screen.findByText(/email address is not allowed to sign in here/i),
+    ).toBeDefined();
+  });
+
   test("another sign-in error code shows no notice", async () => {
     renderLoginPage("error=signup_disabled&error_description=nope");
 
