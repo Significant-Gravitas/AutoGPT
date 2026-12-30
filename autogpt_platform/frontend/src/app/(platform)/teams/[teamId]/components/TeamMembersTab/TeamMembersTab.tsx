@@ -98,7 +98,11 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
               className="min-w-0 flex-1"
             />
           ) : (
-            <Text variant="body" tone="secondary">
+            <Text
+              variant={isOutside ? "small" : "body"}
+              weight={isOutside ? "medium" : undefined}
+              tone="secondary"
+            >
               {isOutside
                 ? `Members of ${teamName}`
                 : `${countMembers(members.length)} of ${teamName}`}
@@ -106,7 +110,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
           )}
           {mayChange ? (
             <Button
-              size="small"
+              size={isOutside ? "xs" : "small"}
               leadingIcon={UserAdd01Icon}
               className="shrink-0"
               onClick={onAddPeople}
