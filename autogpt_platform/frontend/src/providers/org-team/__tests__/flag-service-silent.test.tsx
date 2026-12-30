@@ -177,7 +177,7 @@ async function switchList() {
 async function expectPlainMenu() {
   expect(await switchList()).toBeNull();
   expect(screen.queryByTestId("account-menu-place")).toBeNull();
-  expect(screen.queryByTestId("create-organization-button")).toBeNull();
+  expect(screen.queryByTestId("start-organization-row")).toBeNull();
 }
 
 function picker() {
