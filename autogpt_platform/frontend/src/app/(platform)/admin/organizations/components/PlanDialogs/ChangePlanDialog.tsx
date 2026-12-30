@@ -11,7 +11,7 @@ import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { useState } from "react";
-import { getPlanName, pluralize } from "../../../users/helpers";
+import { getPlanName } from "../../../users/helpers";
 import { formatLastDay, parseLastDay, toDateField } from "../../dates";
 import {
   getSeatsError,
