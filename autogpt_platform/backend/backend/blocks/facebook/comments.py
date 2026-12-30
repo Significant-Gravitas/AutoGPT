@@ -18,6 +18,7 @@ from backend.sdk import (
 )
 
 from ._api import (
+    MAX_LIST_PAGES,
     PAGE_SIZE,
     ApiModel,
     Listing,
@@ -227,7 +228,7 @@ async def _posts(page: PageClient, post_id: str, count: int) -> AsyncIterator[_P
         yield await page.get(_PostRow, post_id, {"fields": _POST_FIELDS})
         return
     after = None
-    while count > 0:
+    for _ in range(MAX_LIST_PAGES):
         params = {"fields": _POST_FIELDS, "limit": str(min(count, POSTS_PER_REQUEST))}
         listing = await page.get(
             Listing[_PostRow],
@@ -236,10 +237,15 @@ async def _posts(page: PageClient, post_id: str, count: int) -> AsyncIterator[_P
         )
         for post in listing.data:
             yield post
-        count -= POSTS_PER_REQUEST
+        # A page can hold fewer than it was asked for, or none, and not be the last.
+        count -= len(listing.data)
         after = listing.next_cursor
-        if after is None:
+        if after is None or count <= 0:
             return
+    raise ValueError(
+        "Facebook lists this Page's posts in more pieces than one check can read, so "
+        "nothing was returned. Try again, or lower `posts_to_check`."
+    )
 
 
 async def _comments(

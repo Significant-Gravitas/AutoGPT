@@ -141,6 +141,27 @@ async def test_only_the_newest_posts_are_looked_at():
     assert limits == ["25", "5"]
 
 
+async def test_short_and_empty_pages_of_posts_do_not_end_the_check_early():
+    posts = [post(f"101_{n}", [comment(f"{n}_1", NOON - n)]) for n in range(1, 41)]
+    pages = [posts[:10], [], posts[10:12], posts[12:37], posts[37:38]]
+    more = {"cursors": {"after": "x"}, "next": "https://x"}
+    with fake_facebook() as facebook:
+        facebook.on(POSTS, *[{"data": rows, "paging": more} for rows in pages])
+        ids, _, _ = await check(posts_to_check=38)
+    assert ids == [f"{n}_1" for n in range(38, 0, -1)]
+    limits = [request["params"]["limit"] for request in facebook.sent(POSTS)]
+    assert limits == ["25", "25", "25", "25", "1"]
+
+
+async def test_posts_that_never_end_are_an_error_and_not_a_gap():
+    endless = {"data": [], "paging": {"cursors": {"after": "x"}, "next": "https://x"}}
+    with fake_facebook() as facebook:
+        facebook.serve(POSTS, lambda request: endless)
+        with pytest.raises(BlockExecutionError, match="lower `posts_to_check`"):
+            await check()
+    assert len(facebook.sent(POSTS)) == MAX_LIST_PAGES
+
+
 async def test_one_post_can_be_checked_alone():
     rows = [comment(f"9_{n}", NOON - n) for n in range(1, 4)]
     with fake_facebook() as facebook:
