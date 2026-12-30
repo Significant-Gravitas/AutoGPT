@@ -193,7 +193,10 @@ describe("A customer's record", () => {
     await choose(record, "Set only a plan…");
     const dialog = await findDialog("Change Acme's plan");
     fireEvent.click(dialog.getByRole("combobox", { name: "Tier" }));
+    const missing = "Choose the last day, or tick No last day.";
+    expect(dialog.queryByText(missing)).toBeNull();
     fireEvent.click(await screen.findByRole("option", { name: "Pro" }));
+    expect(dialog.getByText(missing)).toBeDefined();
     fireEvent.click(dialog.getByRole("checkbox", { name: "No last day" }));
     press(dialog, "Save changes");
 
