@@ -4,7 +4,7 @@ import { useGetAdminGetOrganizationAccess } from "@/app/api/__generated__/endpoi
 import { okData } from "@/app/api/helpers";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { getSetUpHref } from "../../../organizations/helpers";
+import { getSetUpHref, SOMEBODY_NEW } from "../../../organizations/helpers";
 
 export function useOrgAccessControl(userId: string) {
   const router = useRouter();
@@ -20,8 +20,10 @@ export function useOrgAccessControl(userId: string) {
     question,
     ask: setQuestion,
     close: () => setQuestion(null),
-    // The address in the question may name another account by now.
-    setUp: (_email: string | undefined, checkedID: string | undefined) =>
-      router.push(getSetUpHref(checkedID ?? userId)),
+    // The address in the question may be another one by now.
+    setUp: (email: string | undefined, checkedID: string | undefined) => {
+      const isSame = email === statusQuery.data?.email;
+      router.push(getSetUpHref(checkedID ?? (isSame ? userId : SOMEBODY_NEW)));
+    },
   };
 }

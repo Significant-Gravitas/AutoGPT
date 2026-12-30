@@ -10,7 +10,7 @@ import { useMountEffect } from "@/hooks/useMountEffect";
 import { useRouter } from "next/navigation";
 import { useQueryState } from "nuqs";
 import { useState } from "react";
-import { SET_UP_QUERY_PARAM } from "../../helpers";
+import { SET_UP_QUERY_PARAM, SOMEBODY_NEW } from "../../helpers";
 import { getAdminUsersHref } from "../../../users/helpers";
 import { lookUpUser } from "../../../users/useAdminUserLookup";
 import type { CustomerJob } from "../CustomerRecord/components/CustomerDialogs";
@@ -55,14 +55,11 @@ export function useTeamCustomers() {
     panel?.kind === "record" ? panel.setupID : receipt?.result.pending?.id;
   const shownSetup = waiting.setups?.find((setup) => setup.id === shownID);
 
-  // Admin > Users sends staff here to set an account up, by its id.
-  useMountEffect(() => {
-    if (!setUpFor) return;
-    void setSetUpFor(null, { history: "replace" });
-    void openSetUpFor(setUpFor);
-  });
-
   async function openSetUpFor(userID: string) {
+    if (userID === SOMEBODY_NEW) {
+      setPanel({ kind: "set-up" });
+      return;
+    }
     const user = await lookUpUser({ kind: "id", value: userID }).catch(
       () => null,
     );
@@ -75,6 +72,13 @@ export function useTeamCustomers() {
     }
     setPanel({ kind: "set-up", email: user?.email });
   }
+
+  // Admin > Users sends staff here to set an account up, by its id.
+  useMountEffect(() => {
+    if (!setUpFor) return;
+    void setSetUpFor(null, { history: "replace" });
+    void openSetUpFor(setUpFor);
+  });
 
   // By the account's id: the address of a page is kept in histories and logs,
   // so a customer's email address stays out of it.

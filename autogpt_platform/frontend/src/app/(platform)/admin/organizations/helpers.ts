@@ -9,6 +9,9 @@ export function getTeamPlansHref(email: string) {
   return `/admin/organizations?${new URLSearchParams({ [ACCOUNT_QUERY_PARAM]: email })}`;
 }
 
+/** In place of an id, for an address that no account has. */
+export const SOMEBODY_NEW = "new";
+
 export function getSetUpHref(userID: string) {
   return `/admin/organizations?${new URLSearchParams({ [SET_UP_QUERY_PARAM]: userID })}`;
 }

@@ -1,0 +1,432 @@
+import { server } from "@/mocks/mock-server";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
+import {
+  accounts,
+  answers,
+  findDialog,
+  ORGANIZATION,
+  press,
+  SETUP,
+  type,
+  waiting,
+} from "./setups";
+
+const mockToast = vi.hoisted(() => vi.fn());
+
+vi.mock("@/components/molecules/Toast/use-toast", () => ({
+  useToast: () => ({ toast: mockToast }),
+}));
+
+const ACCESS = "*/api/admin/org-access";
+const KAI = grant("kai", "Kai Moreno", "Testing team pages");
+const MIRA = grant("mira", "Mira Sato", "Demo");
+
+function grant(id: string, name: string | null, note: string | null) {
+  return {
+    user_id: id,
+    email: `${id}@agpt.test`,
+    name,
+    granted_at: "2026-12-08T10:00:00Z",
+    granted_by_user_id: "admin-1",
+    granted_by_email: "dana@agpt.test",
+    note,
+  };
+}
+
+function org(name: string, owner: string, hasPlan = false) {
+  return {
+    ...ORGANIZATION,
+    org_id: `org-${name}`,
+    name,
+    owner_user_id: owner,
+    plan: hasPlan
+      ? {
+          tier: "PRO",
+          seats: 2,
+          status: "canceled",
+          in_effect: false,
+          ends_at: null,
+          note: null,
+          updated_at: "2026-12-08T10:00:00Z",
+        }
+      : null,
+  };
+}
+
+/** Answers with these accounts, and with what each belongs to. */
+function serve(
+  grants: () => (typeof KAI)[],
+  organizations: Record<string, ReturnType<typeof org>[]> = {},
+  setups: (typeof SETUP)[] = [],
+) {
+  const asked: (string | null)[] = [];
+  waiting(() => setups);
+  server.use(
+    http.get("*/api/auth/admin/list-users", () =>
+      HttpResponse.json({ users: [], total: 0 }),
+    ),
+    http.get(ACCESS, () =>
+      HttpResponse.json({
+        grants: grants(),
+        total: grants().length,
+        page: 1,
+        page_size: 200,
+      }),
+    ),
+    http.get("*/api/admin/org-plans/orgs", ({ request }) => {
+      const id = new URL(request.url).searchParams.get("user_id");
+      asked.push(id);
+      return HttpResponse.json(organizations[id ?? ""] ?? []);
+    }),
+  );
+  return asked;
+}
+
+function status(owned: { name: string; enabled: boolean }[] = [], rest = {}) {
+  return {
+    user_id: "mira",
+    email: MIRA.email,
+    grant: null as typeof MIRA | null,
+    inherited_from: [],
+    owned_organizations: owned.map(({ name, enabled }) => ({
+      org_id: `org-${name}`,
+      org_name: name,
+      enabled,
+    })),
+    setup_keeps_waiting: false,
+    has_access: false,
+    ...rest,
+  };
+}
+
+async function openNoPlan() {
+  render(<TeamCustomers />);
+  await screen.findByRole("tab", { name: /^All \d/ });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "No plan" }), {
+    button: 0,
+  });
+}
+
+beforeEach(() => {
+  mockToast.mockReset();
+});
+
+describe("The tab No plan", () => {
+  it("lists the accounts turned on by hand that have no plan, once it is opened", async () => {
+    const asked = serve(
+      () => [
+        KAI,
+        MIRA,
+        grant("planned", "Pat", "Trial"),
+        grant("customer", "Cam", "Set up as a customer"),
+        grant("waits", "Wim", "Early access"),
+      ],
+      {
+        mira: [org("Oakline", "mira"), org("Elsewhere", "somebody", true)],
+        planned: [org("Paid", "planned", true)],
+      },
+      [{ ...SETUP, email: "waits@agpt.test" }],
+    );
+    await openNoPlan();
+
+    const rows = await screen.findAllByTestId("no-plan-row");
+    expect(await screen.findByRole("tab", { name: "No plan 2" })).toBeDefined();
+    expect(rows).toHaveLength(2);
+    const [kai, mira] = rows.map((row) => within(row));
+    expect(kai.getByText("Kai Moreno")).toBeDefined();
+    expect(kai.getAllByText("No organization yet")).not.toHaveLength(0);
+    expect(kai.getByText("Testing team pages")).toBeDefined();
+    expect(kai.getByText("Dec 8, 2026")).toBeDefined();
+    expect(mira.getAllByText("Owns Oakline, no plan")).not.toHaveLength(0);
+    // Nothing is asked for an account that a setup gave its access.
+    expect(new Set(asked)).toEqual(new Set(["kai", "mira", "planned"]));
+  });
+
+  it("asks for no account before it is opened", async () => {
+    const asked = serve(() => [KAI]);
+    render(<TeamCustomers />);
+    await screen.findByRole("tab", { name: "All 0" });
+
+    expect(screen.getByRole("tab", { name: "No plan" })).toBeDefined();
+    expect(asked).toEqual([]);
+  });
+
+  it("says when there is none, and when they couldn't be loaded", async () => {
+    let isDown = true;
+    serve(() => []);
+    server.use(
+      http.get(ACCESS, () =>
+        isDown
+          ? HttpResponse.json({}, { status: 500 })
+          : HttpResponse.json({
+              grants: [],
+              total: 0,
+              page: 1,
+              page_size: 200,
+            }),
+      ),
+    );
+    await openNoPlan();
+    const failed = await screen.findByText("Couldn't load the accounts.");
+    isDown = false;
+    fireEvent.click(
+      within(failed.closest("li") as HTMLElement).getByRole("button"),
+    );
+
+    expect(
+      await screen.findByText("No account is on without a plan."),
+    ).toBeDefined();
+  });
+
+  it("keeps the accounts it knows when one of them couldn't be looked at", async () => {
+    serve(() => [KAI, MIRA]);
+    server.use(
+      http.get("*/api/admin/org-plans/orgs", ({ request }) =>
+        new URL(request.url).searchParams.get("user_id") === "mira"
+          ? HttpResponse.json({}, { status: 500 })
+          : HttpResponse.json([]),
+      ),
+    );
+    await openNoPlan();
+
+    expect(
+      await screen.findByText("Couldn't load the accounts."),
+    ).toBeDefined();
+    expect(await screen.findAllByTestId("no-plan-row")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: "No plan" })).toBeDefined();
+  });
+
+  it("sets an account's plan up with its address filled in", async () => {
+    serve(() => [KAI]);
+    await openNoPlan();
+    const row = within(await screen.findByTestId("no-plan-row"));
+    fireEvent.click(
+      row.getAllByRole("button", { name: "Set up their plan" })[0],
+    );
+
+    const panel = await findDialog("Set up a customer");
+    expect(panel.getByLabelText("Buyer's email")).toHaveProperty(
+      "value",
+      KAI.email,
+    );
+  });
+
+  it("turns an account off after saying what goes with it", async () => {
+    let isOn = true;
+    serve(() => (isOn ? [MIRA] : []), { mira: [org("Oakline", "mira")] });
+    server.use(
+      http.get(`${ACCESS}/users/mira`, () =>
+        HttpResponse.json(
+          status([
+            { name: "Oakline", enabled: true },
+            { name: "Old", enabled: false },
+          ]),
+        ),
+      ),
+      http.delete(`${ACCESS}/users/mira`, () => {
+        isOn = false;
+        return HttpResponse.json(status([], { setup_keeps_waiting: true }));
+      }),
+    );
+    await openNoPlan();
+    press(within(await screen.findByTestId("no-plan-row")), "Turn off");
+    const dialog = await findDialog("Turn organizations off for this account?");
+    expect(dialog.getByText(MIRA.email)).toBeDefined();
+    // Not before it is known what goes with it.
+    expect(dialog.getByRole("button", { name: "Turn off" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      await dialog.findByText(
+        "This also turns off the team organization they own: Oakline. Organizations they only belong to stay on.",
+      ),
+    ).toBeDefined();
+    press(dialog, "Turn off");
+
+    expect(
+      await screen.findByText("No account is on without a plan."),
+    ).toBeDefined();
+    expect(mockToast).toHaveBeenCalledWith({
+      title: `Organizations are off for ${MIRA.email}`,
+      description:
+        "A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Waiting in Team customers.",
+      variant: "success",
+    });
+  });
+});
+
+describe("Turning organizations on without a plan", () => {
+  async function openQuestion() {
+    serve(() => []);
+    await openNoPlan();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Turn on without a plan…" }),
+    );
+    return findDialog("Turn on without a plan?");
+  }
+
+  it("says who it is and what they get, and needs a reason", async () => {
+    const { sent, handler } = answers({
+      body: status([{ name: "Oakline", enabled: true }]),
+    });
+    const dialog = await openQuestion();
+    accounts({
+      email: MIRA.email,
+      id: "mira",
+      organizations: [org("Oakline", "mira")],
+    });
+    server.use(
+      http.get(`${ACCESS}/users/mira`, () => HttpResponse.json(status())),
+      http.put(`${ACCESS}/users/mira`, handler),
+    );
+    const turnOn = dialog.getByRole("button", {
+      name: "Turn on without a plan",
+    });
+    type(dialog, "Account email", MIRA.email);
+    press(dialog, "Check");
+    expect(
+      await dialog.findByText("Account made Mar 4, 2025 · owns Oakline"),
+    ).toBeDefined();
+    expect(dialog.getByText(`What ${MIRA.email} gets:`)).toBeDefined();
+    expect(dialog.getByText("They can create an organization.")).toBeDefined();
+    expect(
+      dialog.getByText(
+        "Oakline, which they own, has no plan. It can't invite anyone or run workflows.",
+      ),
+    ).toBeDefined();
+    expect(turnOn).toHaveProperty("disabled", true);
+    type(dialog, "Reason", " Demo ");
+    fireEvent.click(turnOn);
+    fireEvent.click(turnOn);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: `Organizations are on for ${MIRA.email}`,
+        description: "The team organization they own is on too: Oakline.",
+        variant: "success",
+      }),
+    );
+    expect(sent).toEqual([{ note: "Demo" }]);
+  });
+
+  it("gives nothing to an address nobody signs in with, and leads to the usual job", async () => {
+    const dialog = await openQuestion();
+    accounts();
+    type(dialog, "Account email", "nobody@agpt.test");
+    press(dialog, "Check");
+    expect(
+      await dialog.findByText(
+        "No account signs in with this address. Access can only be given to someone who has signed up.",
+      ),
+    ).toBeDefined();
+    expect(
+      dialog.getByRole("button", { name: "Turn on without a plan" }),
+    ).toHaveProperty("disabled", true);
+    press(dialog, "Set up a customer instead");
+
+    const panel = await findDialog("Set up a customer");
+    expect(panel.getByLabelText("Buyer's email")).toHaveProperty(
+      "value",
+      "nobody@agpt.test",
+    );
+  });
+
+  it("says when they are on already, where a new reason would be lost", async () => {
+    const dialog = await openQuestion();
+    accounts({ email: MIRA.email, id: "mira" });
+    server.use(
+      http.get(`${ACCESS}/users/mira`, () =>
+        HttpResponse.json(status([], { grant: MIRA, has_access: true })),
+      ),
+    );
+    type(dialog, "Account email", MIRA.email);
+    press(dialog, "Check");
+
+    expect(
+      await dialog.findByText(
+        `Organizations are on for ${MIRA.email} already.`,
+      ),
+    ).toBeDefined();
+    expect(dialog.queryByLabelText("Reason")).toBeNull();
+  });
+
+  it.each([
+    [{ status: 403, body: { detail: "Not allowed" } }, "Not allowed"],
+    [{ status: 0 }, /it isn't known whether organizations are on/],
+  ])("doesn't say it is on when it isn't known to be", async (answer, why) => {
+    const dialog = await openQuestion();
+    accounts({ email: MIRA.email, id: "mira" });
+    server.use(
+      http.get(`${ACCESS}/users/mira`, () => HttpResponse.json(status())),
+      http.put(`${ACCESS}/users/mira`, answers(answer).handler),
+    );
+    type(dialog, "Account email", MIRA.email);
+    press(dialog, "Check");
+    await dialog.findByText(/^What/);
+    type(dialog, "Reason", "Demo");
+    press(dialog, "Turn on without a plan");
+
+    expect(await dialog.findByText(why)).toBeDefined();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+});
+
+describe("Coming from Admin > Users to set an account up", () => {
+  function open(setUp: string) {
+    serve(() => []);
+    const urls: string[] = [];
+    render(
+      <NuqsTestingAdapter
+        hasMemory
+        // Else it drops an update made while the page mounts.
+        resetUrlUpdateQueueOnMount={false}
+        searchParams={{ "set-up": setUp }}
+        onUrlUpdate={({ queryString }) => urls.push(queryString)}
+      >
+        <TeamCustomers />
+      </NuqsTestingAdapter>,
+    );
+    return urls;
+  }
+
+  it("opens the panel for the account with that id", async () => {
+    server.use(
+      http.get("*/api/auth/admin/get-user", () =>
+        HttpResponse.json({
+          id: "kai",
+          email: KAI.email,
+          name: "Kai Moreno",
+          emailVerified: true,
+          createdAt: "2026-12-01T10:00:00Z",
+        }),
+      ),
+    );
+    const urls = open("kai");
+    const panel = await findDialog("Set up a customer");
+
+    expect(panel.getByLabelText("Buyer's email")).toHaveProperty(
+      "value",
+      KAI.email,
+    );
+    await waitFor(() => expect(urls.at(-1)).toBe(""));
+  });
+
+  it("opens it empty for an address that no account has", async () => {
+    open("new");
+    const panel = await findDialog("Set up a customer");
+
+    expect(panel.getByLabelText("Buyer's email")).toHaveProperty("value", "");
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+});
