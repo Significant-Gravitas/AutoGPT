@@ -63,7 +63,6 @@ import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { canPickCreateTeam } from "./helpers/createTeamPicker";
 
@@ -132,7 +131,8 @@ function useCopilotPageSession() {
     setTeamId: setCreateTeamId,
     hasTeams: hasCreateTeams,
     isReady: isSelectedTeamContextReady,
-  } = useCreateTeamSelection(CreateSurface.Copilot);
+    teamsFailed: createTeamsFailed,
+  } = useCreateTeamSelection();
   const searchParams = useSearchParams();
   const explicitCreateScope = decodeBuilderTenantScope(
     searchParams.get("organizationId"),
@@ -151,8 +151,12 @@ function useCopilotPageSession() {
     : explicitCreateScope
       ? explicitCreateScope.teamId
       : selectedCreateTeamId;
+  // The server puts an expert's chat in the expert's own team, so that one
+  // starts without the teams too.
   const isTeamContextReady =
-    explicitCreateScope !== null || isSelectedTeamContextReady;
+    explicitCreateScope !== null ||
+    isSelectedTeamContextReady ||
+    (createTeamsFailed && expertId !== null);
   const teamRequestInit = getTenantRequestInit(
     createOrganizationId,
     createTeamId,
@@ -195,6 +199,8 @@ function useCopilotPageSession() {
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
   } = useChatSession({
     dryRun: isDryRun,
     executionTarget: isLocalPCEnabled ? newChatExecutionTarget : undefined,
@@ -349,6 +355,8 @@ function useCopilotPageSession() {
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
@@ -367,6 +375,7 @@ function useCopilotPageSession() {
     hasCreateTeams,
     createLinkScope: explicitCreateScope,
     isTeamContextReady,
+    createTeamsFailed,
     isChatTransportPending,
   };
 }
@@ -413,6 +422,8 @@ function useCopilotPageChat(
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
@@ -430,6 +441,7 @@ function useCopilotPageChat(
     hasCreateTeams,
     createLinkScope,
     isTeamContextReady,
+    createTeamsFailed,
     isChatTransportPending,
   } = session;
   const runtimeStream = "appendLocalUserRows" in stream ? stream : null;
@@ -802,6 +814,8 @@ function useCopilotPageChat(
     setPendingFileParts,
     isSendLocked:
       isExpertSendLocked || isChatTransportPending || !isTeamContextReady,
+    isPrefillLocked:
+      isExpertSendLocked || (!isTeamContextReady && !createTeamsFailed),
   });
 
   const { isKickoffStarting } = useExpertKickoff({
@@ -891,6 +905,8 @@ function useCopilotPageChat(
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
+    mayBeRoutineRun,
     chatLlmAuthProvider,
     sessionLlmCredentialId,
     expertIdentity,

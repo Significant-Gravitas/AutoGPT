@@ -25,6 +25,7 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import (
     on_graph_deactivate,
 )
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.models import GraphVersion
 
 from .integrations.helpers import get_credential_requirements
 from .models import (
@@ -98,7 +99,7 @@ async def list_graphs(
 )
 async def get_graph(
     graph_id: str,
-    version: Optional[int] = Query(
+    version: Optional[GraphVersion] = Query(
         default=None,
         description="Specific version to retrieve (default: active version)",
     ),
@@ -427,18 +428,11 @@ async def update_graph_settings(
     library_agent = await _library_agent_in_tenant(
         graph_id, auth, f"Workflow #{graph_id}"
     )
-    organization_id, team_id = pinned_scope(auth)
-    updated_agent = await library_db.update_library_agent(
-        user_id=auth.user_id,
-        library_agent_id=library_agent.id,
-        settings=settings.to_internal(),
-        organization_id=organization_id,
-        team_id_restriction=team_id,
+    saved = await library_db.save_graph_settings(
+        library_agent.id, auth.user_id, settings.to_internal()
     )
 
-    return GraphSettings(
-        human_in_the_loop_safe_mode=updated_agent.settings.human_in_the_loop_safe_mode
-    )
+    return GraphSettings(human_in_the_loop_safe_mode=saved.human_in_the_loop_safe_mode)
 
 
 @graphs_router.get(

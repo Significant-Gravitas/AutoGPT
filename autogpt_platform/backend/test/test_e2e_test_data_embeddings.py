@@ -49,7 +49,7 @@ def seeder():
 
 async def _run(seeder, recorder, *, client=object()):
     with (
-        patch.object(e2e_test_data, "get_openai_client", return_value=client),
+        patch.object(e2e_test_data, "get_embedding_client", return_value=client),
         patch.object(e2e_test_data, "get_embedding_stats", recorder.get_stats),
         patch.object(e2e_test_data, "backfill_all_content_types", recorder.backfill),
     ):
@@ -117,7 +117,7 @@ async def test_deadline_fires_while_a_helper_hangs(seeder, monkeypatch, stalled_
     monkeypatch.setattr(e2e_test_data, "EMBEDDING_BACKFILL_TIMEOUT_SECONDS", 0.25)
     recorder = _Recorder([_stats(5584)])
     patches = {
-        "get_openai_client": object(),
+        "get_embedding_client": object(),
         "get_embedding_stats": recorder.get_stats,
         "backfill_all_content_types": recorder.backfill,
         stalled_helper: _hang,
@@ -125,8 +125,8 @@ async def test_deadline_fires_while_a_helper_hangs(seeder, monkeypatch, stalled_
     with (
         patch.object(
             e2e_test_data,
-            "get_openai_client",
-            return_value=patches.pop("get_openai_client"),
+            "get_embedding_client",
+            return_value=patches.pop("get_embedding_client"),
         ),
         patch.object(
             e2e_test_data, "get_embedding_stats", patches["get_embedding_stats"]

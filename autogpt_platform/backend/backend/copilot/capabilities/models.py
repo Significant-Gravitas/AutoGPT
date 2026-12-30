@@ -85,8 +85,14 @@ class CapabilityEntry(BaseModel):
     # Already in the model's tool list; a search still returns it so the
     # model is pointed back at the tool it has instead of a block copy.
     eager: bool = False
+    # For a tool, the tools a turn has to be allowed for it to make some call to
+    # this one, any one of these sets enough (``BaseTool.answers_to``).
+    answers_to: tuple[frozenset[str], ...] = ()
     # An expert already on the user's team, as opposed to a roster template.
     hired: bool = False
+    # An MCP server that reaches many tools its own list does not name, listed
+    # apart from the direct matches (see ``gateways.select_gateways``).
+    gateway: bool = False
 
     def listing(self) -> dict[str, object]:
         """Compact form for a search result (about 40-60 tokens)."""

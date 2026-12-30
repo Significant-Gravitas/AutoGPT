@@ -9,7 +9,6 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { uploadAgentFormSchema } from "./LibraryUploadAgentDialog";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
 
 export function useLibraryUploadAgentDialog(options?: {
@@ -18,8 +17,8 @@ export function useLibraryUploadAgentDialog(options?: {
   const [isOpen, setIsOpen] = useState(false);
   const { toast } = useToast();
   const [agentObject, setAgentObject] = useState<Graph | null>(null);
-  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
-    useCreateTeamSelection(CreateSurface.LibraryUpload);
+  const { teamId, setTeamId, hasTeams, teamsFailed, teamRequestInit, isReady } =
+    useCreateTeamSelection();
 
   const { mutateAsync: createGraph, isPending: isUploading } =
     usePostV1CreateNewGraph({
@@ -160,6 +159,7 @@ export function useLibraryUploadAgentDialog(options?: {
     teamId,
     setTeamId,
     hasTeams,
+    teamsFailed,
     isReady,
   };
 }

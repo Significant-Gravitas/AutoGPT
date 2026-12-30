@@ -19,7 +19,7 @@ const GENERIC_CHECKLIST = [
 // gates on the provider-recommendation job so the connect dialog never
 // opens on an empty "Recommended" section.
 const BRAIN_DUMP_CHECKLIST = [
-  "Reading your brain dump",
+  "Reading what you told us",
   null,
   "Building your space",
   "Finding tools for your work",
@@ -64,7 +64,7 @@ export function usePreparingStep({ onComplete, canHire = false }: Args) {
   }, [teamHire.isSettled, teamHire.maxWaitMs]);
 
   // Only a user who actually dumped gets the honest copy; a skip would
-  // make "Reading your brain dump" a lie.
+  // make "Reading what you told us" a lie.
   const isDumpPath = peekIntroPath() === "A";
   const hireLine = teamHire.label ?? expertsLabels.settingUp;
   const checklist: readonly string[] = (

@@ -6,9 +6,11 @@
 
 * [Getting Started (Cloud)](getting-started-cloud.md)
 * [AutoPilot](autopilot.md)
+* [Work with Your Experts](experts.md)
 * [Agent Builder Guide](agent-builder-guide.md)
 * [Agent Library](agent-library.md)
 * [Marketplace](marketplace.md)
+* [Routines and Reminders](routines.md)
 * [Scheduling & Triggers](scheduling-and-triggers.md)
 * [Templates](templates.md)
 * [Credits & Billing](credits-and-billing.md)

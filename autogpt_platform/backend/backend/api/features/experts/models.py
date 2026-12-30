@@ -292,6 +292,9 @@ class ExpertRoutine(BaseModel):
     # ``{provider: pin}``: the account each of its turns runs on where the
     # owner has several, chosen in the chat that set it up (SECRT-2804).
     credential_pins: CredentialPins = {}
+    # The jobs it runs on now; any other job naming it is a leftover, which the
+    # fire path removes. None when a server from before this field answered.
+    schedule_ids: list[str] | None = None
 
     @property
     def recurring(self) -> bool:

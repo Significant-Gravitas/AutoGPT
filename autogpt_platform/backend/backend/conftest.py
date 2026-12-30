@@ -1,3 +1,4 @@
+import gc
 import inspect
 import logging
 import os
@@ -7,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from multiprocessing import get_all_start_methods, get_context, set_forkserver_preload
 from threading import Thread
+from unittest.mock import NonCallableMock
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from uuid import uuid4
 
@@ -24,7 +26,7 @@ from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_pending_cache import PENDING_CHANGES
 from backend.util import cache as shared_cache
-from backend.util import cache_redis, posthog_client
+from backend.util import cache_redis, posthog_client, tokenizer
 from backend.util.httpx_client_guard import HttpxClientGuard, left_open_report
 from backend.util.logging import configure_logging
 from backend.util.platform_payment import settings as platform_payment_settings
@@ -32,6 +34,10 @@ from backend.util.redis_client_guard import RedisClientGuard
 from backend.util.redis_client_guard import left_open_report as redis_left_open_report
 from backend.util.settings import Settings
 from backend.util.testing import unreachable_tcp_endpoints
+from backend.util.tokenizer_download_guard import (
+    TokenizerDownloadGuard,
+    refused_report,
+)
 from backend.util.tracing import traces_sampler
 
 load_dotenv()
@@ -83,6 +89,27 @@ def pytest_itemcollected(item: pytest.Function) -> None:
     set_forkserver_preload(["scripts.server_preload"])
     Thread(target=_warm_test_forkserver, daemon=True).start()
     _preload_started = True
+
+
+_HEAP_FROZEN = pytest.StashKey[bool]()
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Keep what importing the tests left behind, over two million objects in
+    the big CI shards, out of the garbage collections made while tests run. Each
+    full one stopped the whole process for one to two seconds there, and failed
+    whichever test it fell in if that one had a shorter time limit. A test that
+    calls ``gc.unfreeze()`` brings that back for every test after it."""
+    # First, or garbage would be kept as well.
+    gc.collect()
+    gc.freeze()
+    session.config.stash[_HEAP_FROZEN] = True
+
+
+@pytest.fixture
+def heap_frozen_for_session(pytestconfig: pytest.Config) -> bool:
+    """Whether ``pytest_collection_finish`` froze the heap for this run."""
+    return pytestconfig.stash.get(_HEAP_FROZEN, False)
 
 
 def _warm_test_forkserver() -> None:
@@ -223,13 +250,15 @@ def patient_shared_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 _HTTPX_CLIENTS = HttpxClientGuard()
 _REDIS_CLIENTS = RedisClientGuard()
+_TOKENIZER_DOWNLOADS = TokenizerDownloadGuard()
 _TOLERATED_REDIS_LEAKS: list[str] = []
 
 
 @pytest.fixture(scope="session", autouse=True)
 def record_httpx_clients() -> Iterator[None]:
     """Shows ``pytest_runtest_teardown`` the LLM SDK clients and the async
-    Redis Cluster clients each test used."""
+    Redis Cluster clients each test used, and the tokenizer files it tried to
+    download."""
     redis_cluster = redis.asyncio.cluster.RedisCluster
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
@@ -240,6 +269,12 @@ def record_httpx_clients() -> Iterator[None]:
             "execute_command",
             _REDIS_CLIENTS.wrap(redis_cluster.execute_command),
         )
+        if os.getenv("CI") or os.getenv("TIKTOKEN_CACHE_DIR"):
+            # tiktoken's module, reached through the one that sets its reader on
+            # import: imported later, that would undo this patch.
+            patch.setattr(
+                tokenizer.tiktoken.load, "read_file", _TOKENIZER_DOWNLOADS.read_file
+            )
         yield
 
 
@@ -247,6 +282,7 @@ def record_httpx_clients() -> Iterator[None]:
 def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
     _HTTPX_CLIENTS.start()
     _REDIS_CLIENTS.start()
+    _TOKENIZER_DOWNLOADS.start()
     return (yield)
 
 
@@ -256,25 +292,28 @@ def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
     async Redis Cluster client, open on its closed event loop, so the test
     that leaked it fails instead of whichever one runs when the client is
     garbage-collected (``httpx_client_guard.py``, ``redis_client_guard.py``).
-    When teardown itself fails, its error stands, with any such clients noted
-    on it."""
+    Also fail one that made tiktoken download a file
+    (``tokenizer_download_guard.py``). When teardown itself fails, its error
+    stands, with these reports noted on it."""
     try:
         result = yield
     except BaseException as error:
-        for report in _clients_left_open(item.nodeid):
+        for report in _guard_reports(item.nodeid):
             error.add_note(report)
         raise
-    if reports := _clients_left_open(item.nodeid):
+    if reports := _guard_reports(item.nodeid):
         pytest.fail("\n\n".join(reports), pytrace=False)
     return result
 
 
-def _clients_left_open(nodeid: str) -> list[str]:
+def _guard_reports(nodeid: str) -> list[str]:
     reports = []
     if left_open := _HTTPX_CLIENTS.stop():
         reports.append(left_open_report(nodeid, left_open))
     if left_open := _REDIS_CLIENTS.stop():
         reports.append(redis_left_open_report(nodeid, left_open))
+    if refused := _TOKENIZER_DOWNLOADS.stop():
+        reports.append(refused_report(nodeid, refused))
     if _REDIS_CLIENTS.tolerated:
         _TOLERATED_REDIS_LEAKS.append(
             redis_left_open_report(nodeid, _REDIS_CLIENTS.tolerated)
@@ -289,6 +328,34 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
         )
         for report in _TOLERATED_REDIS_LEAKS:
             terminalreporter.write_line(report)
+
+
+@pytest.fixture(autouse=True)
+def mocked_chats_say_whose_expert_they_have(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Fail a test in which code asks a mocked chat whether it is with a team's
+    expert (``metadata.team_expert``) and the test never said. Any attribute of a
+    mock counts as true, and such a chat is refused much, so the test may pass
+    without reaching what it is about."""
+    asked: list[str] = []
+    answer = NonCallableMock.__getattr__
+
+    def recorded(self: NonCallableMock, name: str) -> object:
+        if name == "team_expert":
+            asked.append(repr(self))
+        return answer(self, name)
+
+    monkeypatch.setattr(NonCallableMock, "__getattr__", recorded)
+    yield
+    if asked:
+        pytest.fail(
+            f"{request.node.nodeid} has a mocked chat that doesn't say whether it is "
+            f"with a team's expert: {asked[0]}. Build it with `mock_session` "
+            "(backend/copilot/tools/_test_data.py), or set its "
+            "`metadata.team_expert`.",
+            pytrace=False,
+        )
 
 
 @pytest.fixture(autouse=True)

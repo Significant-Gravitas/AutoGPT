@@ -1,0 +1,520 @@
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
+import { server } from "@/mocks/mock-server";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { expectTypingKept } from "@/tests/integrations/typing";
+
+import {
+  addressChanged,
+  closeOrgBilling,
+  JONAS,
+  LAST_DAY_DEC_20,
+  LAST_DAY_DEC_31,
+  NADIA,
+  NICHOLAS,
+  openOrgBilling,
+  PEOPLE,
+  planForMember,
+  planOf,
+  PRIYA,
+  SAM,
+  TODAY,
+} from "./org-billing-fixtures";
+
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => true,
+  useBillingStatus: () => ({ isBillingEnabled: true, isResolved: true }),
+}));
+
+const toasted = vi.hoisted(() => vi.fn());
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  toast: toasted,
+}));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(TODAY);
+});
+
+afterEach(() => {
+  closeOrgBilling();
+  toasted.mockClear();
+});
+
+// The email as "Open in my mail" hands it to the mail program.
+function sentEmail() {
+  const link = screen.getByRole("link", { name: "Open in my mail" });
+  const [to, query] = (link.getAttribute("href") ?? "")
+    .replace("mailto:", "")
+    .split("?");
+  const fields = new URLSearchParams(query);
+  return {
+    to,
+    subject: fields.get("subject"),
+    body: fields.get("body")?.replaceAll("\r\n", "\n"),
+  };
+}
+
+const ENDED = {
+  state: "ended",
+  ends_at: LAST_DAY_DEC_20,
+  full_access_until: LAST_DAY_DEC_20,
+  seats: null,
+  seats_in_use: null,
+} satisfies Partial<OrgPlanResponse>;
+
+describe("Emailing AutoGPT about an organization's plan", () => {
+  it("opens a written request for seats, and sends the number typed into it", async () => {
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf() });
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Email AutoGPT" }),
+    );
+
+    const dialog = within(
+      await screen.findByRole("dialog", {
+        name: "Email AutoGPT about Acme's plan",
+      }),
+    );
+    expect(dialog.getByRole("radio", { name: "More seats" })).toHaveProperty(
+      "checked",
+      true,
+    );
+    expect(sentEmail()).toEqual({
+      to: "sales@agpt.co",
+      subject: "Acme: 5 more seats on our Team plan",
+      body: "Hi, I'm Nicholas, the owner of Acme on AutoGPT.\n\nWe're on the Team plan: 15 seats, 14 taken, last day Jun 30, 2027.\n\nWe'd like 5 more seats, 20 in all.\n\nThanks,\nNicholas",
+    });
+
+    const seats = dialog.getByRole<HTMLInputElement>("textbox", {
+      name: "Seats",
+    });
+    await user.clear(seats);
+    expect(sentEmail().subject).toBe("Acme: more seats on our Team plan");
+    expect(sentEmail().body).toContain("\n\nWe'd like more seats.\n\n");
+    await expectTypingKept(seats, "2.5");
+    expect(sentEmail().body).toContain("We'd like 2.5 more seats.");
+    await user.clear(seats);
+    await expectTypingKept(seats, "1");
+    expect(sentEmail().subject).toBe("Acme: 1 more seat on our Team plan");
+    expect(sentEmail().body).toContain("We'd like 1 more seat, 16 in all.");
+  });
+
+  it("rewrites the message for each need, and keeps the numbers typed", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: {
+        view: "org",
+        total_spent: 177_123,
+        transaction_count: 9,
+        teams: [],
+      },
+      search: "?email=seats&count=3",
+    });
+    const user = userEvent.setup();
+    await screen.findByRole("dialog");
+    expect(sentEmail().body).toContain("We'd like 3 more seats, 18 in all.");
+
+    await user.click(screen.getByRole("radio", { name: "More credits" }));
+    expect(sentEmail().subject).toBe("Acme: more credits");
+    await waitFor(() =>
+      expect(sentEmail().body).toContain(
+        "We have $2,174.40 in credits left and use about $59 a day. We'd like $1,000 more.",
+      ),
+    );
+    const credits = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Credits",
+    });
+    await user.clear(credits);
+    await expectTypingKept(credits, "2500");
+    expect(sentEmail().body).toContain("We'd like $2,500 more.");
+
+    await user.click(screen.getByRole("radio", { name: "Something else" }));
+    expect(sentEmail().subject).toBe("Acme: a question about our Team plan");
+    expect(
+      screen.getByText("Add your question before you send it."),
+    ).toBeDefined();
+
+    await user.click(screen.getByRole("radio", { name: "More time" }));
+    expect(
+      screen.getByRole("dialog", {
+        name: "Email AutoGPT to renew Acme's plan",
+      }),
+    ).toBeDefined();
+    expect(sentEmail().subject).toBe("Acme: renewing our Team plan");
+    expect(sentEmail().body).toContain("We'd like to renew it.");
+
+    await user.click(screen.getByRole("radio", { name: "More seats" }));
+    expect(sentEmail().body).toContain("We'd like 3 more seats, 18 in all.");
+  });
+
+  it("takes the message out of the address when it closes", async () => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      search: "?tab=subscription&email=time&count=2",
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(addressChanged.mock.lastCall?.[0].queryString).toBe(
+      "?tab=subscription",
+    );
+  });
+
+  it.each([
+    ["made yesterday", "2026-12-22T09:00:00Z", "$20"],
+    ["made tomorrow, by a clock that is behind", "2026-12-24T09:00:00Z", "$40"],
+  ])("works out the pace of an organization %s", async (_, madeAt, pace) => {
+    openOrgBilling({
+      viewer: NICHOLAS,
+      plan: planOf(),
+      spend: {
+        view: "org",
+        total_spent: 4_000,
+        transaction_count: 2,
+        teams: [],
+      },
+      madeAt: new Date(madeAt),
+      search: "?email=credits",
+    });
+    await screen.findByRole("dialog");
+
+    await waitFor(() =>
+      expect(sentEmail().body).toContain(`use about ${pace} a day`),
+    );
+  });
+
+  it("stops offering credits once the server refuses the balance", async () => {
+    openOrgBilling({
+      viewer: PRIYA,
+      plan: planOf(),
+      search: "?email=other",
+      handlers: [
+        http.get("*/api/credits", () =>
+          HttpResponse.json({ detail: "Not allowed" }, { status: 403 }),
+        ),
+      ],
+    });
+    await screen.findByRole("dialog");
+
+    await waitFor(() =>
+      expect(screen.queryByRole("radio", { name: "More credits" })).toBeNull(),
+    );
+  });
+
+  it.each([
+    ["an unknown message", NICHOLAS, "?email=refund"],
+    [
+      "credits, for an admin who can't see the balance",
+      NADIA,
+      "?email=credits",
+    ],
+  ])("opens nothing for %s", async (_what, viewer, search) => {
+    openOrgBilling({ viewer, plan: planOf(), search });
+
+    expect(
+      await screen.findByRole("button", { name: "Email AutoGPT" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens nothing for a member, who asks the owner instead", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      search: "?email=seats",
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Ask Nicholas" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  const SENDERS: [string, OrgMemberResponse, string, boolean][] = [
+    ["an admin", NADIA, "Hi, I'm Nadia, an admin of Acme on AutoGPT.", false],
+    [
+      "a billing manager",
+      PRIYA,
+      "Hi, I'm Priya, a billing manager at Acme on AutoGPT.",
+      true,
+    ],
+    [
+      "an admin with billing",
+      JONAS,
+      "Hi, I'm Jonas, an admin of Acme on AutoGPT.",
+      true,
+    ],
+  ];
+  it.each(SENDERS)(
+    "signs it as %s, and offers credits only to who sees the balance",
+    async (_role, viewer, greeting, seesBalance) => {
+      openOrgBilling({ viewer, plan: planOf(), search: "?email=other" });
+      await screen.findByRole("dialog");
+
+      expect(sentEmail().body?.split("\n\n")[0]).toBe(greeting);
+      expect(
+        screen.queryByRole("radio", { name: "More credits" }) !== null,
+      ).toBe(seesBalance);
+    },
+  );
+
+  const PLANS: [string, OrgPlanResponse, string, string][] = [
+    [
+      "ends within two weeks",
+      planOf({ ends_at: LAST_DAY_DEC_31 }),
+      "Email AutoGPT",
+      "We're on the Team plan: 15 seats, 14 taken, last day Thu, Dec 31.",
+    ],
+    [
+      "has more people than seats",
+      planOf({ seats: 10 }),
+      "Email AutoGPT",
+      "We're on the Team plan: 10 seats, 14 in use, last day Jun 30, 2027.",
+    ],
+    [
+      "has no last day",
+      planOf({ ends_at: null }),
+      "Email AutoGPT",
+      "We're on the Team plan: 15 seats, 14 taken.",
+    ],
+    [
+      "has ended",
+      planOf(ENDED),
+      "Email AutoGPT to renew",
+      "Our Team plan ended on Dec 20.",
+    ],
+  ];
+  it.each(PLANS)(
+    "says where the plan stands when it %s",
+    async (_what, plan, button, facts) => {
+      openOrgBilling({ viewer: NICHOLAS, plan });
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: button }));
+
+      await screen.findByRole("dialog");
+      expect(sentEmail().body).toContain(`\n\n${facts}\n\n`);
+    },
+  );
+
+  it.each([
+    ["none", "Email AutoGPT to set one up", "Acme has no plan yet."],
+    [
+      "canceled",
+      "Email AutoGPT to start a new one",
+      "Acme's plan was canceled.",
+    ],
+  ] as const)(
+    "with the plan %s, asks for a new one and offers nothing else",
+    async (state, button, why) => {
+      openOrgBilling({
+        viewer: NICHOLAS,
+        plan: planOf({
+          state,
+          tier: null,
+          ends_at: null,
+          seats: null,
+          seats_in_use: null,
+        }),
+      });
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: button }));
+
+      await screen.findByRole("dialog");
+      expect(screen.queryByRole("radio")).toBeNull();
+      expect(sentEmail()).toEqual({
+        to: "sales@agpt.co",
+        subject: "Acme: setting up a team plan",
+        body: `Hi, I'm Nicholas, the owner of Acme on AutoGPT.\n\n${why} We'd like a team plan for 5 people.\n\nThanks,\nNicholas`,
+      });
+    },
+  );
+
+  // The Members page links to `?email=time` whatever became of the plan.
+  it.each([
+    [
+      "ended",
+      "Acme: renewing our Team plan",
+      "Email AutoGPT to renew Acme's plan",
+    ],
+    [
+      "canceled",
+      "Acme: setting up a team plan",
+      "Email AutoGPT about Acme's plan",
+    ],
+    ["none", "Acme: setting up a team plan", "Email AutoGPT about Acme's plan"],
+  ] as const)(
+    "starts ?email=time on what a plan that is %s needs",
+    async (state, subject, title) => {
+      openOrgBilling({
+        viewer: NICHOLAS,
+        plan: planOf({ ...ENDED, state }),
+        search: "?email=time",
+      });
+
+      await screen.findByRole("dialog", { name: title });
+      expect(sentEmail().subject).toBe(subject);
+    },
+  );
+
+  it("copies the message, and says so when it can't", async () => {
+    openOrgBilling({ viewer: NICHOLAS, plan: planOf(), search: "?email=time" });
+    const user = userEvent.setup();
+    const copy = await screen.findByRole("button", {
+      name: "Copy the message",
+    });
+
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe(sentEmail().body);
+    expect(toasted).toHaveBeenLastCalledWith({
+      title: "Copied. Send it to sales@agpt.co.",
+      variant: "success",
+    });
+
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(
+      new Error("blocked"),
+    );
+    await user.click(copy);
+    await waitFor(() =>
+      expect(toasted).toHaveBeenLastCalledWith(
+        expect.objectContaining({ variant: "destructive" }),
+      ),
+    );
+  });
+});
+
+describe("Asking the owner about the plan", () => {
+  it("once it has ended, asks the owner, or a billing manager, to renew it", async () => {
+    openOrgBilling({ viewer: SAM, plan: planForMember(ENDED) });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Ask Nicholas to renew" }),
+    );
+
+    await screen.findByRole("dialog", { name: "Ask Nicholas to renew" });
+    expect(
+      screen.getByRole("radio", { name: "Nicholas, owner" }),
+    ).toHaveProperty("checked", true);
+    expect(sentEmail()).toEqual({
+      to: "nicholas@acme.com",
+      subject: "Acme's plan on AutoGPT ended on Dec 20",
+      body: "Hi Nicholas,\n\nAcme's plan on AutoGPT ended on Dec 20, so our workflows and chats are read-only. Could you renew it? The button is in Settings, under Billing.\n\nThanks,\nSam",
+    });
+    expect(
+      screen.getByRole("radio", { name: "Jonas, billing manager" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("radio", { name: /Nadia/ })).toBeNull();
+
+    await user.click(
+      screen.getByRole("radio", { name: "Priya, billing manager" }),
+    );
+    expect(sentEmail().to).toBe("priya@acme.com");
+    expect(sentEmail().body).toMatch(/^Hi Priya,/);
+  });
+
+  it("doesn't call anything read-only in the grace days", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember({ ...ENDED, state: "grace" }),
+    });
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole("button", { name: "Ask Nicholas to renew" }),
+      );
+
+    await screen.findByRole("dialog");
+    expect(sentEmail().body).toContain(
+      "Acme's plan on AutoGPT ended on Dec 20. Could you renew it?",
+    );
+  });
+
+  it("while it runs, leaves room for a question", async () => {
+    openOrgBilling({ viewer: SAM, plan: planForMember() });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Ask Nicholas" }));
+
+    await screen.findByRole("dialog", {
+      name: "Ask Nicholas about Acme's plan",
+    });
+    expect(sentEmail()).toEqual({
+      to: "nicholas@acme.com",
+      subject: "A question about Acme's plan on AutoGPT",
+      body: "Hi Nicholas,\n\n\n\nThanks,\nSam",
+    });
+    expect(
+      screen.getByText("Add your question before you send it."),
+    ).toBeDefined();
+  });
+
+  it.each(["none", "canceled"] as const)(
+    "with the plan %s, asks the owner alone to get one",
+    async (state) => {
+      openOrgBilling({ viewer: SAM, plan: planForMember({ state }) });
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Ask Nicholas" }));
+
+      await screen.findByRole("dialog");
+      expect(screen.queryByRole("radio")).toBeNull();
+      expect(sentEmail()).toEqual({
+        to: "nicholas@acme.com",
+        subject: "Acme has no plan on AutoGPT right now",
+        body: "Hi Nicholas,\n\nAcme has no plan on AutoGPT right now, so chats and workflows can't start. Could you ask AutoGPT for one? The button is in Settings, under Billing.\n\nThanks,\nSam",
+      });
+    },
+  );
+
+  it("reads whom to ask again when it couldn't be read", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(),
+      handlers: [
+        http.get("*/api/orgs/:orgId/members", () =>
+          HttpResponse.json({ detail: "down" }, { status: 503 }),
+        ),
+      ],
+    });
+    const user = userEvent.setup();
+    const ask = await screen.findByRole("button", { name: "Ask Nicholas" });
+
+    await user.click(ask);
+    await waitFor(() =>
+      expect(toasted).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title: "Couldn't load whom to ask" }),
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    server.use(getGetV2ListOrganizationMembersMockHandler(PEOPLE));
+    await user.click(ask);
+    await screen.findByRole("dialog");
+    expect(sentEmail().to).toBe("nicholas@acme.com");
+  });
+
+  it("offers nobody to write to where no plan is needed", async () => {
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember({ state: "not_required", tier: null }),
+    });
+
+    expect(await screen.findByText("No plan needed")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^(Ask|Email)/ })).toBeNull();
+  });
+});

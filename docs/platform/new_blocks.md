@@ -34,9 +34,10 @@ Newer providers declare themselves with `ProviderBuilder` in a `_config.py`, as 
 3. **Write the block class.** Its name ends in `Block`; a shared base class ends in `Base` instead. Give every `Input` and `Output` field a type and a `SchemaField`. A `bool` input needs a default, and an `error` output, if you declare one, is a `str`. The loader refuses a block that breaks any of these.
 4. **Give it a fixed ID.** See [Block ID](#block-id).
 5. **Declare its effect.** See [Effect](#effect).
-6. **Add its test** in `__init__`: `test_input`, `test_output`, `test_mock` for each method that reaches the network, and `test_credentials` if it takes credentials. See [Test your block](#test-your-block).
-7. **Add the provider's icon** as `autogpt_platform/frontend/public/integrations/<provider>.png`. Without it, the builder's block menu shows a broken image.
-8. **Regenerate the block docs.** See [Block docs](#block-docs).
+6. **Declare what it does with the person** it runs for, with `person_use`. Until then, an expert that a team owns can't use the block. See [What belongs to the person](#what-belongs-to-the-person).
+7. **Add its test** in `__init__`: `test_input`, `test_output`, `test_mock` for each method that reaches the network, and `test_credentials` if it takes credentials. See [Test your block](#test-your-block).
+8. **Add the provider's icon** as `autogpt_platform/frontend/public/integrations/<provider>.png`. Without it, the builder's block menu shows a broken image.
+9. **Regenerate the block docs.** See [Block docs](#block-docs).
 
 ## A minimal block
 
@@ -51,10 +52,13 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import SchemaField
 
 
 class ReverseTextBlock(Block):
+    person_use = PersonUse.CANT_TELL
+
     class Input(BlockSchemaInput):
         text: str = SchemaField(description="The text to reverse")
 
@@ -102,9 +106,19 @@ A `NONE` block must be a standard block, can't take credentials, use a webhook o
 
 Raise `BlockInputError` when the user has to change an input, and `BlockExecutionError` for a failure they can do something about, such as a rejected key, a missing resource or a rate limit. Both are in `backend.util.exceptions`, and a plain `ValueError` counts as a `BlockExecutionError`. The platform shows these to the user as theirs to fix. Catch an exception only to raise one of these with a clearer message. Let everything else through, such as running out of credits or a database failure, so it's reported as a platform fault. Many existing blocks don't follow this yet and catch every exception, `GetWikipediaSummaryBlock` among them; leave that catch-all out of the code you copy.
 
+### What belongs to the person
+
+`run` can ask for `user_id` and the `execution_context`, which say whose run it is. Set `person_use` in the class body, also in a block derived from another one, to say what the block does with that (`from backend.blocks._person import PersonUse`):
+
+- `PersonUse.CANT_TELL`: it can't tell whose run it is. It doesn't ask for `user_id` or read it from the `execution_context`, doesn't pass on what else `run` is handed (`**kwargs`), and imports nothing of the platform that keeps people's things. Handing the `execution_context` to `store_media_file` is fine. Most blocks are this kind.
+- `PersonUse.NOTHING_OF_THEIRS`: it can tell, and reads or changes nothing of theirs.
+- `PersonUse.THEIR_ACCOUNT`: it reads or changes something of theirs that no connection guards, such as their library or what an earlier run saved.
+
+An expert that a team owns can't use a `THEIR_ACCOUNT` block, **nor a block that says nothing**. Everybody else can. No test fails when a block says nothing, unless its source shows that it can tell; the server logs a warning the first time a team's expert is refused it. `architecture_block_person_test.py` reads the source and checks one thing: whether the block can tell whose run it is. It can't see whether a block that can tell uses what is the person's: `NOTHING_OF_THEIRS` on a block that emails its owner would pass. So whoever writes and reviews a block checks that line by hand. Blocks from before this rule are listed in `blocks/_person_unaware.py`, so an example you copy may not show the line.
+
 ### HTTP requests
 
-Make HTTP calls through `Requests` from `backend.util.request`, which `backend.sdk` also exports, never through `requests`, `httpx` or `aiohttp` directly. Before it connects, it resolves the host and refuses private and internal addresses (`BLOCKED_IP_NETWORKS` in [`backend/util/request.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/util/request.py)), so a URL a user typed can't reach the platform's own network. It follows redirects and checks every hop the same way; pass `allow_redirects=False` to stop at the first response. On a redirect to another origin it drops `auth=`, cookies and every header whose name looks like a credential's, such as `Authorization` or any name containing `key`, `token` or `secret`. Name any other secret header in `sensitive_headers`. A 307 or 308 redirect, or a 301 or 302 of any method but POST, sends the request body again, so pass `allow_redirects=False` when the body carries a credential. By default it raises on an error status; pass `raise_for_status=False` to get the response instead. Hosts in `trusted_origins` skip the address check, so list only fixed hosts you trust there, never a host taken from user input.
+Make HTTP calls through `Requests` from `backend.util.request`, which `backend.sdk` also exports, never through `requests`, `httpx` or `aiohttp` directly. Before it connects, it resolves the host and refuses private and internal addresses (`BLOCKED_IP_NETWORKS` in [`backend/util/request.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/util/request.py)), so a URL a user typed can't reach the platform's own network. The error it raises for a host it can't reach names the host and never the address, which is in the log. It follows redirects and checks every hop the same way; pass `allow_redirects=False` to stop at the first response. On a redirect to another origin it drops `auth=`, cookies and every header whose name looks like a credential's, such as `Authorization` or any name containing `key`, `token` or `secret`. Name any other secret header in `sensitive_headers`. A 307 or 308 redirect, or a 301 or 302 of any method but POST, sends the request body again, so pass `allow_redirects=False` when the body carries a credential. By default it raises on an error status; pass `raise_for_status=False` to get the response instead. Hosts in `trusted_origins` skip the address check, so list only fixed hosts you trust there, never a host taken from user input.
 
 ### Files
 

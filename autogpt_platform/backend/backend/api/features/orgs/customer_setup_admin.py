@@ -46,6 +46,7 @@ from backend.util.text_limits import MAX_EMAIL_LENGTH
 from .customer_setup import apply_customer_setup
 from .customer_setup_account import (
     account_signing_in_with,
+    account_that_claimed,
     refuse_another_account,
 )
 from .customer_setup_destination import (
@@ -112,6 +113,8 @@ class PendingCustomerSetup(BaseModel):
     organization_id: str | None
     # That organization's name, or the name of the one to create.
     organization_name: str | None
+    # What was written about the company.
+    about: str | None
     # Canceling it turns organizations off for the account again.
     gave_access: bool
     created_at: datetime
@@ -186,13 +189,18 @@ async def change_setup(
     setup_id: str, admin_user_id: str, request: ChangedCustomerSetup
 ) -> CustomerSetupResult:
     """Replace what a waiting setup gives, and apply it if that now can be. One
-    that stopped when the account lost its access goes on, access included."""
+    that stopped when the account lost its access goes on, access included. The
+    admin confirms the account first, also one that claimed it at a sign-in."""
     _refuse_a_past_end(request)
     setup = await _waiting(setup_id)
     user_id = setup.claimedByUserId
     # One that was claimed belongs to that account already.
     is_claimed = user_id is not None
-    account = None if is_claimed else await account_signing_in_with(setup.email)
+    account = (
+        await account_that_claimed(user_id)
+        if user_id is not None
+        else await account_signing_in_with(setup.email)
+    )
     if account:
         if account.is_to_be_confirmed(request.confirmed_account_id):
             return CustomerSetupResult(choice=SetupChoice(account=account))
@@ -405,6 +413,7 @@ def _pending(
             if setup.organizationId is not None
             else setup.organizationName
         ),
+        about=setup.about,
         gave_access=setup.gaveAccess,
         created_at=setup.createdAt,
     )
@@ -460,6 +469,7 @@ def _audited(terms: ChangedCustomerSetup) -> dict[str, object]:
             mode="json", include={"tier", "seats", "ends_at", "credits"}
         ),
         "note_set": terms.note is not None,
+        "about_set": terms.about is not None,
         "organization_named": terms.organization_name is not None,
         "organization_id": terms.organization_id,
         "confirmed_account_id": terms.confirmed_account_id,

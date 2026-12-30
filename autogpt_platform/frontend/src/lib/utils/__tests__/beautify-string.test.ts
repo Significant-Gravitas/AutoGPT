@@ -19,6 +19,12 @@ describe("beautifyString", () => {
     expect(beautifyString("AllQuietGetOnCallBlock")).toBe(
       "AllQuiet Get On Call Block",
     );
+    expect(beautifyString("CallRailFindCallsBlock")).toBe(
+      "CallRail Find Calls Block",
+    );
+    expect(beautifyString("ShipStationBuyLabelBlock")).toBe(
+      "ShipStation Buy Label Block",
+    );
     expect(beautifyString("PostOnceCreatePostBlock")).toBe(
       "PostOnce Create Post Block",
     );

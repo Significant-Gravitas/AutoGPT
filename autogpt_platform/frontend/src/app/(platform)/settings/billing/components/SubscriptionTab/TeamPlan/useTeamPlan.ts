@@ -3,14 +3,15 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-// The active team organization's plan, not the person's own. Asked again at the
-// plan's next boundary, and every few minutes for a change staff make, as
-// useOrgPlanStatus asks for the banner.
-export function useTeamPlan() {
-  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+// The plan of the active team organization, or of `organizationOverride`; never
+// the person's own. Asked again at the plan's next boundary, and every few
+// minutes for a change staff make, as useOrgPlanStatus asks for the banner.
+export function useTeamPlan(organizationOverride?: string) {
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const organizationID = organizationOverride ?? activeOrgID;
   const orgName = useOrgTeamStore(
     (state) =>
-      state.orgs.find((org) => org.id === state.activeOrgID)?.name ??
+      state.orgs.find((org) => org.id === organizationID)?.name ??
       "Your organization",
   );
   const { data, isLoading, isError, refetch } = useGetV2GetOrganizationPlan(

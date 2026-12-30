@@ -58,7 +58,13 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 KINDS = ("live", "archived", "foreign", "template", "team", "org", "left", "absent")
 # Who asks for an expert a private team owns, in an organization of someone
 # else's that all but the outsider are in.
-TEAM_STANDINGS = ("team admin", "team member", "organization admin", "outsider")
+TEAM_STANDINGS = (
+    "team admin",
+    "team member",
+    "organization admin",
+    "organization admin in the team",
+    "outsider",
+)
 FOUND = "found"
 NOTHING = "nothing"
 NOT_FOUND = "ExpertNotFoundError"
@@ -610,10 +616,29 @@ async def test_nobody_reaches_a_teams_expert_as_their_own(
     case: Case, standing: str, world: "World"
 ):
     """Not its team's admin or a member, the organization's admin or anyone
-    outside, though the row and its workflow are the team's to see."""
+    outside, though the row and its workflow are the team's to see. Those who
+    may work with it are told what the team gave it, which is nothing here, and
+    are held to its limits when they run its workflows."""
     scene = await world.team_scene(standing)
 
-    assert await _answer(case, scene) == case.otherwise.get("foreign", case.refused)
+    refused = case.otherwise.get("foreign", case.refused)
+    works_with_it = standing in (
+        "team admin",
+        "team member",
+        "organization admin in the team",
+    )
+    asks_its_grants = case.name == "expert_allowed_credential_ids"
+    asks_its_limits = case.name in (
+        "enforce_expert_run_budget",
+        "spend_approval_required",
+    )
+    assert await _answer(case, scene) == (
+        FOUND if works_with_it and (asks_its_grants or asks_its_limits) else refused
+    )
+    if works_with_it and asks_its_grants:
+        assert not await credentials.expert_allowed_credential_ids(
+            scene.user_id, scene.expert_id
+        )
 
 
 @pytest.mark.parametrize("standing", TEAM_STANDINGS)
@@ -634,6 +659,7 @@ async def test_a_teams_expert_gives_each_person_their_standing(
         "team admin": (ExpertAccess.TEAM_ADMIN, True, True),
         "team member": (ExpertAccess.TEAM_MEMBER, False, False),
         "organization admin": (ExpertAccess.VIEW, False, True),
+        "organization admin in the team": (ExpertAccess.TEAM_MEMBER, True, True),
         "outsider": None,
     }[standing]
     assert expert_access(scene.user_id, row) is None
@@ -873,12 +899,12 @@ class World:
         )
         if standing != "outsider":
             await self._join(organization_id, general)
-        if standing == "organization admin":
+        if standing.startswith("organization admin"):
             await prisma.models.OrgMember.prisma().update_many(
                 where={"orgId": organization_id, "userId": self.user_id},
                 data={"isAdmin": True},
             )
-        if standing.startswith("team"):
+        if standing.startswith("team") or standing.endswith("in the team"):
             await prisma.models.TeamMember.prisma().create(
                 data={
                     "teamId": team.id,

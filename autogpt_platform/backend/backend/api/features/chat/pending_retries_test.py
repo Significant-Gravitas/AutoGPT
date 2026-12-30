@@ -21,6 +21,9 @@ from httpx import ASGITransport, AsyncClient
 from backend.api.features.chat import routes
 from backend.copilot import model as chat_model
 from backend.copilot import pending_messages
+from backend.copilot.chats import admission as chat_admission
+from backend.copilot.chats import dispatch as chat_dispatch
+from backend.copilot.chats import send as chat_send
 from backend.copilot.executor import utils as executor_utils
 from backend.copilot.expert_kickoff import scoped_client_message_id
 from backend.copilot.model import ChatSessionInfo
@@ -56,12 +59,13 @@ async def pending_client(
         started_at=now,
         updated_at=now,
     )
+    writable = AsyncMock(return_value=session)
+    in_flight = AsyncMock(return_value=True)
+    for module in (routes, chat_send):
+        monkeypatch.setattr(module, "get_writable_chat", writable)
+        monkeypatch.setattr(module, "is_turn_in_flight", in_flight)
     monkeypatch.setattr(
-        routes, "_validate_and_get_writable_session", AsyncMock(return_value=session)
-    )
-    monkeypatch.setattr(routes, "is_turn_in_flight", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        routes, "chat_message_has_assistant_reply", AsyncMock(return_value=None)
+        chat_admission, "chat_message_has_assistant_reply", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
@@ -173,8 +177,8 @@ async def test_identical_text_with_a_new_id_can_retry_after_losing_admission(
     async def held_lock(*args, **kwargs):
         yield True
 
-    monkeypatch.setattr(routes, "is_turn_in_flight", AsyncMock(return_value=False))
-    monkeypatch.setattr(routes, "enforce_platform_allowance", AsyncMock())
+    monkeypatch.setattr(chat_send, "is_turn_in_flight", AsyncMock(return_value=False))
+    monkeypatch.setattr(chat_admission, "enforce_platform_allowance", AsyncMock())
     monkeypatch.setattr(executor_utils, "acquire_turn_slot", acquire)
     monkeypatch.setattr(chat_model, "_get_session_lock", held_lock)
     monkeypatch.setattr(chat_model, "get_chat_session", AsyncMock(return_value=session))
@@ -187,7 +191,9 @@ async def test_identical_text_with_a_new_id_can_retry_after_losing_admission(
     monkeypatch.setattr(
         routes.stream_registry, "subscribe_to_session", AsyncMock(return_value=None)
     )
-    monkeypatch.setattr(routes, "cancel_resume_at_reset_in_background", MagicMock())
+    monkeypatch.setattr(
+        chat_dispatch, "cancel_resume_at_reset_in_background", MagicMock()
+    )
     body = {"message": "Yes", "message_id": str(uuid4())}
     scoped_id = scoped_client_message_id(user_id, session_id, body["message_id"])
     redis = await get_redis_async()
@@ -229,7 +235,8 @@ async def test_pending_retry_after_drain_and_completion_does_not_requeue(
         message_id = scoped_client_message_id(user_id, session_id, body["message_id"])
         await redis.delete(_client_message_key(session_id, message_id))
     await redis.hset(get_session_meta_key(session_id), mapping={"status": "completed"})
-    monkeypatch.setattr(routes, "is_turn_in_flight", AsyncMock(return_value=False))
+    for module in (routes, chat_send):
+        monkeypatch.setattr(module, "is_turn_in_flight", AsyncMock(return_value=False))
     response = await client.post(path, json=body)
 
     assert response.status_code == 200
@@ -247,7 +254,9 @@ async def test_persisted_pending_retry_is_accepted_after_receipt_expiry(
     client, _, session_id = pending_client
     monkeypatch.setattr(routes, "is_turn_in_flight", AsyncMock(return_value=False))
     monkeypatch.setattr(
-        routes, "chat_message_has_assistant_reply", AsyncMock(return_value=False)
+        chat_admission,
+        "chat_message_has_assistant_reply",
+        AsyncMock(return_value=False),
     )
 
     response = await client.post(

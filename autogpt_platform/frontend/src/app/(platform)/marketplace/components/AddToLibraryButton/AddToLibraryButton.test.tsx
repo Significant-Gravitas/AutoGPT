@@ -9,7 +9,6 @@ import {
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import {
-  CreateSurface,
   getLastUsedTeam,
   setLastUsedTeam,
 } from "@/components/contextual/TeamPicker/helpers";
@@ -17,11 +16,13 @@ import { server } from "@/mocks/mock-server";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,6 +109,17 @@ function renderButton() {
   );
 }
 
+async function pickFromMenu(teamName: string) {
+  const menu = screen.getByRole("button", {
+    name: "Choose where to add Test Agent",
+  });
+  await waitFor(() => expect(menu).toHaveProperty("disabled", false));
+  fireEvent.pointerDown(menu, { button: 0 });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: `Add to ${teamName}` }),
+  );
+}
+
 function captureAddHeader() {
   const state = { called: 0, teamHeader: "unset" as string | null };
   server.use(
@@ -151,7 +163,7 @@ describe("AddToLibraryButton", () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");
     const personalTeam = { ...TEAM_A, id: "personal-default", isDefault: true };
     seedTeams([personalTeam, TEAM_A, TEAM_B], TEAM_B.id);
-    setLastUsedTeam("org-1", CreateSurface.MarketplaceAdd, TEAM_B.id);
+    setLastUsedTeam("org-1", TEAM_B.id);
     const add = captureAddHeader();
     renderButton();
 
@@ -171,9 +183,7 @@ describe("AddToLibraryButton", () => {
     expect(add.teamHeader).toBe(personalTeam.id);
     // The success toast comes after the step that would remember a team.
     await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
-    expect(getLastUsedTeam("org-1", CreateSurface.MarketplaceAdd)).toBe(
-      TEAM_B.id,
-    );
+    expect(getLastUsedTeam("org-1")).toBe(TEAM_B.id);
   });
 
   it("keeps one Add in a personal workspace with organizations on, adding to its default team", async () => {
@@ -225,7 +235,7 @@ describe("AddToLibraryButton", () => {
   });
 
   it("renders the plain Add button with no caret for solo users", async () => {
-    seedTeams([]);
+    seedTeams([], null, { isPersonal: true });
     renderButton();
 
     const button = screen.getByRole("button", {
@@ -251,7 +261,7 @@ describe("AddToLibraryButton", () => {
     ).toBeNull();
   });
 
-  it("does not persist the target when the add request fails", async () => {
+  it("does not remember a picked team when the add request fails", async () => {
     seedTeams([TEAM_A, TEAM_B]);
     let addCalls = 0;
     server.use(
@@ -262,23 +272,16 @@ describe("AddToLibraryButton", () => {
     );
 
     renderButton();
-    // No last-used yet, so the primary targets the Organization.
-    const addButton = screen.getByRole("button", {
-      name: "Add Test Agent to Organization",
-    });
-    await waitFor(() =>
-      expect((addButton as HTMLButtonElement).disabled).toBe(false),
-    );
-    await userEvent.click(addButton);
+    await pickFromMenu("Design");
 
     await waitFor(() => expect(addCalls).toBe(1));
-    // A failed add must not update the remembered target.
-    expect(getLastUsedTeam("org-1", CreateSurface.MarketplaceAdd)).toBeNull();
+    await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
+    expect(getLastUsedTeam("org-1")).toBeNull();
   });
 
   it("primary action adds to the last-used team via the X-Team-Id header", async () => {
     seedTeams([TEAM_A]);
-    setLastUsedTeam("org-1", CreateSurface.MarketplaceAdd, TEAM_A.id);
+    setLastUsedTeam("org-1", TEAM_A.id);
     const add = captureAddHeader();
 
     renderButton();
@@ -304,19 +307,36 @@ describe("AddToLibraryButton", () => {
       screen.getByRole("button", { name: "Add Test Agent to Organization" }),
     ).toBeDefined();
 
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Choose where to add Test Agent" }),
-      { button: 0 },
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add to Design" }),
-    );
+    await pickFromMenu("Design");
 
     await waitFor(() => expect(add.called).toBe(1));
     expect(add.teamHeader).toBe(TEAM_B.id);
-    expect(getLastUsedTeam("org-1", CreateSurface.MarketplaceAdd)).toBe(
-      TEAM_B.id,
+    await waitFor(() => expect(getLastUsedTeam("org-1")).toBe(TEAM_B.id));
+  });
+
+  it("keeps the picked team when it has the workflow and the button adds elsewhere", async () => {
+    seedTeams([TEAM_A, TEAM_B]);
+    setLastUsedTeam("org-1", TEAM_B.id);
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler(
+        getGetV2ListLibraryAgentsResponseMock({
+          agents: [{ ...LIB_AGENT, team_id: TEAM_B.id }],
+        }),
+      ),
     );
+    const add = captureAddHeader();
+
+    renderButton();
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Add Test Agent to Organization",
+      }),
+    );
+
+    await waitFor(() => expect(add.called).toBe(1));
+    expect(add.teamHeader).toBeNull();
+    await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
+    expect(getLastUsedTeam("org-1")).toBe(TEAM_B.id);
   });
 
   it("offers only destinations that do not already contain the graph", async () => {
@@ -349,9 +369,43 @@ describe("AddToLibraryButton", () => {
     ).toBeNull();
   });
 
+  it("says the teams can't be loaded, also when the organization has the workflow, and keeps Try again's keys from the card behind it", async () => {
+    seedTeams([]);
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler(
+        getGetV2ListLibraryAgentsResponseMock({ agents: [LIB_AGENT] }),
+      ),
+    );
+    const openCard = vi.fn();
+    const queryClient = new QueryClient();
+    render(
+      <div onKeyDown={openCard} onClick={openCard}>
+        <AddToLibraryButton
+          creatorSlug="creator"
+          agentSlug="agent"
+          agentName="Test Agent"
+          agentGraphID="graph-1"
+        />
+      </div>,
+      { queryClient },
+    );
+    const add = screen.getByRole("button", {
+      name: "Add Test Agent to library",
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const retry = screen.getByRole("button", { name: /Try again$/ });
+    expect(add).toHaveProperty("disabled", true);
+
+    const before = useOrgTeamStore.getState().teamRetries;
+    act(() => retry.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(useOrgTeamStore.getState().teamRetries).toBe(before + 1);
+    expect(openCard).not.toHaveBeenCalled();
+  });
+
   it("undoes an install with the returned destination scope after nav changes", async () => {
     seedTeams([TEAM_A, TEAM_B], TEAM_A.id);
-    setLastUsedTeam("org-1", CreateSurface.MarketplaceAdd, TEAM_B.id);
+    setLastUsedTeam("org-1", TEAM_B.id);
     const installedInB = {
       ...LIB_AGENT,
       id: "lib-b",

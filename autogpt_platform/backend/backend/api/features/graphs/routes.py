@@ -15,6 +15,7 @@ from backend.api.features.graphs.model import (
     SetActiveGraphVersionResponse,
     UpdateGraphResponse,
 )
+from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
 from backend.api.live_auth import (
@@ -34,7 +35,6 @@ from backend.data.grants import resolve_graph_grant
 from backend.data.graph import GraphSettings
 from backend.data.model import CredentialsMetaInput
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
-from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     agent_graph_attachment_barriers,
@@ -51,6 +51,7 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import (
 )
 from backend.monitoring.instrumentation import record_graph_operation
 from backend.util.exceptions import GraphInUseError, GraphValidationError
+from backend.util.models import GraphVersion
 
 # Every route here is authenticated by the router and tagged "graphs" at the
 # mount; execute_graph adds Depends(enforce_payment_paywall) on top.
@@ -261,7 +262,7 @@ async def get_graph(
         RequestContext,
         requires_resource_permission(OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS),
     ],
-    version: int | None = None,
+    version: GraphVersion | None = None,
     for_export: bool = False,
 ) -> graph_db.GraphModel:
     async with _stable_graph_view(graph_id, version, user_id, for_export, ctx) as graph:
@@ -830,15 +831,7 @@ async def update_graph_settings(
     if not library_agent:
         raise HTTPException(404, f"Workflow #{graph_id} not found in user's library")
 
-    updated_agent = await library_db.update_library_agent(
-        library_agent_id=library_agent.id,
-        user_id=user_id,
-        settings=settings,
-        organization_id=ctx.org_id,
-        team_id_restriction=target_team_id,
-    )
-
-    return GraphSettings.model_validate(updated_agent.settings)
+    return await library_db.save_graph_settings(library_agent.id, user_id, settings)
 
 
 @router.post(
@@ -872,7 +865,7 @@ async def execute_graph(
         dict[str, CredentialsMetaInput], Body(..., embed=True, default_factory=dict)
     ],
     source: Annotated[GraphExecutionSource | None, Body(embed=True)] = None,
-    graph_version: Optional[int] = None,
+    graph_version: Optional[GraphVersion] = None,
     preset_id: Optional[str] = None,
     dry_run: Annotated[bool, Body(embed=True)] = False,
 ) -> execution_db.GraphExecutionMeta:
@@ -927,15 +920,11 @@ async def execute_graph(
         )
         execution_team_id = library_agent.team_id if library_agent else None
         authorized_scope = library_agent is not None
-        if (
-            not authorized_scope
-            and graph.user_id == user_id
-            and graph.organization_id == ctx.org_id
+        if not authorized_scope and await runs_as_an_owner(
+            graph, user_id, ctx.org_id, ctx.team_id
         ):
-            _, request_team = await canonical_personal_scope(ctx.org_id, ctx.team_id)
-            if graph.team_id == request_team:
-                execution_team_id = graph.team_id
-                authorized_scope = True
+            execution_team_id = graph.team_id
+            authorized_scope = True
         if not authorized_scope and ctx.team_id is not None:
             grant = await resolve_graph_grant(
                 user_id,

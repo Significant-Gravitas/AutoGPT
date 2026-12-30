@@ -21,6 +21,12 @@ from backend.api.features.local_executor.gating import (
 )
 from backend.api.features.local_executor.models import SessionID
 from backend.copilot.config import ChatConfig
+from backend.copilot.local_folders import (
+    folder_target,
+    local_folders,
+    looks_like_folder_session_id,
+    split_folder_session_id,
+)
 from backend.copilot.model import (
     LocalExecutionTargetMetadata,
     get_chat_session_metadata,
@@ -333,6 +339,21 @@ async def _authenticate_machine_connection(
     return await _authenticate_connection(websocket, session_id=None)
 
 
+async def _folder_execution_target(
+    session_id: str, user_id: str
+) -> LocalExecutionTargetMetadata | None:
+    """The target of a chat's extra folder, or None unless the chat is this
+    user's, on a Local PC, and has that folder."""
+    chat_id, folder_id = split_folder_session_id(session_id)
+    chat = await get_chat_session_metadata(chat_id, user_id)
+    if chat is None or chat.metadata.execution_target.kind != "local":
+        return None
+    for folder in local_folders(chat_id, chat.metadata):
+        if folder.folder_id == folder_id and not folder.is_primary:
+            return folder_target(chat.metadata.execution_target, folder)
+    return None
+
+
 async def _authenticate_connection(
     websocket: WebSocket,
     *,
@@ -454,14 +475,20 @@ async def _check_chat_binding(
     if session_id is None:
         return None
     session = await get_chat_session_metadata(session_id, user_id)
-    if session is None or session.metadata.execution_target.kind != "local":
-        raise AccessRefused(
-            "session_access_denied",
-            403,
-            4403,
-            "Session is not bound to this Local PC executor",
-        )
-    return session.metadata.execution_target
+    if session is not None and session.metadata.execution_target.kind == "local":
+        return session.metadata.execution_target
+    if session is None and looks_like_folder_session_id(session_id):
+        # A folder added after the first is a session of its own, named after
+        # its chat; it is the chat's own user's only.
+        folder_target_ = await _folder_execution_target(session_id, user_id)
+        if folder_target_ is not None:
+            return folder_target_
+    raise AccessRefused(
+        "session_access_denied",
+        403,
+        4403,
+        "Session is not bound to this Local PC executor",
+    )
 
 
 async def _deny(

@@ -5,6 +5,9 @@ position or a time ceiling only when given."""
 import re
 from datetime import datetime, timezone
 
+import pytest
+
+from backend.data.credit_history.charge_filter import ChargeFilter
 from backend.data.credit_history.queries import history_query
 from backend.data.spend_view import SpendView
 
@@ -119,6 +122,54 @@ def test_a_filter_is_in_the_query_only_when_the_read_asks_for_it():
         BEFORE
     ]
     _bound_exactly(query, arguments)
+
+
+def test_a_team_and_a_person_are_asked_of_a_whole_charge_beside_the_readers_view():
+    """Of its entries, one filter could keep some: the charge would then show
+    another amount than it does in the list without the filter."""
+    plain, _ = _read(TEAMS)
+    assert "HAVING" not in plain
+
+    query, arguments = _read(
+        TEAMS,
+        charges=ChargeFilter(team_id="one-team", person_id="one-person", since=AFTER),
+    )
+
+    assert _given(query, arguments, THEIR_CHARGES) == ["reader", ["spend-team"]]
+    kept = query.partition("HAVING")[2].partition("), page AS (")[0]
+    assert "MAX(transaction_type) = 'USAGE'" in kept
+    assert _given(kept, arguments, r"MAX\(team_id\) = \$(\d+)::text") == ["one-team"]
+    assert _given(kept, arguments, r"MAX\(initiated_by\) = \$(\d+)::text") == [
+        "one-person"
+    ]
+    assert _given(query, arguments, r"transaction_time >= \(\$(\d+)::timestamptz") == [
+        AFTER
+    ]
+    _bound_exactly(query, arguments)
+
+    in_no_team, arguments = _read(EVERY, charges=ChargeFilter(in_no_team=True))
+    assert "MAX(team_id) IS NULL" in in_no_team
+    _bound_exactly(in_no_team, arguments)
+
+
+@pytest.mark.parametrize(
+    "charges",
+    [
+        ChargeFilter(team_id="one-team"),
+        ChargeFilter(in_no_team=True),
+        ChargeFilter(person_id="one-person"),
+        ChargeFilter(team_id="one-team", person_id="one-person"),
+    ],
+)
+def test_a_narrowed_list_is_taken_to_keep_half_the_charges(charges: ChargeFilter):
+    """Of a bare "MAX(...) = $n" the planner guesses that next to no charges are
+    left, and joins a page of 1,000 by the time of every pair: 6.5 seconds in a
+    ledger of 100,000 entries, for a list that takes 80 ms whole."""
+    query, _ = _read(TEAMS, charges=charges)
+
+    kept = query.partition("HAVING")[2].partition("), page AS (")[0].strip()
+    assert kept.startswith("COALESCE(MAX(transaction_type) = 'USAGE' AND")
+    assert kept.endswith(", FALSE)")
 
 
 def test_a_personal_wallet_binds_its_owner_snapshot_and_page_size_only():

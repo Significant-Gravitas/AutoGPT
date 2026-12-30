@@ -88,7 +88,7 @@ class LlamafileTokenizer(ModelTokenizer[int]):
         # 'http://localhost:8080/v1' but the tokenizer endpoint is
         # 'http://localhost:8080/tokenize'. So here we just strip off the '/v1'.
         api_base = self._credentials.api_base.get_secret_value()
-        return api_base.strip("/v1")
+        return api_base.rstrip("/").removesuffix("/v1")
 
     def encode(self, text: str) -> list[int]:
         response = requests.post(
