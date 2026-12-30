@@ -35,6 +35,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutine,
     TeamExpertRoutineChanged,
     TeamExpertRoutineList,
+    TeamExpertRoutineNoticeRequest,
     TeamExpertRoutineSwitchedOn,
 )
 from backend.api.features.experts.team_expert_writes import (
@@ -352,12 +353,7 @@ async def _switched_on(
     elif not crons:
         raise ValueError("Say when it runs first.")
     given = await _given(change.tx, change.standing, str(row.expertId))
-    if connection_ids is None:
-        only = [id for id in row.connectionIds if id in given]
-    elif unknown := set(connection_ids) - given.keys():
-        raise ValueError(f"{NOT_THE_EXPERTS} (#{', #'.join(sorted(unknown))})")
-    else:
-        only = sorted(set(connection_ids))
+    only = _allowed(connection_ids, given, row.connectionIds)
     was = TeamExpertRoutine.of(row)
     if (
         not was.enabled
@@ -384,6 +380,59 @@ async def _switched_on(
             connectionIds=only,
         )
     return row, await _notice(change, row)
+
+
+async def team_routine_notice(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    asked: TeamExpertRoutineNoticeRequest,
+) -> str:
+    """What `switch_team_routine_on` would tell *user_id* about the routine as *asked*,
+    before they agree to it. Changes nothing.
+
+    Raises:
+        NotFoundError: no such team, expert or routine, or *user_id* may not see it.
+        NotAuthorizedError: they may not manage the team's experts.
+        ValueError: the expert doesn't have one of the connections.
+    """
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        expert = await change.expert(expert_id)
+        row = None
+        if asked.routine_id is not None:
+            row = await change.tx.expertroutine.find_first(
+                where={"id": asked.routine_id, "expertId": expert_id}
+            )
+            if row is None:
+                raise RoutineNotFoundError(ROUTINE_NOT_FOUND)
+        given = await _given(change.tx, change.standing, expert_id)
+        had = row.connectionIds if row else []
+        organization = await change.tx.organization.find_unique_or_raise(
+            where={"id": organization_id}
+        )
+        return _what_to_know(
+            asked.prompt or (row.prompt if row else ""),
+            _allowed(asked.connection_ids, given, had),
+            given,
+            expert,
+            organization,
+        )
+
+
+def _allowed(
+    connection_ids: list[str] | None, given: dict[str, str], had: list[str]
+) -> list[str]:
+    """Which of the connections *given* to the expert a routine's runs may use: those
+    picked now, or else those it *had*.
+
+    Raises:
+        ValueError: the expert doesn't have one of them."""
+    if connection_ids is None:
+        return [id for id in had if id in given]
+    if unknown := set(connection_ids) - given.keys():
+        raise ValueError(f"{NOT_THE_EXPERTS} (#{', #'.join(sorted(unknown))})")
+    return sorted(set(connection_ids))
 
 
 async def switch_team_routine_off(
@@ -591,17 +640,23 @@ async def _notices(
     organization = await client.organization.find_unique_or_raise(
         where={"id": standing.organization_id}
     )
-    return {row.id: _what_to_know(row, given, expert, organization) for row in rows}
+    return {
+        row.id: _what_to_know(
+            row.prompt, row.connectionIds, given, expert, organization
+        )
+        for row in rows
+    }
 
 
 def _what_to_know(
-    row: prisma.models.ExpertRoutine,
+    prompt: str,
+    connection_ids: list[str],
     given: dict[str, str],
     expert: prisma.models.Expert,
     organization: prisma.models.Organization,
 ) -> str:
-    uses = [given[id] for id in row.connectionIds if id in given]
-    opens = addresses_in(row.prompt)
+    uses = [given[id] for id in connection_ids if id in given]
+    opens = addresses_in(prompt)
     return (
         f"It runs on your usage in {organization.name}, and everyone in the team who "
         f"can work with {expert.name} can read its runs. It reads and writes its "

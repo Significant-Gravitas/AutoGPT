@@ -394,12 +394,15 @@ class TeamExpertRoutineSwitchedOn(BaseModel):
     )
 
 
+ConnectionIds = Annotated[
+    list[Annotated[str, StringConstraints(min_length=1, max_length=128)]],
+    Field(max_length=100),
+]
+
+
 class SwitchTeamExpertRoutineOnRequest(BaseModel):
-    connection_ids: (
-        list[Annotated[str, StringConstraints(min_length=1, max_length=128)]] | None
-    ) = Field(
+    connection_ids: ConnectionIds | None = Field(
         default=None,
-        max_length=100,
         description="Which of the expert's connections its runs may use, replacing "
         "those it had. Left out, it keeps them; a new routine has none.",
     )
@@ -408,6 +411,32 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         max_length=64,
         description="The routine's version that was agreed to. It is refused with 409 "
         "if the routine has changed since.",
+    )
+
+
+class TeamExpertRoutineNoticeRequest(BaseModel):
+    """A routine as somebody is about to switch it on."""
+
+    routine_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="The routine to switch on or change. Left out for a new one.",
+    )
+    connection_ids: ConnectionIds | None = Field(
+        default=None,
+        description="Which of the expert's connections its runs would use. Left out, "
+        "those it has; a new routine has none.",
+    )
+    prompt: RoutinePrompt | None = Field(
+        default=None,
+        description="Its instructions, if new. Left out, those it has.",
+    )
+
+
+class TeamExpertRoutineNotice(BaseModel):
+    notice: str = Field(
+        description="What switching it on like this would tell the caller: whose usage "
+        "it runs on, who can read its runs and which connections they use."
     )
 
 

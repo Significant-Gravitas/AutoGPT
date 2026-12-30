@@ -19540,6 +19540,73 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/notice": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Read what switching a team expert's routine on would mean",
+        "description": "The notice that switching it on answers with, for the connections and\ninstructions named, before anybody agrees to it. Changes nothing. For whoever may\nswitch it on.",
+        "operationId": "preview_team_expert_routine_notice",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertRoutineNoticeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineNotice"
+                }
+              }
+            }
+          },
+          "400": { "description": "The expert doesn't have such a connection" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}": {
       "delete": {
         "tags": ["v2", "orgs", "experts"],
@@ -48574,6 +48641,53 @@
         "type": "object",
         "required": ["routines", "permissions"],
         "title": "TeamExpertRoutineList"
+      },
+      "TeamExpertRoutineNotice": {
+        "properties": {
+          "notice": {
+            "type": "string",
+            "title": "Notice",
+            "description": "What switching it on like this would tell the caller: whose usage it runs on, who can read its runs and which connections they use."
+          }
+        },
+        "type": "object",
+        "required": ["notice"],
+        "title": "TeamExpertRoutineNotice"
+      },
+      "TeamExpertRoutineNoticeRequest": {
+        "properties": {
+          "routine_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 128 },
+              { "type": "null" }
+            ],
+            "title": "Routine Id",
+            "description": "The routine to switch on or change. Left out for a new one."
+          },
+          "connection_ids": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 128, "minLength": 1 },
+                "type": "array",
+                "maxItems": 100
+              },
+              { "type": "null" }
+            ],
+            "title": "Connection Ids",
+            "description": "Which of the expert's connections its runs would use. Left out, those it has; a new routine has none."
+          },
+          "prompt": {
+            "anyOf": [
+              { "type": "string", "maxLength": 20000, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Prompt",
+            "description": "Its instructions, if new. Left out, those it has."
+          }
+        },
+        "type": "object",
+        "title": "TeamExpertRoutineNoticeRequest",
+        "description": "A routine as somebody is about to switch it on."
       },
       "TeamExpertRoutineSwitchedOn": {
         "properties": {
