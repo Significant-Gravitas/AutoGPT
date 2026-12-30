@@ -46,6 +46,7 @@ from backend.util.text_limits import MAX_EMAIL_LENGTH
 from .customer_setup import apply_customer_setup
 from .customer_setup_account import (
     account_signing_in_with,
+    account_that_claimed,
     refuse_another_account,
 )
 from .customer_setup_destination import (
@@ -190,13 +191,18 @@ async def change_setup(
     setup_id: str, admin_user_id: str, request: ChangedCustomerSetup
 ) -> CustomerSetupResult:
     """Replace what a waiting setup gives, and apply it if that now can be. One
-    that stopped when the account lost its access goes on, access included."""
+    that stopped when the account lost its access goes on, access included. The
+    admin confirms the account first, also one that claimed it at a sign-in."""
     refuse_a_past_end(request)
     setup = await waiting_setup(setup_id)
     user_id = setup.claimedByUserId
     # One that was claimed belongs to that account already.
     is_claimed = user_id is not None
-    account = None if is_claimed else await account_signing_in_with(setup.email)
+    account = (
+        await account_that_claimed(user_id)
+        if user_id is not None
+        else await account_signing_in_with(setup.email)
+    )
     if account:
         if account.is_to_be_confirmed(request.confirmed_account_id):
             return CustomerSetupResult(choice=SetupChoice(account=account))
