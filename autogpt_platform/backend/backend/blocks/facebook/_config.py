@@ -92,8 +92,9 @@ class NewItemsInput(BlockSchemaInput):
         le=MAX_FIRST_CHECK_HOURS,
     )
     handled_ids: list[str] = SchemaField(
-        description="IDs from this block that were handled already, to leave out. "
-        "For a run that stopped before it could save its checkpoint",
+        description="The `lead_id`, `comment_id` or `message_id` of each one that was "
+        "handled already, to leave it out. For a run that stopped before it could "
+        "save its checkpoint",
         default_factory=list,
         advanced=True,
     )

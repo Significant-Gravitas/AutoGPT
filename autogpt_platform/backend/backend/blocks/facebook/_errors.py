@@ -123,8 +123,9 @@ def _refusal(error: GraphError, status: int) -> tuple[str, int] | None:
         )
     if error.error_subcode in _UNREACHABLE_PERSON or error.code == 551:
         return (
-            "Facebook can't deliver a message to this person. Use the ID from their "
-            "conversation or comment; they may also have blocked the Page or left "
+            "Facebook can't deliver a message to this person. Use the ID from Get New "
+            "Messenger Conversations, and to write to somebody who commented, use "
+            "Send Facebook Private Reply. They may also have blocked the Page or left "
             "Messenger.",
             400,
         )

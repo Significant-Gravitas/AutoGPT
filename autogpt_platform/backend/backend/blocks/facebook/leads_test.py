@@ -301,7 +301,7 @@ async def test_too_many_leads_to_read_is_an_error_and_not_a_gap():
             await check()
 
 
-async def test_a_failure_on_a_later_page_returns_nothing(quote_leads: list[Any]):
+async def test_a_failure_on_a_later_page_returns_nothing():
     with fake_facebook() as facebook:
         facebook.serve_list(FORMS, [QUOTE_FORM])
         rows = [lead(n, NOON - 60) for n in range(200)]

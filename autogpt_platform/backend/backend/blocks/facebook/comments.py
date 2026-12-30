@@ -56,7 +56,11 @@ class FacebookComment(ApiModel):
     id: str
     text: str = Field(default="", description="Empty for only a photo or sticker")
     created_at: datetime
-    person_id: str = ""
+    person_id: str = Field(
+        default="",
+        description="Empty when Facebook doesn't say who it was. To write to them, "
+        "use Send Facebook Private Reply, which takes the comment's ID",
+    )
     person_name: str = ""
     parent_id: str = Field(
         default="", description="The comment it answers, when it is a reply"

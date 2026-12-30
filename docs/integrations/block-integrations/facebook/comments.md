@@ -31,7 +31,7 @@ Save `checkpoint` with Persist Information in a step that runs after the comment
 | checkpoint | The `checkpoint` that the last check returned. Empty on the first one | str | No |
 | limit | Most to return at once. The rest come with the next check | int | No |
 | first_check_hours | How many hours back to look when there is no checkpoint | int | No |
-| handled_ids | IDs from this block that were handled already, to leave out. For a run that stopped before it could save its checkpoint | List[str] | No |
+| handled_ids | The `lead_id`, `comment_id` or `message_id` of each one that was handled already, to leave it out. For a run that stopped before it could save its checkpoint | List[str] | No |
 | page | Name or ID of the Page to use. Only needed when your connection covers more than one | str | No |
 | post_id | ID of one post, such as an ad's. Empty covers the Page's newest posts | str | No |
 | posts_to_check | How many of the Page's newest posts to look at. A new comment on an older post is not found | int | No |
