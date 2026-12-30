@@ -1,10 +1,11 @@
 ---
+description: A list of every AutoGPT block, grouped by what it does, with a one-line summary of each and a link to its inputs, outputs and use cases.
 layout:
   width: default
   title:
     visible: true
   description:
-    visible: true
+    visible: false
   tableOfContents:
     visible: false
   outline:
@@ -110,6 +111,17 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Airtable Webhook Trigger](block-integrations/airtable/triggers.md#airtable-webhook-trigger) | Starts a flow whenever Airtable emits a webhook event |
 | [Baas Bot Delete Recording](block-integrations/baas/bots.md#baas-bot-delete-recording) | Permanently delete a meeting's recorded data |
 | [Baas Bot Fetch Meeting Data](block-integrations/baas/bots.md#baas-bot-fetch-meeting-data) | Retrieve recorded meeting data |
+| [CallRail Call Summary](block-integrations/callrail/call_summary.md#callrail-call-summary) | Count a period's calls by marketing source, campaign, keyword or another group: answered, missed, first-time callers, average length and good leads |
+| [CallRail Find Calls](block-integrations/callrail/calls.md#callrail-find-calls) | Find the calls a business got or made in a period, by company, tracker, marketing source or whether anyone answered |
+| [CallRail Find Companies](block-integrations/callrail/companies.md#callrail-find-companies) | Find the companies in a CallRail account |
+| [CallRail Find Form Submissions](block-integrations/callrail/forms.md#callrail-find-form-submissions) | Find the website forms people sent in a period, with their answers, marketing source, lead status and value |
+| [CallRail Find Trackers](block-integrations/callrail/companies.md#callrail-find-trackers) | Find a CallRail account's trackers: the phone numbers shown in each ad, listing or website, and the phone they ring |
+| [CallRail Get Call](block-integrations/callrail/calls.md#callrail-get-call) | Get one CallRail call: who called, what marketing brought them, how it was scored, and optionally its transcript and a link to the recording |
+| [Clover Find Items](block-integrations/clover/items.md#clover-find-items) | Find the items a Clover business sells, with price and how many are in stock, or only those running low |
+| [Clover Find Orders](block-integrations/clover/orders.md#clover-find-orders) | Find a Clover business's orders for a day or a range of days, with line items, payments, tips, refunds and totals |
+| [Clover Get Business](block-integrations/clover/business.md#clover-get-business) | Get the connected Clover business's name, time zone and currency, e |
+| [Clover Sales Summary](block-integrations/clover/sales.md#clover-sales-summary) | Add up a Clover business's sales for a day or a range of days: payments taken, tax, tips, refunds and net, in its own time zone and currency |
+| [Clover Set Item Stock](block-integrations/clover/items.md#clover-set-item-stock) | Set how many of a Clover item are in stock, replacing the count it had |
 | [Create Dictionary](block-integrations/data.md#create-dictionary) | Creates a dictionary with the specified key-value pairs |
 | [Create List](block-integrations/data.md#create-list) | Creates a list with the specified values |
 | [Data For Seo Keyword Suggestions](block-integrations/dataforseo/keyword_suggestions.md#data-for-seo-keyword-suggestions) | Get keyword suggestions from DataForSEO Labs Google API |
@@ -180,10 +192,20 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Google Sheets Update Cell](block-integrations/google/sheets.md#google-sheets-update-cell) | Update a single cell in a Google Sheets spreadsheet |
 | [Google Sheets Update Row](block-integrations/google/sheets.md#google-sheets-update-row) | Update a specific row by its index |
 | [Google Sheets Write](block-integrations/google/sheets.md#google-sheets-write) | A block that writes data to a Google Sheets spreadsheet at a specified A1 notation range |
+| [Gusto Get Company](block-integrations/gusto/payrolls.md#gusto-get-company) | Get the name and ID of the company selected when connecting Gusto |
+| [Gusto List Payrolls](block-integrations/gusto/payrolls.md#gusto-list-payrolls) | List upcoming and past payrolls at the connected Gusto company: pay periods, check dates, submission deadlines and whether each was processed |
 | [JSON Decoder](block-integrations/data.md#json-decoder) | Decodes a JSON string into the value or data structure, it represents, e |
 | [JSON Encoder](block-integrations/data.md#json-encoder) | Encodes any value or data structure into a JSON string |
 | [Keyword Suggestion Extractor](block-integrations/dataforseo/keyword_suggestions.md#keyword-suggestion-extractor) | Extract individual fields from a KeywordSuggestion object |
+| [Outlook Read Events](block-integrations/outlook/read_calendar.md#outlook-read-events) | List events in your Outlook calendar over a range of days |
 | [Persist Information](block-integrations/data.md#persist-information) | Persists a key-value pair for use across multiple runs of an agent |
+| [Quick Books Create Invoice](block-integrations/quickbooks/invoices.md#quick-books-create-invoice) | Create a QuickBooks Online invoice for a customer from product or service lines, in the customer's currency |
+| [Quick Books Find Bills](block-integrations/quickbooks/bills.md#quick-books-find-bills) | Find QuickBooks Online bills from suppliers that are unpaid, overdue or paid, for one vendor, by number or by due date |
+| [Quick Books Find Invoices](block-integrations/quickbooks/invoices.md#quick-books-find-invoices) | Find QuickBooks Online invoices that are unpaid, overdue or paid, for one customer, by number or by due date |
+| [Quick Books Find Items](block-integrations/quickbooks/lookups.md#quick-books-find-items) | Find QuickBooks Online products and services by name, with the id and price an invoice line needs |
+| [Quick Books Find Payments](block-integrations/quickbooks/payments.md#quick-books-find-payments) | Find payments QuickBooks Online received from customers, by customer or date, with the invoices each one paid |
+| [Quick Books Get Bill](block-integrations/quickbooks/bills.md#quick-books-get-bill) | Get one QuickBooks Online bill, with its lines, expense accounts and what is still owed |
+| [Quick Books Get Invoice](block-integrations/quickbooks/invoices.md#quick-books-get-invoice) | Get one QuickBooks Online invoice, with its lines and what is still owed |
 | [RMFG Analyze Design](block-integrations/rmfg/designs.md#rmfg-analyze-design) | Uploads a STEP file to RMFG, a manufacturer that makes and ships real sheet-metal and tube-laser parts, and returns its analyzed parts: the first step before a live quote, cart or order |
 | [RMFG Create Cart](block-integrations/rmfg/carts.md#rmfg-create-cart) | Creates an RMFG cart with a website checkout link for one or more configured designs, priced live with shipping and tax once an address is set |
 | [RMFG Create DFM Report](block-integrations/rmfg/dfm.md#rmfg-create-dfm-report) | Runs an RMFG manufacturability (DFM) check on a configured design |
@@ -208,6 +230,22 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Retrieve Information](block-integrations/data.md#retrieve-information) | Reads back a key-value pair previously saved by PersistInformationBlock |
 | [SQL Query](block-integrations/data.md#sql-query) | Execute a SQL query |
 | [Screenshot Web Page](block-integrations/data.md#screenshot-web-page) | Takes a screenshot of a specified website using ScreenshotOne API |
+| [ShipStation Buy Label](block-integrations/shipstation/buy_label.md#shipstation-buy-label) | Buy the shipping label for a shipment in ShipStation |
+| [ShipStation Compare Rates](block-integrations/shipstation/rates.md#shipstation-compare-rates) | Compare what carriers charge for a shipment in ShipStation, by its saved address, weight and size |
+| [ShipStation Estimate Rates](block-integrations/shipstation/rates.md#shipstation-estimate-rates) | Estimate what carriers charge to send a parcel today, from its weight, size and postal codes |
+| [ShipStation List Fulfillments](block-integrations/shipstation/fulfillments.md#shipstation-list-fulfillments) | List the orders marked as shipped in ShipStation on some days, with status and tracking number |
+| [ShipStation List Inventory](block-integrations/shipstation/inventory.md#shipstation-list-inventory) | List how many of each product are on hand, promised to orders and available, for products whose stock is kept in ShipStation |
+| [ShipStation List Labels](block-integrations/shipstation/labels.md#shipstation-list-labels) | List the shipping labels bought in ShipStation on some days, with cost, tracking number and where the package is |
+| [ShipStation List Shipments](block-integrations/shipstation/shipments.md#shipstation-list-shipments) | List the shipments (orders) that came into ShipStation on some days, with their status, items and destination |
+| [ShipStation Track Package](block-integrations/shipstation/tracking.md#shipstation-track-package) | See where a package is and when it should arrive, by tracking number or label |
+| [ShipStation Void Label](block-integrations/shipstation/void_label.md#shipstation-void-label) | Void a ShipStation label that won't be used |
+| [Square Create Invoice](block-integrations/square/create_invoice.md#square-create-invoice) | Draft a Square invoice for a customer from saved items or your own lines |
+| [Square Find Invoices](block-integrations/square/invoices.md#square-find-invoices) | Find a Square location's invoices that are drafts, unpaid, overdue or paid, for everyone or one customer, with what is still owed |
+| [Square Find Items](block-integrations/square/items.md#square-find-items) | Find the products and services in a Square catalog, with the price and ID of each variation, such as a size |
+| [Square Find Payments](block-integrations/square/payments.md#square-find-payments) | Find payments a Square location took, by date, status or customer, with the tip, fees and refunds of each |
+| [Square Get Invoice](block-integrations/square/invoices.md#square-get-invoice) | Get one Square invoice, with what it bills for, what is still owed and the link to pay it |
+| [Square List Locations](block-integrations/square/locations.md#square-list-locations) | List a Square business's locations, with the currency and time zone of each, to pick the one other Square blocks should use |
+| [Square Sales Summary](block-integrations/square/sales.md#square-sales-summary) | Add up a Square location's sales for a day or a range of days: gross, tips, refunds, fees, net and number of payments, in the location's own time zone and currency |
 | [Stripe Link Create Card Spend Request](block-integrations/stripe_link/spend_request.md#stripe-link-create-card-spend-request) | Create a Stripe Link spend request for a one-time virtual card |
 | [Stripe Link Create Token Spend Request](block-integrations/stripe_link/spend_request.md#stripe-link-create-token-spend-request) | MPP step 2 of 3: ask the user to authorize a payment to a merchant that answers HTTP 402, and provision a Shared Payment Token for it |
 | [Stripe Link Get Payment Challenge](block-integrations/stripe_link/mpp.md#stripe-link-get-payment-challenge) | MPP step 1 of 3: read a merchant's HTTP 402 payment challenge to learn its network ID and amount |
@@ -219,6 +257,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Stripe Link Retrieve Card](block-integrations/stripe_link/spend_request.md#stripe-link-retrieve-card) | Get the one-time virtual card number and CVC for an approved spend request, to type into a normal checkout form |
 | [Stripe Subscription Trigger](block-integrations/stripe/triggers.md#stripe-subscription-trigger) | Triggers on Stripe subscription events (new, upgrade, cancel) |
 | [Treg Extract Structured Data](block-integrations/treg/pages.md#treg-extract-structured-data) | Pull typed data out of a web page, described by a JSON schema or a plain-English instruction, through Treg |
+| [Xero Create Invoice](block-integrations/xero/invoices.md#xero-create-invoice) | Create a Xero sales invoice for a customer, in the customer's currency, as a draft or approved |
+| [Xero Find Accounts](block-integrations/xero/lookups.md#xero-find-accounts) | Find accounts in a Xero organisation's chart of accounts, with the code an invoice line is booked to and its default tax rate |
+| [Xero Find Bills](block-integrations/xero/bills.md#xero-find-bills) | Find Xero bills from suppliers that are unpaid, overdue, paid or still drafts, for one supplier, by number or by due date |
+| [Xero Find Invoices](block-integrations/xero/invoices.md#xero-find-invoices) | Find Xero sales invoices that are unpaid, overdue, paid or still drafts, for one customer, by number or by due date |
+| [Xero Find Items](block-integrations/xero/lookups.md#xero-find-items) | Find Xero products and services by name or code, with the code, price and account an invoice line needs |
+| [Xero Find Payments](block-integrations/xero/payments.md#xero-find-payments) | Find payments a Xero organisation received from customers against invoices or paid to suppliers against bills, by contact or date, with the invoice or bill each one paid |
+| [Xero Find Tax Rates](block-integrations/xero/lookups.md#xero-find-tax-rates) | Find a Xero organisation's tax rates, with the tax type an invoice line names and the rate in percent |
+| [Xero Get Bill](block-integrations/xero/bills.md#xero-get-bill) | Get one Xero bill, with its lines, expense accounts and what is still owed |
+| [Xero Get Invoice](block-integrations/xero/invoices.md#xero-get-invoice) | Get one Xero sales invoice, with its lines, tax and what is still owed |
 
 ## Text Processing
 
@@ -229,7 +276,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Countdown Timer](block-integrations/text.md#countdown-timer) | This block triggers after a specified duration |
 | [Extract Text Information](block-integrations/text.md#extract-text-information) | This block extracts the text from the given text using the pattern (regex) |
 | [Fill Text Template](block-integrations/text.md#fill-text-template) | This block formats the given texts using the format template |
-| [Get Current Date](block-integrations/text.md#get-current-date) | This block outputs the current date with an optional offset |
+| [Get Current Date](block-integrations/text.md#get-current-date) | This block outputs the current date, as it is now, with an optional offset |
 | [Get Current Date And Time](block-integrations/text.md#get-current-date-and-time) | This block outputs the current date and time |
 | [Get Current Time](block-integrations/text.md#get-current-time) | This block outputs the current time |
 | [Match Text Pattern](block-integrations/text.md#match-text-pattern) | Matches text against a regex pattern and forwards data to positive or negative output based on the match |
@@ -294,6 +341,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | Block Name | Description |
 |------------|-------------|
 | [AnySearch](block-integrations/anysearch/search.md#anysearch) | Searches the web using AnySearch - general queries plus vertical domains (finance, academic, health, legal, and more) via domain/sub_domain filters |
+| [AnySearch Domains](block-integrations/anysearch/domains.md#anysearch-domains) | Discovers the AnySearch domain and sub-domain catalog (sub-domain names and their parameter contracts) via the public GET catalog endpoints |
 | [AnySearch Extract](block-integrations/anysearch/extract.md#anysearch-extract) | Extracts readable content from a single URL using AnySearch, optimized for LLM consumption |
 | [AnySearch Parallel Search](block-integrations/anysearch/parallel_search.md#anysearch-parallel-search) | Runs several AnySearch queries in parallel (client-side concurrency via asyncio) |
 | [Ask Wolfram](block-integrations/wolfram/llm_api.md#ask-wolfram) | Ask Wolfram Alpha a question |
@@ -377,6 +425,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Hacker News Search](block-integrations/hacker_news/search.md#hacker-news-search) | Search Hacker News stories and comments by keyword, author, date, points or linked domain, sorted by relevance or newest first |
 | [Parallel Ask Many Decisions](block-integrations/parallel/ask_many.md#parallel-ask-many-decisions) | Ask several yes/no, choice and score questions about one subject in a single Parallel request, answered from shared current web evidence |
 | [Parallel Score Decision](block-integrations/parallel/score.md#parallel-score-decision) | Rate something on an ordered scale you define, using current web evidence from Parallel |
+| [Sam Gov Get Registration](block-integrations/sam_gov/entities.md#sam-gov-get-registration) | Check a public SAM |
+| [Sam Gov Search Opportunities](block-integrations/sam_gov/opportunities.md#sam-gov-search-opportunities) | Find federal contract opportunities on SAM |
 | [Search Filter Typeahead](block-integrations/dataforb2b/typeahead.md#search-filter-typeahead) | Resolve the exact filter value (company, industry, job title, skill, school, investor, location, category) for people and company searches with DataForB2B |
 | [Search Organizations](block-integrations/apollo/organization.md#search-organizations) | Search for organizations in Apollo |
 | [Search People](block-integrations/apollo/people.md#search-people) | Search for people in Apollo |
@@ -517,6 +567,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Twitter Unpin List](block-integrations/twitter/pinned_lists.md#twitter-unpin-list) | This block allows the authenticated user to unpin a specified List |
 | [Twitter Update List](block-integrations/twitter/manage_lists.md#twitter-update-list) | This block updates a specified Twitter List owned by the authenticated user |
 | [Unban Subreddit User](block-integrations/misc.md#unban-subreddit-user) | Unbans a user from a subreddit |
+| [Word Press Create Post](block-integrations/wordpress/blog.md#word-press-create-post) | Create a new post on WordPress |
+| [Word Press Get All Posts](block-integrations/wordpress/blog.md#word-press-get-all-posts) | Fetch all posts from WordPress |
 
 ## Communication
 
@@ -573,7 +625,27 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
+| [Outlook Create Draft](block-integrations/outlook/write_mail.md#outlook-create-draft) | Save an email in your Outlook Drafts folder, with files if you like, for you to check and send yourself |
+| [Outlook Draft Reply](block-integrations/outlook/answer_mail.md#outlook-draft-reply) | Write a reply to an email and save it in your Outlook Drafts folder, in the same conversation and with the original quoted below, for you to check and send yourself |
+| [Outlook Find Emails](block-integrations/outlook/read_mail.md#outlook-find-emails) | Find and read Outlook emails by words, sender, folder, date or unread status |
+| [Outlook Forward](block-integrations/outlook/forward_mail.md#outlook-forward) | Forward an Outlook email to other people, with its files and a note of your own |
+| [Outlook Get Conversation](block-integrations/outlook/read_mail.md#outlook-get-conversation) | Read a whole Outlook email conversation, oldest message first, from every folder including Sent Items |
+| [Outlook List Folders](block-integrations/outlook/organize_mail.md#outlook-list-folders) | List the folders in your Outlook mailbox, with how many messages and unread messages each one holds |
+| [Outlook Mark Read](block-integrations/outlook/organize_mail.md#outlook-mark-read) | Mark an Outlook email as read or unread |
+| [Outlook Move Email](block-integrations/outlook/organize_mail.md#outlook-move-email) | Move an Outlook email to another folder, such as Archive or one of your own |
+| [Outlook Reply](block-integrations/outlook/answer_mail.md#outlook-reply) | Reply to an email in Outlook, in the same conversation and with the original quoted below |
+| [Outlook Send Email](block-integrations/outlook/write_mail.md#outlook-send-email) | Send an email from your Outlook account, with files if you like |
+| [Quick Books Send Invoice](block-integrations/quickbooks/invoices.md#quick-books-send-invoice) | Email a QuickBooks Online invoice to the customer, with QuickBooks' link to view and pay it |
 | [Send Email To Me](block-integrations/communication.md#send-email-to-me) | Email yourself: sends a message to your own inbox, at your account's email address, from the platform, with no email account to sign in to |
+| [Square Publish Invoice](block-integrations/square/invoices.md#square-publish-invoice) | Publish a draft Square invoice |
+| [Xero Send Invoice](block-integrations/xero/invoices.md#xero-send-invoice) | Email a Xero sales invoice to the customer's email address and to the contact people set to receive invoices, using the organisation's invoice email template |
+| [Zendesk Add Internal Note](block-integrations/zendesk/comments.md#zendesk-add-internal-note) | Add an internal note to a Zendesk ticket: Zendesk agents see it, the requester does not |
+| [Zendesk Create Ticket](block-integrations/zendesk/tickets.md#zendesk-create-ticket) | Create a Zendesk ticket with a subject and first message, for a requester by email, whom the account's triggers may email |
+| [Zendesk Get Ticket](block-integrations/zendesk/tickets.md#zendesk-get-ticket) | Get a Zendesk ticket with its replies and internal notes, and the requester's ID |
+| [Zendesk List View Tickets](block-integrations/zendesk/tickets.md#zendesk-list-view-tickets) | List the tickets in a Zendesk view, such as 'Unassigned tickets' or a team's queue |
+| [Zendesk Reply To Ticket](block-integrations/zendesk/comments.md#zendesk-reply-to-ticket) | Post a public reply on a Zendesk ticket |
+| [Zendesk Search Tickets](block-integrations/zendesk/tickets.md#zendesk-search-tickets) | Search a Zendesk account's tickets with Zendesk's search syntax, such as status:open, and words from the ticket |
+| [Zendesk Update Ticket](block-integrations/zendesk/tickets.md#zendesk-update-ticket) | Set a Zendesk ticket's status, priority or assignee |
 
 ## Developer Tools
 
@@ -686,6 +758,27 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 
 | Block Name | Description |
 |------------|-------------|
+| [Asana Add Comment](block-integrations/asana/comments.md#asana-add-comment) | Add a comment to an Asana task |
+| [Asana Complete Task](block-integrations/asana/tasks.md#asana-complete-task) | Mark an Asana task complete, or reopen a completed one |
+| [Asana Create Subtask](block-integrations/asana/tasks.md#asana-create-subtask) | Create a subtask under an Asana task, with a title, description, assignee and due date |
+| [Asana Create Task](block-integrations/asana/tasks.md#asana-create-task) | Create an Asana task with a title, description, assignee and due date, in a project (and section) or in a workspace |
+| [Asana Get Task](block-integrations/asana/tasks.md#asana-get-task) | Get an Asana task: its title, description, assignee, due date, projects, parent and whether it is done |
+| [Asana List Projects](block-integrations/asana/projects.md#asana-list-projects) | List the projects in an Asana workspace, with their IDs |
+| [Asana List Sections](block-integrations/asana/projects.md#asana-list-sections) | List the sections of an Asana project: the columns of its board or the headings of its list |
+| [Asana List Subtasks](block-integrations/asana/task_lists.md#asana-list-subtasks) | List the subtasks of an Asana task, done or not |
+| [Asana List Tasks](block-integrations/asana/task_lists.md#asana-list-tasks) | List the open tasks in an Asana project or section, or the tasks assigned to someone in a workspace |
+| [Asana List Users](block-integrations/asana/workspaces.md#asana-list-users) | List the people in an Asana workspace with their user IDs and emails, for choosing who a task is assigned to |
+| [Asana List Workspaces](block-integrations/asana/workspaces.md#asana-list-workspaces) | List the Asana workspaces and organizations you belong to, with the IDs the other Asana blocks ask for |
+| [Asana Move Task To Section](block-integrations/asana/projects.md#asana-move-task-to-section) | Move an Asana task to another section of its project, such as another column of a board |
+| [Asana Search Tasks](block-integrations/asana/task_lists.md#asana-search-tasks) | Search an Asana workspace's tasks by text, assignee, project or section |
+| [Asana Update Task](block-integrations/asana/tasks.md#asana-update-task) | Update an Asana task's title, description, assignee or due date, leaving the fields you leave blank as they are |
+| [Deputy Create Shift](block-integrations/deputy/create_shift.md#deputy-create-shift) | Add a shift to a Deputy schedule as an unpublished draft |
+| [Deputy List Employees](block-integrations/deputy/employees.md#deputy-list-employees) | List the employees in Deputy with their IDs and main location |
+| [Deputy List Leave Requests](block-integrations/deputy/leave.md#deputy-list-leave-requests) | List the leave requests in Deputy that touch any of some days, with their dates and status |
+| [Deputy List Locations](block-integrations/deputy/locations.md#deputy-list-locations) | List the locations in Deputy and the areas in each, whose IDs the other Deputy blocks take |
+| [Deputy List Shifts](block-integrations/deputy/shifts.md#deputy-list-shifts) | List the shifts in Deputy that start on some days, open and draft ones included, by location or person |
+| [Deputy List Timesheets](block-integrations/deputy/timesheets.md#deputy-list-timesheets) | List the timesheets in Deputy that start on some days, with hours and whether they are approved, by location or person |
+| [Deputy Publish Shifts](block-integrations/deputy/publish_shifts.md#deputy-publish-shifts) | Publish draft shifts in Deputy, as they are there at that moment: staff can see them from then on, open ones can be claimed, and Deputy notifies people the way you choose |
 | [Google Calendar Create Event](block-integrations/google/calendar.md#google-calendar-create-event) | This block creates a new event in Google Calendar with customizable parameters |
 | [Notion Append To Page](block-integrations/notion/append_to_page.md#notion-append-to-page) | Add content to the end of an existing Notion page |
 | [Notion Create Page](block-integrations/notion/create_page.md#notion-create-page) | Create a new page in Notion |
@@ -694,6 +787,10 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Notion Read Page Markdown](block-integrations/notion/read_page_markdown.md#notion-read-page-markdown) | Read a Notion page and convert it to Markdown format with proper formatting for headings, lists, links, and rich text |
 | [Notion Search](block-integrations/notion/search.md#notion-search) | Search your Notion workspace for pages and databases by text query |
 | [Notion Update Page Properties](block-integrations/notion/update_page_properties.md#notion-update-page-properties) | Update an existing Notion page's properties, its title among them, its icon or cover, or whether it is in the trash |
+| [Outlook Cancel Event](block-integrations/outlook/change_calendar.md#outlook-cancel-event) | Cancel an event you organized in Outlook |
+| [Outlook Create Event](block-integrations/outlook/create_event.md#outlook-create-event) | Add an event to your Outlook calendar, with guests and a Teams meeting if you like |
+| [Outlook Find Free Times](block-integrations/outlook/free_times.md#outlook-find-free-times) | Find the free times in your Outlook calendar, within the hours you offer, and when you are busy |
+| [Outlook Update Event](block-integrations/outlook/change_calendar.md#outlook-update-event) | Change the title, time, length or place of an event you organized in Outlook, or invite more people |
 | [Todoist Close Task](block-integrations/todoist/tasks.md#todoist-close-task) | Closes a task in Todoist |
 | [Todoist Create Comment](block-integrations/todoist/comments.md#todoist-create-comment) | Creates a new comment on a Todoist task or project |
 | [Todoist Create Label](block-integrations/todoist/labels.md#todoist-create-label) | Creates a new label in Todoist, It will not work if same name already exists |
@@ -765,14 +862,42 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | Block Name | Description |
 |------------|-------------|
 | [Add Lead To Campaign](block-integrations/smartlead/campaign.md#add-lead-to-campaign) | Add a lead to a campaign in SmartLead |
+| [CallRail Mark Call As Spam](block-integrations/callrail/call_updates.md#callrail-mark-call-as-spam) | Mark a CallRail call as spam |
+| [CallRail Update Call](block-integrations/callrail/call_updates.md#callrail-update-call) | Add a note or tags to a CallRail call, or set its lead status or value |
+| [Clover Create Customer](block-integrations/clover/customers.md#clover-create-customer) | Add a customer to Clover |
+| [Clover Find Customers](block-integrations/clover/customers.md#clover-find-customers) | Find a Clover business's customers by name, email or phone, or list them all |
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
+| [Housecall Pro Create Customer](block-integrations/housecall_pro/customers.md#housecall-pro-create-customer) | Add a customer to Housecall Pro, with a service address |
+| [Housecall Pro Create Job](block-integrations/housecall_pro/jobs.md#housecall-pro-create-job) | Create a job in Housecall Pro for a customer and address that are already there |
+| [Housecall Pro Create Lead](block-integrations/housecall_pro/leads.md#housecall-pro-create-lead) | Add a lead to Housecall Pro for a customer who is already there, for the office to follow up |
+| [Housecall Pro Find Customers](block-integrations/housecall_pro/customers.md#housecall-pro-find-customers) | Find Housecall Pro customers by name, email, phone number or address, most recently added first |
+| [Housecall Pro List Estimates](block-integrations/housecall_pro/estimates.md#housecall-pro-list-estimates) | List Housecall Pro estimates for a period, a customer or a status, with each option's price and whether it was approved |
+| [Housecall Pro List Invoices](block-integrations/housecall_pro/invoices.md#housecall-pro-list-invoices) | List Housecall Pro invoices by status, customer or date, most recently created first, with the total and what is still owed on each |
+| [Housecall Pro List Jobs](block-integrations/housecall_pro/jobs.md#housecall-pro-list-jobs) | List Housecall Pro jobs for a period, a customer or a status, with schedule, address, crew, total and what is still owed |
+| [Housecall Pro Reschedule Job](block-integrations/housecall_pro/jobs.md#housecall-pro-reschedule-job) | Move a Housecall Pro job to a new time, or put an unscheduled one on the schedule |
+| [Hub Spot Associate Deal](block-integrations/hubspot/deal.md#hub-spot-associate-deal) | Associates a HubSpot deal with a contact or a company |
 | [Hub Spot Company](block-integrations/hubspot/company.md#hub-spot-company) | Manages HubSpot companies - create, update, and retrieve company information |
 | [Hub Spot Contact](block-integrations/hubspot/contact.md#hub-spot-contact) | Manages HubSpot contacts - create, update, and retrieve contact information |
+| [Hub Spot Deal](block-integrations/hubspot/deal.md#hub-spot-deal) | Creates or updates a HubSpot deal |
+| [Hub Spot Deal Pipelines](block-integrations/hubspot/deal.md#hub-spot-deal-pipelines) | Lists the HubSpot deal pipelines and their stages |
+| [Hub Spot Get Deal](block-integrations/hubspot/deal.md#hub-spot-get-deal) | Gets a HubSpot deal by ID, with its contacts and companies |
+| [Hub Spot Search Deals](block-integrations/hubspot/deal.md#hub-spot-search-deals) | Searches HubSpot deals by text, pipeline, stage or any deal property; HubSpot's search trails writes by a few seconds, so a deal created or changed just before may not be found yet |
+| [Jobber Create Client](block-integrations/jobber/clients.md#jobber-create-client) | Add a client to Jobber, with their service address as a property |
+| [Jobber Create Property](block-integrations/jobber/clients.md#jobber-create-property) | Add a service address (property) to an existing Jobber client |
+| [Jobber Create Request](block-integrations/jobber/work.md#jobber-create-request) | Open a service request in Jobber for the team to review |
+| [Jobber List Client Invoices](block-integrations/jobber/work.md#jobber-list-client-invoices) | List a Jobber client's invoices, most recently created first, with status, due date and what is still owed on each: to answer billing questions or plan a reminder |
+| [Jobber List Client Jobs](block-integrations/jobber/work.md#jobber-list-client-jobs) | List a Jobber client's jobs, newest first, with status, schedule and total: to answer 'when are you coming?' |
+| [Jobber List Client Properties](block-integrations/jobber/clients.md#jobber-list-client-properties) | List a Jobber client's service addresses (properties), to pick the one a request or job is for |
+| [Jobber Search Clients](block-integrations/jobber/clients.md#jobber-search-clients) | Find Jobber clients by name, email, phone or address, to see whether a caller is already a client before adding them |
 | [People Search](block-integrations/dataforb2b/search.md#people-search) | Search people and B2B leads by structured filters — job title, company, location, industry, seniority, skills — using DataForB2B's database |
 | [Profile Enrichment](block-integrations/dataforb2b/enrich.md#profile-enrichment) | Look up and enrich a professional profile from a LinkedIn URL using DataForB2B's B2B database — returns the full profile (current role, experience and skills) plus work email, personal email and GitHub |
+| [Quick Books Find Customers](block-integrations/quickbooks/lookups.md#quick-books-find-customers) | Find QuickBooks Online customers by name or email, with the id the invoice and payment blocks need and what each one owes |
+| [Quick Books Find Vendors](block-integrations/quickbooks/lookups.md#quick-books-find-vendors) | Find QuickBooks Online vendors (suppliers) by name or email, with the id Find QuickBooks Bills needs and what is owed to each |
 | [Save Campaign Sequences](block-integrations/smartlead/campaign.md#save-campaign-sequences) | Save sequences within a campaign |
+| [Square Create Customer](block-integrations/square/customers.md#square-create-customer) | Add a customer to Square |
+| [Square Find Customers](block-integrations/square/customers.md#square-find-customers) | Find a Square business's customers by name, email or phone, or list them all |
 | [Treg Enrich Company](block-integrations/treg/companies.md#treg-enrich-company) | Look up a company (what it does, size, industry, founding year, headquarters and LinkedIn) from its domain, name, LinkedIn page or an employee's email, through Treg |
 | [Treg Enrich Person](block-integrations/treg/people.md#treg-enrich-person) | Look up a person (name, job title, company, LinkedIn and location) from an email, a LinkedIn URL, or a name and company domain, through Treg |
 | [Treg Find Company Jobs](block-integrations/treg/companies.md#treg-find-company-jobs) | List a company's open job listings, a strong signal of what it is investing in, through Treg |
@@ -784,6 +909,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Treg Search Companies](block-integrations/treg/companies.md#treg-search-companies) | Find companies by description, name, industry or the technology they use |
 | [Treg Search People](block-integrations/treg/people.md#treg-search-people) | Find people by description, company, job title or name |
 | [Treg Verify Email](block-integrations/treg/emails.md#treg-verify-email) | Check whether an email address accepts mail before you send to it, through Treg's cheapest available verifier |
+| [Xero Find Contacts](block-integrations/xero/lookups.md#xero-find-contacts) | Find Xero contacts (customers and suppliers) by name or email, with the id the invoice, bill and payment blocks need and what each one owes or is owed |
+| [Zendesk Get User](block-integrations/zendesk/users.md#zendesk-get-user) | Get a Zendesk user by id, such as the customer who asked for a ticket: name, email, role, organization and time zone |
 
 ## AI Safety
 

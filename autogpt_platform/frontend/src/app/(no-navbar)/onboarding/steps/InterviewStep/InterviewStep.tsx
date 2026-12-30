@@ -28,9 +28,12 @@ export function InterviewStep() {
     ? () => void interview.leaveWithoutChanges()
     : undefined;
 
-  const chat = interview.sessionId ? (
+  const hasChat = !!interview.sessionId || interview.isOpening;
+  const chat = hasChat ? (
     <InterviewChat
+      draftKey={interview.draftKey}
       sessionId={interview.sessionId}
+      isSendHeld={interview.isSendHeld}
       messages={interview.messages}
       status={interview.status}
       error={interview.error}
@@ -42,6 +45,7 @@ export function InterviewStep() {
       canFinishEarly={interview.canFinishEarly}
       isLeaving={interview.isLeaving}
       finishFailure={interview.finishFailure}
+      isNarrow={interview.isNarrow}
       meter={interview.meter}
       isDetailsPending={interview.isDetailsPending}
       endsBeside={endsInPanel(panel?.state ?? null)}
@@ -136,7 +140,7 @@ export function InterviewStep() {
                   Try again
                 </Button>
               </div>
-            ) : interview.sessionId ? (
+            ) : hasChat ? (
               // The chat keeps one place in the tree at every width, so
               // crossing the breakpoint keeps what is typed in it; only the
               // panel and the row around it come and go.

@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../../../helpers";
 import {
@@ -59,6 +60,7 @@ export function CallEnded({
   onTypeInstead,
   onSkip,
 }: Props) {
+  const expertsLabels = useExpertsLabels();
   if (ending.kind === "insufficient") {
     return (
       <CallInsufficient
@@ -116,7 +118,7 @@ export function CallEnded({
       disabled={isLeaving}
       onClick={onMeetTeam}
     >
-      Meet your team
+      {expertsLabels.meetButton}
     </Button>
   );
 

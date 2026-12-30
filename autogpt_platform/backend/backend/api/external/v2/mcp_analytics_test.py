@@ -7,16 +7,19 @@ import json
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from unittest import mock
 
 import fastapi
+import httpx2
 import posthog as posthog_contexts
 import pytest
 import pytest_mock
 from fastapi.testclient import TestClient
-from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolRequest, CallToolRequestParams, ListToolsRequest
+from mcp.client import Client
+from mcp.client.streamable_http import streamable_http_client
+from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult
 from posthog import Posthog
 from prisma.enums import APIKeyPermission
 
@@ -81,6 +84,16 @@ def queued(mocker: pytest_mock.MockerFixture) -> Iterator[list[dict[str, Any]]]:
         client.shutdown()
 
 
+@pytest.fixture(autouse=True)
+def granted_tool_access(mocker: pytest_mock.MockerFixture) -> None:
+    """A tool checks its organization's live access, a read of the membership
+    tables; every call here is in a scope it may act in."""
+    scope_db = mock.MagicMock(
+        has_live_resource_access=mock.AsyncMock(return_value=True)
+    )
+    mocker.patch("backend.copilot.tools.base.credit_db", return_value=scope_db)
+
+
 @pytest.fixture
 def a_folder_deleted(mocker: pytest_mock.MockerFixture) -> mock.AsyncMock:
     """`delete_folder` calls that pass every check and delete the folder."""
@@ -99,7 +112,7 @@ def a_folder_deleted(mocker: pytest_mock.MockerFixture) -> mock.AsyncMock:
 
 
 def _instrument(
-    server: FastMCP, current_user: Callable[[], str | None]
+    server: MCPServer, current_user: Callable[[], str | None]
 ) -> MCPAnalytics:
     analytics = instrument(server, current_user=current_user)
     assert analytics is not None
@@ -122,16 +135,16 @@ def _caller(mocker: pytest_mock.MockerFixture, *scopes: APIKeyPermission) -> Non
     )
 
 
-async def _call(server: FastMCP, tool: str, arguments: dict[str, Any]):
-    handler = server._mcp_server.request_handlers[CallToolRequest]
-    params = CallToolRequestParams(name=tool, arguments=arguments)
-    result = await handler(CallToolRequest(method="tools/call", params=params))
-    return result.root
+async def _call(
+    server: MCPServer, tool: str, arguments: dict[str, Any]
+) -> CallToolResult:
+    async with Client(server) as client:
+        return await client.call_tool(tool, arguments)
 
 
-async def _listing(server: FastMCP) -> dict[str, Any]:
-    handler = server._mcp_server.request_handlers[ListToolsRequest]
-    result = await handler(ListToolsRequest(method="tools/list"))
+async def _listing(server: MCPServer) -> dict[str, Any]:
+    async with Client(server) as client:
+        result = await client.list_tools()
     return result.model_dump(by_alias=True, mode="json", exclude_none=True)
 
 
@@ -155,7 +168,7 @@ async def test_a_tool_call_is_sent_for_its_caller_without_what_it_carried(
     result = await _call(server, "delete_folder", {"folder_id": "folder-1"})
     await analytics.flush()
 
-    assert not result.isError
+    assert not result.is_error
     [(distinct_id, properties)] = _sent(posthog, "$mcp_tool_call")
     assert distinct_id == USER
     assert properties["$mcp_tool_name"] == "delete_folder"
@@ -203,7 +216,7 @@ async def test_a_refused_call_is_sent_as_an_error_without_its_text(
     result = await _call(server, "delete_folder", {"folder_id": "folder-1"})
     await analytics.flush()
 
-    assert result.isError
+    assert result.is_error
     [(distinct_id, properties)] = _sent(posthog, "$mcp_tool_call")
     assert distinct_id == USER
     assert properties["$mcp_is_error"] is True
@@ -227,13 +240,58 @@ async def test_an_argument_the_tool_does_not_advertise_is_still_refused(
     result = await _call(server, "delete_folder", arguments)
     await analytics.flush()
 
-    assert result.isError
+    assert result.is_error
     assert "Unknown argument(s): context" in result.content[0].text
     a_folder_deleted.assert_not_called()
     [(_, properties)] = _sent(posthog, "$mcp_tool_call")
     assert properties["$mcp_is_error"] is True
     assert properties["$mcp_error_type"] == "ToolError"
     assert "tidying up" not in json.dumps(properties)
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_an_unadvertised_argument_is_refused_over_http_on_either_era(
+    mocker: pytest_mock.MockerFixture,
+    posthog: mock.MagicMock,
+    a_folder_deleted: mock.AsyncMock,
+    mode: Literal["auto", "legacy"],
+):
+    """The same refusal through the HTTP mount, for a 2026-07-28 client and
+    for one that runs the `initialize` handshake, with analytics on."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        new_callable=mock.AsyncMock,
+        return_value=_token(APIKeyPermission.WRITE_LIBRARY),
+    )
+    auth = APIAuthorizationInfo(
+        user_id=USER, scopes=[], type="api_key", created_at=datetime.now(UTC)
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.verified_credential",
+        return_value=VerifiedCredential(credential="agpt_test", auth=auth),
+    )
+    mount = MCPMount()
+
+    async with (
+        mount.running(),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mount),
+            headers={"Authorization": "Bearer agpt_test"},
+        ) as http,
+        Client(
+            streamable_http_client("https://mcp.agpt.co/", http_client=http),
+            mode=mode,
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "delete_folder", {"folder_id": "folder-1", "context": "tidying up"}
+        )
+
+    assert result.is_error
+    assert "Unknown argument(s): context" in result.content[0].text
+    a_folder_deleted.assert_not_called()
+    [(_, properties)] = _sent(posthog, "$mcp_tool_call")
+    assert properties["$mcp_is_error"] is True
 
 
 async def test_each_call_is_sent_for_its_own_caller_when_they_share_a_session(
@@ -338,6 +396,31 @@ def test_an_event_is_sent_for_the_requests_user_not_the_sdks():
     assert for_user(event, None) is None
 
 
+@pytest.mark.parametrize(
+    "protocol_version, keeps_session",
+    [("2025-06-18", True), ("2025-11-25", True), ("2026-07-28", False)],
+)
+def test_a_session_is_sent_only_where_a_handshake_could_have_minted_it(
+    protocol_version: str, keeps_session: bool
+):
+    """With no `initialize`, the SDK's session is the process's, shared by
+    every caller on 2026-07-28, so it isn't sent for them."""
+    event = {
+        "event": "$mcp_tool_call",
+        "distinct_id": "someone-else",
+        "properties": {
+            "$mcp_tool_name": "delete_folder",
+            "$mcp_protocol_version": protocol_version,
+            "$session_id": "process-session",
+        },
+    }
+
+    sent = for_user(event, USER)
+
+    assert sent is not None
+    assert ("$session_id" in sent["properties"]) is keeps_session
+
+
 def test_an_initialize_through_the_mount_is_sent_for_the_credentials_user(
     mocker: pytest_mock.MockerFixture, posthog: mock.MagicMock
 ):
@@ -371,6 +454,54 @@ def test_an_initialize_through_the_mount_is_sent_for_the_credentials_user(
     assert "find_library_agent" in listed.text
     assert [user for user, _ in _sent(posthog, "$mcp_initialize")] == [USER]
     assert [user for user, _ in _sent(posthog, "$mcp_tools_list")] == [USER]
+
+
+async def test_callers_on_the_2026_protocol_never_share_a_session(
+    mocker: pytest_mock.MockerFixture, posthog: mock.MagicMock
+):
+    """A 2026-07-28 client sends no `initialize`, so nothing mints it a
+    session. Two people's calls must not be counted as one session."""
+
+    def caller_of(scope: dict[str, Any]) -> VerifiedCredential:
+        token = dict(scope["headers"])[b"authorization"].decode().split()[-1]
+        auth = APIAuthorizationInfo(
+            user_id=token, scopes=[], type="api_key", created_at=datetime.now(UTC)
+        )
+        return VerifiedCredential(credential=token, auth=auth)
+
+    async def tenanted(self: object, token: str) -> TenantedAccessToken:
+        return TenantedAccessToken(
+            token=token, client_id=token, scopes=[], organization_id="org-1"
+        )
+
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.verified_credential", side_effect=caller_of
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        tenanted,
+    )
+    mount = MCPMount()
+
+    async with mount.running():
+        for user in ("user-a", "user-b"):
+            async with (
+                httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=mount),
+                    headers={"Authorization": f"Bearer {user}"},
+                ) as http,
+                Client(
+                    streamable_http_client("https://mcp.agpt.co/", http_client=http)
+                ) as client,
+            ):
+                assert client.protocol_version == "2026-07-28"
+                await client.list_tools()
+
+    sent = _sent(posthog, "$mcp_tools_list")
+    assert {user for user, _ in sent} == {"user-a", "user-b"}
+    for _, properties in sent:
+        assert properties["$mcp_protocol_version"] == "2026-07-28"
+        assert "$session_id" not in properties
 
 
 def test_analytics_that_fail_to_start_leave_the_mcp_endpoint_up(

@@ -1,12 +1,11 @@
 """Every tool call is its own Sentry transaction in its turn's trace, so a
 turn's transaction stays bounded however many tools the turn runs."""
 
-from unittest.mock import MagicMock
-
 import pytest
 import sentry_sdk
 from prisma.errors import ClientNotConnectedError
 
+from backend.copilot.tools._test_data import mock_session
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.models import ErrorResponse
 from backend.util import tracing
@@ -40,7 +39,7 @@ async def test_a_tool_call_is_a_child_transaction_of_its_turn(sentry_transaction
 
     with tracing.start_transaction("copilot.turn", "copilot.turn") as turn:
         await _tool(body).execute(
-            "u1", MagicMock(session_id="s1", external_caller=False), "call-1"
+            "u1", mock_session(session_id="s1", external_caller=False), "call-1"
         )
 
     call, outer = sentry_transactions
@@ -60,7 +59,7 @@ async def test_a_tool_that_raises_fails_its_transaction(sentry_transactions):
     async def body():
         raise RuntimeError("tool crashed")
 
-    result = await _tool(body).execute("u1", MagicMock(session_id="s1"), "call-2")
+    result = await _tool(body).execute("u1", mock_session(session_id="s1"), "call-2")
 
     assert result.success is False
     [call] = sentry_transactions
@@ -80,7 +79,7 @@ async def test_only_a_query_without_a_connection_is_reported_as_an_error(
         raise error
 
     sentry = mocker.patch("backend.copilot.tools.base.sentry_sdk")
-    result = await _tool(body).execute("u1", MagicMock(session_id="s1"), "call-3")
+    result = await _tool(body).execute("u1", mock_session(session_id="s1"), "call-3")
 
     assert result.success is False
     sentry.capture_exception.assert_not_called()

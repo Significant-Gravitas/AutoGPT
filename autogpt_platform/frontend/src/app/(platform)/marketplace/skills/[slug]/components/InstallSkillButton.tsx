@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { resolveExpertAvatarUrl } from "@/components/molecules/ExpertAvatar/helpers";
 
 export const MENU_LABEL = "Install for an expert";
 
@@ -113,7 +114,10 @@ export function ExpertInstallMenu({
           >
             <Avatar className="h-6 w-6">
               {expert.avatar_url ? (
-                <AvatarImage src={expert.avatar_url} alt="" />
+                <AvatarImage
+                  src={resolveExpertAvatarUrl(expert.avatar_url)}
+                  alt=""
+                />
               ) : null}
               <AvatarFallback>{expert.name}</AvatarFallback>
             </Avatar>

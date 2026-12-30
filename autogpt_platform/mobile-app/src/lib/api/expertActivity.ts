@@ -50,6 +50,10 @@ export interface ScheduleInfo {
   name: string;
   next_run_time: string;
   expert_id?: string | null;
+  /** Set on a follow-up that is one fire time of a routine. */
+  routine_id?: string | null;
+  /** The zone the job's times are kept in, fixed when it was set up. */
+  timezone?: string;
 }
 
 /** The fields of the full `Expert` from `GET /experts/{id}` the app reads. */
@@ -128,7 +132,7 @@ export function listFollowupSchedules() {
   return apiRequest<ScheduleInfo[]>("/api/schedules/followups");
 }
 
-/** Undoes the expert-wide pause; there is no route to pause one routine. */
+/** Undoes the expert-wide pause; `routines.ts` switches one routine on or off. */
 export function resumeExpertSchedules(expertID: string) {
   return apiRequest<ExpertDetail>(
     `/api/experts/${encodeURIComponent(expertID)}/schedules/resume`,

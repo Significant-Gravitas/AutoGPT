@@ -137,6 +137,9 @@ HUNG_TOOL_CAP_SECONDS = 2 * 60 * 60
 # and force-released by mark_session_completed on cancel/error.
 STREAM_LOCK_PREFIX = "copilot:stream:lock:"
 
+# The error a turn ends with when the user stopped it.
+CANCELLED_MESSAGE = "Operation cancelled"
+
 
 def step_card_id(user_id: str, node_exec_id: str) -> str:
     """Derived from the step alone, so the run page, Home and a stopped run
@@ -226,3 +229,10 @@ def is_transient_assistant_error(category: str, content: str) -> bool:
     if is_request_too_large_text(content):
         return False
     return category in _TRANSIENT_ERROR_CATEGORIES or is_transient_api_error(content)
+
+
+# A chat on someone's computer is for the person who started it.
+ANOTHER_PERSONS_COMPUTER = (
+    "This chat runs on the computer of the person who started it, so only they "
+    "can send messages in it."
+)

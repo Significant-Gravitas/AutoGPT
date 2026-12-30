@@ -98,6 +98,7 @@ describe("AccountMenu", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
   });
 
   test("renders user name and email when loaded", () => {
@@ -183,7 +184,8 @@ describe("AccountMenu", () => {
     expect(getFallbackSVG(trigger)).toBe(getFallbackSVG(reference.container));
   });
 
-  test("renders the organization switcher header trigger", () => {
+  test("keeps account details without an organization trigger when the flag is off", () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     render(
       <AccountMenu
         userName="Ada"
@@ -192,7 +194,12 @@ describe("AccountMenu", () => {
       />,
     );
 
-    expect(screen.getByTestId("account-menu-org-trigger")).toBeDefined();
+    expect(screen.getByText("Ada")).toBeDefined();
+    expect(screen.getByTestId("account-menu-user-email").textContent).toBe(
+      "ada@example.com",
+    );
+    expect(screen.queryByTestId("account-menu-org-trigger")).toBeNull();
+    expect(screen.queryByTestId("account-menu-org-popover")).toBeNull();
   });
 
   test("renders the agent activity row trigger", () => {

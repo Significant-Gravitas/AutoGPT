@@ -81,7 +81,7 @@ const EXEMPT_ARTWORK: Record<string, string> = {
     '[data-slot="avatar-fallback"] > svg',
   "src/app/(platform)/copilot/components/RenderUI/components/ChartCanvas.tsx":
     ".recharts-wrapper",
-  "src/app/(platform)/team/[expertId]/components/ExpertOverview/components/ActivityChart.tsx":
+  "src/app/(platform)/experts/[expertId]/components/ExpertOverview/components/ActivityChart.tsx":
     ".recharts-wrapper",
 };
 

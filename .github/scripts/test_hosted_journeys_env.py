@@ -50,6 +50,16 @@ class HostedJourneysEnvTests(unittest.TestCase):
         self.assertTrue(all(isinstance(v, bool) for v in flags.values()))
         self.assertNotIn("copilot-tier-stripe-prices", flags)
 
+    def test_organizations_are_left_to_admin_grants(self):
+        # A forced SHOW_ORG_SETTINGS, on or off, decides for every account
+        # before an admin's grant is read, and the organizations journeys turn
+        # organizations on for one account with a grant.
+        flags = json.loads(DEFAULT_FLAGS_FILE.read_text(encoding="utf-8"))
+        lines = hosted_env_lines(flags)
+        self.assertFalse(
+            [line for line in lines if "SHOW_ORG_SETTINGS" in line], lines
+        )
+
     def test_the_plans_are_priced_with_the_fake_stripes_prices(self):
         settings = dict(line.split("=", 1) for line in hosted_env_lines({}))
         prices = json.loads(settings[PRICES_ENV])

@@ -137,7 +137,7 @@ class GithubListBranchesBlock(Block):
         branches: list[GithubListBranchesBlock.Output.BranchItem] = [
             {
                 "name": branch["name"],
-                "url": f"https://github.com/{repo_path}/tree/{branch['name']}",
+                "url": f"https://github.com/{repo_path}/tree/{quote(branch['name'], safe='/')}",
             }
             for branch in data
         ]
@@ -278,7 +278,6 @@ class GithubDeleteBranchBlock(Block):
             test_mock={
                 "delete_branch": lambda *args, **kwargs: "Branch deleted successfully"
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

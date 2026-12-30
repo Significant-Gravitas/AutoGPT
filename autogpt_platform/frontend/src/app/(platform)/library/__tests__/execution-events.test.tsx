@@ -30,6 +30,9 @@ function makeAgent(index: number): LibraryAgent {
     id: `agent-${index}`,
     graph_id: `graph-${index}`,
     name: `Workflow ${index}`,
+    // The events below carry no organization, so the workflows have none.
+    organization_id: null,
+    team_id: null,
   };
 }
 

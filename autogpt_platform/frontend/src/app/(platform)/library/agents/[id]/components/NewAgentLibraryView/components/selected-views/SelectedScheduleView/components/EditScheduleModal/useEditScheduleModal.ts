@@ -3,6 +3,7 @@
 import { getGetV1ListGraphExecutionsQueryKey } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { usePatchV1UpdateExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
@@ -35,6 +36,9 @@ export function useEditScheduleModal(
   const { toast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState(() => formFromSchedule(schedule));
+  // A timing is sent only once the user set it: the scheduler builds the runs
+  // again from what it gets, so a rename must not send the old one back.
+  const [timingEdited, setTimingEdited] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
   const scheduleKeys = useEditScheduleKeys({ agent, schedule, isOpen });
 
@@ -42,11 +46,17 @@ export function useEditScheduleModal(
     setForm((current) => ({ ...current, ...fields }));
   }
 
+  function updateTiming(fields: Partial<EditScheduleForm>) {
+    update(fields);
+    setTimingEdited(true);
+  }
+
   // The dialog stays mounted while the selected schedule changes, so the form
   // reloads from whichever schedule is current each time it opens.
   function handleOpenChange(open: boolean) {
     if (open) {
       setForm(formFromSchedule(schedule));
+      setTimingEdited(false);
       setErrors({});
       scheduleKeys.start();
     }
@@ -55,6 +65,10 @@ export function useEditScheduleModal(
 
   const { mutate: updateSchedule, isPending } =
     usePatchV1UpdateExecutionSchedule({
+      request: getTenantRequestInit(
+        schedule.organization_id ?? null,
+        schedule.team_id ?? null,
+      ),
       mutation: {
         onSuccess: async () => {
           invalidateAllScheduleQueries(queryClient, graphId);
@@ -97,7 +111,9 @@ export function useEditScheduleModal(
       scheduleId: schedule.id,
       data: {
         name: form.name,
-        ...(form.canEditTiming ? { cron: buildCron(form) } : {}),
+        ...(form.canEditTiming && timingEdited
+          ? { cron: buildCron(form) }
+          : {}),
         ...(credentials ? { credentials } : {}),
       },
     });
@@ -111,11 +127,11 @@ export function useEditScheduleModal(
     canEditTiming: form.canEditTiming,
     recurrenceLabel: safeHumanizeCronExpression(schedule.cron),
     repeat: form.repeat,
-    setRepeat: (repeat: string) => update({ repeat }),
+    setRepeat: (repeat: string) => updateTiming({ repeat }),
     selectedDays: form.selectedDays,
-    setSelectedDays: (selectedDays: string[]) => update({ selectedDays }),
+    setSelectedDays: (selectedDays: string[]) => updateTiming({ selectedDays }),
     time: form.time,
-    setTime: (time: string) => update({ time }),
+    setTime: (time: string) => updateTiming({ time }),
     errors,
     repeatOptions: REPEAT_OPTIONS,
     dayItems: DAY_ITEMS,

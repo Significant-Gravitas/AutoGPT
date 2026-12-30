@@ -54,7 +54,7 @@ function WorkflowsMovedActions({ onDismiss }: Pick<Props, "onDismiss">) {
       <div className="flex flex-col gap-2 sm:flex-row-reverse">
         <Button
           as="NextLink"
-          href="/team/autopilot?tab=workflows"
+          href="/experts/autopilot?tab=workflows"
           onClick={onDismiss}
           rightIcon={<Icon icon={ArrowRight02Icon} size={18} aria-hidden />}
         >

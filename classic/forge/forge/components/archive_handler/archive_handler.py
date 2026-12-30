@@ -13,6 +13,7 @@ from forge.agent.protocols import CommandProvider, DirectiveProvider
 from forge.command import Command, command
 from forge.file_storage.base import FileStorage
 from forge.models.json_schema import JSONSchema
+from forge.permissions import GitData
 from forge.utils.exceptions import CommandExecutionError
 
 logger = logging.getLogger(__name__)
@@ -119,25 +120,22 @@ class ArchiveHandlerComponent(
 
         file_count = 0
         total_size = 0
+        contents: list[tuple[Path, Path]] = []
+        for source in source_paths:
+            source_path = self.workspace.get_path(source)
+            for path in (source_path, *source_path.rglob("*")):
+                if path != full_output and not self.workspace.is_protected(path):
+                    contents.append((path, source / path.relative_to(source_path)))
 
         try:
             if archive_type == "zip":
                 with zipfile.ZipFile(full_output, "w", zipfile.ZIP_DEFLATED) as zf:
-                    for source in source_paths:
-                        source_path = self.workspace.get_path(source)
-                        if source_path.is_file():
-                            zf.write(source_path, source)
+                    for path, name in contents:
+                        # This would pack what a link leads to
+                        if path.is_file() and self.workspace.can_use(path):
+                            zf.write(path, name)
                             file_count += 1
-                            total_size += source_path.stat().st_size
-                        elif source_path.is_dir():
-                            for file in source_path.rglob("*"):
-                                if file.is_file():
-                                    arcname = str(
-                                        Path(source) / file.relative_to(source_path)
-                                    )
-                                    zf.write(file, arcname)
-                                    file_count += 1
-                                    total_size += file.stat().st_size
+                            total_size += path.stat().st_size
             else:
                 # Tar formats
                 mode = "w"
@@ -147,17 +145,11 @@ class ArchiveHandlerComponent(
                     mode = "w:bz2"
 
                 with tarfile.open(full_output, mode) as tf:
-                    for source in source_paths:
-                        source_path = self.workspace.get_path(source)
-                        tf.add(source_path, arcname=source)
-                        if source_path.is_file():
+                    for path, name in contents:
+                        tf.add(path, name, recursive=False)
+                        if path.is_file():
                             file_count += 1
-                            total_size += source_path.stat().st_size
-                        else:
-                            for file in source_path.rglob("*"):
-                                if file.is_file():
-                                    file_count += 1
-                                    total_size += file.stat().st_size
+                            total_size += path.stat().st_size
 
             archive_size = full_output.stat().st_size
             compression_ratio = (
@@ -240,13 +232,8 @@ class ArchiveHandlerComponent(
         try:
             if archive_type == "zip":
                 with zipfile.ZipFile(full_archive, "r") as zf:
-                    # Security check for zip slip attack
                     for name in zf.namelist():
-                        member_path = (full_dest / name).resolve()
-                        if not str(member_path).startswith(str(full_dest.resolve())):
-                            raise CommandExecutionError(
-                                f"Unsafe archive: '{name}' extracts outside dest"
-                            )
+                        self._check_name(full_dest, name)
 
                     # Check total uncompressed size
                     total_size = sum(info.file_size for info in zf.infolist())
@@ -272,20 +259,15 @@ class ArchiveHandlerComponent(
                     mode = "r:bz2"
 
                 with tarfile.open(full_archive, mode) as tf:
-                    # Security check for path traversal
                     for member in tf.getmembers():
-                        member_path = (full_dest / member.name).resolve()
-                        if not str(member_path).startswith(str(full_dest.resolve())):
-                            raise CommandExecutionError(
-                                f"Unsafe archive: '{member.name}' extracts outside dest"
-                            )
+                        self._check_name(full_dest, member.name)
 
                     if members:
                         for member in members:
-                            tf.extract(member, full_dest)
+                            tf.extract(member, full_dest, filter=self._check_member)
                             extracted_count += 1
                     else:
-                        tf.extractall(full_dest)
+                        tf.extractall(full_dest, filter=self._check_member)
                         extracted_count = len(tf.getmembers())
             else:
                 raise CommandExecutionError(
@@ -305,6 +287,44 @@ class ArchiveHandlerComponent(
             raise CommandExecutionError(f"Invalid or corrupted archive: {e}")
         except Exception as e:
             raise CommandExecutionError(f"Extraction failed: {e}")
+
+    def _check_name(self, destination: Path, name: str) -> None:
+        """Make sure that something in an archive may go where its name says."""
+        if ".." in Path(name).parts:
+            # Not every format resolves this in the same way
+            raise CommandExecutionError(f"Unsafe archive: there is '..' in '{name}'")
+        self._check_target(destination, name)
+
+    def _check_target(self, destination: Path, name: str) -> None:
+        target = (destination / name).resolve()
+        if not target.is_relative_to(destination):
+            raise CommandExecutionError(
+                f"Unsafe archive: '{name}' extracts outside dest"
+            )
+        if self.workspace.is_protected(destination / name):
+            raise CommandExecutionError(f"Unsafe archive: '{name}' is protected")
+        git_data = GitData(self.workspace.root)
+        if git_data.is_named_in(Path(name)) or (
+            git_data.includes(target) and not git_data.includes(destination)
+        ):
+            # The permission to extract an archive doesn't say that it has this in it
+            raise CommandExecutionError(
+                f"Unsafe archive: Git runs programs that are set up in '{name}'"
+            )
+
+    def _check_member(self, member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
+        """Check something in a tar archive right before it is extracted.
+
+        By then, there can be links from the same archive.
+        """
+        names = [member.name]
+        if member.islnk():
+            names.append(member.linkname)
+        elif member.issym():
+            names.append(os.path.join(os.path.dirname(member.name), member.linkname))
+        for name in names:
+            self._check_target(Path(path), name)
+        return tarfile.data_filter(member, path)
 
     @command(
         ["list_archive", "archive_contents"],

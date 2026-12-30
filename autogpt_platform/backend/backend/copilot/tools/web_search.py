@@ -32,11 +32,11 @@ from typing import Any
 from openai import AsyncOpenAI
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion
-from prisma.enums import APIKeyPermission
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.credit_billing import tool_spend_refusal
 from backend.copilot.model import ChatSession
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.token_tracking import persist_and_record_usage
 
 from .base import BaseTool
@@ -76,11 +76,6 @@ class WebSearchTool(BaseTool):
     @property
     def name(self) -> str:
         return "web_search"
-
-    @property
-    def allow_external_use(self):
-        # Each call bills the platform's OpenRouter account.
-        return True, [APIKeyPermission.USE_TOOLS]
 
     @property
     def spends_platform_money(self) -> bool:
@@ -153,6 +148,8 @@ class WebSearchTool(BaseTool):
     ) -> ToolResponseBase:
         query = (query or "").strip()
         session_id = session.session_id if session else None
+        # Research reads many pages by itself, and costs about a hundred times as much.
+        deep = deep and not (session and is_unwatched_run(session))
         if not query:
             return ErrorResponse(
                 message="Please provide a non-empty search query.",
@@ -177,7 +174,7 @@ class WebSearchTool(BaseTool):
             ).from_outside()
 
         # Billed to the platform's key whoever pays for the turn's model.
-        if refusal := await tool_spend_refusal(user_id):
+        if refusal := await tool_spend_refusal(user_id, session.organization_id):
             return ErrorResponse(
                 message=f"Web search is unavailable: {refusal}",
                 error="usage_limit",

@@ -11,7 +11,8 @@ import {
   copilotStreamHandler,
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
-import { screen, waitFor, within } from "@testing-library/react";
+import { openPersonalOrg } from "@/tests/integrations/trial-fixtures";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UIMessageChunk } from "ai";
 import { http, HttpResponse } from "msw";
@@ -42,13 +43,16 @@ vi.mock("@/services/environment", async (importActual) => {
   };
 });
 
-vi.mock("../helpers", async (importActual) => {
-  const actual = await importActual<typeof import("../helpers")>();
-  return {
-    ...actual,
-    getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
-  };
-});
+const tokenAnswer = vi.hoisted(() => ({
+  current: { token: "test-token" } as Awaited<
+    ReturnType<typeof import("@/lib/auth/actions").getWebSocketToken>
+  >,
+}));
+
+vi.mock("@/lib/auth/actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/actions")>()),
+  getWebSocketToken: async () => tokenAnswer.current,
+}));
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
@@ -84,6 +88,7 @@ beforeEach(() => {
   useCopilotUIStore.setState({ initialPrompt: null });
   window.localStorage.clear();
   flagState.billing = false;
+  tokenAnswer.current = { token: "test-token" };
 });
 
 afterEach(() => {
@@ -414,8 +419,36 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
       );
     }
 
+    it("says so at once while it isn't known whose plan it is, and offers no upgrade yet", async () => {
+      flagState.billing = true;
+      server.use(
+        getGetV2ListChatConnectionsMockHandler200({
+          offers: [platformOffer()],
+        }),
+      );
+
+      renderHost();
+      server.use(usageLimitAdmission());
+      await typeAndSend("over the cap");
+
+      const dialog = await screen.findByRole("dialog");
+      expect(
+        await within(dialog).findByText("Pro · daily usage reached"),
+      ).toBeDefined();
+      expect(
+        within(dialog).queryByRole("button", { name: /upgrade/i }),
+      ).toBeNull();
+
+      act(() => openPersonalOrg());
+
+      expect(
+        await within(dialog).findByRole("button", { name: /upgrade to max/i }),
+      ).toBeDefined();
+    });
+
     it("keeps the plan dialog for our cap and offers the linked subscription beside the upgrade", async () => {
       flagState.billing = true;
+      openPersonalOrg();
       let switchedTo: unknown = null;
       server.use(
         getGetV2ListChatConnectionsMockHandler200({
@@ -471,6 +504,7 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
 
     it("offers nothing to continue on when the platform is the only connection", async () => {
       flagState.billing = true;
+      openPersonalOrg();
       server.use(
         getGetV2ListChatConnectionsMockHandler200({
           offers: [platformOffer()],
@@ -646,3 +680,29 @@ describe.each(STREAM_PATHS)(
     }, 15_000);
   },
 );
+
+// The stream runtime's retry and give-up timing is proven in turnRuntime.test.ts.
+describe("on the AI SDK path, a token the server cannot mint", () => {
+  beforeEach(() => {
+    streamPath.runtime = false;
+  });
+
+  it("asks to send again instead of signing the user out", async () => {
+    tokenAnswer.current = {
+      token: null,
+      error: "connection timeout",
+      retryable: true,
+    };
+
+    renderHost();
+    await typeAndSend("hi");
+
+    expect(
+      await screen.findByText(/server had a problem/i, undefined, {
+        timeout: 5000,
+      }),
+    ).toBeDefined();
+    expect(screen.queryByText(/signed out/i)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+  });
+});
