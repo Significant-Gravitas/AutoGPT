@@ -3,12 +3,13 @@ Postgres and Redis: all or nothing, asked and refused as in a new setup."""
 
 import asyncio
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from prisma.models import OrgCustomerSetup
 
-from backend.api.features.orgs import customer_setup_move
+from backend.api.features.orgs import customer_setup_admin, customer_setup_move
 from backend.api.request_path import customer_setup_test
 from backend.api.request_path.customer_setup_test import (
     BARE,
@@ -226,20 +227,23 @@ async def test_an_organization_chosen_for_the_address_before_stays_behind(
 
 
 async def test_the_record_names_both_accounts_and_no_address(shop: Shop) -> None:
-    first, buyer, nobody = shop.buyer(), shop.buyer(), shop.buyer()
+    first, bystander, nobody = shop.buyer(), shop.buyer(), shop.buyer()
     setup = (await shop.saved(first))["pending"]
-    await shop.sign_in(first, proven=False)
-    await shop.sign_in(buyer, proven=False)
-    await _move(shop, setup, buyer, confirmed_account_id=buyer)
+    await shop.sign_in(first)
+    await shop.sign_in(bystander, proven=False)
+    named = {"organization_name": "Acme", "confirmed_account_id": bystander}
+    await _move(shop, setup, bystander, **named)
+    # The account at that address never proved it, so it had nothing to lose.
     await _move(shop, setup, nobody)
 
     records = await prisma.auditlog.find_many(
         where={"entityId": setup["id"], "action": "org_customer_setup.move"},
         order={"createdAt": "asc"},
     )
+    acme = {"organization_named": True, "organization_id": None}
     assert [(r.actorUserId, r.afterJson) for r in records] == [
-        (shop.staff, {"from_user_id": first, "to_user_id": buyer}),
-        (shop.staff, {"from_user_id": buyer, "to_user_id": None}),
+        (shop.staff, {"from_user_id": first, "to_user_id": bystander, **acme}),
+        (shop.staff, {"from_user_id": None, "to_user_id": None, **acme}),
     ]
     assert "@" not in str([(r.beforeJson, r.afterJson) for r in records])
 
@@ -275,12 +279,14 @@ async def test_the_customer_signing_in_meanwhile_keeps_it_or_finds_it_gone(
     lates = (await shop.saved(late, organization_name=named))["pending"]
     held = asyncio.Event()
     others: list[asyncio.Task[Any]] = []
+    held_back_by: list[str | None] = []
     hold = customer_setup_move.hold_setup
 
     async def hold_then_they_sign_in(tx: Any, setup_id: str) -> Any:
         found = await hold(tx, setup_id)
         held.set()
-        await _until(tx, lambda: bool(others) and others[0].done())
+        waited = await _until(tx, lambda: bool(others) and others[0].done())
+        held_back_by.append(waited)
         return found
 
     with monkeypatch.context() as racing:
@@ -289,6 +295,8 @@ async def test_the_customer_signing_in_meanwhile_keeps_it_or_finds_it_gone(
             _move(shop, setup, buyer), held, lambda: shop.sign_in(first), others
         )
     assert moved.status_code == 200, moved.text
+    # The setup's row, which the move holds until it is written.
+    assert held_back_by == ["transactionid"]
     assert await shop.orgs(first) == []
     assert await shop.can_create(first) is False
     assert await shop.waiting(buyer) is not None
@@ -307,6 +315,167 @@ async def test_the_customer_signing_in_meanwhile_keeps_it_or_finds_it_gone(
     assert refused.status_code == (409 if named is None else 404)
     assert await shop.can_create(late) is True
     assert len(await shop.orgs(late)) == (0 if named is None else 1)
+
+
+async def test_what_somebody_saves_meanwhile_isnt_written_over(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between the move's look at the setup and its write, another member of staff
+    gives it a new name and more seats."""
+    first, buyer = shop.buyer(), shop.buyer()
+    setup = (await shop.saved(first, organization_name="Acme"))["pending"]
+    settle = customer_setup_move.settle
+
+    async def settle_then_it_is_saved(*args: Any, **kwargs: Any) -> Any:
+        place = await settle(*args, **kwargs)
+        changed = await shop.change(setup, organization_name="Globex", seats=8)
+        assert changed.status_code == 200, changed.text
+        return place
+
+    with monkeypatch.context() as meanwhile:
+        meanwhile.setattr(customer_setup_move, "settle", settle_then_it_is_saved)
+        refused = await _move(shop, setup, buyer)
+
+    assert refused.status_code == 409
+    assert "changed while it was being moved" in refused.json()["detail"]
+    assert await shop.waiting(buyer) is None
+    waiting = await shop.waiting(first)
+    assert waiting and (waiting["organization_name"], waiting["seats"]) == ("Globex", 8)
+    # Looked at again, it moves as it is now.
+    moved = (await _move(shop, setup, buyer)).json()["pending"]
+    assert (moved["organization_name"], moved["seats"]) == ("Globex", 8)
+
+
+@pytest.mark.parametrize("doing", ["saved", "canceled"])
+async def test_what_was_meant_for_the_address_before_doesnt_reach_the_next(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, doing: str
+) -> None:
+    """It is moved between another member of staff's look at it and their write: a
+    save would put an organization of the account before on it, where it could never
+    start, and a cancel would take it from the new address."""
+    first, buyer = await _team_owner(shop, "Acme"), shop.buyer()
+    (acme,) = await shop.orgs(first)
+    setup = await shop.saved_not_applied(
+        first, organization_name="Globex", create_another=True
+    )
+    url = f"{SETUPS}/{setup['id']}"
+    name = "settle" if doing == "saved" else "waiting_setup"
+    looks = getattr(customer_setup_admin, name)
+
+    async def looks_then_it_is_moved(*args: Any, **kwargs: Any) -> Any:
+        found = await looks(*args, **kwargs)
+        moved = await _move(shop, setup, buyer)
+        assert moved.status_code == 200, moved.text
+        return found
+
+    terms = {
+        "tier": "MAX",
+        "seats": 8,
+        "organization_id": acme["org_id"],
+        "confirmed_account_id": first,
+    }
+    with monkeypatch.context() as meanwhile:
+        meanwhile.setattr(customer_setup_admin, name, looks_then_it_is_moved)
+        refused = (
+            await shop.send(shop.staff, "PUT", url, json=terms)
+            if doing == "saved"
+            else await shop.send(shop.staff, "DELETE", url)
+        )
+
+    assert refused.status_code == 409, refused.text
+    waiting = await shop.waiting(buyer)
+    assert waiting and (waiting["organization_id"], waiting["seats"]) == (None, 3)
+    await shop.sign_in(buyer)
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
+    assert [_plan(org) for org in await shop.orgs(first)] == [BARE]
+
+
+async def test_one_of_an_account_that_cant_sign_in_any_more_is_moved_not_changed(
+    shop: Shop,
+) -> None:
+    first, buyer = shop.buyer(), shop.buyer()
+    setup = (await shop.saved(first))["pending"]
+    await shop.sign_in(first)
+    await prisma.authuser.delete(where={"id": first})
+
+    changed = await shop.change(setup, seats=8)
+    assert changed.status_code == 409
+    assert "can't sign in any more" in changed.json()["detail"]
+    row = await _row(setup)
+    assert (row.seats, row.claimedByUserId) == (3, first)
+
+    moved = await _move(shop, setup, buyer)
+    assert moved.json()["pending"]["state"] == "no_account"
+
+
+@pytest.mark.parametrize("claimed", [True, False])
+async def test_a_move_gives_the_same_account_no_access_back(
+    shop: Shop, claimed: bool
+) -> None:
+    """Theirs was taken back, claimed or not, and they have a new address since. Staff
+    give it again, on its own."""
+    buyer, renamed = shop.buyer(), shop.buyer()
+    if claimed:
+        setup = (await shop.saved(buyer))["pending"]
+        await shop.sign_in(buyer)
+    else:
+        await shop.sign_in(buyer)
+        setup = await shop.saved_not_applied(buyer)
+    await shop.switch_access(buyer, on=False)
+    await _now_at(buyer, renamed)
+
+    moved = await _move(shop, setup, renamed, confirmed_account_id=buyer)
+
+    assert moved.json()["pending"]["state"] == "access_revoked"
+    assert await prisma.orgaccessgrant.find_unique(where={"userId": buyer}) is None
+    again = await shop.change(setup, organization_name="Acme")
+    assert again.json()["organization_created"] is True
+
+
+@pytest.mark.parametrize("banned", [True, False])
+async def test_a_stop_stays_for_an_account_that_gets_nothing(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, banned: bool
+) -> None:
+    first, buyer = shop.buyer(), shop.buyer()
+    setup = (await shop.saved(first))["pending"]
+    await shop.sign_in(first)
+    await shop.switch_access(first, on=False)
+    await shop.sign_in(buyer)
+    monkeypatch.setattr(
+        customer_setup_move, "is_user_refused", AsyncMock(return_value=banned)
+    )
+
+    moved = await _move(shop, setup, buyer, confirmed_account_id=buyer)
+
+    state = "access_revoked" if banned else "organization"
+    assert moved.json()["pending"]["state"] == state
+
+
+@pytest.mark.parametrize("claimed", [True, False])
+async def test_the_organization_chosen_stays_chosen_for_the_same_account(
+    shop: Shop, claimed: bool
+) -> None:
+    buyer, renamed = await _team_owner(shop, "Acme", "Beta"), shop.buyer()
+    _, beta = await shop.orgs(buyer)
+    setup = await shop.saved_not_applied(buyer, organization_id=beta["org_id"])
+    if claimed:
+        await prisma.orgcustomersetup.update(
+            where={"id": setup["id"]}, data={"claimedByUserId": buyer}
+        )
+    await _now_at(buyer, renamed)
+
+    # Two could take it, and nobody is asked which.
+    moved = (await _move(shop, setup, renamed, confirmed_account_id=buyer)).json()
+
+    assert moved["organization"]["org_id"] == beta["org_id"]
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [BARE, WHOLE]
+
+
+async def _now_at(user_id: str, address: str) -> None:
+    """They confirmed a new address, which the frontend's change of it writes to both."""
+    email = f"{address}@example.com"
+    await prisma.authuser.update(where={"id": user_id}, data={"email": email})
+    await prisma.user.update(where={"id": user_id}, data={"email": email})
 
 
 async def test_only_staff_move_one(shop: Shop) -> None:

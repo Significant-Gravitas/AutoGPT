@@ -2042,6 +2042,8 @@ async def test_an_account_is_confirmed_first_whatever_it_signs_in_with(
 
     account = asked["choice"]["account"]
     assert (account["id"], account["sign_in_methods"]) == (buyer, methods)
+    # The address that was typed: nothing to say about it.
+    assert account["email_now"] is None
     assert datetime.fromisoformat(account["last_signed_in_at"]) == seen
     assert account["created_at"]
     assert wrong["choice"] == asked["choice"]
@@ -2150,8 +2152,12 @@ async def test_the_account_that_claimed_a_setup_is_asked_about_too(
 
     for wrong in (None, other):
         body = {**named, "confirmed_account_id": wrong}
-        asked = await shop.send(shop.staff, "PUT", url, json=body)
-        assert asked.json()["choice"]["account"]["id"] == buyer
+        asked = (await shop.send(shop.staff, "PUT", url, json=body)).json()
+        account = asked["choice"]["account"]
+        assert (account["id"], account["email_now"]) == (
+            buyer,
+            f"{buyer}-old@example.com",
+        )
     row = await prisma.orgcustomersetup.find_unique_or_raise(where={"id": setup["id"]})
     assert (row.seats, row.accessRevoked) == (3, stopped)
     grant = await prisma.orgaccessgrant.find_unique(where={"userId": buyer})

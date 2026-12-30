@@ -33449,6 +33449,11 @@
               { "type": "null" }
             ],
             "title": "Last Signed In At"
+          },
+          "email_now": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Email Now",
+            "description": "The address it signs in with, when it has claimed the setup and that isn't the setup's any more."
           }
         },
         "type": "object",
@@ -40080,7 +40085,7 @@
               { "type": "null" }
             ],
             "title": "Organization Id",
-            "description": "An organization of the new address's account. One chosen for the address before never goes along."
+            "description": "An organization of the new address's account. One chosen before stays chosen only if it is that account's."
           },
           "create_another": {
             "type": "boolean",
