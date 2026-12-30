@@ -8,7 +8,7 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from fastapi.testclient import TestClient
 
 from backend.api.features.experts import avatar_routes
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 
 
 def test_generation_requires_authentication():

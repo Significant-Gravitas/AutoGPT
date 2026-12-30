@@ -161,6 +161,51 @@ export function readCookieConsentIdentity(
   return values.map(identifyAnswer).join("|");
 }
 
+/**
+ * When the visitor gave the stored answer whose marketing choice is
+ * `marketing`: the top-level `utc` (epoch milliseconds) of the latest copy
+ * that makes that choice, so a stale copy lends the answer no time of its
+ * own. Null when none has one, as for "-1" and the legacy "0", answers
+ * Cookiebot gave for the visitor.
+ */
+export function readCookieConsentAnsweredAt(
+  cookieHeader: string | null | undefined,
+  marketing: boolean,
+): Date | null {
+  const times = readCookieConsentValues(cookieHeader)
+    .filter(
+      (raw) => (parseCookieConsent(raw)?.marketing ?? false) === marketing,
+    )
+    .map(readAnsweredAt)
+    .filter((time): time is number => time !== null);
+  return times.length > 0 ? new Date(Math.max(...times)) : null;
+}
+
+/**
+ * Whether the stored answer is "-1": the visitor is outside every region
+ * Cookiebot's configuration asks in, so it allowed everything without asking.
+ */
+export function isOutOfRegionAnswer(
+  cookieHeader: string | null | undefined,
+): boolean {
+  const values = readCookieConsentValues(cookieHeader);
+  return (
+    values.length > 0 &&
+    values.every((raw) => decodeCookieValue(raw).trim() === NO_CONSENT_REQUIRED)
+  );
+}
+
+// The latest time both a Date and the backend's datetime can hold.
+const LATEST_ANSWER_TIME = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
+function readAnsweredAt(raw: string): number | null {
+  const value = decodeCookieValue(raw).trim();
+  if (!value.startsWith("{") || !value.endsWith("}")) return null;
+  const utc = readTopLevelEntries(value.slice(1, -1))?.get("utc")?.[0];
+  const time = utc === undefined ? Number.NaN : Number(utc);
+  return time > 0 && time <= LATEST_ANSWER_TIME ? time : null;
+}
+
 function readCookieConsentValues(
   cookieHeader: string | null | undefined,
 ): string[] {

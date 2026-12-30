@@ -86,7 +86,6 @@ class PostToPinterestBlock(Block):
             block_type=BlockType.AYRSHARE,
             input_schema=PostToPinterestBlock.Input,
             output_schema=PostToPinterestBlock.Output,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

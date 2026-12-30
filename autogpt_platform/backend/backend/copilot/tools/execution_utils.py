@@ -40,11 +40,47 @@ PAUSED_STATUSES = frozenset(
 STOP_WAITING_STATUSES = TERMINAL_STATUSES | PAUSED_STATUSES
 
 
+def _execution_matches_scope(
+    execution: GraphExecution | None,
+    organization_id: str | None,
+    team_id: str | None,
+) -> bool:
+    if execution is None:
+        return False
+    if organization_id is None and team_id is None:
+        return True
+    return (execution.organization_id, execution.team_id) == (
+        organization_id,
+        team_id,
+    )
+
+
+async def _get_scoped_execution(
+    exec_db: Any,
+    user_id: str,
+    execution_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> GraphExecution | None:
+    execution = await exec_db.get_graph_execution(
+        user_id=user_id,
+        execution_id=execution_id,
+        include_node_executions=False,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+    )
+    if not _execution_matches_scope(execution, organization_id, team_id):
+        return None
+    return execution
+
+
 async def wait_for_execution(
     user_id: str,
     graph_id: str,
     execution_id: str,
     timeout_seconds: int,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> GraphExecution | None:
     """
     Wait for an execution to reach a terminal or paused status using Redis pubsub.
@@ -64,10 +100,12 @@ async def wait_for_execution(
     exec_db = execution_db()
 
     # Quick check — maybe it's already done
-    execution = await exec_db.get_graph_execution(
-        user_id=user_id,
-        execution_id=execution_id,
-        include_node_executions=False,
+    execution = await _get_scoped_execution(
+        exec_db,
+        user_id,
+        execution_id,
+        organization_id,
+        team_id,
     )
     if not execution:
         return None
@@ -90,7 +128,13 @@ async def wait_for_execution(
     try:
         async with asyncio.timeout(timeout_seconds):
             return await _subscribe_and_wait(
-                event_bus, channel_key, user_id, execution_id, exec_db
+                event_bus,
+                channel_key,
+                user_id,
+                execution_id,
+                exec_db,
+                organization_id,
+                team_id,
             )
     except TimeoutError:
         logger.info(f"Timeout waiting for execution {execution_id}")
@@ -98,10 +142,12 @@ async def wait_for_execution(
         logger.error(f"Error waiting for execution: {e}", exc_info=True)
 
     # Return current state on timeout/error
-    return await exec_db.get_graph_execution(
-        user_id=user_id,
-        execution_id=execution_id,
-        include_node_executions=False,
+    return await _get_scoped_execution(
+        exec_db,
+        user_id,
+        execution_id,
+        organization_id,
+        team_id,
     )
 
 
@@ -111,6 +157,8 @@ async def _subscribe_and_wait(
     user_id: str,
     execution_id: str,
     exec_db: Any,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> GraphExecution | None:
     """Wait on execution events for a terminal or paused status.
 
@@ -127,10 +175,8 @@ async def _subscribe_and_wait(
             )
             if event is not None and not stop_event:
                 continue
-            execution = await exec_db.get_graph_execution(
-                user_id=user_id,
-                execution_id=execution_id,
-                include_node_executions=False,
+            execution = await _get_scoped_execution(
+                exec_db, user_id, execution_id, organization_id, team_id
             )
             if stop_event or (execution and execution.status in STOP_WAITING_STATUSES):
                 return execution

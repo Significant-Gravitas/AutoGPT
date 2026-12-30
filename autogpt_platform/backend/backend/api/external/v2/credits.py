@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
 from prisma.enums import APIKeyPermission, SubscriptionTier
 from starlette.concurrency import run_in_threadpool
 
+from backend.api.live_auth import held_spend_view
 from backend.copilot.rate_limit import get_tier_multipliers
 from backend.data.credit import (
     PendingChangeUnknown,
@@ -91,14 +92,18 @@ async def get_transactions(
     user_credit_model = await get_credit_model(auth.user_id, auth.organization_id)
 
     # The history's own cursor, as the internal route pages: a time ceiling
-    # alone skipped the groups that tied on time at a page boundary.
-    history = await user_credit_model.get_transaction_history(
-        user_id=auth.user_id,
-        transaction_count_limit=page.limit,
-        transaction_type=transaction_type,
-        cursor=page.token,
-        viewer_organization_id=auth.organization_id,
-    )
+    # alone skipped the groups that tied on time at a page boundary. A team
+    # organization's charges are read through what the caller's role shows
+    # them: a billing manager gets their money, not what they were for.
+    async with held_spend_view(auth.user_id, auth.organization_id) as view:
+        history = await user_credit_model.get_transaction_history(
+            user_id=auth.user_id,
+            transaction_count_limit=page.limit,
+            transaction_type=transaction_type,
+            cursor=page.token,
+            viewer_organization_id=auth.organization_id,
+            spend_view=view,
+        )
 
     return page.keyset(
         [CreditTransaction.from_internal(t) for t in history.transactions],
@@ -279,6 +284,7 @@ async def get_cost_summary(
         until=until,
         top_runs_limit=top_runs_limit,
         organization_id=auth.organization_id,
+        team_id_restriction=auth.team_id_restriction,
     )
     return AutomationCostSummary.from_internal(summary)
 

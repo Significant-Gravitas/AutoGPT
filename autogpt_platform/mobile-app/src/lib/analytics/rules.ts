@@ -10,6 +10,7 @@ export const EVENTS = {
   expertProfileOpened: "expert_profile_opened",
   hireStarted: "hire_started",
   expertThreadCreated: "expert_thread_created",
+  visualOptionClicked: "visual_option_clicked",
 } as const;
 
 export type AnalyticsEvent = (typeof EVENTS)[keyof typeof EVENTS];

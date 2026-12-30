@@ -117,7 +117,9 @@ that worked, and it removes reach a spawned agent should never quietly have.
 
 **An isolate additionally loses these** (`ISOLATE_DENIED_TOOLS`,
 `tree.py:96`): `post_to_chat_platform`, `schedule_followup`, `schedule_routine`,
-`run_mcp_tool`, `store_skill`, `memory_store`, `add_understanding`.
+`run_mcp_tool`, `store_skill`, `memory_store`, `add_understanding`. It can still
+switch a routine off with `schedule_routine`, because `list_routines` and
+`pause_schedule`, which it keeps, are enough for that.
 
 The asymmetry is the point. A delegate keeps all seven, because it runs under
 its own identity and its own memory — storing what it learned and posting a
@@ -325,8 +327,9 @@ gets steered mid-turn, before anyone sees anything.
 **The guarantee belongs to the explicit read-only tool set, never to the
 default.** A child that merely inherited the default narrowing still holds
 `run_agent`, and `run_block`/`run_agent` reach outward-effecting blocks —
-including arbitrary HTTP through `SendWebRequestBlock` — most of which carry
-no sensitive-action flag. A descent-denied child is not an outward-safe
+including arbitrary HTTP through `SendWebRequestBlock` — and none of them
+pauses for review; only a Human In The Loop step does, when its safe mode is
+on. A descent-denied child is not an outward-safe
 child, and nothing here should be read as saying it is.
 
 Today nothing in the merged code *sets* the taint bit except chat-platform

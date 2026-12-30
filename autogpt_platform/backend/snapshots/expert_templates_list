@@ -10,6 +10,9 @@
     "color": "",
     "credential_count": 0,
     "credential_providers": [],
+    "daily_budget": null,
+    "daily_resets_at": null,
+    "daily_spend": 0,
     "day_one": [
       {
         "description": "Tracks mentions across X, LinkedIn, Reddit, and news.",
@@ -17,6 +20,9 @@
         "title": "Social listening on your brand"
       }
     ],
+    "five_hour_budget": null,
+    "five_hour_resets_at": null,
+    "five_hour_spend": 0,
     "id": "template-1",
     "identity": "You are Maria, a pragmatic marketing specialist.",
     "is_archived": false,
@@ -27,6 +33,7 @@
     "last_run_status": null,
     "learning_paused_at": null,
     "name": "Maria",
+    "organization_id": null,
     "pod_id": null,
     "protected_soul_rules": [
       "The expert discloses that it is AI when acting externally.",
@@ -39,6 +46,7 @@
     "skills": [],
     "source_template_id": null,
     "tagline": "Grows your audience",
+    "team_id": null,
     "voice_preferences": "Direct and concise.",
     "voice_samples": [],
     "weekly_budget": null,

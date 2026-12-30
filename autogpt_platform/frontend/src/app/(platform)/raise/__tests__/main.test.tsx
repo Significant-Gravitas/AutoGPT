@@ -1,3 +1,4 @@
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { getCreateRaisedExpertMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getListCopilotSkillsMockHandler } from "@/app/api/__generated__/endpoints/skills/skills.msw";
 import { getGetV2ListMarketplaceSkillsMockHandler200 } from "@/app/api/__generated__/endpoints/store/store.msw";
@@ -9,7 +10,14 @@ import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import RaisePage from "../page";
 import {
   EMPTY_DRAFT,
@@ -232,7 +240,7 @@ test("skips remaining kit steps, posts null budget and empty attachments, and op
   });
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
 });
@@ -248,7 +256,7 @@ test("refreshes the expert roster before opening the kickoff thread", async () =
 
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
   expect(invalidateRosterMock).toHaveBeenCalledTimes(1);
@@ -299,7 +307,7 @@ test("posts a chosen weekly budget", async () => {
   });
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
 });
@@ -346,23 +354,42 @@ test("unlocks finish after a raise POST fails so the user can retry", async () =
   await waitFor(() => expect(postCount).toBe(2));
 });
 
-test("shows a friendly limit message on 409", async () => {
-  server.use(
-    http.post("/api/proxy/api/experts/raise", () =>
-      HttpResponse.json(
-        { detail: { code: "active_expert_limit", limit: 20 } },
-        { status: 409 },
+test.each([
+  [
+    "on your own",
+    () => {},
+    "Your team is full",
+    "You've reached the limit of active experts. Archive one from your team page to create another.",
+  ],
+  [
+    "in a company",
+    openCompany,
+    "You can't add another expert yet",
+    "Fire one on the Experts page to create another.",
+  ],
+])(
+  "shows a friendly limit message on 409, %s",
+  async (_, open, title, detail) => {
+    open();
+    onTestFinished(leaveCompany);
+    server.use(
+      http.post("/api/proxy/api/experts/raise", () =>
+        HttpResponse.json(
+          { detail: { code: "active_expert_limit", limit: 20 } },
+          { status: 409 },
+        ),
       ),
-    ),
-  );
+    );
 
-  seedAtSkills();
-  renderRaise();
-  await userEvent.click(await screen.findByRole("button", { name: /life/ }));
+    seedAtSkills();
+    renderRaise();
+    await userEvent.click(await screen.findByRole("button", { name: /life/ }));
 
-  expect(await screen.findByText("Your team is full")).toBeDefined();
-  expect(pushMock).not.toHaveBeenCalled();
-});
+    expect(await screen.findByText(title)).toBeDefined();
+    expect(screen.getByText(detail)).toBeDefined();
+    expect(pushMock).not.toHaveBeenCalled();
+  },
+);
 
 test("distinguishes the lifetime limit for created Experts", async () => {
   server.use(
@@ -410,7 +437,7 @@ test("toasts failed attachments and still opens copilot", async () => {
   expect(await screen.findByText(/some tools didn't attach/)).toBeDefined();
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
 });
@@ -542,7 +569,7 @@ test("drops the skills beat and raises from the marketplace step when there is n
   expect(captured).toMatchObject({ weekly_budget: 500, attachments: [] });
   await waitFor(() =>
     expect(pushMock).toHaveBeenCalledWith(
-      "/copilot?expertId=raised-1&kickoff=1",
+      "/copilot?expertId=raised-1&organizationId=__personal__&teamId=__org_home__&kickoff=1",
     ),
   );
 });

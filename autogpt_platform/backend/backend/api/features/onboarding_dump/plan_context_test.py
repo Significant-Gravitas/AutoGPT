@@ -698,7 +698,7 @@ def greeting_client(mocker: MockerFixture) -> MagicMock:
     fake.chat.completions.create = AsyncMock(return_value=completion)
     mocker.patch.object(intro, "get_openai_client", return_value=fake)
     mocker.patch.object(
-        intro, "_fetch_langfuse_prompt", new=AsyncMock(return_value=None)
+        intro, "_fetch_managed_prompt", new=AsyncMock(return_value=None)
     )
     mocker.patch.object(intro, "known_providers", return_value={"gmail": "Email"})
     return fake

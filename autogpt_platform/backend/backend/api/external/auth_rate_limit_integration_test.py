@@ -22,6 +22,7 @@ from backend.api.external import middleware
 from backend.data.auth import api_key
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.redis_client import get_redis_async
+from backend.util.test import join_test_org
 
 
 @pytest_asyncio.fixture
@@ -86,6 +87,7 @@ async def test_successful_requests_do_not_exhaust_budget(
 async def test_all_keys_with_same_head_and_tail_authenticate(stored_key):
     info, plaintext = stored_key
     values = [(info.id, plaintext)]
+    await join_test_org(info.user_id)
     for _ in range(5):
         value = plaintext[:8] + secrets.token_urlsafe(24) + plaintext[-8:]
         hashed, salt = api_key.keysmith.hash_key(value)
@@ -98,6 +100,7 @@ async def test_all_keys_with_same_head_and_tail_authenticate(stored_key):
                 hash=hashed,
                 salt=salt,
                 userId=info.user_id,
+                organizationId="org-test",
                 permissions=[],
             )
         )

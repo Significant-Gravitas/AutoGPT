@@ -2,8 +2,6 @@ from enum import Enum
 from typing import Literal, Optional
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
-from replicate.helpers import FileOutput
 
 from backend.blocks._base import (
     Block,
@@ -13,6 +11,8 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
+from backend.blocks.replicate._helper import run_prediction
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     APIKeyCredentials,
@@ -95,6 +95,8 @@ NANO_BANANA_NEAREST_RATIO = {
 
 
 class AIImageEditorBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
             Literal[ProviderName.REPLICATE], Literal["api_key"]
@@ -213,7 +215,6 @@ class AIImageEditorBlock(Block):
         user_id: str,
         graph_exec_id: str,
     ) -> MediaFileType:
-        client = ReplicateClient(api_token=api_key.get_secret_value())
         model_name = model.api_name
 
         if model in NANO_BANANA_MODELS:
@@ -242,11 +243,7 @@ class AIImageEditorBlock(Block):
             }
 
         try:
-            output: FileOutput | list[FileOutput] = await client.async_run(  # type: ignore
-                model_name,
-                input=input_params,
-                wait=False,
-            )
+            prediction = await run_prediction(api_key, model_name, input_params)
         except Exception as e:
             if "flagged as sensitive" in str(e).lower():
                 raise ModerationError(
@@ -257,11 +254,10 @@ class AIImageEditorBlock(Block):
                 )
             raise ValueError(f"Model execution failed: {e}") from e
 
+        output = prediction.output
         if isinstance(output, list) and output:
             output = output[0]
 
-        if isinstance(output, FileOutput):
-            return MediaFileType(output.url)
         if isinstance(output, str):
             return MediaFileType(output)
 

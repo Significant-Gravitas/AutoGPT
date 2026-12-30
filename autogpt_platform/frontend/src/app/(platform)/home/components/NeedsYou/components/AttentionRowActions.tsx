@@ -1,6 +1,7 @@
 import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { Button } from "@/components/atoms/Button/Button";
+import { TeamExpertActions } from "./TeamExpertActions";
 
 interface Props {
   item: HomeAttentionItem;
@@ -19,6 +20,9 @@ export function AttentionRowActions({
   onDecline,
   onDeclineBlur,
 }: Props) {
+  if (item.team_expert)
+    return <TeamExpertActions item={item} action={item.team_expert} />;
+
   const primaryAction = (
     <Button
       as="NextLink"

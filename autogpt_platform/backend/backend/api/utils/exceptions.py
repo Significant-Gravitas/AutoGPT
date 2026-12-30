@@ -26,15 +26,22 @@ from backend.api.utils.validation_errors import (
     bounded_validation_errors,
     loggable_validation_errors,
 )
+from backend.copilot.graphiti.forget_marker import ForgetNoteError
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.clients import SCHEDULER_SUSTAINED_OUTAGE_SECONDS
 from backend.util.exceptions import (
     ConflictError,
     MissingConfigError,
+    NewChatUnavailableError,
     NotAuthorizedError,
     NotFoundError,
+    OrgAccessRefusedError,
+    OrganizationBusyError,
     PreconditionFailed,
+    PrivateConflictError,
+    RemovalUnfinishedError,
+    RequestSlotUnavailableError,
     SchedulerUnavailableError,
 )
 from backend.util.service import UnhealthyServiceError
@@ -48,6 +55,19 @@ SCHEDULER_RETRY_AFTER_SECONDS = 15
 SCHEDULER_UNAVAILABLE_DETAIL = (
     "Schedules are temporarily unavailable. Try again in a moment."
 )
+# A request refused a slot has already waited out
+# request_slots.LIVE_REQUEST_SLOT_WAIT_SECONDS on a process that is busy.
+REQUEST_SLOT_RETRY_AFTER_SECONDS = 5
+REQUEST_SLOT_UNAVAILABLE_DETAIL = "The server is busy. Try again in a moment."
+
+
+class CodedHTTPException(fastapi.HTTPException):
+    """A refusal whose body has a stable `code` beside its `detail`: the sentence
+    is for a person to read, the code for a page to tell refusals apart by."""
+
+    def __init__(self, status_code: int, *, detail: str, code: str) -> None:
+        super().__init__(status_code, detail=detail)
+        self.code = code
 
 
 def add_exception_handlers(
@@ -92,12 +112,19 @@ def add_exception_handlers(
         UserPaywalledError: _handle_error(
             status.HTTP_402_PAYMENT_REQUIRED, log_error=False
         ),
+        # Refused because the person may not act in the organization at all
+        # (no longer a member, or the organization isn't active): not allowed,
+        # rather than asked to pay.
+        OrgAccessRefusedError: _handle_error(
+            status.HTTP_403_FORBIDDEN, log_error=False
+        ),
         PreconditionFailed: _handle_error(status.HTTP_428_PRECONDITION_REQUIRED),
         RequestValidationError: _handle_validation_error,
         pydantic.ValidationError: _handle_validation_error,
         PrismaRecordNotFoundError: _handle_error(status.HTTP_404_NOT_FOUND),
         FolderAlreadyExistsError: _handle_error(status.HTTP_409_CONFLICT),
         ConflictError: _handle_error(status.HTTP_409_CONFLICT),
+        PrivateConflictError: _handle_error(status.HTTP_409_CONFLICT, log_error=False),
         FolderValidationError: _handle_error(status.HTTP_400_BAD_REQUEST),
         # Bad/revoked node credentials during graph activation are the
         # client's problem, not an opaque 500.
@@ -108,11 +135,27 @@ def add_exception_handlers(
         UnhealthyServiceError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False
         ),
+        # An erase that could not record itself for the chats changed nothing.
+        ForgetNoteError: _handle_error(status.HTTP_503_SERVICE_UNAVAILABLE),
         MissingConfigError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             expose_detail=expose_missing_config_detail,
         ),
+        # Written for the person who made the change, so shown on every API.
+        OrganizationBusyError: _handle_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
+        ),
+        # The same, for the person who started the chat.
+        NewChatUnavailableError: _handle_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
+        ),
+        # The same; the removal logs it where it is raised.
+        RemovalUnfinishedError: _handle_error(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, log_error=False, expose_detail=True
+        ),
+        CodedHTTPException: _handle_coded_refusal,
         SchedulerUnavailableError: _handle_scheduler_unavailable,
+        RequestSlotUnavailableError: _handle_request_slot_unavailable,
         PrismaError: _handle_error(status.HTTP_500_INTERNAL_SERVER_ERROR),
         Exception: _handle_error(status.HTTP_500_INTERNAL_SERVER_ERROR),
     }.items():
@@ -160,6 +203,15 @@ def _error_handler(status_code: int, log_error: bool, server_error_detail: bool)
     return handler
 
 
+def _handle_coded_refusal(
+    request: fastapi.Request, exc: Exception
+) -> fastapi.responses.Response:
+    assert isinstance(exc, CodedHTTPException)
+    return fastapi.responses.JSONResponse(
+        content={"detail": exc.detail, "code": exc.code}, status_code=exc.status_code
+    )
+
+
 def _handle_scheduler_unavailable(
     request: fastapi.Request, exc: Exception
 ) -> fastapi.responses.Response:
@@ -187,6 +239,29 @@ def _handle_scheduler_unavailable(
         },
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         headers={"Retry-After": str(SCHEDULER_RETRY_AFTER_SECONDS)},
+    )
+
+
+def _handle_request_slot_unavailable(
+    request: fastapi.Request, exc: Exception
+) -> fastapi.responses.Response:
+    # A warning, which Sentry doesn't file: the wait metric
+    # (autogpt_live_request_slot_wait_seconds) is what shows a process that
+    # keeps refusing.
+    logger.warning(
+        "%s %s answered 503: %s",
+        request.method,
+        redact_url(request.url.path),
+        exc,
+    )
+    return fastapi.responses.JSONResponse(
+        content={
+            "message": f"Failed to process {request.method} {request.url.path}",
+            "detail": REQUEST_SLOT_UNAVAILABLE_DETAIL,
+            "hint": f"Retry in {REQUEST_SLOT_RETRY_AFTER_SECONDS} seconds.",
+        },
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Retry-After": str(REQUEST_SLOT_RETRY_AFTER_SECONDS)},
     )
 
 

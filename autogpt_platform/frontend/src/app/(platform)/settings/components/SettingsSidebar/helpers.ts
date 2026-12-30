@@ -1,5 +1,6 @@
 import {
   BrainIcon,
+  BuildingIcon,
   ChartIncreaseIcon,
   CreditCardIcon,
   Key01Icon,
@@ -9,11 +10,13 @@ import {
   UserIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 
 export interface SettingsNavItem {
   label: string;
   href: string;
   Icon: IconSvgElement;
+  flag?: Flag;
 }
 
 export const settingsNavItems: SettingsNavItem[] = [
@@ -29,6 +32,12 @@ export const settingsNavItems: SettingsNavItem[] = [
     Icon: BrainIcon,
   },
   { label: "Billing", href: "/settings/billing", Icon: CreditCardIcon },
+  {
+    label: "Organization",
+    href: "/settings/organization",
+    Icon: BuildingIcon,
+    flag: Flag.SHOW_ORG_SETTINGS,
+  },
   {
     label: "Integrations",
     href: "/settings/integrations",

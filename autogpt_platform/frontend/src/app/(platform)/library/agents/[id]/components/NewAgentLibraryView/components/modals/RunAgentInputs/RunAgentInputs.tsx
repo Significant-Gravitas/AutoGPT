@@ -35,10 +35,12 @@ interface Props {
   schema: BlockIOSubSchema;
   value?: any;
   placeholder?: string;
-  /** A NUMBER field sends its text as typed, "" once emptied: read a form's
-   *  values with `readFormValues` before sending them. */
+  /** A NUMBER or DATE field sends its text as typed, "" once emptied: read
+   *  a form's values with `readFormValues` before sending them. */
   onChange: (value: any) => void;
   readOnly?: boolean;
+  organizationId?: string | null;
+  teamId?: string | null;
 }
 
 /**
@@ -52,9 +54,18 @@ export function RunAgentInputs({
   placeholder,
   onChange,
   readOnly = false,
+  organizationId,
+  teamId,
   ...props
 }: Props & React.HTMLAttributes<HTMLElement>) {
-  const { handleUploadFile, uploadProgress } = useRunAgentInputs();
+  const scope =
+    organizationId !== undefined || teamId !== undefined
+      ? {
+          organizationId: organizationId ?? null,
+          teamId: teamId ?? null,
+        }
+      : undefined;
+  const { handleUploadFile, uploadProgress } = useRunAgentInputs(scope);
 
   // Options and keys come from the schema the type was judged by: an optional
   // field keeps them on its anyOf member, not on the field itself.
@@ -151,9 +162,7 @@ export function RunAgentInputs({
           hideLabel
           type="date"
           value={toCalendarDate(value)}
-          onChange={(e) =>
-            onChange((e.target as HTMLInputElement).value || undefined)
-          }
+          onChange={(e) => onChange((e.target as HTMLInputElement).value)}
           placeholder={placeholder || "Pick a date"}
           {...props}
         />
@@ -189,6 +198,8 @@ export function RunAgentInputs({
           onChange={onChange}
           onUploadFile={handleUploadFile}
           uploadProgress={uploadProgress}
+          organizationId={organizationId}
+          teamId={teamId}
           {...props}
         />
       );

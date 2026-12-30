@@ -6,6 +6,9 @@ import type { WorkspaceFolder } from "@/app/api/__generated__/models/workspaceFo
 import { isHiddenWorkspaceFile } from "@/lib/workspace-files";
 import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
 import { ancestorsOf } from "./components/WorkspaceFolders/folderTree";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { EVERY_TEAM, FILES_TEAM_PARAM, useFilesScope } from "./useFilesScope";
 
 export type OriginFilter = "all" | "uploaded" | "generated";
 export type ArtifactsView = "list" | "grid";
@@ -37,13 +40,23 @@ export function useArtifactsPage({
   const [expertFilter, setExpertFilter] = useState<string | null>(null);
   const [view, setView] = useState<ArtifactsView>("list");
 
+  const {
+    organizationId,
+    teamId,
+    team,
+    isReady: isTenantReady,
+  } = useFilesScope();
+  const isLeaving = useOrgTeamStore((state) => state.leavingPath !== null);
+
   // The open folder lives in the URL so a reload, a shared link and the back
   // button land in it. Only a settled folders query can prove an id is gone,
   // so until then it is taken at face value and the files load straight away
-  // rather than queueing behind the folder list.
+  // rather than queueing behind the folder list. Before the workspace loads,
+  // the folders query hasn't run, so it proves nothing yet.
   const folderParam = searchParams.get(FOLDER_PARAM);
   const isStaleFolder =
     folderParam !== null &&
+    isTenantReady &&
     !isFoldersLoading &&
     !isFoldersError &&
     !folders.some((folder) => folder.id === folderParam);
@@ -60,14 +73,14 @@ export function useArtifactsPage({
 
   const currentSearch = searchParams.toString();
   useEffect(() => {
-    if (!isStaleFolder) return;
+    if (!isStaleFolder || isLeaving) return;
     const survivingAncestor = [...ancestorIdsRef.current]
       .reverse()
       .find((id) => folders.some((folder) => folder.id === id));
     router.replace(
       folderHref(pathname, currentSearch, survivingAncestor ?? null),
     );
-  }, [isStaleFolder, pathname, currentSearch, router, folders]);
+  }, [isStaleFolder, isLeaving, pathname, currentSearch, router, folders]);
 
   const debouncedSearch = useDebouncedValue(
     searchTerm.trim(),
@@ -96,18 +109,26 @@ export function useArtifactsPage({
         folderId: folderId ?? null,
         rootOnly,
         expertId: expertId ?? null,
+        organizationId,
+        teamId,
+        isTenantReady,
       },
     ] as const,
     queryFn: ({ pageParam }) =>
-      listWorkspaceFiles({
-        limit: ARTIFACTS_PAGE_SIZE,
-        offset: pageParam,
-        q,
-        origin,
-        folder_id: folderId,
-        root_only: rootOnly,
-        expert_id: expertId,
-      }),
+      listWorkspaceFiles(
+        {
+          limit: ARTIFACTS_PAGE_SIZE,
+          offset: pageParam,
+          q,
+          origin,
+          folder_id: folderId,
+          root_only: rootOnly,
+          expert_id: expertId,
+          include_team_files: true,
+        },
+        getTenantRequestInit(organizationId, teamId, isTenantReady),
+      ),
+    enabled: isTenantReady,
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => {
       if (lastPage.status !== 200) return undefined;
@@ -122,7 +143,9 @@ export function useArtifactsPage({
 
   return {
     files: flattenFiles(query.data),
-    isLoading: query.isLoading,
+    // Until the workspace loads the query waits, which it reports as not
+    // loading: the empty state would show before anything was asked for.
+    isLoading: query.isLoading || !isTenantReady,
     isError: query.isError,
     error: query.error,
     searchTerm,
@@ -131,6 +154,13 @@ export function useArtifactsPage({
     originFilter,
     setOriginFilter,
     selectedFolderId,
+    team,
+    showEveryTeam: () => {
+      const params = new URLSearchParams(currentSearch);
+      params.set(FILES_TEAM_PARAM, EVERY_TEAM);
+      params.delete(FOLDER_PARAM);
+      router.replace(`${pathname}?${params.toString()}`);
+    },
     // Entering a folder is a step forward, so the back button leaves it;
     // leaving replaces, so back does not drop you straight back inside.
     openFolder: (folderId: string) =>
