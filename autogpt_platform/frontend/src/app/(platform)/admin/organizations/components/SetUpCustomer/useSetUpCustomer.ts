@@ -1,0 +1,185 @@
+"use client";
+
+import { usePostAdminSetUpACustomer } from "@/app/api/__generated__/endpoints/admin/admin";
+import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
+import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
+import type { ExistingAccount } from "@/app/api/__generated__/models/existingAccount";
+import type { OrganizationOption } from "@/app/api/__generated__/models/organizationOption";
+import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
+import { okData } from "@/app/api/helpers";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { describeFailure } from "../../failures";
+import { useSending } from "../../useSending";
+import {
+  type CheckedAccount,
+  getOwnedWithoutPlan,
+} from "../AddressCheck/checkAddress";
+import { useAddressCheck } from "../AddressCheck/useAddressCheck";
+import {
+  EMPTY_FORM,
+  type SetupForm,
+  toSetupTerms,
+} from "../CustomerSetups/form";
+import { refreshSetups } from "../CustomerSetups/helpers";
+import type { Destination } from "../SetupFixes/destination";
+import { placeRefusal, type Step } from "./refusals";
+
+interface Args {
+  setups: PendingCustomerSetup[];
+  onSaved: (
+    email: string,
+    result: CustomerSetupResult,
+    terms: ChangedCustomerSetup,
+  ) => void;
+}
+
+export function useSetUpCustomer({ setups, onSaved }: Args) {
+  const queryClient = useQueryClient();
+  const { isSending, send } = useSending();
+  const { mutateAsync } = usePostAdminSetUpACustomer();
+  const check = useAddressCheck(setups);
+  const [step, setStep] = useState<Step>("buyer");
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [isNewOne, setIsNewOne] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [focus, setFocus] = useState<"invoice" | "last-day" | null>(null);
+  // What the server said when it asked back instead of saving.
+  const [serverAccount, setServerAccount] = useState<ExistingAccount | null>(
+    null,
+  );
+  const [serverChoices, setServerChoices] = useState<OrganizationOption[]>();
+  const theirs = serverChoices ?? getChoices(check.account);
+  const destination = getDestination(form, isNewOne);
+  // With theirs there, a setup that names none of them, or a new one without a
+  // name, could go on one that staff didn't mean.
+  const isUndecided =
+    theirs.length > 0 &&
+    (!destination || (destination.kind === "new" && !destination.name.trim()));
+  const terms = isUndecided ? null : toSetupTerms(form);
+
+  function goTo(next: Step) {
+    setStep(next);
+    setError(null);
+    setFocus(null);
+  }
+
+  function changeAddress(value: string) {
+    check.change(value);
+    setError(null);
+    setServerAccount(null);
+    setServerChoices(undefined);
+    // It was one of the other account's.
+    setForm((current) => ({ ...current, organization: null }));
+    setIsNewOne(false);
+  }
+
+  function update(patch: Partial<SetupForm>) {
+    setForm((current) => ({ ...current, ...patch }));
+    setError(null);
+  }
+
+  function choose(next: Destination) {
+    setIsNewOne(next.kind === "new");
+    if (next.kind === "theirs") {
+      update({ organization: next.organization });
+      return;
+    }
+    // Choosing a new one keeps the name that was typed before.
+    update({
+      organization: null,
+      organizationName: isNewOne ? next.name : form.organizationName,
+    });
+  }
+
+  function answer(choice: SetupChoice) {
+    if (choice.account) {
+      setServerAccount(choice.account);
+      // The account is new since the check, which has to say whose it is.
+      check.check();
+      goTo("buyer");
+      return;
+    }
+    setServerChoices(choice.without_plan ?? []);
+    setForm((current) => ({ ...current, organization: null }));
+    setIsNewOne(false);
+    goTo("plan");
+  }
+
+  function refuse(message: string) {
+    const place = placeRefusal(message);
+    if (place.isCheckedAgain) check.check();
+    setStep(place.step);
+    setFocus(place.field ?? null);
+    setError(message);
+  }
+
+  function save() {
+    const email = check.checked;
+    if (!terms || !email || !check.isSettled) return;
+    void send(async () => {
+      setError(null);
+      const sent = {
+        ...terms,
+        confirmed_account_id: check.account?.user.id ?? null,
+        // Staff saw theirs and chose a new one.
+        create_another: theirs.length > 0 && !terms.organization_id,
+      };
+      try {
+        const result = okData(await mutateAsync({ data: { ...sent, email } }));
+        if (!result) throw new Error("The setup's answer has no result");
+        if (result.choice) answer(result.choice);
+        else onSaved(email, result, sent);
+      } catch (saveError) {
+        refuse(
+          describeFailure(
+            saveError,
+            "No answer came, so it isn't known whether this was saved. Look for it in the list before you try again.",
+          ),
+        );
+      } finally {
+        refreshSetups(queryClient);
+      }
+    });
+  }
+
+  return {
+    check: { ...check, change: changeAddress },
+    serverAccount,
+    step,
+    goTo,
+    form,
+    update,
+    theirs,
+    destination,
+    choose,
+    canReview: terms !== null,
+    error,
+    focus,
+    isSending,
+    save,
+  };
+}
+
+export type SetUpCustomerState = ReturnType<typeof useSetUpCustomer>;
+
+// An account that hasn't shown the address is theirs isn't asked about: its
+// organizations may have nothing to do with the customer.
+function getChoices(account: CheckedAccount | null): OrganizationOption[] {
+  if (!account?.user.emailVerified) return [];
+  return getOwnedWithoutPlan(account).map((org) => ({
+    id: org.org_id,
+    name: org.name,
+  }));
+}
+
+function getDestination(
+  form: SetupForm,
+  isNewOne: boolean,
+): Destination | null {
+  if (form.organization) {
+    return { kind: "theirs", organization: form.organization };
+  }
+  return isNewOne ? { kind: "new", name: form.organizationName } : null;
+}

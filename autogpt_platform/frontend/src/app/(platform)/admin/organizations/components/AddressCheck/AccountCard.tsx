@@ -65,9 +65,15 @@ export function AccountCard({ email, image, isBanned, facts }: Props) {
   );
 }
 
-export function getCheckedFacts(account: CheckedAccount): Fact[] {
+export function getCheckedFacts(
+  account: CheckedAccount,
+  serverAccount?: ExistingAccount | null,
+): Fact[] {
+  const isSame = serverAccount?.id === account.user.id;
   return [
-    { label: "Made", value: formatDay(account.user.createdAt) },
+    ...(serverAccount && isSame
+      ? getServerFacts(serverAccount)
+      : [{ label: "Made", value: formatDay(account.user.createdAt) }]),
     { label: "Organizations", value: describeOrganizations(account) },
   ];
 }

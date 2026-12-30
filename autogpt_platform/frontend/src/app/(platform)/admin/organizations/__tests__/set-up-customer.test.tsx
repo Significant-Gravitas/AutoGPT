@@ -1,0 +1,541 @@
+import { server } from "@/mocks/mock-server";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import { expectTypingKept } from "@/tests/integrations/typing";
+import { http } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
+import {
+  ACCOUNT,
+  accounts,
+  answers,
+  EMAIL,
+  findDialog,
+  findRow,
+  ORGANIZATION,
+  press,
+  SETUP,
+  SETUPS,
+  type,
+  UNCHANGED,
+  waiting,
+} from "./setups";
+
+const mockToast = vi.hoisted(() => vi.fn());
+
+vi.mock("@/components/molecules/Toast/use-toast", () => ({
+  useToast: () => ({ toast: mockToast }),
+}));
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({ user: { user_metadata: { name: "Dana Whitlock" } } }),
+}));
+
+type Panel = Awaited<ReturnType<typeof findDialog>>;
+
+const OWN = { ...ORGANIZATION, org_id: "org-own", name: "Acme Cleaning" };
+const GIVEN = {
+  ...ORGANIZATION,
+  plan: {
+    tier: "BUSINESS",
+    seats: 15,
+    status: "active",
+    in_effect: true,
+    ends_at: "2027-07-01T00:00:00Z",
+    note: null,
+    updated_at: "2026-12-23T14:14:00Z",
+  },
+};
+
+function saving(...given: Parameters<typeof answers>) {
+  const { sent, handler } = answers(...given);
+  server.use(http.post(SETUPS, handler));
+  return sent;
+}
+
+async function openPanel() {
+  render(<TeamCustomers />);
+  fireEvent.click(screen.getByRole("button", { name: "Set up a customer" }));
+  return findDialog("Set up a customer");
+}
+
+function check(panel: Panel, address = EMAIL) {
+  type(panel, "Buyer's email", address);
+  press(panel, "Check");
+}
+
+async function fillIn(panel: Panel, organization: string | null = "Acme") {
+  if (organization) type(panel, "Organization", organization);
+  fireEvent.click(await panel.findByRole("combobox", { name: "Tier" }));
+  fireEvent.click(await screen.findByRole("option", { name: "Business" }));
+  type(panel, "Seats", "15");
+  type(panel, "Last day", "2027-06-30");
+  type(panel, "Credits ($)", "2500");
+  type(panel, "Invoice", " INV-1042 ");
+}
+
+// Steps 1 and 2 for a buyer without an account.
+async function goToReview(panel: Panel) {
+  check(panel);
+  await panel.findByText(`No account uses ${EMAIL} yet`);
+  press(panel, "Continue");
+  await fillIn(panel);
+  press(panel, "Review");
+}
+
+function step(name: string) {
+  return within(screen.getByRole("region", { name }));
+}
+
+function lines(panel: Panel) {
+  return panel
+    .getAllByRole("term")
+    .map((term) => [
+      term.textContent,
+      ...Array.from(term.nextElementSibling?.children ?? []).map(
+        (child) => child.textContent,
+      ),
+    ]);
+}
+
+beforeEach(() => {
+  mockToast.mockReset();
+  vi.useFakeTimers({
+    now: new Date("2026-12-23T14:14:00Z"),
+    toFake: ["Date"],
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("Setting a customer up", () => {
+  it("checks the address, takes the sale, reads it back, and saves it with the last button", async () => {
+    accounts();
+    const sent = saving({ body: { pending: SETUP } });
+    waiting(() => (sent.length ? [SETUP] : []));
+    const panel = await openPanel();
+    expect(
+      panel.getByText("Nothing is saved until the last step."),
+    ).toBeDefined();
+    expect(panel.getByRole("button", { name: "Check" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    check(panel);
+    expect(
+      await panel.findByText(
+        "The setup waits for exactly this address. Check the spelling.",
+      ),
+    ).toBeDefined();
+    press(panel, "Continue");
+    expect(
+      step("Buyer").getByText(`${EMAIL} · no account yet, so it waits`),
+    ).toBeDefined();
+
+    await fillIn(panel);
+    expect(panel.getByText("Buyers see this as Team plan")).toBeDefined();
+    expect(panel.getByText("189 days from today")).toBeDefined();
+    expect(panel.getByText("= 250,000 credits")).toBeDefined();
+    const about = "They bake bread for forty cafes.";
+    await expectTypingKept(panel.getByLabelText("About the company"), about);
+    press(panel, "Add a note");
+    type(panel, "Note", "Annual plan");
+    press(panel, "Review");
+
+    expect(
+      step("Plan").getByText("Acme · Business, 15 seats · $2,500.00"),
+    ).toBeDefined();
+    expect(lines(panel)).toEqual([
+      [
+        "For",
+        EMAIL,
+        "No account yet. It waits until they sign up with this address and verify it.",
+      ],
+      ["Organization", "Acme", "Created for them when they sign in."],
+      ["About", about, "The buyer reads it and can change it."],
+      [
+        "Plan",
+        "Business, 15 seats",
+        "The buyer takes one, so 14 are left to invite.",
+      ],
+      ["Last day", "Jun 30, 2027", "189 days from today."],
+      [
+        "Credits",
+        "$2,500.00, which is 250,000 credits",
+        "For INV-1042. Can't be taken back here.",
+      ],
+    ]);
+    expect(
+      panel.getByText("AutoGPT emails nobody. You get a message to send."),
+    ).toBeDefined();
+    expect(sent).toEqual([]);
+    press(panel, "Set up Acme");
+
+    const receipt = await findDialog(
+      `Saved. Acme waits for ${EMAIL} to sign up.`,
+    );
+    expect(sent).toEqual([
+      { ...UNCHANGED, about, email: EMAIL, create_another: false },
+    ]);
+    expect(
+      receipt.getByText(
+        "Saved today at 2:14 PM by Dana. Its row stays in the list until they have their plan.",
+      ),
+    ).toBeDefined();
+    expect(
+      receipt.getByText(/Your AutoGPT Team plan is ready: 15 seats/),
+    ).toBeDefined();
+    expect(receipt.getByText("$2,500.00 for INV-1042")).toBeDefined();
+    expect(
+      screen
+        .getByRole("tab", { name: "Waiting 1", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+
+  it("asks whose account it is, for every account that has the address", async () => {
+    accounts({ email: EMAIL, organizations: [{ ...OWN, plan: GIVEN.plan }] });
+    const sent = saving({
+      body: { organization: GIVEN, organization_created: true },
+    });
+    waiting(() => []);
+    const panel = await openPanel();
+    check(panel, ` ${EMAIL.toUpperCase()} `);
+    expect(
+      await panel.findByText("Is this the buyer's account?"),
+    ).toBeDefined();
+    expect(panel.getByText("Mar 4, 2025")).toBeDefined();
+    expect(panel.getByText("Owns Acme Cleaning")).toBeDefined();
+    expect(panel.queryByRole("button", { name: "Continue" })).toBeNull();
+    press(panel, "Yes, it's theirs");
+    expect(
+      step("Buyer").getByText(`${EMAIL} · their account, made Mar 4, 2025`),
+    ).toBeDefined();
+    await fillIn(panel);
+    press(panel, "Review");
+    expect(
+      panel.getByText(`Created now, with ${EMAIL} as its owner.`),
+    ).toBeDefined();
+    expect(
+      panel.getByText(
+        "For INV-1042. Goes in now and can't be taken back here.",
+      ),
+    ).toBeDefined();
+    press(panel, "Set up Acme");
+
+    const receipt = await findDialog(`Acme is ready for ${EMAIL}`);
+    expect(sent[0]).toMatchObject({
+      email: EMAIL,
+      confirmed_account_id: "user-1",
+    });
+    expect(
+      receipt.getByText(
+        "It was created with its plan, seats and credits. Saved today at 2:14 PM by Dana.",
+      ),
+    ).toBeDefined();
+    expect(receipt.getByText(/Home asks who is joining you\./)).toBeDefined();
+  });
+
+  it("says that an account which hasn't verified the address waits, and doesn't ask about its organizations", async () => {
+    accounts({ email: EMAIL, emailVerified: false, organizations: [OWN] });
+    waiting(() => []);
+    const panel = await openPanel();
+    check(panel);
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Yes, it's theirs" }),
+    );
+    expect(
+      step("Buyer").getByText(
+        `${EMAIL} · their account, not verified yet, so it waits`,
+      ),
+    ).toBeDefined();
+    expect(panel.queryByText("Which organization?")).toBeNull();
+    await fillIn(panel);
+    press(panel, "Review");
+    expect(
+      panel.getByText(
+        "Their account. It waits until they verify this address.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("asks which of their organizations it is for, and needs an answer", async () => {
+    accounts({
+      email: EMAIL,
+      organizations: [OWN, { ...OWN, org_id: "org-two", name: "Acme Two" }],
+    });
+    const sent = saving({
+      body: {
+        organization: GIVEN,
+        organization_created: false,
+        credits_skipped: true,
+      },
+    });
+    waiting(() => []);
+    const panel = await openPanel();
+    check(panel);
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Yes, it's theirs" }),
+    );
+    expect(
+      panel.getByText("They already made two that have no plan."),
+    ).toBeDefined();
+    await fillIn(panel, null);
+    const review = panel.getByRole("button", { name: "Review" });
+    expect(review).toHaveProperty("disabled", true);
+    fireEvent.click(panel.getByRole("radio", { name: /A new one/ }));
+    expect(review).toHaveProperty("disabled", true);
+    type(panel, "Organization", "Acme Three");
+    expect(review).toHaveProperty("disabled", false);
+    fireEvent.click(panel.getByRole("radio", { name: /Acme Two/ }));
+    press(panel, "Review");
+    expect(
+      panel.getByText("They made it. The plan goes on it now."),
+    ).toBeDefined();
+    press(panel, "Set up Acme Two");
+
+    const receipt = await findDialog(`Acme is ready for ${EMAIL}`);
+    expect(sent[0]).toMatchObject({
+      organization_id: "org-two",
+      organization_name: null,
+      create_another: false,
+    });
+    // The invoice was used there before, so nothing says credits went in.
+    expect(
+      receipt.getByText(
+        /^It has its plan and seats\. No credits were added: INV-1042 was already used there\./,
+      ),
+    ).toBeDefined();
+    expect(receipt.getByText("None")).toBeDefined();
+    expect(
+      receipt.getByText(/the Team plan and 15 seats, through/),
+    ).toBeDefined();
+  });
+
+  it("shows the setup that waits for the address already, instead of a second one", async () => {
+    accounts();
+    waiting(() => [SETUP]);
+    render(<TeamCustomers />);
+    await findRow("Acme");
+    fireEvent.click(screen.getByRole("button", { name: "Set up a customer" }));
+    const panel = await findDialog("Set up a customer");
+    check(panel);
+    expect(
+      await panel.findByText(/A setup for this address is already waiting/),
+    ).toBeDefined();
+    expect(
+      await panel.findByRole("button", { name: "Continue" }),
+    ).toHaveProperty("disabled", true);
+    press(panel, "Show that setup");
+
+    expect(await findDialog("Acme")).toBeDefined();
+  });
+
+  it("says when the address couldn't be checked, and what is wrong with a banned account", async () => {
+    accounts({ email: EMAIL, banned: true });
+    server.use(
+      http.get(
+        "*/api/admin/org-plans/orgs",
+        answers({ status: 500, body: { detail: "Down" } }, { body: [] })
+          .handler,
+      ),
+    );
+    waiting(() => []);
+    const panel = await openPanel();
+    check(panel);
+    expect(
+      await panel.findByText("Couldn't check this address."),
+    ).toBeDefined();
+    expect(panel.queryByRole("button", { name: "Continue" })).toBeNull();
+    press(panel, "Try again");
+    expect(
+      await panel.findByText(
+        "This account is banned, so nothing is given while it is.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("names each mistake under its field, and doesn't go on with one", async () => {
+    accounts();
+    waiting(() => []);
+    const panel = await openPanel();
+    check(panel);
+    fireEvent.click(await panel.findByRole("button", { name: "Continue" }));
+    await fillIn(panel);
+    const review = panel.getByRole("button", { name: "Review" });
+    expect(review).toHaveProperty("disabled", false);
+    for (const [label, value, problem] of [
+      ["Seats", "0", "Enter a whole number from 1 to 100,000."],
+      ["Last day", "", "Choose the last day, or tick No last day."],
+      ["Last day", "2026-12-22", "The plan's last day has already passed"],
+      ["Invoice", "", "Credits need the invoice they're for."],
+      [
+        "Credits ($)",
+        "",
+        "Enter the credits this invoice paid for, or clear the invoice.",
+      ],
+      ["Credits ($)", "0", "Enter from $0.01 to $1,000,000.00."],
+    ]) {
+      const field = panel.getByLabelText<HTMLInputElement>(label);
+      const before = label === "Credits ($)" ? "2500" : field.value;
+      type(panel, label, value);
+      fireEvent.blur(field);
+      expect(panel.getByText(problem)).toBeDefined();
+      expect(review).toHaveProperty("disabled", true);
+      type(panel, label, before);
+      expect(panel.queryByText(problem)).toBeNull();
+    }
+    type(panel, "Last day", "");
+    fireEvent.click(panel.getByRole("checkbox", { name: "No last day" }));
+    expect(review).toHaveProperty("disabled", false);
+    press(panel, "Review");
+    expect(
+      panel.getByText("The plan lasts until someone cancels it."),
+    ).toBeDefined();
+  });
+
+  it.each([
+    [
+      "The email has a character that isn't a plain letter, digit or symbol. Type it instead of pasting it.",
+      "Buyer",
+    ],
+    [
+      "This payment reference was already used: its credits went to Pinecrest.",
+      "Plan",
+    ],
+    ["The plan's last day has already passed", "Plan"],
+    ["This account already owns Acme, with a plan.", "Plan"],
+    ["Something new that no step knows.", "Review"],
+  ])("opens the step a refusal is about: %s", async (detail, name) => {
+    accounts();
+    saving({ status: 409, body: { detail } });
+    waiting(() => []);
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+
+    expect(await panel.findByText(detail)).toBeDefined();
+    expect(step(name).getByText(detail)).toBeDefined();
+    // Nothing that was typed is lost.
+    if (name === "Buyer") press(panel, "Continue");
+    if (name === "Review") press(panel, "Change Plan");
+    expect(panel.getByLabelText("Seats")).toHaveProperty("value", "15");
+    expect(screen.queryByText(/^Saved/)).toBeNull();
+  });
+
+  it("checks the address again when the account changed meanwhile", async () => {
+    const checked = accounts();
+    saving({
+      status: 409,
+      body: {
+        detail:
+          "The account that signs in with this address changed meanwhile, so nothing was saved. Save it again to check the account it is now.",
+      },
+    });
+    waiting(() => []);
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+
+    expect(await panel.findByText(/changed meanwhile/)).toBeDefined();
+    await waitFor(() => expect(checked).toEqual([EMAIL, EMAIL]));
+  });
+
+  it("doesn't call a save that wasn't answered a failure or a success", async () => {
+    accounts();
+    const sent = saving({ status: 0 });
+    waiting(() => []);
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+
+    expect(
+      await panel.findByText(
+        "No answer came, so it isn't known whether this was saved. Look for it in the list before you try again.",
+      ),
+    ).toBeDefined();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("goes back to whose account it is when the server asks, with what the server says of it", async () => {
+    accounts();
+    const sent = saving(
+      { body: { choice: { account: ACCOUNT } } },
+      {
+        body: {
+          choice: {
+            without_plan: [{ id: "org-own", name: "Acme Cleaning" }],
+            named: "Acme",
+          },
+        },
+      },
+      { body: { organization: GIVEN, organization_created: true } },
+    );
+    waiting(() => []);
+    const panel = await openPanel();
+    await goToReview(panel);
+    accounts({ email: EMAIL });
+    press(panel, "Set up Acme");
+
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Yes, it's theirs" }),
+    );
+    press(panel, "Review");
+    press(panel, "Set up Acme");
+    expect(await panel.findByText("Which organization?")).toBeDefined();
+    // The name that was typed is no answer to it.
+    expect(panel.getByRole("button", { name: "Review" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    fireEvent.click(panel.getByRole("radio", { name: /A new one/ }));
+    expect(
+      panel.getByLabelText("Organization", { selector: "input" }),
+    ).toHaveProperty("value", "Acme");
+    press(panel, "Review");
+    press(panel, "Set up Acme");
+
+    await findDialog(`Acme is ready for ${EMAIL}`);
+    expect(sent.map((body) => body.confirmed_account_id)).toEqual([
+      null,
+      "user-1",
+      "user-1",
+    ]);
+    expect(sent[2]).toMatchObject({
+      organization_name: "Acme",
+      organization_id: null,
+      create_another: true,
+    });
+  });
+
+  it("changes and cancels from the receipt", async () => {
+    accounts();
+    let isCanceled = false;
+    const sent = saving({ body: { pending: SETUP } });
+    waiting(() => (sent.length && !isCanceled ? [SETUP] : []));
+    server.use(
+      http.delete(`${SETUPS}/setup-1`, () => {
+        isCanceled = true;
+        return new Response(null, { status: 204 });
+      }),
+    );
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+    const receipt = await findDialog(/^Saved\. Acme waits/);
+    press(receipt, "Change it");
+    const change = await findDialog("Change this setup");
+    fireEvent.click(change.getAllByRole("button", { name: "Close" })[1]);
+    press(receipt, "Cancel setup");
+    press(await findDialog("Cancel this setup?"), "Cancel setup");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText(/Nobody is waiting/)).toBeDefined();
+  });
+});

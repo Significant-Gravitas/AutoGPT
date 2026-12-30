@@ -5,6 +5,7 @@ import {
   usePostAdminSetUpACustomer,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
+import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
@@ -20,13 +21,17 @@ import { describeLost } from "./helpers";
 interface Args {
   setup: PendingCustomerSetup;
   setups: PendingCustomerSetup[];
-  onClose: () => void;
+  onSaved: (
+    email: string,
+    result: CustomerSetupResult,
+    terms: ChangedCustomerSetup,
+  ) => void;
 }
 
 /** Moves a waiting setup to another address. The server has no such step, so
  * the old one is canceled and the same terms are saved for the new address,
  * in that order: an invoice that a waiting setup holds is refused. */
-export function useFixAddress({ setup, setups, onClose }: Args) {
+export function useFixAddress({ setup, setups, onSaved }: Args) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
@@ -68,17 +73,15 @@ export function useFixAddress({ setup, setups, onClose }: Args) {
   async function saveNew(email: string, patch: Partial<ChangedCustomerSetup>) {
     if (!terms) return;
     try {
+      const newTerms = {
+        ...terms,
+        // It was one of the old account's.
+        organization_id: null,
+        confirmed_account_id: check.account?.user.id ?? null,
+        ...patch,
+      };
       const result = okData(
-        await saveMutation.mutateAsync({
-          data: {
-            ...terms,
-            // It was one of the old account's.
-            organization_id: null,
-            confirmed_account_id: check.account?.user.id ?? null,
-            ...patch,
-            email,
-          },
-        }),
+        await saveMutation.mutateAsync({ data: { ...newTerms, email } }),
       );
       if (!result) throw new Error("The setup's answer has no result");
       if (result.choice) {
@@ -86,7 +89,7 @@ export function useFixAddress({ setup, setups, onClose }: Args) {
         return;
       }
       toast({ title: `Moved the setup to ${email}.`, variant: "success" });
-      onClose();
+      onSaved(email, result, newTerms);
     } catch (saveError) {
       setError(describeLost(setup.email, describeFailure(saveError, "")));
     }

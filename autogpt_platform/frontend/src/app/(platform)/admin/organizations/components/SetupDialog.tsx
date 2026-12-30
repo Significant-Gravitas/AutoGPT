@@ -1,5 +1,7 @@
 "use client";
 
+import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
+import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { CancelSetupDialog } from "./CustomerSetups/components/CancelSetupDialog/CancelSetupDialog";
 import { ChangeSetupDialog } from "./CustomerSetups/components/ChangeSetupDialog/ChangeSetupDialog";
@@ -12,20 +14,65 @@ interface Props {
   setup: PendingCustomerSetup;
   job: Exclude<SetupFix, "open-account"> | SetupAction;
   setups: PendingCustomerSetup[];
+  /** With the address it was saved for, which may be a new one. */
+  onSaved: (
+    email: string,
+    result: CustomerSetupResult,
+    terms: ChangedCustomerSetup,
+  ) => void;
+  onCanceled: () => void;
   onClose: () => void;
 }
 
-export function SetupDialog({ setup, job, setups, onClose }: Props) {
+export function SetupDialog({
+  setup,
+  job,
+  setups,
+  onSaved,
+  onCanceled,
+  onClose,
+}: Props) {
+  function handleSaved(
+    result: CustomerSetupResult,
+    terms: ChangedCustomerSetup,
+  ) {
+    onSaved(setup.email, result, terms);
+  }
+
   switch (job) {
     case "change":
-      return <ChangeSetupDialog setup={setup} onClose={onClose} />;
+      return (
+        <ChangeSetupDialog
+          setup={setup}
+          onSaved={handleSaved}
+          onClose={onClose}
+        />
+      );
     case "cancel":
-      return <CancelSetupDialog setup={setup} onClose={onClose} />;
+      return (
+        <CancelSetupDialog
+          setup={setup}
+          onCanceled={onCanceled}
+          onClose={onClose}
+        />
+      );
     case "fix-address":
       return (
-        <FixAddressDialog setup={setup} setups={setups} onClose={onClose} />
+        <FixAddressDialog
+          setup={setup}
+          setups={setups}
+          onSaved={onSaved}
+          onClose={onClose}
+        />
       );
     default:
-      return <SetupFixDialog setup={setup} fix={job} onClose={onClose} />;
+      return (
+        <SetupFixDialog
+          setup={setup}
+          fix={job}
+          onSaved={handleSaved}
+          onClose={onClose}
+        />
+      );
   }
 }

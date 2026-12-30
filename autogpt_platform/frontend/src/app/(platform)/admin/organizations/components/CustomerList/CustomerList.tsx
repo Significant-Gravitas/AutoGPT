@@ -35,6 +35,8 @@ interface Props {
   onOpen: (setup: PendingCustomerSetup) => void;
   onFix: (setup: PendingCustomerSetup, fix: SetupFix) => void;
   onSetUp: () => void;
+  /** The one just saved, marked while its receipt is open. */
+  newSetupID?: string;
 }
 
 export function CustomerList({
@@ -46,6 +48,7 @@ export function CustomerList({
   onOpen,
   onFix,
   onSetUp,
+  newSetupID,
 }: Props) {
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(ROWS_AT_A_TIME);
@@ -118,6 +121,7 @@ export function CustomerList({
                 <CustomerRow
                   key={setup.id}
                   setup={setup}
+                  isNew={setup.id === newSetupID}
                   onOpen={() => onOpen(setup)}
                   onFix={(fix) => onFix(setup, fix)}
                 />

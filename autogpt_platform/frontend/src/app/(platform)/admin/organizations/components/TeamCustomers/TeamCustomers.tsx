@@ -7,10 +7,10 @@ import { AdminSection } from "../../../components/AdminSection";
 import { AccessGrantList } from "../AccessGrantList/AccessGrantList";
 import { useAccessGrants } from "../AccessGrantList/useAccessGrants";
 import { CustomerList } from "../CustomerList/CustomerList";
-import { CustomerPanel } from "../CustomerPanel";
-import { CustomerSetups } from "../CustomerSetups/CustomerSetups";
 import { EnableAccessForm } from "../EnableAccessForm/EnableAccessForm";
+import { Receipt } from "../Receipt/Receipt";
 import { SetupDialog } from "../SetupDialog";
+import { SetUpCustomer } from "../SetUpCustomer/SetUpCustomer";
 import { SetupRecord } from "../SetupRecord/SetupRecord";
 import { TeamPlans } from "../TeamPlans/TeamPlans";
 import { useTeamCustomers } from "./useTeamCustomers";
@@ -18,7 +18,7 @@ import { useTeamCustomers } from "./useTeamCustomers";
 export function TeamCustomers() {
   const customers = useTeamCustomers();
   const access = useAccessGrants();
-  const { openSetup, dialog } = customers;
+  const { shownSetup, dialog } = customers;
 
   return (
     <div className="flex w-full max-w-[1120px] flex-col gap-6">
@@ -47,7 +47,8 @@ export function TeamCustomers() {
         onRetry={customers.retry}
         tab={customers.tab}
         onTabChange={customers.setTab}
-        onOpen={customers.open}
+        onOpen={(setup) => customers.show(setup.id)}
+        newSetupID={customers.receipt?.result.pending?.id}
         onFix={customers.fix}
         onSetUp={customers.setUp}
       />
@@ -85,19 +86,27 @@ export function TeamCustomers() {
         />
       </AdminSection>
       {customers.isSettingUp ? (
-        <CustomerPanel
-          title="Set up a customer"
-          isWide
+        <SetUpCustomer
+          setups={customers.setups ?? []}
+          onSaved={customers.showReceipt}
+          onShowSetup={customers.show}
           onClose={customers.closePanel}
-        >
-          <CustomerSetups onSaved={customers.handleSaved} />
-        </CustomerPanel>
+        />
       ) : null}
-      {openSetup ? (
+      {customers.receipt ? (
+        <Receipt
+          saved={customers.receipt}
+          setup={shownSetup}
+          onChange={(setup) => customers.act(setup, "change")}
+          onCancel={(setup) => customers.act(setup, "cancel")}
+          onClose={customers.closePanel}
+        />
+      ) : null}
+      {customers.isRecordOpen && shownSetup ? (
         <SetupRecord
-          setup={openSetup}
-          onFix={(kind) => customers.fix(openSetup, kind)}
-          onAction={(job) => customers.act(openSetup, job)}
+          setup={shownSetup}
+          onFix={(kind) => customers.fix(shownSetup, kind)}
+          onAction={(job) => customers.act(shownSetup, job)}
           onClose={customers.closePanel}
         />
       ) : null}
@@ -106,6 +115,8 @@ export function TeamCustomers() {
           setup={dialog.setup}
           job={dialog.job}
           setups={customers.setups ?? []}
+          onSaved={customers.handleDialogSaved}
+          onCanceled={customers.handleCanceled}
           onClose={customers.closeDialog}
         />
       ) : null}

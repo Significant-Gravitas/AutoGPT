@@ -1,5 +1,6 @@
 "use client";
 
+import type { ExistingAccount } from "@/app/api/__generated__/models/existingAccount";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Input } from "@/components/atoms/Input/Input";
@@ -17,6 +18,10 @@ interface Props {
   label: string;
   check: AddressCheckState;
   disabled?: boolean;
+  /** What the server said of the account, when it asked back about it. */
+  serverAccount?: ExistingAccount | null;
+  /** After the check itself keeps that it is theirs. */
+  onConfirm?: () => void;
   /** Opens the setup that waits for the address already. */
   onShowWaiting?: (setupID: string) => void;
 }
@@ -26,6 +31,8 @@ export function AddressCheck({
   label,
   check,
   disabled = false,
+  serverAccount,
+  onConfirm,
   onShowWaiting,
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -101,7 +108,7 @@ export function AddressCheck({
             email={check.account.user.email}
             image={check.account.user.image}
             isBanned={check.account.user.banned}
-            facts={getCheckedFacts(check.account)}
+            facts={getCheckedFacts(check.account, serverAccount)}
           />
         ) : null}
         {waiting ? (
@@ -126,7 +133,10 @@ export function AddressCheck({
         {check.isKnown && check.account && !waiting && !check.isConfirmed ? (
           <AccountQuestion
             disabled={disabled}
-            onConfirm={check.confirm}
+            onConfirm={() => {
+              check.confirm();
+              onConfirm?.();
+            }}
             onChangeAddress={changeAddress}
           />
         ) : null}

@@ -17,7 +17,7 @@ import {
   toDestinationTerms,
 } from "../destination";
 import { describeNewOne } from "../newOne";
-import { useSaveSetup } from "../useSaveSetup";
+import { type OnSaved, useSaveSetup } from "../useSaveSetup";
 import { AboutSetup, CreditsStay } from "./AboutSetup";
 import { DestinationPicker } from "./DestinationPicker";
 import { SetupQuestion } from "./SetupQuestion";
@@ -27,6 +27,7 @@ interface Props {
   terms: ChangedCustomerSetup;
   /** The organization that was chosen can't take it any more. */
   isAnother: boolean;
+  onSaved: OnSaved;
   onClose: () => void;
 }
 
@@ -34,10 +35,11 @@ export function ChooseOrganizationDialog({
   setup,
   terms,
   isAnother,
+  onSaved,
   onClose,
 }: Props) {
   const [destination, setDestination] = useState<Destination | null>(null);
-  const saving = useSaveSetup({ setup, onSaved: onClose });
+  const saving = useSaveSetup({ setup, onSaved });
   // Read, not asked for with a save: that would give the plan at once if only
   // one of theirs were left.
   const accountQuery = useCheckedAccount(setup.email);

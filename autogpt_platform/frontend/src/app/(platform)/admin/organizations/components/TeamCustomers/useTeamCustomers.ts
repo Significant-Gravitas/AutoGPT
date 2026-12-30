@@ -1,5 +1,6 @@
 "use client";
 
+import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { useToast } from "@/components/molecules/Toast/use-toast";
@@ -8,11 +9,16 @@ import { useState } from "react";
 import { getAdminUsersHref } from "../../../users/helpers";
 import { lookUpUser } from "../../../users/useAdminUserLookup";
 import type { TabID } from "../CustomerList/helpers";
-import type { SetupFix } from "../CustomerSetups/states";
+import { describeSaved } from "../CustomerSetups/helpers";
+import { needsStaff, type SetupFix } from "../CustomerSetups/states";
 import { useWaitingSetups } from "../CustomerSetups/useWaitingSetups";
+import type { Saved } from "../Receipt/helpers";
 import type { SetupAction } from "../SetupRecord/SetupRecord";
 
-type Panel = { kind: "set-up" } | { kind: "record"; setupID: string };
+type Panel =
+  | { kind: "set-up" }
+  | { kind: "record"; setupID: string }
+  | { kind: "receipt"; saved: Saved };
 
 interface OpenDialog {
   // As it was when the dialog opened: it leaves the list once it is given or
@@ -28,10 +34,10 @@ export function useTeamCustomers() {
   const [tab, setTab] = useState<TabID>("all");
   const [panel, setPanel] = useState<Panel | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
-  const openSetup =
-    panel?.kind === "record"
-      ? waiting.setups?.find((setup) => setup.id === panel.setupID)
-      : undefined;
+  const receipt = panel?.kind === "receipt" ? panel.saved : null;
+  const shownID =
+    panel?.kind === "record" ? panel.setupID : receipt?.result.pending?.id;
+  const shownSetup = waiting.setups?.find((setup) => setup.id === shownID);
 
   // By the account's id: the address of a page is kept in histories and logs,
   // so a customer's email address stays out of it.
@@ -63,22 +69,55 @@ export function useTeamCustomers() {
     setDialog({ setup, job: kind });
   }
 
-  function handleSaved(result: CustomerSetupResult) {
+  function showReceipt(
+    email: string,
+    result: CustomerSetupResult,
+    terms: ChangedCustomerSetup,
+  ) {
+    setPanel({
+      kind: "receipt",
+      saved: { email, result, terms, savedAt: new Date() },
+    });
+    if (result.pending) {
+      setTab(needsStaff(result.pending) ? "needs-you" : "waiting");
+    }
+  }
+
+  // A setup that waits on keeps its record or receipt, which says how it is
+  // now. One that was given, or moved to another address, gets a receipt.
+  function handleDialogSaved(
+    email: string,
+    result: CustomerSetupResult,
+    terms: ChangedCustomerSetup,
+  ) {
+    const isMoved = email !== dialog?.setup.email;
+    setDialog(null);
+    if (result.organization || isMoved) {
+      showReceipt(email, result, terms);
+    } else if (result.pending) {
+      toast({ ...describeSaved(result.pending), variant: "success" });
+    }
+  }
+
+  function handleCanceled() {
+    setDialog(null);
     setPanel(null);
-    if (result.pending) setTab("waiting");
   }
 
   return {
     ...waiting,
     tab,
     setTab,
-    openSetup,
+    receipt,
+    shownSetup,
     isSettingUp: panel?.kind === "set-up",
     setUp: () => setPanel({ kind: "set-up" }),
-    open: (setup: PendingCustomerSetup) =>
-      setPanel({ kind: "record", setupID: setup.id }),
+    isRecordOpen: panel?.kind === "record",
+    show: (setupID: string) => setPanel({ kind: "record", setupID }),
     closePanel: () => setPanel(null),
-    handleSaved,
+    showReceipt,
+    handleDialogSaved,
+    handleCanceled,
     dialog,
     fix,
     act: (setup: PendingCustomerSetup, job: SetupAction) =>

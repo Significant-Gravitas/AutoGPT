@@ -219,7 +219,9 @@ describe("Fix the address", () => {
     expect(dialog.getByLabelText("New address")).toHaveProperty("value", NEW);
     expect(mockToast).not.toHaveBeenCalled();
     press(dialog, "Try again");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText("Fix the address")).toBeNull(),
+    );
     expect(steps).toEqual(["cancel", "save", "save"]);
   });
 

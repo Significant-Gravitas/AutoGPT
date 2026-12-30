@@ -1,5 +1,7 @@
 "use client";
 
+import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
+import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Text } from "@/components/atoms/Text/Text";
 import { AddressCheck } from "../AddressCheck/AddressCheck";
@@ -10,11 +12,16 @@ import { useFixAddress } from "./useFixAddress";
 interface Props {
   setup: PendingCustomerSetup;
   setups: PendingCustomerSetup[];
+  onSaved: (
+    email: string,
+    result: CustomerSetupResult,
+    terms: ChangedCustomerSetup,
+  ) => void;
   onClose: () => void;
 }
 
-export function FixAddressDialog({ setup, setups, onClose }: Props) {
-  const fix = useFixAddress({ setup, setups, onClose });
+export function FixAddressDialog({ setup, setups, onSaved, onClose }: Props) {
+  const fix = useFixAddress({ setup, setups, onSaved });
   const { check } = fix;
   // The server refuses to save such terms, which it would do only once the
   // old setup is canceled.

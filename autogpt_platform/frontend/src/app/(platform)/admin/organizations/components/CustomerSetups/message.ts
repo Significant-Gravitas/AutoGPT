@@ -1,3 +1,4 @@
+import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
 import { SubscriptionTier } from "@/app/api/__generated__/models/subscriptionTier";
@@ -38,6 +39,31 @@ export function getBuyerMessage(
       credits: setup.credits,
       organizationName: setup.organization_name,
       isNewOrganization: setup.organization_id === null,
+    },
+    staff,
+  );
+}
+
+/** The message for a buyer whose organization has its plan already. */
+export function getGivenMessage(
+  given: {
+    email: string;
+    organization: OrgPlanSummary;
+    isNewOrganization: boolean;
+    credits: number | null;
+  },
+  staff: User | null,
+) {
+  const { organization, ...rest } = given;
+  if (!organization.plan) return null;
+  return writeMessage(
+    "sign-in",
+    {
+      ...rest,
+      tier: organization.plan.tier,
+      seats: organization.plan.seats,
+      endsAt: organization.plan.ends_at,
+      organizationName: organization.name,
     },
     staff,
   );
@@ -134,7 +160,12 @@ function formatBuyerDay(endsAt: Date | string, now = new Date()) {
 }
 
 function signOff(staff: User | null) {
+  const name = getStaffName(staff);
+  return name ? `${name}, AutoGPT` : "AutoGPT";
+}
+
+/** What the member of staff goes by: "Dana". */
+export function getStaffName(staff: User | null) {
   const { preferred_name: preferred, name } = staff?.user_metadata ?? {};
-  const first = preferred?.trim() || name?.trim().split(/\s+/)[0];
-  return first ? `${first}, AutoGPT` : "AutoGPT";
+  return preferred?.trim() || name?.trim().split(/\s+/)[0] || null;
 }
