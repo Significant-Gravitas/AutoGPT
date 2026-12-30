@@ -227,12 +227,13 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
                 e.preventDefault();
                 newWork.retryTeams();
               }}
-              className="flex-col items-start gap-0"
             >
-              <Text as="span" variant="small" tone="secondary">
-                We couldn&apos;t load your teams.
-              </Text>
-              Try again
+              <span className="flex flex-col">
+                <Text as="span" variant="small" tone="secondary">
+                  We couldn&apos;t load your teams.
+                </Text>
+                Try again
+              </span>
             </DropdownMenuItem>
           )}
           {showOrgSettings && canShare && (
