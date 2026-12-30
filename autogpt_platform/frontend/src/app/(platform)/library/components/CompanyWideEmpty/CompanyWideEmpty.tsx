@@ -16,7 +16,7 @@ export function CompanyWideEmpty() {
   const { isOrgAdmin, isLoading } = useTeamRights(orgID);
 
   return (
-    <div className="min-h-50 flex flex-col items-center justify-center gap-2 text-center">
+    <div className="min-h-[200px] flex flex-col items-center justify-center gap-2 text-center">
       <Icon icon={WorkflowSquare10Icon} size={40} tone="muted" />
       {isLoading ? null : (
         <Text variant="body" tone="muted" className="max-w-md text-balance">
