@@ -66,6 +66,13 @@ async def list_library_agents(
             "False = only non-hidden, omit = all agents."
         ),
     ),
+    company_wide: bool = Query(
+        False,
+        description=(
+            "Only return the organization's own agents, which are in none of its "
+            "teams, whichever team the request names."
+        ),
+    ),
 ) -> library_model.LibraryAgentResponse:
     """
     Get all agents in the user's library (both created and saved).
@@ -80,7 +87,8 @@ async def list_library_agents(
         include_root_only=include_root_only,
         is_hidden=is_hidden,
         organization_id=getattr(ctx, "org_id", None),
-        team_id_restriction=ctx.team_id,
+        team_id_restriction=None if company_wide else ctx.team_id,
+        exact_place=company_wide,
     )
 
 

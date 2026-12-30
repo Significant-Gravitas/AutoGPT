@@ -495,6 +495,7 @@ async def test_get_library_agents_success(
         is_hidden=None,
         organization_id="test-org",
         team_id_restriction="test-team",
+        exact_place=False,
     )
 
 
@@ -553,6 +554,7 @@ async def test_get_favorite_library_agents_success(
         page_size=15,
         organization_id="test-org",
         team_id_restriction="test-team",
+        exact_place=False,
     )
 
 
@@ -582,6 +584,7 @@ def test_get_favorite_library_agents_passes_search_term(
         page_size=10,
         organization_id="test-org",
         team_id_restriction="test-team",
+        exact_place=False,
     )
 
 
