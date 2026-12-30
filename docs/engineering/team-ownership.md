@@ -181,9 +181,9 @@ written one row at a time (`backend/data/shared_credentials.py`,
   versions, the library) and keeps it when they save; anyone else sees the
   field empty and picks a file of their own
   (`backend/integrations/picked_files.py`). A run started without a file takes
-  the default by the same rule, or is refused. While that can't be checked, a
-  workflow is neither opened nor saved (503), since a save of the empty field
-  would lose the file.
+  the default by the same rule, or is refused. A save keeps a
+  file its saver wasn't shown, in the step it was in. While that can't be
+  checked, a workflow is neither opened nor saved (503).
 
 ## Experts
 
