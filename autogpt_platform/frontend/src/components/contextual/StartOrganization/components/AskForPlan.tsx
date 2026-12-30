@@ -14,6 +14,7 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 
 import { planAskHref, planAskMessage, SALES_ADDRESS } from "../helpers";
+import { PinnedFoot } from "./PinnedFoot";
 
 const STEPS = [
   "You tell AutoGPT your company and how many people.",
@@ -24,11 +25,13 @@ const STEPS = [
 interface Props {
   /** The name they had typed for an organization that couldn't start. */
   company: string;
+  /** Their organization was refused because no plan waits for them. */
+  isRefused: boolean;
   onNotNow: () => void;
 }
 
 /** Nothing is stored or sent from here: the person's own mail app sends it. */
-export function AskForPlan({ company: typed, onNotNow }: Props) {
+export function AskForPlan({ company: typed, isRefused, onNotNow }: Props) {
   const { user } = useAuth();
   const { toast } = useToast();
   const [company, setCompany] = useState(typed);
@@ -54,6 +57,13 @@ export function AskForPlan({ company: typed, onNotNow }: Props) {
   return (
     <>
       <div className="flex flex-col gap-4">
+        {isRefused ? (
+          <Text variant="body" className="break-words">
+            No team plan is waiting for {ask.email} right now. If you bought
+            one, it may be under another address: reply to the person you bought
+            it from.
+          </Text>
+        ) : null}
         <Text variant="body" tone="secondary">
           An organization starts with a team plan. AutoGPT sets it up with you:
           plan, seats and credits in one step. Nothing is bought here.
@@ -112,18 +122,20 @@ export function AskForPlan({ company: typed, onNotNow }: Props) {
           </Button>
         </div>
       </div>
-      <Dialog.Footer>
-        <Button variant="secondary" onClick={onNotNow}>
-          Not now
-        </Button>
-        <Button
-          as="NextLink"
-          href={planAskHref(ask)}
-          rightIcon={<Icon icon={ArrowUpRight01Icon} size={18} />}
-        >
-          Email AutoGPT
-        </Button>
-      </Dialog.Footer>
+      <PinnedFoot>
+        <Dialog.Footer>
+          <Button variant="secondary" onClick={onNotNow}>
+            Not now
+          </Button>
+          <Button
+            as="NextLink"
+            href={planAskHref(ask)}
+            rightIcon={<Icon icon={ArrowUpRight01Icon} size={18} />}
+          >
+            Email AutoGPT
+          </Button>
+        </Dialog.Footer>
+      </PinnedFoot>
     </>
   );
 }

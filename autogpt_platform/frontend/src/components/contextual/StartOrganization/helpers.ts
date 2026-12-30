@@ -97,11 +97,13 @@ export function isPlanRefusal(error: unknown) {
 export const COULD_NOT_CREATE =
   "We couldn't create it. Check your connection and try again.";
 
-/** The server's own reason where it gives one the person can act on. */
+/** With the server's own reason where it gives one the person can act on. */
 export function creationError(error: unknown) {
   const isTheirs =
     error instanceof ApiError && error.status >= 400 && error.status < 500;
-  return isTheirs && error.message ? error.message : COULD_NOT_CREATE;
+  return isTheirs && error.message
+    ? `We couldn't create it. ${error.message}`
+    : COULD_NOT_CREATE;
 }
 
 export const SALES_ADDRESS = RENEW_PLAN_URL.replace("mailto:", "");

@@ -59,6 +59,7 @@ export function OrganizationFields({ organization, hint }: Props) {
                   ? "AutoGPT wrote this when it set up your plan, so change what isn't right. Otto and your experts read it in every chat there."
                   : "Otto and your experts read this in every chat there."
               }
+              disabled={isCreating}
               value={field.value}
               onChange={field.onChange}
             />

@@ -10,6 +10,7 @@ interface Props {
   value: string;
   onChange: (value: string) => void;
   size?: "small" | "medium";
+  disabled?: boolean;
 }
 
 export function CompanyAboutField({
@@ -19,6 +20,7 @@ export function CompanyAboutField({
   value,
   onChange,
   size,
+  disabled,
 }: Props) {
   const noteID = `${id}-note`;
 
@@ -30,6 +32,7 @@ export function CompanyAboutField({
         type="textarea"
         rows={5}
         size={size}
+        disabled={disabled}
         textSize="body-lg"
         hint={
           <span className="whitespace-nowrap">{countCharacters(value)}</span>
