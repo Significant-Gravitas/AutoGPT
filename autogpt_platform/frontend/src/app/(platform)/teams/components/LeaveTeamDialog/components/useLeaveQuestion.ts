@@ -8,13 +8,12 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
-import { joinNames } from "../../../people";
 import { useOwnExpertsHere } from "../../../useOwnExpertsHere";
 import { useRefreshTeams } from "../../../useRefreshTeams";
 import { useTeamChats } from "../../../useTeamChats";
 import { useTeamFileCount } from "../../../useTeamFileCount";
 import type { CountedFate } from "../../FateList/fates";
-import { describeChats, describeFiles } from "../helpers";
+import { describeChats, describeFiles, nameExperts } from "../helpers";
 
 interface Args {
   orgID: string;
@@ -75,7 +74,7 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
     if (!chat.expert_id) return [AUTOPILOT_NAME];
     return expertsById.get(chat.expert_id)?.name ?? [];
   });
-  const expertNames = joinNames(own.experts.map((expert) => expert.name));
+  const expertNames = nameExperts(own.experts.map((expert) => expert.name));
 
   return {
     // What couldn't be counted is deleted all the same.
