@@ -91,54 +91,6 @@ describe("ConnectServiceDialog", () => {
     );
   });
 
-  test("ranks popular matches first when searching", async () => {
-    renderDialog();
-    await screen.findByRole("region", { name: "Popular" });
-
-    await userEvent.type(screen.getByLabelText("Search services"), "o");
-
-    await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Popular" })).toBeNull(),
-    );
-    const dialog = screen.getByRole("dialog");
-    expect(buttonsIn(within(dialog).getByRole("list"))).toEqual(
-      startingWith(
-        "Google",
-        "Notion",
-        "Discord",
-        "HubSpot",
-        "OpenAI",
-        "ZeroBounce",
-      ),
-    );
-  });
-
-  test("says so when no service matches the search", async () => {
-    renderDialog();
-    await screen.findByRole("region", { name: "Popular" });
-
-    await userEvent.type(screen.getByLabelText("Search services"), "qwxz");
-
-    expect(await screen.findByText('No services match "qwxz"')).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Popular" })).toBeNull();
-  });
-
-  test("a popular service opens its connect step", async () => {
-    renderDialog();
-    const popular = await screen.findByRole("region", { name: "Popular" });
-
-    await userEvent.click(
-      within(popular).getByRole("button", { name: /^Google/ }),
-    );
-
-    expect(
-      await screen.findByRole("button", { name: "Back to services" }),
-    ).toBeDefined();
-    expect(
-      screen.getByRole("heading", { name: "Google", level: 2 }),
-    ).toBeDefined();
-  });
-
   test("renders Slack's catalog description in the list row and connect screen when native comes first with no description", async () => {
     const slackDescription =
       "Search public channels, files and people, and send messages.";
@@ -191,5 +143,53 @@ describe("ConnectServiceDialog", () => {
       await screen.findByRole("heading", { name: "Slack", level: 2 }),
     ).toBeDefined();
     expect(screen.getByText(slackDescription)).toBeDefined();
+  });
+
+  test("ranks popular matches first when searching", async () => {
+    renderDialog();
+    await screen.findByRole("region", { name: "Popular" });
+
+    await userEvent.type(screen.getByLabelText("Search services"), "o");
+
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Popular" })).toBeNull(),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(buttonsIn(within(dialog).getByRole("list"))).toEqual(
+      startingWith(
+        "Google",
+        "Notion",
+        "Discord",
+        "HubSpot",
+        "OpenAI",
+        "ZeroBounce",
+      ),
+    );
+  });
+
+  test("says so when no service matches the search", async () => {
+    renderDialog();
+    await screen.findByRole("region", { name: "Popular" });
+
+    await userEvent.type(screen.getByLabelText("Search services"), "qwxz");
+
+    expect(await screen.findByText('No services match "qwxz"')).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Popular" })).toBeNull();
+  });
+
+  test("a popular service opens its connect step", async () => {
+    renderDialog();
+    const popular = await screen.findByRole("region", { name: "Popular" });
+
+    await userEvent.click(
+      within(popular).getByRole("button", { name: /^Google/ }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Back to services" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "Google", level: 2 }),
+    ).toBeDefined();
   });
 });
