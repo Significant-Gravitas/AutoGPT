@@ -173,7 +173,7 @@ describe("Set up a customer", () => {
     fireEvent.click(
       await form.findByRole("button", { name: "Yes, it's theirs" }),
     );
-    fireEvent.click(await form.findByRole("radio", { name: /Acme/ }));
+    fireEvent.click(await form.findByRole("radio", { name: /^Acme/ }));
     press(form, "Give it to Acme");
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));

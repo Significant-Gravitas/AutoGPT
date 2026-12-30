@@ -117,7 +117,7 @@ describe("Fixing a stuck setup", () => {
     await openFix("choice_needed", "Choose", { organization_name: null });
     const dialog = await findDialog("Which one gets this customer's plan?");
     fireEvent.click(
-      await dialog.findByRole("radio", { name: /Redbrick Homes/ }),
+      await dialog.findByRole("radio", { name: /^Redbrick Homes/ }),
     );
     expect(
       dialog
@@ -154,7 +154,7 @@ describe("Fixing a stuck setup", () => {
         "Corvid Labs has a plan now, or isn't theirs any more, so this can't go on it.",
       ),
     ).toBeDefined();
-    fireEvent.click(await dialog.findByRole("radio", { name: /A new one/ }));
+    fireEvent.click(await dialog.findByRole("radio", { name: /^A new one/ }));
     expect(dialog.getByRole("button", { name: "Choose" })).toHaveProperty(
       "disabled",
       true,
@@ -300,7 +300,7 @@ describe("Fixing a stuck setup", () => {
       dialog.getByRole("button", { name: "Give it again" }),
     ).toHaveProperty("disabled", true);
     press(dialog, "Yes, it's theirs");
-    fireEvent.click(await dialog.findByRole("radio", { name: /A new one/ }));
+    fireEvent.click(await dialog.findByRole("radio", { name: /^A new one/ }));
     press(dialog, "Create Acme");
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

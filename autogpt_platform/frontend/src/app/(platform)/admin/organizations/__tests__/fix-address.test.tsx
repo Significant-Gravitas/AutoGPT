@@ -292,7 +292,7 @@ describe("Fix the address", () => {
     press(dialog, "Yes, it's theirs");
     const move = dialog.getByRole("button", { name: "Move it" });
     expect(move).toHaveProperty("disabled", true);
-    fireEvent.click(dialog.getByRole("radio", { name: /A new one/ }));
+    fireEvent.click(dialog.getByRole("radio", { name: /^A new one/ }));
     // The setup's own name, which they use already.
     expect(
       dialog.getByText(
@@ -300,7 +300,7 @@ describe("Fix the address", () => {
       ),
     ).toBeDefined();
     expect(move).toHaveProperty("disabled", true);
-    fireEvent.click(dialog.getByRole("radio", { name: /Lab/ }));
+    fireEvent.click(dialog.getByRole("radio", { name: /^Lab/ }));
     expect(steps).toEqual([]);
     fireEvent.click(move);
 
@@ -389,7 +389,7 @@ describe("Fix the address", () => {
         `The setup for ${EMAIL} is canceled. Nothing is saved for ${NEW} until you answer this.`,
       ),
     ).toBeDefined();
-    dialog.getByRole("radio", { name: /Acme Lab/ }).click();
+    dialog.getByRole("radio", { name: /^Acme Lab/ }).click();
     await waitFor(() => press(dialog, "Give it to Acme Lab"));
 
     await waitFor(() => expect(sent).toHaveLength(2));

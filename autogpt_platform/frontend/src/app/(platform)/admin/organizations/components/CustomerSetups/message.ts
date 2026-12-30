@@ -138,5 +138,6 @@ function formatBuyerDay(endsAt: Date | string, now = new Date()) {
 function signOff(staff: User | null) {
   const { preferred_name: preferred, name } = staff?.user_metadata ?? {};
   const first = preferred?.trim() || name?.trim().split(/\s+/)[0];
-  return first ? `${first}, AutoGPT` : "AutoGPT";
+  // Some accounts have their email address for a name.
+  return first && !first.includes("@") ? `${first}, AutoGPT` : "AutoGPT";
 }
