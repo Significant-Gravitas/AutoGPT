@@ -64,10 +64,10 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
 function PlanChanged() {
   return (
     <>
-      <Text variant="body" tone="secondary" className="px-1">
+      <Text variant="body" tone="secondary">
         Nothing was created. Reload to see what AutoGPT changed.
       </Text>
-      <Dialog.Footer className="px-1">
+      <Dialog.Footer>
         <Button onClick={() => window.location.reload()}>Reload</Button>
       </Dialog.Footer>
     </>

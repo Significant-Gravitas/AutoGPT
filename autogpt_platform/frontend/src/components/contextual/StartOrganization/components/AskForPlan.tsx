@@ -53,7 +53,7 @@ export function AskForPlan({ company: typed, onNotNow }: Props) {
 
   return (
     <>
-      <div className="flex flex-col gap-4 px-1">
+      <div className="flex flex-col gap-4">
         <Text variant="body" tone="secondary">
           An organization starts with a team plan. AutoGPT sets it up with you:
           plan, seats and credits in one step. Nothing is bought here.
@@ -112,7 +112,7 @@ export function AskForPlan({ company: typed, onNotNow }: Props) {
           </Button>
         </div>
       </div>
-      <Dialog.Footer className="px-1">
+      <Dialog.Footer>
         <Button variant="secondary" onClick={onNotNow}>
           Not now
         </Button>

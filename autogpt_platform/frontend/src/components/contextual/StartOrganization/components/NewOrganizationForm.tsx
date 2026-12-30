@@ -41,7 +41,7 @@ export function NewOrganizationForm({
 
   return (
     <form noValidate onSubmit={organization.handleSubmit}>
-      <div className="flex flex-col gap-5 px-1">
+      <div className="flex flex-col gap-5">
         {invitations.length > 0 ? (
           <div className="flex flex-col gap-4">
             <InvitationList
@@ -62,7 +62,7 @@ export function NewOrganizationForm({
           hint="You can rename it later."
         />
       </div>
-      <Dialog.Footer className="px-1">
+      <Dialog.Footer>
         <Button
           type="button"
           variant="secondary"
