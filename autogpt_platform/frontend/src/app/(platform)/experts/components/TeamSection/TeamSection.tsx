@@ -150,7 +150,6 @@ export function TeamSection({
   );
 
   function whoSees() {
-    if (permissions?.can_chat) return `Everyone in ${teamName} can use these.`;
     const sees = `Everyone in ${teamName} sees these.`;
     // A card has room to say it itself.
     return isRows && section.experts.length > 0
