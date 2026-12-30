@@ -48759,6 +48759,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Name"
           },
+          "team_is_private": {
+            "type": "boolean",
+            "title": "Team Is Private",
+            "description": "Whether the team it names is private, also for a reader who isn't in it and finds it in no list of teams.",
+            "default": false
+          },
           "includes_everyone": {
             "type": "boolean",
             "title": "Includes Everyone"
