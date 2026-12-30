@@ -172,27 +172,29 @@ export function GiveConnectionDialog(props: Props) {
             </>
           )}
 
-          {dialog.failure || dialog.stopped ? (
-            <div role="alert">
-              <Text
-                variant="body"
-                tone={dialog.failure ? "error-strong" : "secondary"}
+          <div className="sticky bottom-0 flex flex-col gap-3 bg-surface pt-3 lg:static">
+            {dialog.failure || dialog.stopped ? (
+              <div role="alert">
+                <Text
+                  variant="body"
+                  tone={dialog.failure ? "error-strong" : "secondary"}
+                >
+                  {dialog.failure ?? dialog.stopped}
+                </Text>
+              </div>
+            ) : null}
+            <div className="flex flex-col gap-2 lg:flex-row-reverse">
+              <Button
+                disabled={!owner || dialog.isAsking || dialog.stopped !== null}
+                loading={isGiving}
+                onClick={dialog.handleGive}
               >
-                {dialog.failure ?? dialog.stopped}
-              </Text>
+                Give it to {inButton}
+              </Button>
+              <Button variant="secondary" disabled={isGiving} onClick={onClose}>
+                Keep it mine
+              </Button>
             </div>
-          ) : null}
-          <div className="sticky bottom-0 flex flex-col gap-2 bg-surface pt-3 lg:static lg:flex-row-reverse">
-            <Button
-              disabled={!owner || dialog.isAsking || dialog.stopped !== null}
-              loading={isGiving}
-              onClick={dialog.handleGive}
-            >
-              Give it to {inButton}
-            </Button>
-            <Button variant="secondary" disabled={isGiving} onClick={onClose}>
-              Keep it mine
-            </Button>
           </div>
         </div>
       </Dialog.Content>

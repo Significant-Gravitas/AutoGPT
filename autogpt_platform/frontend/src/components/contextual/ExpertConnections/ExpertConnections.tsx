@@ -196,7 +196,7 @@ export function ExpertConnections(props: Props) {
             </Text>
           ) : null}
           {choice.failure ? (
-            <div role="alert">
+            <div role="alert" ref={reveal} className="scroll-mb-24">
               <Text variant="body" tone="error-strong">
                 {choice.failure}
               </Text>
@@ -245,6 +245,11 @@ export function ExpertConnections(props: Props) {
   function switchLabel(connection: SharedCredentialMeta) {
     return `${expert.name} can use ${serviceName(connection)}, ${accountLine(connection)}`;
   }
+}
+
+// The sheet's button would cover it on a phone.
+function reveal(element: HTMLElement | null) {
+  element?.scrollIntoView?.({ block: "nearest" });
 }
 
 function LoadingRows() {
