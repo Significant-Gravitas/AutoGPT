@@ -7,7 +7,6 @@ import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useCronSchedulerDialog } from "./useCronSchedulerDialog";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 type CronSchedulerDialogProps = {
   open: boolean;
@@ -28,6 +27,7 @@ export function CronSchedulerDialog({
   credentials,
 }: CronSchedulerDialogProps) {
   const {
+    cronExpression,
     setCronExpression,
     userTimezone,
     timezoneDisplay,
@@ -67,7 +67,6 @@ export function CronSchedulerDialog({
           />
 
           <TeamPicker
-            surfaceKey={CreateSurface.BuilderSchedule}
             hasTeams={hasTeams}
             value={teamId}
             onChange={setTeamId}
@@ -128,7 +127,9 @@ export function CronSchedulerDialog({
           </Button>
           <Button
             loading={isCreatingSchedule}
-            disabled={isCreatingSchedule || !isReady}
+            // The scheduler reports no expression while a field is invalid,
+            // such as an interval of 45 minutes.
+            disabled={isCreatingSchedule || !isReady || !cronExpression.trim()}
             onClick={handleCreateSchedule}
             className="h-fit"
           >

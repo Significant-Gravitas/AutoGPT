@@ -236,12 +236,23 @@ class MarketplaceListing(pydantic.BaseModel):
     creator: MarketplaceListingCreator
 
 
+def library_display_name(stored_name: str | None, graph_name: str | None) -> str:
+    """Return a Library entry's display name.
+
+    A stored name wins, even when it is intentionally empty. Only a missing
+    snapshot falls back to the graph's name.
+    """
+    if stored_name is not None:
+        return stored_name
+    return graph_name or ""
+
+
 class LibraryAgentRef(pydantic.BaseModel):
     """Just enough of a library agent to label and deep-link a run.
 
-    Deliberately cheap: no relation includes, no schedule info, unlike
-    :class:`LibraryAgent`. Used where a caller only needs to turn a set of
-    graph ids into display names and links.
+    Includes only the linked graph (for its name). No schedules or nodes,
+    unlike :class:`LibraryAgent`. Used where a caller only needs to turn a set
+    of graph ids into display names and links.
     """
 
     id: str
@@ -547,7 +558,7 @@ class LibraryAgent(pydantic.BaseModel):
             # time; fall back to the graph's own values for user-created agents
             # (which have no snapshot). `is not None` so an intentionally empty
             # published value is preserved rather than replaced by the graph's.
-            name=agent.name if agent.name is not None else graph.name,
+            name=library_display_name(agent.name, graph.name),
             description=(
                 agent.description
                 if agent.description is not None

@@ -22,6 +22,7 @@ from pydantic import BaseModel, ValidationError
 import backend.data.llm_registry
 from backend.blocks import get_blocks
 from backend.copilot import after_turn, engine_switch, stream_registry
+from backend.copilot.constants import STREAM_LOCK_PREFIX
 from backend.copilot.executor.utils import schedule_turn
 from backend.copilot.graphiti.health import log_startup_problem
 from backend.copilot.turn_metrics import turns_counter
@@ -42,6 +43,7 @@ from backend.util.settings import Settings
 
 from .chat_folder_sweep import start_chat_folder_sweep
 from .cli_warmup import start_cli_warmup
+from .lock_wait import turn_has_ended, wait_for_lock
 from .processor import execute_copilot_turn, halt_turn, init_worker
 from .utils import (
     COPILOT_CANCEL_EXCHANGE,
@@ -268,12 +270,20 @@ class CoPilotExecutor(AppProcess):
 
         # 3. Release any cluster locks still held. Before the disconnect, which
         # hands these turns to another pod at once: one that finds the chat
-        # still locked drops the turn. Halted first, so this pod's copy can't
+        # still locked waits for the lock. Halted first, so this pod's copy can't
         # end the turn while the other runs it. They stay in ``_task_locks``:
         # ``_turns_abandoned`` ends the wait for them.
         for session_id, lock in list(self._task_locks.items()):
             try:
                 halt_turn(self._active_turn_ids.get(session_id, ""))
+                # The SDK engine's own lock, which a halted turn can't free; the
+                # next pod's run would end on it as already active. Without the
+                # chat's lock it may be a later turn's.
+                if lock.refresh():
+                    redis.get_redis().delete(f"{STREAM_LOCK_PREFIX}{session_id}")
+            except Exception as e:
+                logger.error(f"{prefix} Failed to halt {session_id} cleanly: {e}")
+            try:
                 lock.release()
                 logger.info(f"{prefix} Released lock for {session_id}")
             except Exception as e:
@@ -386,6 +396,8 @@ class CoPilotExecutor(AppProcess):
             auto_ack=False,
             consumer_tag="copilot_execution_consumer",
         )
+        # So ``wait_for_lock`` knows the broker has a turn before its ack.
+        run_channel.confirm_delivery()
         logger.info("Starting to consume run messages...")
         run_channel.start_consuming()
         if not self.stop_consuming.is_set():
@@ -512,16 +524,32 @@ class CoPilotExecutor(AppProcess):
 
         session_id = entry.session_id
 
+        def wait_for_chat(why: str) -> None:
+            """Look at the turn again later: the pod that holds its chat may be
+            gone, or go before the turn ends."""
+            try:
+                waits = wait_for_lock(delivery_channel, _properties, body, entry)
+            except Exception as e:
+                logger.error(f"Turn {entry.turn_id} of {session_id} can't wait: {e}")
+                ack_message(reject=True, requeue=True)
+                return
+            logger.warning(
+                f"{'Waiting with' if waits else 'Dropping'} turn {entry.turn_id}: "
+                f"session {session_id} {why}"
+            )
+            ack_message(reject=False, requeue=False)
+
         # Check for local duplicate - session is already running on this executor
         if session_id in self.active_tasks:
+            if self._active_turn_ids.get(session_id) == entry.turn_id:
+                wait_for_chat("is already running it on this pod")
+                return
             logger.warning(
                 f"Session {session_id} already running locally, rejecting duplicate"
             )
             ack_message(reject=True, requeue=False)
-            # A redelivery of the running turn is left to it; any other turn
-            # would read as running forever.
-            if self._active_turn_ids.get(session_id) != entry.turn_id:
-                _close_rejected_turn(session_id, entry.turn_id)
+            # It would read as running forever.
+            _close_rejected_turn(session_id, entry.turn_id)
             return
 
         # Try to acquire cluster-wide lock
@@ -536,15 +564,9 @@ class CoPilotExecutor(AppProcess):
             # Only the holder's own turn can meet its lock: a turn's end frees
             # the lock before a later turn of the chat can be admitted.
             if current_owner is not None:
-                logger.warning(
-                    f"Session {session_id} already running on pod {current_owner}"
-                )
-                ack_message(reject=True, requeue=False)
+                wait_for_chat(f"is locked by pod {current_owner}")
             else:
-                logger.warning(
-                    f"Could not acquire lock for {session_id} - Redis unavailable"
-                )
-                ack_message(reject=True, requeue=True)
+                wait_for_chat("can't be locked, Redis is unavailable")
             return
 
         # Execute the task
@@ -555,7 +577,7 @@ class CoPilotExecutor(AppProcess):
             )
             # Read under the lock: a turn's end is recorded before its lock is
             # freed, so a turn still running elsewhere can't end in between.
-            if _turn_has_ended(session_id, entry.turn_id):
+            if turn_has_ended(session_id, entry.turn_id):
                 logger.warning(
                     f"Turn {entry.turn_id} of {session_id} already ended, "
                     "dropping its redelivery"
@@ -849,18 +871,6 @@ _REJECTED_TURN_MESSAGE = "This reply could not start. Please try again."
 class _TurnIds(BaseModel):
     session_id: str
     turn_id: str
-
-
-def _turn_has_ended(session_id: str, turn_id: str) -> bool:
-    """Whether the turn already ended, completed, failed or stopped, on any pod.
-
-    ``mark_session_completed`` writes this record with the status that ends the
-    turn, so a turn cut off in the middle has none and runs again.
-    """
-    if not turn_id:
-        return False
-    record = stream_registry.get_turn_terminal_key(session_id, turn_id)
-    return bool(redis.get_redis().exists(record))
 
 
 def _mark_released(session_id: str, turn_id: str) -> None:
