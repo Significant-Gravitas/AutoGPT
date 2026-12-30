@@ -93,7 +93,7 @@ export const useRunGraph = ({
     if (!run || !flowID) return;
     const graph = getLoadedGraph(flowID, flowVersion);
     if (!graph) return;
-    setRunTarget({ graphID: graph.id, graphVersion: graph.version ?? null });
+    setRunTarget({ graphID: flowID, graphVersion: graph.version ?? null });
     setOpenRunInputDialog(true);
     void setQueryStates({ run: null });
   }, [run, flowID, flowVersion, loadedGraph, setQueryStates]);
