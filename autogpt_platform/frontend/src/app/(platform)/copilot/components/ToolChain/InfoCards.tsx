@@ -9,7 +9,8 @@ import {
   MessageQuestionIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { useContext, useRef } from "react";
+import { useContext, useState } from "react";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { CardProviderIcon } from "./BlockCards";
@@ -237,47 +238,32 @@ export function SkillCard({ output }: OutputProps) {
   );
 }
 
-// Module level on purpose: React Compiler cannot compile a `finally` clause
-// inside a component, and the project tests allow no new bailouts.
-async function sendGoalOnce(
-  sending: { current: boolean },
-  send: () => void | Promise<void>,
-  onError: (error: unknown) => void,
-) {
-  if (sending.current) return;
-  sending.current = true;
-  try {
-    await send();
-  } catch (error) {
-    onError(error);
-  } finally {
-    sending.current = false;
-  }
-}
-
 export function SuggestedGoalCard({ output }: OutputProps) {
   const actions = useContext(CopilotChatActionsContext);
-  // A second click while the first send is pending would send the goal again.
-  // The ref is set before the await, so that click sees it in time.
-  const sendingRef = useRef(false);
+  const organizationId = useChatUsageOrganization();
+  const [hasSent, setHasSent] = useState(false);
   const goal = str(output, "suggested_goal");
   if (!goal) return null;
 
-  function handleUseGoal() {
+  async function handleUseGoal() {
     if (!actions) return;
-    return sendGoalOnce(
-      sendingRef,
-      () => actions.onSend(`Please create a workflow with this goal: ${goal}`),
-      (error) =>
-        // `onSend` may have already updated the chat before rejecting, so ask
-        // the user to check the chat before sending the same goal again.
-        toastSendFailure({
-          title: "Couldn't send message",
-          error,
-          recovery: "check the chat before trying again",
-          paywallRecovery: "the suggested goal is still on the card",
-        }),
-    );
+    // Stays off once sent: a queued send settles so fast that the second
+    // click of a double click would send the goal again.
+    setHasSent(true);
+    try {
+      await actions.onSend(`Please create a workflow with this goal: ${goal}`);
+    } catch (error) {
+      setHasSent(false);
+      // `onSend` may have already updated the chat before rejecting, so ask
+      // the user to check the chat before sending the same goal again.
+      toastSendFailure({
+        title: "Couldn't send message",
+        error,
+        recovery: "check the chat before trying again",
+        paywallRecovery: "the suggested goal is still on the card",
+        organizationId,
+      });
+    }
   }
 
   return (
@@ -293,8 +279,9 @@ export function SuggestedGoalCard({ output }: OutputProps) {
       {actions && (
         <button
           type="button"
-          className="w-fit rounded-lg bg-action-hover px-2.5 py-1.5 text-caption font-medium text-action-foreground transition-colors hover:bg-action"
-          onClick={handleUseGoal}
+          disabled={hasSent}
+          className="w-fit rounded-lg bg-action-hover px-2.5 py-1.5 text-caption font-medium text-action-foreground transition-colors hover:bg-action disabled:pointer-events-none disabled:opacity-60"
+          onClick={() => void handleUseGoal()}
         >
           Use this goal
         </button>

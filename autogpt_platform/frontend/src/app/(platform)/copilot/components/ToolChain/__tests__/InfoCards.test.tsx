@@ -1,14 +1,19 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
+import { TEAM_ORG_PLAN_REQUIRED } from "@/components/contextual/PaywallToast/paywall-detail";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { render as renderWithProviders } from "@/tests/integrations/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatUsageOrganizationContext } from "../../../ChatUsageOrganizationContext";
 import { CopilotChatActionsContext } from "../../CopilotChatActionsProvider/useCopilotChatActions";
 import {
   FixResultCard,
@@ -281,6 +286,66 @@ describe("SuggestedGoalCard", () => {
 
     fireEvent.click(button);
     expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("stays off once the goal is sent, however fast the send settles", async () => {
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    render(
+      <CopilotChatActionsContext.Provider
+        value={{ onSend, chatSurface: "copilot" }}
+      >
+        <SuggestedGoalCard
+          output={{ suggested_goal: "Summarize weekly sales" }}
+        />
+      </CopilotChatActionsContext.Provider>,
+    );
+
+    const button = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Use this goal",
+    });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    fireEvent.click(button);
+
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(true);
+  });
+
+  it("shows the plan notice of the chat's organization, not of the one open in the app", async () => {
+    const orgTeamState = useOrgTeamStore.getState();
+    useOrgTeamStore.setState({
+      activeOrgID: PERSONAL.id,
+      orgs: [PERSONAL, ACME],
+      isLoaded: true,
+    });
+    const onSend = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError("Payment required", 402, {}));
+
+    try {
+      renderWithProviders(
+        <ChatUsageOrganizationContext value={ACME.id}>
+          <CopilotChatActionsContext.Provider
+            value={{ onSend, chatSurface: "copilot" }}
+          >
+            <SuggestedGoalCard
+              output={{ suggested_goal: "Summarize weekly sales" }}
+            />
+            <Toaster />
+          </CopilotChatActionsContext.Provider>
+        </ChatUsageOrganizationContext>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Use this goal" }));
+
+      expect(
+        await screen.findByText(TEAM_ORG_PLAN_REQUIRED, { exact: false }),
+      ).toBeDefined();
+      // A personal plan wouldn't help here.
+      expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
+    } finally {
+      useOrgTeamStore.setState(orgTeamState, true);
+    }
   });
 
   it("shows paywall recovery copy when sending requires an active plan", async () => {
