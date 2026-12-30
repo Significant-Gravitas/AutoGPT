@@ -2,11 +2,15 @@
 
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
+import type { OrgAccessGrantInfo } from "@/app/api/__generated__/models/orgAccessGrantInfo";
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useMountEffect } from "@/hooks/useMountEffect";
 import { useRouter } from "next/navigation";
+import { useQueryState } from "nuqs";
 import { useState } from "react";
+import { SET_UP_QUERY_PARAM } from "../../helpers";
 import { getAdminUsersHref } from "../../../users/helpers";
 import { lookUpUser } from "../../../users/useAdminUserLookup";
 import type { CustomerJob } from "../CustomerRecord/components/CustomerDialogs";
@@ -42,10 +46,35 @@ export function useTeamCustomers() {
   const [tab, setTab] = useState<TabID>("all");
   const [panel, setPanel] = useState<Panel | null>(null);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const [access, setAccess] = useState<"turn-on" | OrgAccessGrantInfo | null>(
+    null,
+  );
+  const [setUpFor, setSetUpFor] = useQueryState(SET_UP_QUERY_PARAM);
   const receipt = panel?.kind === "receipt" ? panel.saved : null;
   const shownID =
     panel?.kind === "record" ? panel.setupID : receipt?.result.pending?.id;
   const shownSetup = waiting.setups?.find((setup) => setup.id === shownID);
+
+  // Admin > Users sends staff here to set an account up, by its id.
+  useMountEffect(() => {
+    if (!setUpFor) return;
+    void setSetUpFor(null, { history: "replace" });
+    void openSetUpFor(setUpFor);
+  });
+
+  async function openSetUpFor(userID: string) {
+    const user = await lookUpUser({ kind: "id", value: userID }).catch(
+      () => null,
+    );
+    if (!user) {
+      toast({
+        title: "Couldn't load the account",
+        description: "Type its address instead.",
+        variant: "destructive",
+      });
+    }
+    setPanel({ kind: "set-up", email: user?.email });
+  }
 
   // By the account's id: the address of a page is kept in histories and logs,
   // so a customer's email address stays out of it.
@@ -120,6 +149,15 @@ export function useTeamCustomers() {
     shownSetup,
     settingUp: panel?.kind === "set-up" ? panel : null,
     setUp: (email?: string) => setPanel({ kind: "set-up", email }),
+    isTurningOn: access === "turn-on",
+    turningOff: access === "turn-on" ? null : access,
+    askToTurnOn: () => setAccess("turn-on"),
+    askToTurnOff: (grant: OrgAccessGrantInfo) => setAccess(grant),
+    closeAccess: () => setAccess(null),
+    setUpInstead: (email?: string) => {
+      setAccess(null);
+      setPanel({ kind: "set-up", email });
+    },
     customer: panel?.kind === "customer" ? panel : null,
     openCustomer: (org: OrgPlanSummary, job?: CustomerJob, invoice?: string) =>
       setPanel({ kind: "customer", org, job, invoice }),

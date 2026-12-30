@@ -1,28 +1,16 @@
 import type { OrgAccessStatus } from "@/app/api/__generated__/models/orgAccessStatus";
 import type { OwnedOrganizationAccess } from "@/app/api/__generated__/models/ownedOrganizationAccess";
 
-export const PAGE_SIZE = 25;
-
 export const ACCOUNT_QUERY_PARAM = "account";
+/** An account's id: its address stays out of the page's own. */
+export const SET_UP_QUERY_PARAM = "set-up";
 
 export function getTeamPlansHref(email: string) {
   return `/admin/organizations?${new URLSearchParams({ [ACCOUNT_QUERY_PARAM]: email })}`;
 }
 
-export function formatGrantDate(value: string | Date) {
-  return new Date(value).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
-
-export function getErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "Something went wrong.";
-}
-
-export function pageCount(total: number, pageSize: number) {
-  return Math.max(1, Math.ceil(total / pageSize));
+export function getSetUpHref(userID: string) {
+  return `/admin/organizations?${new URLSearchParams({ [SET_UP_QUERY_PARAM]: userID })}`;
 }
 
 export function describeWaitingSetup(status: OrgAccessStatus | undefined) {
