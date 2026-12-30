@@ -573,6 +573,8 @@ async def test_execute_copilot_turn_creates_fresh_session_when_session_id_is_non
         origin="automation",
         llm_auth_provider="platform",
         llm_credential_id=None,
+        llm_endpoint_id=None,
+        llm_endpoint_model=None,
     )
     mock_get_session.assert_not_awaited()  # we created a new one, no lookup
     mock_schedule_turn.assert_awaited_once()
@@ -769,6 +771,8 @@ async def test_execute_copilot_turn_creates_fresh_expert_session_in_same_scope()
         origin="automation",
         llm_auth_provider="platform",
         llm_credential_id=None,
+        llm_endpoint_id=None,
+        llm_endpoint_model=None,
     )
     assert mock_schedule_turn.call_args.kwargs["session_id"] == "new-expert-session"
 
@@ -1083,6 +1087,8 @@ async def test_execute_copilot_turn_preserves_legacy_fresh_autopilot_job():
         origin="automation",
         llm_auth_provider="platform",
         llm_credential_id=None,
+        llm_endpoint_id=None,
+        llm_endpoint_model=None,
     )
     assert mock_schedule_turn.call_args.kwargs["session_id"] == "new-legacy-session"
     mock_self_delete.assert_not_awaited()
@@ -4840,3 +4846,37 @@ def _wait_until(condition, timeout: float = 5.0) -> None:
     while not condition():
         assert time.monotonic() < deadline, "timed out"
         time.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_fresh_followup_chat_opens_on_the_scheduling_chats_endpoint():
+    args = _args(session_id=None, llm_endpoint_id="lmstudio", llm_endpoint_model="qwen")
+    create = AsyncMock(
+        return_value=MagicMock(
+            archived_at=None,
+            session_id="new-session",
+            organization_id=None,
+            team_id=None,
+            expert_id=None,
+        )
+    )
+    with (
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", new=AsyncMock()),
+        patch(f"{_SCHEDULER_PATH}.create_chat_session", new=create),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    assert create.await_args is not None
+    assert create.await_args.kwargs["llm_endpoint_id"] == "lmstudio"
+    assert create.await_args.kwargs["llm_endpoint_model"] == "qwen"
+
+
+@pytest.mark.asyncio
+async def test_reschedule_after_cap_keeps_the_endpoint():
+    args = _args(llm_endpoint_id="lmstudio", llm_endpoint_model="qwen")
+    mock_client = AsyncMock()
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
+        await _reschedule_one_shot_after_cap(args)
+    kwargs = mock_client.add_copilot_turn_schedule.call_args.kwargs
+    assert kwargs["llm_endpoint_id"] == "lmstudio"
+    assert kwargs["llm_endpoint_model"] == "qwen"

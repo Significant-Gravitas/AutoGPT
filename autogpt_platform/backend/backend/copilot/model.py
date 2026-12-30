@@ -2088,7 +2088,21 @@ def _next_sequence_held(messages: list[ChatMessage]) -> int | None:
     return max(saved, default=-1) + 1
 
 
-def is_on_another_endpoint(thread: ChatSession, parent: ChatSession) -> bool:
+OTHER_ENDPOINT_REFUSAL = (
+    "That chat does not run on this chat's model endpoint, so sending there "
+    "would take this chat's content to another model."
+)
+
+
+def leaves_endpoint(target: ChatSessionInfo, source: ChatSessionInfo) -> bool:
+    """Whether text *source*'s model wrote would leave *source*'s LLM endpoint
+    by being sent into *target*. A chat on no endpoint has none to leave."""
+    return source.metadata.llm_endpoint_id is not None and is_on_another_endpoint(
+        target, source
+    )
+
+
+def is_on_another_endpoint(thread: ChatSessionInfo, parent: ChatSessionInfo) -> bool:
     """Whether resuming *thread* from *parent* would leave *parent*'s endpoint.
     A team's expert is on the platform's model whichever chat asks."""
     if thread.metadata.team_expert:

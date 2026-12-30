@@ -566,3 +566,66 @@ def test_the_tool_tells_the_model_the_repeat_limit():
     crons = ScheduleRoutineTool().parameters["properties"]["crons"]
 
     assert crons["maxItems"] == MAX_ROUTINE_CRONS
+
+
+@pytest.fixture
+def no_account_picks():
+    with patch(f"{_PATH}.has_account_choices", AsyncMock(return_value=False)):
+        yield
+
+
+def _endpoint_session() -> ChatSession:
+    session = _session(None)
+    session.metadata.llm_endpoint_id = "lmstudio"
+    session.metadata.llm_endpoint_model = "qwen"
+    return session
+
+
+@pytest.mark.parametrize("session_mode", [None, "THREAD", "FRESH"])
+async def test_an_endpoint_chat_cannot_switch_on_a_routine_that_leaves_it(
+    experts, no_account_picks, session_mode
+):
+    result = await ScheduleRoutineTool()._execute(
+        "user-1",
+        _endpoint_session(),
+        enabled=True,
+        title="Morning triage",
+        prompt="Read overnight tickets and rank them.",
+        crons=["H 8 * * 1-5"],
+        session_mode=session_mode,
+    )
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "other_model_endpoint"
+    experts.create_routine.assert_not_awaited()
+    experts.enable_routine.assert_not_awaited()
+
+
+async def test_an_endpoint_chat_can_pin_a_routine_to_itself(experts, no_account_picks):
+    session = _endpoint_session()
+    await ScheduleRoutineTool()._execute(
+        "user-1",
+        session,
+        enabled=True,
+        title="Morning triage",
+        prompt="Read overnight tickets and rank them.",
+        crons=["H 8 * * 1-5"],
+        session_mode="PINNED",
+    )
+    assert experts.create_routine.await_args.kwargs["session_id"] == session.session_id
+
+
+async def test_an_endpoint_chat_cannot_pin_a_routine_to_another_provider(experts):
+    with patch(f"{_PATH}.get_chat_session", AsyncMock(return_value=_session(None))):
+        result = await ScheduleRoutineTool()._execute(
+            "user-1",
+            _endpoint_session(),
+            enabled=True,
+            title="Morning triage",
+            prompt="Read overnight tickets and rank them.",
+            crons=["H 8 * * 1-5"],
+            session_mode="PINNED",
+            session_id="a-platform-chat",
+        )
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "other_model_endpoint"
+    experts.create_routine.assert_not_awaited()

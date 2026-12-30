@@ -14,6 +14,7 @@ from backend.copilot.tools.schedule_followup import (
 from backend.executor.scheduler import CopilotTurnJobInfo
 
 from ._test_data import make_session
+from .schedule_duplicates import find_duplicate_followup
 
 _USER = "test-user-followup"
 _TOOL_PATH = "backend.copilot.tools.schedule_followup"
@@ -583,3 +584,98 @@ async def test_a_one_shot_that_has_already_fired_is_set_up_again(tool, session):
     assert not result.already_scheduled
     assert result.schedule_id == "cop-1"
     mock_client.add_copilot_turn_schedule.assert_awaited_once()
+
+
+def _on_endpoint(session, endpoint_id: str = "lmstudio", model: str = "qwen"):
+    session.metadata.llm_endpoint_id = endpoint_id
+    session.metadata.llm_endpoint_model = model
+    return session
+
+
+@pytest.mark.asyncio
+async def test_fresh_followup_from_an_endpoint_chat_stays_on_its_endpoint(
+    tool, session
+):
+    mock_user_db = MagicMock()
+    mock_user_db.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
+    mock_client = AsyncMock()
+    mock_client.add_copilot_turn_schedule = AsyncMock(return_value=_info())
+
+    with (
+        patch(f"{_TOOL_PATH}.user_db", return_value=mock_user_db),
+        patch(f"{_TOOL_PATH}.get_scheduler_client", return_value=mock_client),
+        patch(f"{_TOOL_PATH}.pin_schedule_credentials", AsyncMock(return_value={})),
+        patch(f"{_TOOL_PATH}.track_chat_outcome", new=MagicMock()),
+    ):
+        await tool._execute(
+            user_id=_USER,
+            session=_on_endpoint(session),
+            message="check CI",
+            delay_seconds=1200,
+        )
+
+    call_kwargs = mock_client.add_copilot_turn_schedule.call_args.kwargs
+    assert call_kwargs["llm_endpoint_id"] == "lmstudio"
+    assert call_kwargs["llm_endpoint_model"] == "qwen"
+
+
+@pytest.mark.asyncio
+async def test_followup_from_an_endpoint_chat_into_another_providers_chat_is_refused(
+    tool, session
+):
+    other = make_session(_USER)
+    mock_user_db = MagicMock()
+    mock_user_db.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
+    mock_client = AsyncMock()
+    mock_client.add_copilot_turn_schedule = AsyncMock(return_value=_info())
+
+    with (
+        patch(f"{_TOOL_PATH}.get_chat_session", AsyncMock(return_value=other)),
+        patch(f"{_TOOL_PATH}.user_db", return_value=mock_user_db),
+        patch(f"{_TOOL_PATH}.get_scheduler_client", return_value=mock_client),
+        patch(f"{_TOOL_PATH}.pin_schedule_credentials", AsyncMock(return_value={})),
+        patch(f"{_TOOL_PATH}.track_chat_outcome", new=MagicMock()),
+    ):
+        result = await tool._execute(
+            user_id=_USER,
+            session=_on_endpoint(session),
+            session_id=other.session_id,
+            message="check CI",
+            delay_seconds=1200,
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "other_model_endpoint"
+    mock_client.add_copilot_turn_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_same_followup_on_another_endpoint_is_not_a_duplicate(session):
+    run_at = datetime.now(timezone.utc) + timedelta(minutes=20)
+    job = _info(run_at=run_at).model_copy(
+        update={
+            "session_id": None,
+            "message": "check CI",
+            "organization_id": session.organization_id,
+            "team_id": session.team_id,
+        }
+    )
+    scheduler = AsyncMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[job])
+
+    async def find():
+        return await find_duplicate_followup(
+            scheduler,
+            _USER,
+            session,
+            message="check CI",
+            target_session_id=None,
+            cron=None,
+            run_at=run_at,
+            timezone="UTC",
+            credential_pins={},
+        )
+
+    assert await find() is job
+    _on_endpoint(session)
+    assert await find() is None

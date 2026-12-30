@@ -27,7 +27,13 @@ from backend.copilot.context import get_current_envelope, take_session_message_s
 from backend.copilot.expert_context import escape_prompt_xml_tags
 from backend.copilot.expert_reach import may_answer, reaches_chat
 from backend.copilot.limit_tracking import track_turn_cap
-from backend.copilot.model import CHAT_STATUS_IDLE, ChatSession, ChatSessionInfo
+from backend.copilot.model import (
+    CHAT_STATUS_IDLE,
+    OTHER_ENDPOINT_REFUSAL,
+    ChatSession,
+    ChatSessionInfo,
+    leaves_endpoint,
+)
 from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.pending_message_helpers import queue_user_message
 from backend.copilot.pending_messages import PENDING_BUFFER_FULL_REFUSAL
@@ -143,6 +149,9 @@ class MessageSessionTool(BaseTool):
             return self._error(
                 f"No session {target_id} of yours. Use tool:find_session.", session
             )
+
+        if leaves_endpoint(target, session):
+            return self._error(OTHER_ENDPOINT_REFUSAL, session)
 
         refusal = take_session_message_slot()
         if refusal:

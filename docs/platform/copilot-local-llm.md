@@ -304,6 +304,8 @@ Things to know:
   for the Local PC tools to work. Tool calls are sent to the CLI once the
   model has finished its reply, not token by token, and thinking blocks are
   dropped.
+- **Some helpers stay on the platform.** Chat titles and the approval
+  classifier still use the platform's helper model, not the chat's endpoint.
 - **Not for chats using a linked Codex or Microsoft 365 account.** The API
   refuses the pick with a 422.
 - **Removing an endpoint** stops chats that were set to it with an

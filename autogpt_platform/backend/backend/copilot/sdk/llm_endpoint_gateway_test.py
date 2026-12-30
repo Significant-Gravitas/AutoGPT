@@ -313,3 +313,20 @@ def test_a_short_or_empty_key_does_not_mangle_the_error():
             models=("m",),
         )
         assert endpoint.redact("localhost refused") == "localhost refused"
+
+
+@pytest.mark.asyncio
+async def test_error_inside_a_stream_never_logs_the_key(caplog):
+    upstream = _Upstream()
+    upstream.stream_chunks = [{"error": {"message": f"worker died holding {KEY}"}}]
+    async with _running(upstream) as gw, ClientSession() as http:
+        async with http.post(
+            f"{gw.base_url}/v1/messages",
+            json={**PAYLOAD, "stream": True},
+            headers=_auth(gw),
+        ) as r:
+            text = await r.text()
+    assert "event: error" in text
+    assert "[REDACTED]" in text and KEY not in text
+    assert KEY not in caplog.text
+    assert not [record for record in caplog.records if record.exc_info]

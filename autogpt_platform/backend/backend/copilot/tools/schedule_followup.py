@@ -36,7 +36,12 @@ from typing import Any
 
 from backend.copilot.context import get_current_permissions
 from backend.copilot.credential_selection import CredentialPins
-from backend.copilot.model import ChatSession, get_chat_session
+from backend.copilot.model import (
+    OTHER_ENDPOINT_REFUSAL,
+    ChatSession,
+    get_chat_session,
+    leaves_endpoint,
+)
 from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.tracking import track_chat_outcome
 from backend.data.db_accessors import user_db
@@ -219,6 +224,12 @@ class ScheduleFollowupTool(BaseTool):
                     error="session_not_found",
                     session_id=current_session_id,
                 )
+            if leaves_endpoint(target, session):
+                return ErrorResponse(
+                    message=OTHER_ENDPOINT_REFUSAL,
+                    error="other_model_endpoint",
+                    session_id=current_session_id,
+                )
 
         delay_seconds: int | None = kwargs.get("delay_seconds")
         cron: str | None = kwargs.get("cron")
@@ -309,6 +320,9 @@ class ScheduleFollowupTool(BaseTool):
                 credential_pins=pins,
                 # Every fire runs under this turn's filter: it wrote the message.
                 permissions=get_current_permissions(),
+                # A fresh chat opens where this one runs.
+                llm_endpoint_id=session.metadata.llm_endpoint_id,
+                llm_endpoint_model=session.metadata.llm_endpoint_model,
             )
         except ValueError as e:
             return ErrorResponse(

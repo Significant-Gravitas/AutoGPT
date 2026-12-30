@@ -154,6 +154,10 @@ class CopilotTurnJobArgs(BaseModel):
     # The filter of the turn that set the job, which every fire runs under.
     # None when it had none, and on rows persisted before this field.
     permissions: CopilotPermissions | None = None
+    # The LLM endpoint of the chat that set the job, which a fresh chat opens
+    # on so the message stays there. An existing chat keeps its own.
+    llm_endpoint_id: str | None = None
+    llm_endpoint_model: str | None = None
 
 
 def _timezone_from_job(job_obj: "JobObj") -> str:

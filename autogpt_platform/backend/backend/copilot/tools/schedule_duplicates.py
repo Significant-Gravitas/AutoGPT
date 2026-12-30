@@ -58,6 +58,7 @@ async def find_duplicate_followup(
                 != _tenant(session.organization_id, session.team_id)
             )
             or (job.session_id or None) != (target_session_id or None)
+            or (not target_session_id and not _opens_on_same_endpoint(job, session))
             or not _same_words(job.message, message)
             or _pinned_ids(job.credential_pins) != _pinned_ids(credential_pins)
         ):
@@ -75,6 +76,13 @@ async def find_duplicate_followup(
         ):
             return job
     return None
+
+
+def _opens_on_same_endpoint(job: CopilotTurnJobInfo, session: ChatSession) -> bool:
+    return (job.llm_endpoint_id, job.llm_endpoint_model) == (
+        session.metadata.llm_endpoint_id,
+        session.metadata.llm_endpoint_model,
+    )
 
 
 async def find_duplicate_graph_schedule(

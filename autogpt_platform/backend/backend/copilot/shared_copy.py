@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from backend.copilot import db as chat_db
 from backend.copilot import participants_db
 from backend.copilot.db import MAX_LOADED_CHAT_MESSAGES
-from backend.copilot.model import ChatMessage, ChatSessionInfo
+from backend.copilot.model import ChatMessage, ChatSessionInfo, ChatSessionMetadata
 from backend.copilot.service import strip_injected_context_for_display
 
 History = Literal["all", "from_message", "none"]
@@ -71,6 +71,11 @@ async def share_as_copy(
         shared_by,
         organization_id=source.organization_id,
         team_id=source.team_id,
+        # The history stays on the model endpoint it was written on.
+        metadata=ChatSessionMetadata(
+            llm_endpoint_id=source.metadata.llm_endpoint_id,
+            llm_endpoint_model=source.metadata.llm_endpoint_model,
+        ),
     )
     if source.title:
         await chat_db.update_chat_session_title(session_id, shared_by, source.title)

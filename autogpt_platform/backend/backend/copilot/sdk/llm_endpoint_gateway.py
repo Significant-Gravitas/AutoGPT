@@ -238,6 +238,12 @@ class LlmEndpointGateway:
                 "invalid_request_error",
                 f"Could not reach {name}. Is the server running?",
             )
+        if isinstance(exc, openai.APIError):
+            # An error sent inside the stream. Its text is the server's own,
+            # so it is redacted, and no traceback carries the request.
+            detail = self._endpoint.redact(exc.message)
+            logger.warning("LLM endpoint %s failed: %s", self._endpoint.id, detail)
+            return 502, "api_error", f"{name} failed: {detail}"
         logger.exception("LLM endpoint gateway failed for %s", self._endpoint.id)
         return 502, "api_error", f"{name} failed to answer."
 
