@@ -12,7 +12,6 @@ import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import { useSaveGraph } from "../../../hooks/useSaveGraph";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import {
-  CreateSurface,
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
@@ -41,7 +40,6 @@ export const useNewSaveControl = () => {
   // Only a brand-new agent gets a team owner; saving over an existing graph
   // (flowID present) reuses its ownership, so hide the picker then.
   const { teamId, setTeamId, hasTeams, isReady } = useCreateTeamSelection(
-    CreateSurface.BuilderSave,
     tenantScope.organizationId,
   );
 

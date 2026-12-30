@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { getCatalogLabel } from "../toolCatalog";
 
 describe("getCatalogLabel", () => {
@@ -21,6 +22,20 @@ describe("getCatalogLabel", () => {
       category: "web",
       text: 'Failed while searching the web for "copilot news"',
     });
+  });
+
+  it("says experts instead of team inside a company", () => {
+    expect(getCatalogLabel("list_team", {}, "running")?.text).toBe(
+      "Checking your team…",
+    );
+    openCompany();
+    onTestFinished(leaveCompany);
+    expect(getCatalogLabel("list_team", {}, "running")?.text).toBe(
+      "Checking your experts…",
+    );
+    expect(getCatalogLabel("list_team", {}, "done")?.text).toBe(
+      "Checked your experts",
+    );
   });
 
   it("omits the subject when input is not an object", () => {

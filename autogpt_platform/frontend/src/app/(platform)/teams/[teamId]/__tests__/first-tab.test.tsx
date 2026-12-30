@@ -4,10 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
-import {
-  CreateSurface,
-  getLastUsedTeam,
-} from "@/components/contextual/TeamPicker/helpers";
+import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 
@@ -180,13 +177,13 @@ describe("Only you", () => {
     render(<TeamPlacePage />);
 
     const box = await openBox("Only you");
-    expect(getLastUsedTeam(ORG_ID, CreateSurface.Copilot)).toBeNull();
+    expect(getLastUsedTeam(ORG_ID)).toBeNull();
 
     await userEvent.click(await box.findByRole("button", { name: /Alex/ }));
     expect(route.push).toHaveBeenLastCalledWith(
       "/home?expertId=expert-alex&new=1",
     );
-    expect(getLastUsedTeam(ORG_ID, CreateSurface.Copilot)).toBe(DESIGN.id);
+    expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
 
     await userEvent.click(box.getByRole("button", { name: /Otto/ }));
     expect(route.push).toHaveBeenLastCalledWith("/home");
@@ -405,7 +402,7 @@ describe("Everyone in the team", () => {
     await userEvent.click(box.getByRole("button", { name: "New workflow" }));
 
     expect(route.push).toHaveBeenCalledWith("/build");
-    expect(getLastUsedTeam(ORG_ID, CreateSurface.BuilderSave)).toBe(DESIGN.id);
+    expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
   });
 
   it.each([
