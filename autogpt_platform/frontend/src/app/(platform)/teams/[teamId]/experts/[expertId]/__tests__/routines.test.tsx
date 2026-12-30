@@ -175,7 +175,7 @@ beforeEach(() => {
           service: "notion",
           service_name: "Notion",
           service_icon: null,
-          owner: "TEAM",
+          owner: "team",
         },
       ],
       permissions: MANAGER,
