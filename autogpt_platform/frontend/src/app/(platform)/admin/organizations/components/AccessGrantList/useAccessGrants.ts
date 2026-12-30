@@ -8,7 +8,6 @@ import {
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { OrgAccessStatus } from "@/app/api/__generated__/models/orgAccessStatus";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
@@ -18,14 +17,15 @@ import {
   PAGE_SIZE,
 } from "../../helpers";
 import { refreshTeamOrgs } from "../TeamPlans/helpers";
+import { useStaffToast } from "../../useStaffToast";
 
 interface EnableArgs {
   email: string;
   note: string;
 }
 
-export function useOrgAccessView() {
-  const { toast } = useToast();
+export function useAccessGrants() {
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
