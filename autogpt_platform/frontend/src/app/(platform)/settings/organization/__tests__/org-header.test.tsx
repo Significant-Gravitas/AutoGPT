@@ -469,4 +469,62 @@ describe("The logo", () => {
       "We couldn't save that.",
     );
   });
+
+  it("says so too once Edit has been closed", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    openAs(OWNER_MEMBER);
+    server.use(
+      http.post(AVATAR_URL, async () => {
+        await held;
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    try {
+      const dialog = await openEdit();
+      await chooseLogo(dialog, picture());
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    } finally {
+      answer();
+    }
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "We couldn't save Acme Inc's logo.",
+          variant: "destructive",
+        }),
+      ),
+    );
+  });
+
+  it("stays when a name saved before it is answered after it", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    openAs(OWNER_MEMBER);
+    server.use(
+      http.patch("*/api/orgs/:orgId", async () => {
+        await held;
+        return HttpResponse.json({
+          ...TEAM_ORG,
+          name: "Acme Inc Studio",
+          avatar_url: null,
+        });
+      }),
+    );
+    const avatarUrl = () => useOrgTeamStore.getState().orgs[0].avatarUrl;
+    try {
+      const dialog = await openEdit();
+      await userEvent.type(nameField(dialog), " Studio");
+      await userEvent.click(saveButton(dialog));
+      await chooseLogo(dialog, picture());
+      await waitFor(() => expect(avatarUrl()).toContain("new.png"));
+    } finally {
+      answer();
+    }
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().orgs[0].name).toBe("Acme Inc Studio"),
+    );
+    expect(avatarUrl()).toContain("new.png");
+  });
 });

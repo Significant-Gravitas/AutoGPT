@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import { usePostV2UploadOrganizationAvatar } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -17,18 +17,33 @@ interface Args {
 export function useLogoField({ org, onSaved }: Args) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const showSavedOrg = useShowSavedOrg();
+  const showSavedOrg = useShowSavedOrg(org.id);
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
   // Its answers are the hook's, not the call's: they come though the dialog
   // was closed meanwhile.
   const { mutate: uploadLogo, isPending: isUploading } =
     usePostV2UploadOrganizationAvatar({
       mutation: {
         onSuccess: (response) => {
-          showSavedOrg(response.data as OrgResponse);
+          const { avatar_url } = response.data as OrgResponse;
+          showSavedOrg({ avatar_url });
           toast({ title: "Logo saved", variant: "success" });
           onSaved();
         },
-        onError: () => setProblem("We couldn't save that."),
+        onError: () => {
+          if (isShown.current) setProblem("We couldn't save that.");
+          else
+            toast({
+              title: `We couldn't save ${org.name}'s logo.`,
+              variant: "destructive",
+            });
+        },
       },
     });
 
