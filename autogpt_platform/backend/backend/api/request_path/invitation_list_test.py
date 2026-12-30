@@ -27,6 +27,7 @@ class Company(BaseModel):
     stranger: Account
     org_id: str
     general: str
+    finance: str
     waiting: str
     expired: str
 
@@ -54,8 +55,11 @@ async def company(accounts: Accounts) -> AsyncIterator[Company]:
         await prisma.orgmember.update_many(
             where={"orgId": org_id, "userId": person.user_id}, data={role: True}
         )
-    waiting = await _invitation(org_id, general, owner, days=3)
-    expired = await _invitation(org_id, general, owner, days=-3)
+    # A private team only its admin is in.
+    finance = await accounts.team(org_id, admin)
+    await prisma.team.update(where={"id": finance}, data={"joinPolicy": "PRIVATE"})
+    waiting = await _invitation(org_id, [general, finance], owner, days=3)
+    expired = await _invitation(org_id, [general], owner, days=-3)
     yield Company(
         owner=owner,
         admin=admin,
@@ -64,6 +68,7 @@ async def company(accounts: Accounts) -> AsyncIterator[Company]:
         stranger=stranger,
         org_id=org_id,
         general=general,
+        finance=finance,
         waiting=waiting.id,
         expired=expired.id,
     )
@@ -89,7 +94,10 @@ async def test_a_billing_manager_reads_who_is_invited_as_an_admin_does(
         company.waiting,
         company.expired,
     }
-    assert [row["id"] for row in still_waiting.json()] == [company.waiting]
+    [row] = still_waiting.json()
+    assert row["id"] == company.waiting
+    # With the teams they would join, one the billing manager isn't in too.
+    assert row["team_ids"] == [company.general, company.finance]
     # Everything it says about one: no link, and no token, which is all a
     # link needs.
     assert {key for row in by_billing.json() for key in row} == {
@@ -161,7 +169,7 @@ async def test_nobody_else_reads_who_is_invited(
 
 
 async def _invitation(
-    org_id: str, team_id: str, inviter: Account, *, days: int
+    org_id: str, team_ids: list[str], inviter: Account, *, days: int
 ) -> OrgInvitation:
     return await prisma.orginvitation.create(
         data={
@@ -169,7 +177,7 @@ async def _invitation(
             "email": f"invited-{days}@example.com",
             "invitedByUserId": inviter.user_id,
             "expiresAt": datetime.now(UTC) + timedelta(days=days),
-            "teamIds": [team_id],
+            "teamIds": team_ids,
         }
     )
 
