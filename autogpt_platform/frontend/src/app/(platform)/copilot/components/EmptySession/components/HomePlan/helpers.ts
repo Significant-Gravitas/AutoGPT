@@ -68,42 +68,36 @@ export function daysUntilLastDay(endsAt: Date | string, now: number) {
 // the installation has some.
 function getAftermath(
   { ends_at, full_access_until }: OrgPlanStatus,
+  daysLeft: number,
   now: number,
-  withoutGrace: string,
 ) {
   const hasGraceDays =
     !!ends_at &&
     !!full_access_until &&
     new Date(full_access_until).getTime() > new Date(ends_at).getTime();
-  return hasGraceDays
-    ? `Everything works until ${formatComingPlanDay(full_access_until, new Date(now))}. After that it's read-only until renewed.`
-    : withoutGrace;
+  if (hasGraceDays) {
+    return `Everything works until ${formatComingPlanDay(full_access_until, new Date(now))}. After that it's read-only until renewed.`;
+  }
+  return `${daysLeft <= 0 ? "From tomorrow" : "After that"} it's read-only until renewed.`;
 }
 
 export function getEndingMessage(status: OrgPlanStatus, now: number) {
   const { org_name: org, ends_at, can_renew } = status;
   if (!ends_at) return null;
-  const day = formatComingPlanDay(ends_at, new Date(now));
-  const afterThat = getAftermath(
-    status,
-    now,
-    "After that it's read-only until renewed.",
-  );
-  if (!can_renew) {
-    return `${org}'s plan ends on ${day}. ${afterThat} Nothing you make will be deleted. ${asSubject(status)} looks after the plan.`;
-  }
   const daysLeft = daysUntilLastDay(ends_at, now);
-  if (daysLeft <= 0) {
-    const fromTomorrow = getAftermath(
-      status,
-      now,
-      "From tomorrow it's read-only until renewed.",
-    );
-    return `${org}'s plan ends today. ${fromTomorrow} Nothing is deleted.`;
-  }
+  const day = formatComingPlanDay(ends_at, new Date(now));
+  // Only those who can do something about it are told how long they have.
+  const inDays = can_renew ? `, in ${daysLeft} days` : "";
   const when =
-    daysLeft === 1 ? `tomorrow, ${day}` : `on ${day}, in ${daysLeft} days`;
-  return `${org}'s plan ends ${when}. ${afterThat} Nothing is deleted.`;
+    daysLeft <= 0
+      ? "today"
+      : daysLeft === 1
+        ? `tomorrow, ${day}`
+        : `on ${day}${inDays}`;
+  const kept = can_renew
+    ? "Nothing is deleted."
+    : `Nothing you make will be deleted. ${asSubject(status)} looks after the plan.`;
+  return `${org}'s plan ends ${when}. ${getAftermath(status, daysLeft, now)} ${kept}`;
 }
 
 export function canCloseStrip({ ends_at }: OrgPlanStatus, now: number) {

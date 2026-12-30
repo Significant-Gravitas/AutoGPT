@@ -173,6 +173,12 @@ describe("a plan that ends within two weeks", () => {
       "Acme's plan ends today. Everything works until Mon, Jan 18. After that it's read-only until renewed. Nothing is deleted.",
     ],
     [
+      "a member, on the last day",
+      false,
+      "2027-01-15T12:00:00Z",
+      "Acme's plan ends today. Everything works until Mon, Jan 18. After that it's read-only until renewed. Nothing you make will be deleted. Dana, its owner, looks after the plan.",
+    ],
+    [
       "a member",
       false,
       "2027-01-05T12:00:00Z",
@@ -235,6 +241,25 @@ describe("a plan that ends within two weeks", () => {
     openHome();
     expect(await screen.findByText(message)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Got it" })).toBeNull();
+  });
+
+  it.each([
+    [
+      "the day before",
+      "2027-01-14T12:00:00Z",
+      "Acme's plan ends tomorrow, Fri, Jan 15. After that it's read-only until renewed. Nothing you make will be deleted. Dana, its owner, looks after the plan.",
+    ],
+    [
+      "on the last day",
+      "2027-01-15T12:00:00Z",
+      "Acme's plan ends today. From tomorrow it's read-only until renewed. Nothing you make will be deleted. Dana, its owner, looks after the plan.",
+    ],
+  ])("tells a member %s in a short form", async (_, now, message) => {
+    workInAcme(planStatus({ state: "ending" }));
+    vi.setSystemTime(new Date(now));
+    openHome();
+
+    expect(await screen.findByText(message)).toBeDefined();
   });
 
   it("tells again of a new last day", async () => {
