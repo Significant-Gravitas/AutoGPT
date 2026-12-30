@@ -120,7 +120,7 @@ export const RunGraph = ({
         <TooltipContent>{runLabel}</TooltipContent>
       </Tooltip>
       <RunInputDialog
-        isOpen={openRunInputDialog}
+        isOpen={openRunInputDialog && !isBlocked}
         setIsOpen={setOpenRunInputDialog}
         purpose="run"
         graphID={runTarget?.graphID}

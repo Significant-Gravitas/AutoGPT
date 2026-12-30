@@ -3,7 +3,12 @@ import {
   usePostV1StopGraphExecution,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
+import {
+  parseAsBoolean,
+  parseAsInteger,
+  parseAsString,
+  useQueryStates,
+} from "nuqs";
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useShallow } from "zustand/react/shallow";
@@ -73,12 +78,25 @@ export const useRunGraph = ({
     }
   };
 
-  const [{ flowID, flowVersion, flowExecutionID }, setQueryStates] =
+  const [{ flowID, flowVersion, flowExecutionID, run }, setQueryStates] =
     useQueryStates({
       flowID: parseAsString,
       flowVersion: parseAsInteger,
       flowExecutionID: parseAsString,
+      run: parseAsBoolean,
     });
+  const loadedGraph = useGraphStore((state) => state.loadedGraph);
+
+  // A link made with `opensRunDialog`: opens the dialog once the workflow
+  // shows, and never runs it, which is the person's own press.
+  useEffect(() => {
+    if (!run || !flowID) return;
+    const graph = getLoadedGraph(flowID, flowVersion);
+    if (!graph) return;
+    setRunTarget({ graphID: graph.id, graphVersion: graph.version ?? null });
+    setOpenRunInputDialog(true);
+    void setQueryStates({ run: null });
+  }, [run, flowID, flowVersion, loadedGraph, setQueryStates]);
 
   const { mutateAsync: executeGraph, isPending: isExecutingGraph } =
     usePostV1ExecuteGraphAgent({

@@ -341,12 +341,15 @@ describe("opened with Run, from the list of what was shared", () => {
       plan: planStatus({ state: "ended" }),
     });
 
-    const run = await screen.findByRole(
-      "button",
-      { name: "Run workflow" },
-      LOAD_WAIT,
+    await screen.findByTestId("builder-plan-notice", undefined, LOAD_WAIT);
+    await waitFor(() =>
+      expect(useGraphStore.getState().loadedGraph).not.toBeNull(),
     );
-    await waitFor(() => expect(run.hasAttribute("disabled")).toBe(true));
+    expect(
+      screen
+        .getByRole("button", { name: "Run workflow" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
     expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
   });
 
