@@ -487,6 +487,11 @@ describe("One team's experts on the Experts page", () => {
         "DDesignexperts",
       );
       expect(within(section).queryByRole("article")).toBeNull();
+      expect(
+        screen.getByText(
+          "None of your own experts match that search or filter.",
+        ),
+      ).toBeDefined();
       expect(within(section).queryByText(/sees these/)).toBeNull();
     },
   );
@@ -551,6 +556,9 @@ describe("One team's experts on the Experts page", () => {
     expect(
       screen.queryByText("No experts match that search or filter."),
     ).toBeNull();
+    expect(
+      screen.getByText("None of your own experts match that search or filter."),
+    ).toBeDefined();
 
     await userEvent.type(search, "xyz");
     expect(

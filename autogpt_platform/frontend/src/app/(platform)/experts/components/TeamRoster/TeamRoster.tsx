@@ -13,12 +13,14 @@ import { OttoRow } from "../OttoRow";
 
 interface Props {
   isLoading: boolean;
+  /** They couldn't be loaded, which the page says over the list. */
+  isError: boolean;
   experts: Expert[];
   /** Experts left after the page's search and filter. */
   visibleExperts: Expert[];
   isNarrowed: boolean;
-  /** The search or filter leaves nobody on the whole page. */
-  isNothingFound: boolean;
+  /** A team's experts stand under these. */
+  isTeamShown: boolean;
   /** Over the list, once it is known what is in it. */
   heading: ReactNode;
   /** Beside Otto when nobody is hired. */
@@ -34,10 +36,11 @@ interface Props {
 
 export function TeamRoster({
   isLoading,
+  isError,
   experts,
   visibleExperts,
   isNarrowed,
-  isNothingFound,
+  isTeamShown,
   heading,
   empty,
   companyName,
@@ -64,11 +67,12 @@ export function TeamRoster({
   const Placeholder = isRows ? ExpertRowSkeleton : ExpertTeamCardSkeleton;
 
   if (!isLoading && isNarrowed && visibleExperts.length === 0) {
-    return isNothingFound ? (
+    return isError ? null : (
       <Text variant="body" tone="muted" className="mx-4">
-        No experts match that search or filter.
+        {isTeamShown ? "None of your own experts" : "No experts"} match that
+        search or filter.
       </Text>
-    ) : null;
+    );
   }
 
   return (
