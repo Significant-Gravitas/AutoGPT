@@ -1,0 +1,191 @@
+import { getGetV2ListOrganizationMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { server } from "@/mocks/mock-server";
+import { type Org, useOrgTeamStore } from "@/services/org-team/store";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { toast as sonner } from "sonner";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { SwitchToList } from "../components/SwitchToList";
+
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => router,
+}));
+
+const ACME: Org = {
+  id: "org-acme",
+  name: "Acme",
+  slug: "acme",
+  avatarUrl: null,
+  isPersonal: false,
+  memberCount: 12,
+};
+const NORTHWIND: Org = { ...ACME, id: "org-n", name: "Northwind" };
+const OWN: Org = {
+  ...ACME,
+  id: "org-own",
+  name: "sam's organization",
+  isPersonal: true,
+  memberCount: 1,
+};
+const ME = "user-sam";
+
+function iAm(role: Partial<OrgMemberResponse>) {
+  server.use(
+    getGetV2ListOrganizationMembersMockHandler([
+      {
+        id: "m-1",
+        user_id: ME,
+        email: "sam@acme.com",
+        name: "Sam Okafor",
+        is_owner: false,
+        is_admin: false,
+        is_billing_manager: false,
+        joined_at: new Date("2026-03-03T10:00:00Z"),
+        ...role,
+      },
+    ]),
+  );
+}
+
+async function switchFrom(path: string, name: RegExp) {
+  window.history.replaceState(null, "", path);
+  render(
+    <>
+      <SwitchToList person={{ name: "Sam Okafor" }} onSwitch={() => {}} />
+      <Toaster />
+    </>,
+  );
+  await userEvent.click(screen.getByRole("button", { name }));
+}
+
+// What the provider does once Home is there and the organization has loaded.
+function arrive() {
+  act(() => useOrgTeamStore.setState({ isLoaded: true, leavingPath: null }));
+}
+
+beforeEach(() => {
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+  useAuthStore.setState({
+    user: { id: ME, email: "sam@acme.com" } as never,
+    hasLoadedUser: true,
+    isUserLoading: false,
+  });
+  useOrgTeamStore.setState({
+    activeOrgID: ACME.id,
+    personalOrgID: OWN.id,
+    orgs: [OWN, ACME, NORTHWIND],
+    isLoaded: true,
+  });
+  iAm({});
+});
+
+afterEach(() => {
+  delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+  sonner.dismiss();
+  vi.clearAllMocks();
+  useAuthStore.setState({ user: null });
+  window.history.replaceState(null, "", "/");
+  window.localStorage.clear();
+});
+
+test("a switch opens the organization's Home, says where you are, and offers the page you left", async () => {
+  await switchFrom("/library", /^Northwind/);
+  expect(router.replace).toHaveBeenCalledWith("/home");
+  expect(screen.queryByText("You're in Northwind now")).toBeNull();
+  arrive();
+
+  expect(await screen.findByText("You're in Northwind now")).toBeDefined();
+  expect(
+    screen.getByText("You're a member here. New work belongs to Northwind."),
+  ).toBeDefined();
+
+  await userEvent.click(screen.getByRole("button", { name: "Open Workflows" }));
+  expect(router.push).toHaveBeenCalledWith("/library");
+  await waitFor(() =>
+    expect(screen.queryByText("You're in Northwind now")).toBeNull(),
+  );
+});
+
+test.each([
+  ["/artifacts", "Open Files"],
+  ["/team", "Open Experts"],
+  ["/teams", "Open All teams"],
+])("from %s the message offers '%s'", async (path, label) => {
+  await switchFrom(path, /^Northwind/);
+  arrive();
+
+  expect(await screen.findByRole("button", { name: label })).toBeDefined();
+});
+
+test.each(["/home", "/library/agents/one", "/teams/design"])(
+  "a page only the last organization has isn't offered (%s)",
+  async (path) => {
+    await switchFrom(path, /^Northwind/);
+    arrive();
+
+    expect(await screen.findByText("You're in Northwind now")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+  },
+);
+
+test("says what you are there by the role you have", async () => {
+  iAm({ is_admin: true, is_billing_manager: true });
+  await switchFrom("/home", /^Northwind/);
+  arrive();
+
+  expect(
+    await screen.findByText(
+      "You're an admin and billing manager here. New work belongs to Northwind.",
+    ),
+  ).toBeDefined();
+});
+
+test("still says where you are when your role can't be read", async () => {
+  server.use(
+    http.get("*/api/orgs/:id/members", () =>
+      HttpResponse.json({ detail: "down" }, { status: 500 }),
+    ),
+  );
+  await switchFrom("/library", /^Northwind/);
+  arrive();
+
+  expect(
+    await screen.findByText("New work belongs to Northwind."),
+  ).toBeDefined();
+});
+
+test("your own place says that only you see work there", async () => {
+  await switchFrom("/library", /^Sam Okafor/);
+  arrive();
+
+  expect(
+    await screen.findByText("You're in your personal account now"),
+  ).toBeDefined();
+  expect(screen.getByText("Only you see work here.")).toBeDefined();
+  expect(screen.getByRole("button", { name: "Open Workflows" })).toBeDefined();
+});
+
+test("your own place has no All teams to offer", async () => {
+  await switchFrom("/teams", /^Sam Okafor/);
+  arrive();
+
+  expect(
+    await screen.findByText("You're in your personal account now"),
+  ).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+});
+
+test("a switch overtaken by another says nothing", async () => {
+  await switchFrom("/library", /^Northwind/);
+  act(() => useOrgTeamStore.getState().setActiveOrg(OWN.id));
+  arrive();
+
+  await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  expect(screen.queryByText("You're in Northwind now")).toBeNull();
+});
