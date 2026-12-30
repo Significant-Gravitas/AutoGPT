@@ -94,7 +94,7 @@ export function SectionMobileNav({
               size={16}
               tone="body"
               motion="transform"
-              className={open ? "rotate-180" : undefined}
+              className={cn("shrink-0", open && "rotate-180")}
             />
           </button>
         </PopoverTrigger>
