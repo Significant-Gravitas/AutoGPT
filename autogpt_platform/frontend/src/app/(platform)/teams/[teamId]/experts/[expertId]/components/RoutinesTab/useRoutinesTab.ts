@@ -1,20 +1,15 @@
 import { parseAsString, useQueryState } from "nuqs";
 
 import { useListTeamExpertConnections } from "@/app/api/__generated__/endpoints/experts/experts";
-import {
-  useGetV2ListOrganizationMembers,
-  useGetV2ListWorkspaceMembers,
-} from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
 import type { TeamExpertConnection } from "@/app/api/__generated__/models/teamExpertConnection";
 import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExpertRoutine";
 import { okData } from "@/app/api/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
-import { getViewerTimezone } from "@/lib/timezone-utils";
 import { whoManages } from "@/services/experts/team-managers";
 
+import { useReader } from "../../useReader";
 import { useTeamRoutines } from "../../useTeamRoutines";
 import { describeRoutine, type RoutineWords } from "./helpers";
 
@@ -39,10 +34,7 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
     "routine",
     parseAsString.withOptions({ history: "push" }),
   );
-  const { user } = useAuth();
-  const { data: orgMembers } = useGetV2ListOrganizationMembers(orgID, {
-    query: { select: okData },
-  });
+  const { timeZone, nameOf } = useReader(orgID);
   const isEmpty = routines?.length === 0;
   const { data: teamMembers } = useGetV2ListWorkspaceMembers(
     orgID,
@@ -58,25 +50,16 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
       request: getTenantRequestInit(orgID, null),
     },
   );
-  const readerTimezone = getViewerTimezone(useUserTimezone());
-
-  function whoIsResponsible({ responsible_user_id: id }: TeamExpertRoutine) {
-    if (id === null) return null;
-    if (id === user?.id) return "you" as const;
-    const member = orgMembers?.find(({ user_id }) => user_id === id);
-    const name = member?.name?.trim() || member?.email;
-    return name ? { name } : null;
-  }
 
   function show(routine: TeamExpertRoutine): ShownRoutine {
     return {
       routine,
       words: describeRoutine({
         routine,
-        who: whoIsResponsible(routine),
+        who: nameOf(routine.responsible_user_id),
         teamName,
         orgName,
-        readerTimezone,
+        readerTimezone: timeZone,
       }),
       uses: (connections ?? []).filter(
         ({ id }) => id !== null && routine.connection_ids?.includes(id),
@@ -87,6 +70,7 @@ export function useRoutinesTab({ expert, teamName, orgName, canManage }: Args) {
   const open = routines?.find(({ id }) => id === openID);
   return {
     routines: routines?.map(show) ?? null,
+    timeZone,
     isError,
     retry,
     managers: teamMembers ? whoManages({ name: teamName }, teamMembers) : null,

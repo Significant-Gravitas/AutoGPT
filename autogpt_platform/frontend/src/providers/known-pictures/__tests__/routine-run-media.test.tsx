@@ -58,6 +58,8 @@ describe("a routine's run", () => {
   const GUARDED_BY: Record<string, string> = {
     "app/(platform)/copilot/useChatSession.ts":
       "app/(platform)/copilot/CopilotChatHost.tsx",
+    "app/(platform)/teams/[teamId]/experts/[expertId]/useTeamRuns.ts":
+      "app/(platform)/teams/[teamId]/experts/[expertId]/components/RunsTab/RunsTab.tsx",
   };
 
   it("is drawn inside RoutineRunMedia wherever it is read", () => {

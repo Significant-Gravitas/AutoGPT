@@ -1,0 +1,113 @@
+import {
+  getListTeamExpertRunsQueryKey,
+  getReadTeamExpertRunQueryKey,
+  listTeamExpertRuns,
+  readTeamExpertRun,
+  useListTeamExpertRuns,
+} from "@/app/api/__generated__/endpoints/experts/experts";
+import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertRun } from "@/app/api/__generated__/models/teamExpertRun";
+import { okData } from "@/app/api/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useInfiniteQuery } from "@tanstack/react-query";
+
+// Whatever draws what these read stands inside `RoutineRunMedia`.
+
+export type Run = TeamExpertRun;
+
+const PAGE = 20;
+const MESSAGES_PAGE = 50;
+/** As many as the server gives at once. */
+export const MOST_LATEST_RUNS = 50;
+
+type Expert = Pick<TeamExpert, "id" | "organization_id" | "team_id">;
+
+function placeOf({ organization_id, team_id, id }: Expert) {
+  return [organization_id, team_id, id] as const;
+}
+
+/** An expert's runs, newest first, those of one routine if given. */
+export function useRuns(expert: Expert, routineID: string | null) {
+  const params = { routine_id: routineID, limit: PAGE };
+  const query = useInfiniteQuery({
+    queryKey: [
+      ...getListTeamExpertRunsQueryKey(...placeOf(expert), params),
+      "pages",
+    ],
+    queryFn: ({ pageParam }) =>
+      listTeamExpertRuns(
+        ...placeOf(expert),
+        { ...params, before: pageParam },
+        getTenantRequestInit(expert.organization_id, null),
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => okData(page)?.next_before ?? null,
+  });
+  return {
+    runs: query.data?.pages.flatMap((page) => okData(page)?.runs ?? []) ?? null,
+    isError: query.isError,
+    retry: () => void query.refetch(),
+    hasOlder: query.hasNextPage,
+    isLoadingOlder: query.isFetchingNextPage,
+    showOlder: () => void query.fetchNextPage(),
+  };
+}
+
+/** The latest runs, as many as the server gives at once. */
+export function useLatestRuns(expert: Expert) {
+  const query = useListTeamExpertRuns(
+    ...placeOf(expert),
+    { limit: MOST_LATEST_RUNS },
+    {
+      query: { select: (response) => okData(response)?.runs },
+      request: getTenantRequestInit(expert.organization_id, null),
+    },
+  );
+  return { runs: query.data ?? null, isError: query.isError };
+}
+
+/** The last time one routine ran. */
+export function useLastRun(expert: Expert, routineID: string) {
+  return useListTeamExpertRuns(
+    ...placeOf(expert),
+    { routine_id: routineID, limit: 1 },
+    {
+      query: { select: (response) => okData(response)?.runs },
+      request: getTenantRequestInit(expert.organization_id, null),
+    },
+  );
+}
+
+/** What was said and done in one run, oldest first. */
+export function useRunMessages(expert: Expert, sessionID: string) {
+  const query = useInfiniteQuery({
+    queryKey: [
+      ...getReadTeamExpertRunQueryKey(...placeOf(expert), sessionID),
+      "pages",
+    ],
+    queryFn: ({ pageParam }) =>
+      readTeamExpertRun(
+        ...placeOf(expert),
+        sessionID,
+        { limit: MESSAGES_PAGE, before_sequence: pageParam },
+        getTenantRequestInit(expert.organization_id, null),
+      ),
+    initialPageParam: null as number | null,
+    getNextPageParam: (page) => {
+      const data = okData(page);
+      return data?.has_more ? data.oldest_sequence : null;
+    },
+  });
+  return {
+    // Each further page is an earlier one.
+    messages:
+      query.data?.pages
+        .toReversed()
+        .flatMap((page) => okData(page)?.messages ?? []) ?? null,
+    isError: query.isError,
+    retry: () => void query.refetch(),
+    hasEarlier: query.hasNextPage,
+    isLoadingEarlier: query.isFetchingNextPage,
+    showEarlier: () => void query.fetchNextPage(),
+  };
+}

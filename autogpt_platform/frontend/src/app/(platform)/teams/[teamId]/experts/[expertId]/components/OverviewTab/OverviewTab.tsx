@@ -9,8 +9,9 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { useTeamRoutines } from "../../useTeamRoutines";
-import type { TeamExpertTab } from "../../useTeamExpertTab";
+import type { useTeamExpertTab } from "../../useTeamExpertTab";
 import { describeRoutineTile } from "../RoutinesTab/helpers";
+import { LatestRuns, RunsTile } from "./RunsOverview";
 import { useOverviewLine } from "./useOverviewLine";
 
 interface Props {
@@ -19,7 +20,7 @@ interface Props {
   canManage: boolean;
   onReadSoul: () => void;
   /** Left out for somebody outside the team, who has no tabs. */
-  onOpenTab?: (tab: TeamExpertTab) => void;
+  onOpenTab?: ReturnType<typeof useTeamExpertTab>["openTab"];
 }
 
 /** What the expert says of itself, and who brought it or who to ask. */
@@ -56,9 +57,18 @@ export function OverviewTab({
         </div>
       </div>
       {onOpenTab ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <RoutinesTile expert={expert} onOpen={() => onOpenTab("routines")} />
-        </div>
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <RoutinesTile
+              expert={expert}
+              onOpen={() => onOpenTab("routines")}
+            />
+            <RunsTile expert={expert} onOpenTab={onOpenTab} />
+          </div>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <LatestRuns expert={expert} onOpenTab={onOpenTab} />
+          </div>
+        </>
       ) : null}
     </div>
   );

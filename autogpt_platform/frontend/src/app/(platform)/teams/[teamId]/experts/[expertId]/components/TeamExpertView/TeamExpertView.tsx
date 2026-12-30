@@ -3,6 +3,7 @@
 import {
   CoinsDollarIcon,
   DashboardSquare01Icon,
+  PlayIcon,
   RepeatIcon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
@@ -39,6 +40,7 @@ import { LimitsTab } from "../LimitsTab";
 import { NotInTeamBox } from "../NotInTeamBox";
 import { OverviewTab } from "../OverviewTab/OverviewTab";
 import { RoutinesTab } from "../RoutinesTab/RoutinesTab";
+import { RunsTab } from "../RunsTab/RunsTab";
 import { TeamExpertHeader } from "../TeamExpertHeader";
 import { WorkflowsTab } from "../WorkflowsTab";
 import { useTeamExpertView } from "./useTeamExpertView";
@@ -49,6 +51,7 @@ const MAIN_CLASS =
 const TABS: Record<TeamExpertTab, { label: string; icon: IconSvgElement }> = {
   basics: { label: "Overview", icon: DashboardSquare01Icon },
   routines: { label: "Routines", icon: RepeatIcon },
+  runs: { label: "Runs", icon: PlayIcon },
   workflows: { label: "Workflows", icon: WorkflowSquare01Icon },
   limits: { label: "Limits", icon: CoinsDollarIcon },
 };
@@ -163,6 +166,9 @@ function Shown({ orgName, expert, permissions, team }: ShownProps) {
                 orgName={orgName}
                 canManage={permissions.can_manage}
               />
+            </TabsLineContent>
+            <TabsLineContent value="runs">
+              <RunsTab expert={expert} team={team} />
             </TabsLineContent>
             <TabsLineContent value="workflows">
               <WorkflowsTab expert={expert} />

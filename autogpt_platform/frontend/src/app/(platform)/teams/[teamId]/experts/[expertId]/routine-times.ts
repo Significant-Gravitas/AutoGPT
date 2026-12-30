@@ -1,6 +1,6 @@
 import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
 
-import { formatDay } from "./helpers";
+import { formatDay, formatHour } from "./dates";
 
 const DAYS = [
   "Sundays",
@@ -27,20 +27,14 @@ export function describeTimes(
   readerTimezone: string,
   now = new Date(),
 ) {
+  const clock = { timeZone: readerTimezone, now };
   if (run_at) {
     const at = new Date(run_at);
-    return `Once, on ${formatDay(at, now)} at ${formatClock(at)}`;
+    return `Once, on ${formatDay(at, clock)} at ${formatHour(at, clock)}`;
   }
   const times = LIST.format(crons.map(describeCron));
   const isElsewhere = timezone !== null && timezone !== readerTimezone;
   return isElsewhere ? `${times} (${timezone})` : times;
-}
-
-export function formatClock(at: Date) {
-  return at.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }
 
 // What a routine repeats at is mostly a time on some days of the week. The rest

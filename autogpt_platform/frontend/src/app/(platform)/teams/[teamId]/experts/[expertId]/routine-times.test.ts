@@ -45,13 +45,13 @@ describe("describeTimes", () => {
   });
 
   it("says when one that runs once does", () => {
-    const now = new Date(2026, 11, 29, 12);
+    const now = new Date("2026-12-29T12:00:00Z");
     const at = (run_at: Date) =>
       describeTimes({ crons: [], timezone: null, run_at }, LONDON, now);
-    expect(at(new Date(2026, 11, 31, 9))).toBe(
+    expect(at(new Date("2026-12-31T09:00:00Z"))).toBe(
       "Once, on Thu, Dec 31 at 9:00 AM",
     );
-    expect(at(new Date(2027, 1, 7, 15, 30))).toBe(
+    expect(at(new Date("2027-02-07T15:30:00Z"))).toBe(
       "Once, on Feb 7, 2027 at 3:30 PM",
     );
   });

@@ -2,12 +2,13 @@ import type { TeamExpertRoutine } from "@/app/api/__generated__/models/teamExper
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 
 import { describeTimes } from "../../routine-times";
+import type { Named } from "../../useReader";
 
 interface Args {
   routine: TeamExpertRoutine;
   /** Who is responsible: the reader, or a full name. Null when nobody is, or
    *  when the name isn't known. */
-  who: "you" | { name: string } | null;
+  who: Named | null;
   teamName: string;
   orgName: string;
   readerTimezone: string;

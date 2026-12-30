@@ -1,0 +1,274 @@
+import type { TeamExpertRun } from "@/app/api/__generated__/models/teamExpertRun";
+import { server } from "@/mocks/mock-server";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import TeamExpertPage from "../page";
+import { EXPERT_URL, MEMBER, serveExpert, serveTeam } from "./fixtures";
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => ({ push: vi.fn(), prefetch: vi.fn(), replace: vi.fn() }),
+  usePathname: () => "/teams/design/experts/maria",
+  useParams: () => ({ teamId: "design", expertId: "maria" }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-lee" },
+    isLoggedIn: true,
+    isUserLoading: false,
+  }),
+}));
+
+function run(id: string, over: Partial<TeamExpertRun> = {}): TeamExpertRun {
+  const started = new Date();
+  return {
+    id,
+    routine_id: "posts",
+    title: "Posts check",
+    status: "succeeded",
+    reason: null,
+    started_at: started,
+    ended_at: new Date(started.getTime() + 3 * 60_000),
+    responsible_user_id: "nadia",
+    result: "**Two posts** went up.\n\n1. One has no title.",
+    session_id: `chat-${id}`,
+    ...over,
+  };
+}
+
+const MISSED = run("missed", {
+  status: "failed",
+  session_id: null,
+  result: null,
+  reason: "The daily limit was used up.",
+});
+
+function message(sequence: number, over: object) {
+  return {
+    id: `m${sequence}`,
+    role: "assistant",
+    content: null,
+    name: null,
+    tool_call_id: null,
+    tool_calls: null,
+    function_call: null,
+    sequence,
+    created_at: "2026-12-29T09:00:00Z",
+    ...over,
+  };
+}
+
+const MESSAGES = [
+  message(0, { role: "user", content: "Read every post since the last run." }),
+  message(1, {
+    tool_calls: [
+      {
+        id: "call-1",
+        type: "function",
+        function: { name: "web_search", arguments: '{"query":"acme posts"}' },
+      },
+    ],
+  }),
+  message(2, { role: "tool", tool_call_id: "call-1", content: "{}" }),
+  message(3, {
+    content: "Two posts went up. The second one has **no title**.",
+  }),
+];
+
+let runs: TeamExpertRun[];
+let asked: URLSearchParams[];
+const COMPUTER = window.innerWidth;
+
+function setScreenWidth(width: number) {
+  window.innerWidth = width;
+  window.dispatchEvent(new Event("resize"));
+}
+
+function renderPage(search = "?tab=runs") {
+  render(
+    <NuqsTestingAdapter searchParams={search} hasMemory>
+      <TeamExpertPage />
+    </NuqsTestingAdapter>,
+  );
+}
+
+beforeEach(() => {
+  setScreenWidth(1440);
+  openCompany();
+  serveExpert(MEMBER);
+  serveTeam();
+  runs = [];
+  asked = [];
+  server.use(
+    http.get(`${EXPERT_URL}/routines`, () =>
+      HttpResponse.json({ routines: [], permissions: MEMBER }),
+    ),
+    http.get(`${EXPERT_URL}/runs`, ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      asked.push(params);
+      const isOlder = params.get("before") === "page-2";
+      return HttpResponse.json({
+        runs: isOlder ? [run("old", { title: "Old check" })] : runs,
+        has_more: runs.length > 2 && !isOlder,
+        next_before: runs.length > 2 && !isOlder ? "page-2" : null,
+      });
+    }),
+    http.get(`${EXPERT_URL}/runs/:session/messages`, () =>
+      HttpResponse.json({
+        messages: MESSAGES,
+        has_more: false,
+        oldest_sequence: 0,
+      }),
+    ),
+  );
+});
+
+afterEach(() => {
+  leaveCompany();
+  setScreenWidth(COMPUTER);
+});
+
+describe("The Runs tab of a team's expert", () => {
+  it("lists the runs, with the newest one open beside them", async () => {
+    runs = [MISSED, run("a"), run("b", { status: "running", ended_at: null })];
+    renderPage();
+
+    const tab = await screen.findByRole("region", { name: "Runs" });
+    const rows = await within(tab).findAllByRole("listitem");
+    expect(rows[0].textContent).toMatch(
+      /^Posts checkToday, .*Didn't run\. The daily limit was used up\.$/,
+    );
+    expect(rows[1].textContent).toMatch(
+      /Two posts went up\. One has no title\.$/,
+    );
+    expect(rows[2].textContent).toMatch(/Running now$/);
+    // One that didn't run opens nothing.
+    expect(within(rows[0]).queryByRole("button")).toBeNull();
+    expect(
+      within(rows[1]).getByRole("button").getAttribute("aria-current"),
+    ).toBe("true");
+
+    const open = within(tab).getByRole("article", { name: "Posts check" });
+    expect(within(open).getByText("Done")).toBeDefined();
+    expect(within(open).getByText(/· took 3 min$/)).toBeDefined();
+    expect(
+      await within(open).findByText("Ran on Nadia Rahman's usage."),
+    ).toBeDefined();
+    expect(
+      within(open).getByText(
+        "Everyone in Design can read this run. Nobody can answer it or open its files.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("shows the result once, and what was done one line each", async () => {
+    runs = [run("a")];
+    renderPage();
+    const open = await screen.findByRole("article", { name: "Posts check" });
+    expect(
+      await within(open).findByRole("heading", { name: "Result" }),
+    ).toBeDefined();
+    expect(within(open).getAllByText(/Two posts went up/)).toHaveLength(1);
+    const steps = within(open)
+      .getByRole("heading", { name: "What Maria did" })
+      .closest("section");
+    if (!steps) throw new Error("There are no steps");
+    const [first, search, ...rest] = within(steps).getAllByRole("listitem");
+    expect(first.textContent).toBe("Started from the routine's instructions");
+    expect(search.textContent).toContain("acme posts");
+    expect(rest).toHaveLength(0);
+
+    await userEvent.click(within(first).getByRole("button"));
+    expect(
+      within(first).getByText("Read every post since the last run."),
+    ).toBeDefined();
+  });
+
+  it("asks for older runs", async () => {
+    runs = [run("a"), run("b"), run("c")];
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show older runs" }),
+    );
+    expect(await screen.findByText("Old check")).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Show older runs" }),
+    ).toBeNull();
+  });
+
+  it("shows only the runs of one routine, then all", async () => {
+    runs = [run("a")];
+    renderPage("?tab=runs&routine=posts");
+    expect(await screen.findByText("Only “Posts check”")).toBeDefined();
+    expect(asked.some((params) => params.get("routine_id") === "posts")).toBe(
+      true,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Only “Posts check”")).toBeNull(),
+    );
+  });
+
+  it("puts a run in the list's place on a phone, and leads back", async () => {
+    setScreenWidth(390);
+    runs = [run("a")];
+    renderPage();
+    const tab = await screen.findByRole("region", { name: "Runs" });
+    const row = await within(tab).findByRole("listitem");
+    expect(within(tab).queryByRole("article")).toBeNull();
+
+    await userEvent.click(within(row).getByRole("button"));
+    expect(
+      await within(tab).findByRole("article", { name: "Posts check" }),
+    ).toBeDefined();
+    await userEvent.click(
+      within(tab).getByRole("button", { name: "All runs" }),
+    );
+    expect(await within(tab).findByRole("listitem")).toBeDefined();
+    expect(within(tab).queryByRole("article")).toBeNull();
+  });
+
+  it("says why a run failed, and that nothing has run yet", async () => {
+    runs = [run("a", { status: "failed", reason: "It ran out of time." })];
+    renderPage();
+    const open = await screen.findByRole("article", { name: "Posts check" });
+    expect(within(open).getByText("Failed")).toBeDefined();
+    expect(within(open).getByText("It ran out of time.")).toBeDefined();
+    expect(within(open).queryByRole("heading", { name: "Result" })).toBeNull();
+  });
+
+  it("explains an empty tab", async () => {
+    renderPage();
+    expect(await screen.findByText("No runs yet")).toBeDefined();
+    expect(
+      screen.getByText("When a routine has run, what Maria found shows here."),
+    ).toBeDefined();
+  });
+
+  it("counts this week's runs on the Overview, and opens the latest", async () => {
+    runs = [run("a"), MISSED];
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: /^Runs this week\s*2/,
+    });
+    expect(tile.textContent).toBe("Runs this week21 didn't run");
+    const latest = screen.getByRole("region", { name: "Latest runs" });
+    const rows = within(latest).getAllByRole("button");
+    expect(rows[1].textContent).toMatch(/^Posts check · didn't runToday, /);
+
+    await userEvent.click(rows[0]);
+    expect(
+      await screen.findByRole("article", { name: "Posts check" }),
+    ).toBeDefined();
+  });
+});

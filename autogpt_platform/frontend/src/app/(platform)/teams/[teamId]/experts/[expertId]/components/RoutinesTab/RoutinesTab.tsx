@@ -86,7 +86,8 @@ export function RoutinesTab({ expert, team, orgName, canManage }: Props) {
       ) : null}
       <RoutineSheet
         shown={tab.open}
-        expertName={name}
+        expert={expert}
+        timeZone={tab.timeZone}
         onClose={tab.closeRoutine}
       />
     </section>

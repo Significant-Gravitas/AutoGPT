@@ -1,0 +1,67 @@
+// Every day and hour on this page, in the reader's time zone.
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface ReaderClock {
+  timeZone?: string;
+  now?: Date;
+}
+
+/** "Thu, Dec 31" within two weeks of today, "Nov 12" past that, and with its
+ *  year when that is another one. */
+export function formatDay(date: Date, { timeZone, now }: ReaderClock = {}) {
+  const today = now ?? new Date();
+  const isNear = Math.abs(date.getTime() - today.getTime()) < 14 * DAY_MS;
+  const yearOf = (at: Date) => dayKey(at, timeZone).slice(0, 4);
+  return date.toLocaleDateString("en-US", {
+    timeZone,
+    ...(isNear && { weekday: "short" }),
+    month: "short",
+    day: "numeric",
+    ...(yearOf(date) !== yearOf(today) && { year: "numeric" }),
+  });
+}
+
+/** "9:00 AM". */
+export function formatHour(date: Date, { timeZone }: ReaderClock = {}) {
+  return date.toLocaleTimeString("en-US", {
+    timeZone,
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/** "Today, 9:00 AM", "Tue, 9:00 AM" in the last week, "Fri, Dec 18" before. */
+export function formatWhen(date: Date, clock: ReaderClock = {}) {
+  const day = nameNearDay(date, clock);
+  return day ? `${day}, ${formatHour(date, clock)}` : formatDay(date, clock);
+}
+
+/** The same inside a sentence: "today at 9:00 AM", "on Fri, Dec 18". */
+export function sayWhen(date: Date, clock: ReaderClock = {}) {
+  const day = nameNearDay(date, clock);
+  if (!day) return `on ${formatDay(date, clock)}`;
+  const said = day === "Today" ? "today" : `on ${day}`;
+  return `${said} at ${formatHour(date, clock)}`;
+}
+
+function nameNearDay(date: Date, { timeZone, now }: ReaderClock) {
+  const today = now ?? new Date();
+  if (dayKey(date, timeZone) === dayKey(today, timeZone)) return "Today";
+  const age = today.getTime() - date.getTime();
+  if (age < 0 || age >= 6 * DAY_MS) return null;
+  return date.toLocaleDateString("en-US", { timeZone, weekday: "short" });
+}
+
+/** Since Monday, where the reader is. */
+export function isThisWeek(date: Date, { timeZone, now }: ReaderClock = {}) {
+  const today = now ?? new Date();
+  const weekday = new Date(`${dayKey(today, timeZone)}T12:00:00Z`).getUTCDay();
+  const monday = new Date(today.getTime() - ((weekday + 6) % 7) * DAY_MS);
+  return dayKey(date, timeZone) >= dayKey(monday, timeZone);
+}
+
+// "2026-12-31", which sorts as the days do.
+function dayKey(date: Date, timeZone?: string) {
+  return date.toLocaleDateString("en-CA", { timeZone });
+}
