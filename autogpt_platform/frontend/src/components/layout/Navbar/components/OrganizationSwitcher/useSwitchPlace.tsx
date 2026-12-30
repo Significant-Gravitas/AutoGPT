@@ -22,9 +22,13 @@ export function useSwitchPlace() {
   const { openOrganization } = useOrganizationNavigation();
   const expertsLabels = useExpertsLabels();
 
-  function say(path: string, title: string, description: string) {
-    // Only the pages every organization has are named.
-    const page = getPageName(path, expertsLabels.name);
+  // `page`: the one they left, by its name, if this place has it too.
+  function say(
+    path: string,
+    page: string | null,
+    title: string,
+    description: string,
+  ) {
     const message = toast({
       title,
       description,
@@ -56,6 +60,7 @@ export function useSwitchPlace() {
     const destination = readDestination(org);
     say(
       pathname,
+      getPageName(pathname, expertsLabels.name, false),
       `You're in ${name} now`,
       [
         role && `You're ${role} here.`,
@@ -70,8 +75,8 @@ export function useSwitchPlace() {
     const { pathname } = window.location;
     if (!(await openOrganization(id))) return;
     say(
-      // It has no teams to open.
-      pathname === "/teams" ? "" : pathname,
+      pathname,
+      getPageName(pathname, expertsLabels.name, true),
       "You're in your personal account now",
       "Only you see work here.",
     );
