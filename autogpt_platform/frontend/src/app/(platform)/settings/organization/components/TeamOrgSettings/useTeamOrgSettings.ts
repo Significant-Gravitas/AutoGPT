@@ -1,7 +1,9 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
+
+import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 
 import { getAllowedTabs, resolveTab } from "./helpers";
 
@@ -14,11 +16,25 @@ export function useTeamOrgSettings({ isAdmin }: Args) {
   const [requestedTab, setRequestedTab] = useState<string | null>(() =>
     searchParams.get("tab"),
   );
-  const allowedTabs = getAllowedTabs({ isAdmin });
+  const { isBillingEnabled, isResolved } = useBillingStatus();
+  const allowedTabs = getAllowedTabs({
+    isAdmin,
+    hasSpendTab: isResolved && !isBillingEnabled,
+  });
+
+  const router = useRouter();
+  const spendMoved = isBillingEnabled && searchParams.get("tab") === "billing";
+  useEffect(
+    function openBillingInstead() {
+      if (spendMoved) router.replace("/settings/billing");
+    },
+    [spendMoved, router],
+  );
 
   return {
     activeTab: resolveTab(requestedTab, allowedTabs),
     canSeeInvitations: allowedTabs.includes("invitations"),
+    hasSpendTab: allowedTabs.includes("billing"),
     handleTabChange: setRequestedTab,
   };
 }

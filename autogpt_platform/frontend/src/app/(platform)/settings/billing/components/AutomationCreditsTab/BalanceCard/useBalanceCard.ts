@@ -9,7 +9,7 @@ import { useCheckoutRedirect } from "@/hooks/useCheckoutRedirect";
 import { useAutomationCreditsBalance } from "../useAutomationCreditsBalance";
 
 export function useBalanceCard() {
-  const { isTeamOrg, balanceCents, isLoading, isError, refetch } =
+  const { balanceCents, isLoading, isError, refetch } =
     useAutomationCreditsBalance();
 
   const { mutateAsync: requestTopUp, isPending: isRequestingTopUp } =
@@ -79,8 +79,6 @@ export function useBalanceCard() {
 
   return {
     balanceCents,
-    // A team organization's credits are added by AutoGPT for now.
-    canBuyCredits: !isTeamOrg,
     isLoading,
     isError,
     refetch,
