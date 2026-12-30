@@ -3,6 +3,8 @@
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { useRouter } from "next/navigation";
 
+import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { LibraryAgentCard } from "@/app/(platform)/library/components/LibraryAgentCard/LibraryAgentCard";
 import { FavoriteAnimationProvider } from "@/app/(platform)/library/context/FavoriteAnimationContext";
 import {
@@ -15,6 +17,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { InfiniteScroll } from "@/components/contextual/InfiniteScroll/InfiniteScroll";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { teamInSentence } from "../../../helpers";
 import { newWorkflowInTeam } from "../../startInTeam";
@@ -31,6 +34,7 @@ interface Props {
 
 export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
   const router = useRouter();
+  const { offReason } = useOrgWork(orgID);
   const {
     workflows,
     total,
@@ -47,6 +51,7 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
 
   return (
     <div className="flex flex-col gap-8">
+      <PlanLine organizationID={orgID} />
       <SharedWithTeam orgID={orgID} teamID={teamID} teamName={teamName} />
       <section
         className="flex flex-col gap-3"
@@ -67,15 +72,18 @@ export function TeamWorkflowsTab({ orgID, teamID, teamName }: Props) {
                   : "No workflows yet"}
             </Text>
           </div>
-          <Button
-            variant="secondary"
-            size="small"
-            leadingIcon={PlusSignIcon}
-            className="shrink-0"
-            onClick={() => router.push(newWorkflowInTeam(orgID, teamID))}
-          >
-            New workflow
-          </Button>
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="secondary"
+              size="small"
+              leadingIcon={PlusSignIcon}
+              disabled={offReason !== null}
+              className="shrink-0"
+              onClick={() => router.push(newWorkflowInTeam(orgID, teamID))}
+            >
+              New workflow
+            </Button>
+          </ReadOnlyReasonTooltip>
         </div>
         {isError ? (
           <ErrorCard
