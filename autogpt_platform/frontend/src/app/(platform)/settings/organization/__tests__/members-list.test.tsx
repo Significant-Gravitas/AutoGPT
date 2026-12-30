@@ -1,3 +1,4 @@
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import {
   getDeleteV2RemoveMemberFromOrganizationMockHandler,
   getGetV2GetOrganizationPlanMockHandler401,
@@ -18,6 +19,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,8 +88,16 @@ const LAPSED = invitation("books@acme.test", "2026-12-21T16:00:00Z", {
   is_billing_manager: true,
 });
 
-async function openMembers({ waitForInvitations = true } = {}) {
-  render(<OrganizationSettingsPage />);
+interface Opening {
+  waitForInvitations?: boolean;
+  queryClient?: QueryClient;
+}
+
+async function openMembers({
+  waitForInvitations = true,
+  queryClient,
+}: Opening = {}) {
+  render(<OrganizationSettingsPage />, { queryClient });
   const section = within(await screen.findByTestId("org-members-section"));
   if (waitForInvitations)
     await waitFor(() =>
@@ -370,7 +380,18 @@ describe("Seats", () => {
   it("still lists people and invites when the plan can't be read", async () => {
     mockOrg();
     server.use(getGetV2GetOrganizationPlanMockHandler401());
-    const section = await openMembers();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const section = await openMembers({ queryClient });
+    // While it is on its way the page looks the same.
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          getGetV2GetOrganizationPlanQueryKey(TEAM_ORG.id),
+        )?.status,
+      ).toBe("error"),
+    );
     expect(rowsOf(section, "Members")).toHaveLength(2);
     expect(section.queryByText(/seat/)).toBeNull();
     expect(inviteButton(section).disabled).toBe(false);
