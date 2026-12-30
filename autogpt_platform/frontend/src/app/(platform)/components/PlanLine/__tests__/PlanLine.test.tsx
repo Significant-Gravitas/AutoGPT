@@ -105,7 +105,7 @@ describe("The line of a plan that has stopped", () => {
     ["run", "Acme's plan ended on Dec 20. Runs start again when it's renewed."],
     [
       "schedule",
-      "Paused while Acme's plan is ended. It runs again by itself once the plan is renewed.",
+      "Paused because Acme's plan ended on Dec 20. It runs again by itself once the plan is renewed.",
     ],
     [
       "chat",

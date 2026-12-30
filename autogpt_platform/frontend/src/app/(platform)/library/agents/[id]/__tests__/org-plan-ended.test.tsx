@@ -184,7 +184,7 @@ describe("a schedule once its organization's plan ended", () => {
 
     expect(
       await screen.findByText(
-        /^Paused while Acme's plan is ended\. It runs again by itself once the plan is renewed\./,
+        /^Paused because Acme's plan ended on Jan 15\. It runs again by itself once the plan is renewed\./,
       ),
     ).toBeDefined();
     expect(
@@ -258,11 +258,11 @@ const VIEWS = [
     },
     async readOnly() {
       expect(
-        await screen.findByText(/^Paused while Acme's plan is ended/),
+        await screen.findByText(/^Paused because Acme's plan ended/),
       ).toBeDefined();
     },
     runnable() {
-      expect(screen.queryByText(/^Paused while/)).toBeNull();
+      expect(screen.queryByText(/^Paused because/)).toBeNull();
     },
   },
 ];
