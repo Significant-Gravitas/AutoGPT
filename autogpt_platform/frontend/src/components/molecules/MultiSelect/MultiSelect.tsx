@@ -65,13 +65,15 @@ const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
 
     const onValueChangeHandler = useCallback(
       (val: string) => {
+        // The mark is on a place in the row, which another chip may take now.
+        if (isField) setActiveIndex(-1);
         if (value.includes(val)) {
           onValueChange(value.filter((item) => item !== val));
         } else {
           onValueChange([...value, val]);
         }
       },
-      [value, onValueChange],
+      [value, onValueChange, isField],
     );
 
     const handleKeyDown = useCallback(
@@ -134,7 +136,7 @@ const MultiSelector = forwardRef<HTMLDivElement, MultiSelectorProps>(
       inputValue,
       activeIndex,
       setActiveIndex,
-      open: isOpened,
+      open,
       setOpen,
       isRightToLeft: dir === "rtl",
     });

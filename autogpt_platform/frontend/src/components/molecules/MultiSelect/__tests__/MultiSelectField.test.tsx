@@ -1,8 +1,8 @@
 import { expectTypingKept } from "@/tests/integrations/typing";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { type FormEvent, useState } from "react";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   MultiSelector,
   MultiSelectorContent,
@@ -25,15 +25,17 @@ interface Props {
   onChange?: (ids: string[]) => void;
   onHire?: () => void;
   alwaysOpen?: boolean;
+  dir?: "ltr" | "rtl";
 }
 
-function HireFor({ initial = [], onChange, onHire, alwaysOpen }: Props) {
+function HireFor({ initial = [], onChange, onHire, alwaysOpen, dir }: Props) {
   const [values, setValues] = useState(initial);
   return (
     <>
       <MultiSelector
         variant="field"
         alwaysOpen={alwaysOpen}
+        dir={dir}
         values={values}
         onValuesChange={(ids) => {
           setValues(ids);
@@ -84,6 +86,32 @@ function getChips() {
     .map((button) => button.getAttribute("aria-label"));
 }
 
+// The test page has no layout: chips of one width, in a box that holds them.
+function mockChips(layout: { perLine: number; isRightToLeft?: boolean }) {
+  const BOX = 200;
+  const GAP = 6;
+  const getWidth = () => (BOX - GAP) / layout.perLine - GAP;
+  const place = (chip: HTMLElement) =>
+    Array.from(chip.parentElement?.children ?? []).indexOf(chip);
+  const mock = (
+    name: "offsetTop" | "offsetLeft" | "offsetWidth",
+    of: (chip: HTMLElement) => number,
+  ) =>
+    vi.spyOn(HTMLElement.prototype, name, "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return "chip" in this.dataset ? of(this) : 0;
+    });
+  mock("offsetTop", (chip) => Math.floor(place(chip) / layout.perLine));
+  mock("offsetWidth", getWidth);
+  mock("offsetLeft", (chip) => {
+    const before = (place(chip) % layout.perLine) * (getWidth() + GAP);
+    return layout.isRightToLeft ? BOX - before - getWidth() : before;
+  });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(BOX);
+  return layout;
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("MultiSelector as a field", () => {
@@ -112,7 +140,9 @@ describe("MultiSelector as a field", () => {
     const row = screen.getByRole("option", { name: "Platform" });
     expect(row.className).not.toMatch(/(^|\s)opacity-50/);
     expect(
-      row.querySelector('[data-slot="checkbox"]')?.getAttribute("data-state"),
+      row
+        .querySelector('[data-slot="multi-select-tick"]')
+        ?.getAttribute("data-state"),
     ).toBe("checked");
   });
 
@@ -122,6 +152,29 @@ describe("MultiSelector as a field", () => {
     await userEvent.type(getField(), "sales{Enter}");
     expect(getRows()).toEqual(["Sales"]);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("changes a row once per press inside a form", async () => {
+    const onChange = vi.fn();
+    const onSubmit = vi.fn((event: FormEvent) => event.preventDefault());
+    const { container } = render(
+      <form onSubmit={onSubmit}>
+        <HireFor onChange={onChange} />
+      </form>,
+    );
+    await userEvent.click(getField());
+
+    await userEvent.click(screen.getByRole("option", { name: "Platform" }));
+    expect(onChange.mock.calls).toEqual([[["t-2"]]]);
+    await userEvent.click(screen.getByRole("option", { name: "Platform" }));
+    expect(onChange.mock.calls).toEqual([[["t-2"]], [[]]]);
+    // The first row is the one the keys are on.
+    await userEvent.type(getField(), "{Home}{Enter}");
+    expect(onChange.mock.calls.slice(2)).toEqual([[["t-1"]]]);
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    // The boxes only show the state: the form has no field of theirs.
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
   });
 
   it("filters by name in the given order, and says that nothing matches", async () => {
@@ -177,7 +230,11 @@ describe("MultiSelector as a field", () => {
   it("loses no letter, also while a chip is marked", async () => {
     render(<HireFor initial={["t-2"]} />);
     await userEvent.type(getField(), "{ArrowLeft}");
-    await expectTypingKept(getField(), "にほんご");
+    // Without a click first, which would take the mark away.
+    await userEvent.keyboard("にほん");
+    expect(getField().value).toBe("にほん");
+    expect(getField().selectionStart).toBe(3);
+    await expectTypingKept(getField(), "ご");
     await expectTypingKept(getField(), "nihon", 2);
     expect(getChips()).toEqual(["Remove Platform"]);
   });
@@ -203,13 +260,81 @@ describe("MultiSelector as a field", () => {
     expect(document.activeElement).toBe(getField());
   });
 
-  it("counts the chips past two lines, and shows them to the arrow keys", async () => {
-    // One chip to a line.
-    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
-      function (this: HTMLElement) {
-        return Array.from(this.parentElement?.children ?? []).indexOf(this);
+  it("takes the mark off with a chip removed by a press", async () => {
+    const onChange = vi.fn();
+    render(<HireFor initial={["t-1", "t-2"]} onChange={onChange} />);
+    await userEvent.type(getField(), "{ArrowLeft}");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove Platform" }),
+    );
+    await userEvent.keyboard("{Backspace}{Backspace}");
+    expect(onChange.mock.calls).toEqual([[["t-1"]], [[]]]);
+  });
+
+  it("keeps all chips until a press on what is under them has landed", async () => {
+    mockChips({ perLine: 1 });
+    const chipsThen = vi.fn();
+    render(
+      <HireFor
+        initial={["t-1", "t-2", "t-3"]}
+        onHire={() => chipsThen(getChips().length)}
+      />,
+    );
+    // The list is closed: only the mark keeps the third line.
+    await userEvent.type(getField(), "{Escape}{ArrowLeft}");
+    await userEvent.click(screen.getByRole("button", { name: "Hire" }));
+    expect(chipsThen).toHaveBeenCalledExactlyOnceWith(3);
+    await waitFor(() => expect(getChips()).toHaveLength(1));
+  });
+
+  it("counts again when a chip changes its size by itself", () => {
+    const callbacks: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        targets = new Set<Element>();
+        constructor(callback: ResizeObserverCallback) {
+          callbacks.push(() =>
+            callback(
+              [...this.targets].map(
+                (target) => ({ target }) as unknown as ResizeObserverEntry,
+              ),
+              this as unknown as ResizeObserver,
+            ),
+          );
+        }
+        observe(target: Element) {
+          this.targets.add(target);
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target);
+        }
+        disconnect() {
+          this.targets.clear();
+        }
       },
     );
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const chips = mockChips({ perLine: 2 });
+    render(<HireFor initial={["t-1", "t-2", "t-3"]} />);
+    expect(getChips()).toHaveLength(3);
+
+    act(() => callbacks.forEach((notify) => notify()));
+    expect(getChips()).toHaveLength(3);
+    chips.perLine = 1;
+    act(() => callbacks.forEach((notify) => notify()));
+    expect(getChips()).toHaveLength(1);
+  });
+
+  it.each(["ltr", "rtl"] as const)("leaves room for the count in %s", (dir) => {
+    mockChips({ perLine: 2, isRightToLeft: dir === "rtl" });
+    render(<HireFor initial={["t-1", "t-2", "t-3", "t-4", "t-5"]} dir={dir} />);
+    // A fourth would fill the second line.
+    expect(getChips()).toHaveLength(3);
+  });
+
+  it("counts the chips past two lines, and shows them to the arrow keys", async () => {
+    mockChips({ perLine: 1 });
     const { container } = render(<HireFor initial={["t-1", "t-2", "t-3"]} />);
     const box = container.querySelector<HTMLElement>(
       '[data-slot="multi-select-trigger"]',
