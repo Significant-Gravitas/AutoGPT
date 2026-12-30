@@ -14,7 +14,6 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import { ControlPanelButton } from "../ControlPanelButton";
 import { useNewSaveControl } from "./useNewSaveControl";
@@ -109,7 +108,6 @@ export const NewSaveControl = () => {
                   />
 
                   <TeamPicker
-                    surfaceKey={CreateSurface.BuilderSave}
                     hasTeams={showTeamPicker}
                     value={teamId}
                     onChange={setTeamId}

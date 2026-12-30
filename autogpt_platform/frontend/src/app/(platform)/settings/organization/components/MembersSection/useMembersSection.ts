@@ -11,6 +11,7 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { useNowMinute } from "@/hooks/useNowMinute";
 import { msUntilPlanStatusChanges } from "@/services/org-team/plan-status";
 
 import { flagsToRole } from "../../roleAccess";
@@ -42,6 +43,8 @@ export function useMembersSection({
 }: Args) {
   const [search, setSearch] = useState("");
   const seesInvitations = isAdmin || Boolean(currentMember?.is_billing_manager);
+  // An invitation runs out while the page is open.
+  useNowMinute(seesInvitations);
 
   const planQuery = useGetV2GetOrganizationPlan(org.id, {
     query: {
@@ -132,8 +135,10 @@ export function useMembersSection({
       hasInvitationsFailed ||
       waiting.length > 0 ||
       expired.length > 0,
+    // Invitations that didn't load weren't looked through.
     isNobodyFound:
       !isLoadingInvitations &&
+      !hasInvitationsFailed &&
       waiting.length + expired.length + shownMembers.length === 0,
     isPlainMember,
     ownerName,

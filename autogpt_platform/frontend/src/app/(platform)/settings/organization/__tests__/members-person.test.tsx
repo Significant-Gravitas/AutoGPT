@@ -267,6 +267,37 @@ describe("The owner opens a person", () => {
     ).toBeDefined();
   });
 
+  it("saves two changes of one person's role one after the other", async () => {
+    const sent: unknown[] = [];
+    let answerFirst = () => {};
+    const first = new Promise<void>((resolve) => (answerFirst = resolve));
+    mockOrg({ members: EVERYONE });
+    server.use(
+      http.patch("*/api/orgs/:orgId/members/:uid", async ({ request }) => {
+        const flags = (await request.json()) as Partial<OrgMemberResponse>;
+        sent.push(flags);
+        if (sent.length === 1) await first;
+        return HttpResponse.json({ ...BILLING_MEMBER, ...flags });
+      }),
+    );
+    render(<OrganizationSettingsPage />);
+
+    for (const role of ["Admin", "Member"]) {
+      const panel = await open("Billy");
+      await userEvent.click(panel.getByRole("radio", { name: role }));
+      await userEvent.click(panel.getByRole("button", { name: /^Make Billy/ }));
+      await userEvent.click(panel.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+    expect(sent).toHaveLength(1);
+    answerFirst();
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({
+      is_admin: false,
+      is_billing_manager: false,
+    });
+  });
+
   it("opens the person in a drawer on a phone", async () => {
     const width = window.innerWidth;
     window.innerWidth = 390;
@@ -696,5 +727,19 @@ describe("Your own row", () => {
     const panel = await open("Jane");
     expect(panel.getByText("You own Acme Inc")).toBeDefined();
     expect(panel.queryByRole("radio")).toBeNull();
+    const email = await panel.findByRole("link", { name: "email AutoGPT" });
+    expect(email.parentElement?.textContent).toBe(
+      "To delete Acme Inc, email AutoGPT.",
+    );
+    expect(email.getAttribute("href")).toBe("/settings/billing?email=delete");
+    expect(panel.queryByText(/hand/i)).toBeNull();
+  });
+
+  it("doesn't send the owner to AutoGPT where payments are off", async () => {
+    mockOrg({ plan: { ...TEAM_PLAN, state: "not_required" } });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Jane");
+    expect(panel.getByText("You own Acme Inc")).toBeDefined();
+    expect(panel.queryByText(/To delete/)).toBeNull();
   });
 });
