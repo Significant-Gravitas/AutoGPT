@@ -190,8 +190,9 @@ An expert's team says nothing about its owner: a person's hire in a company
 sits in the General team and is still theirs alone. `ownerType` decides.
 
 - **Who may do what.** Everyone who may see the team reads its experts, prompts
-  included. The spending limits and who hired it are left out for someone who
-  only looks at the team, except the org's owner and admins. One team
+  included. The spending limits, who hired it and whether one of its routines needs
+  someone responsible are left out for someone who only looks at the team, except
+  the org's owner and admins. One team
   setting, `Team.expertManagers`, says who manages them, meaning hires, changes,
   pauses, resumes and archives them, runs their routines and gives them
   connections and workflows: the team's admins (the default) or every member.
