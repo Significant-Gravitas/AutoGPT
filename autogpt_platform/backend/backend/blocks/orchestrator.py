@@ -985,6 +985,7 @@ class OrchestratorBlock(Block):
         current_prompt: list[dict[str, Any]],
         tool_functions: list[dict[str, Any]],
         execution_context: "ExecutionContext | None" = None,
+        defer_malformed_tool_arguments: bool = False,
     ) -> Any:
         """
         Attempt a single LLM call with tool validation.
@@ -1024,16 +1025,18 @@ class OrchestratorBlock(Block):
             try:
                 tool_args = json.loads(tool_call.function.arguments)
             except Exception as e:
-                validation_errors_list.append(
-                    f"Tool call '{tool_name}' has invalid JSON arguments: {e}"
-                )
+                if not defer_malformed_tool_arguments:
+                    validation_errors_list.append(
+                        f"Tool call '{tool_name}' has invalid JSON arguments: {e}"
+                    )
                 continue
 
             if not isinstance(tool_args, dict):
-                validation_errors_list.append(
-                    f"Tool call '{tool_name}' arguments must be a JSON object, "
-                    f"got {type(tool_args).__name__}."
-                )
+                if not defer_malformed_tool_arguments:
+                    validation_errors_list.append(
+                        f"Tool call '{tool_name}' arguments must be a JSON object, "
+                        f"got {type(tool_args).__name__}."
+                    )
                 continue
 
             # Find the tool definition to get the expected arguments
@@ -1448,7 +1451,11 @@ class OrchestratorBlock(Block):
     ) -> LLMLoopResponse:
         """LLM caller callback for agent mode: wraps _attempt_llm_call_with_validation."""
         resp = await self._attempt_llm_call_with_validation(
-            credentials, input_data, messages, list(tools)
+            credentials,
+            input_data,
+            messages,
+            list(tools),
+            defer_malformed_tool_arguments=True,
         )
         tool_calls = [
             LLMToolCall(

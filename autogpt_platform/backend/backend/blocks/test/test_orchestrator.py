@@ -360,8 +360,8 @@ async def test_non_object_tool_arguments_are_retried_not_crash(arguments):
     mock_response.tool_calls = [mock_tool_call]
     mock_response.prompt_tokens = 50
     mock_response.completion_tokens = 25
-    mock_response.cache_read_tokens = None
-    mock_response.cache_creation_tokens = None
+    mock_response.cache_read_tokens = 0
+    mock_response.cache_creation_tokens = 0
     mock_response.provider_cost = None
     mock_response.reasoning = None
     mock_response.raw_response = {"role": "assistant", "content": None}
@@ -434,6 +434,62 @@ async def test_agent_mode_non_object_tool_arguments_return_tool_error(arguments)
 
     assert result.is_error
     assert "must be a JSON object" in result.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ['["query"]', '"query"', "42", "null", "true"])
+async def test_agent_mode_caller_defers_non_object_tool_arguments(arguments):
+    """Agent mode must pass malformed arguments to the tool executor,
+    which reports them as a tool error, instead of raising here."""
+    block = OrchestratorBlock()
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search_keywords",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            },
+        }
+    ]
+    mock_tool_call = MagicMock()
+    mock_tool_call.id = "tc-1"
+    mock_tool_call.function.name = "search_keywords"
+    mock_tool_call.function.arguments = arguments
+    mock_response = MagicMock()
+    mock_response.response = None
+    mock_response.tool_calls = [mock_tool_call]
+    mock_response.prompt_tokens = 50
+    mock_response.completion_tokens = 25
+    mock_response.cache_read_tokens = 0
+    mock_response.cache_creation_tokens = 0
+    mock_response.provider_cost = None
+    mock_response.reasoning = None
+
+    input_data = OrchestratorBlock.Input(
+        prompt="Search for keywords",
+        model=llm.DEFAULT_LLM_MODEL,
+        credentials=cast(llm.AICredentials, llm.TEST_CREDENTIALS_INPUT),
+    )
+
+    with patch(
+        "backend.blocks.llm.llm_call",
+        new_callable=AsyncMock,
+        return_value=mock_response,
+    ):
+        result = await block._agent_mode_llm_caller(
+            [{"role": "user", "content": "Search"}],
+            tools,
+            credentials=llm.TEST_CREDENTIALS,
+            input_data=input_data,
+        )
+
+    assert result.raw_response is mock_response
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].arguments == arguments
 
 
 @pytest.mark.asyncio
