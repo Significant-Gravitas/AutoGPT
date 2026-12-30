@@ -1355,7 +1355,11 @@ def _own_credentials(mocker: pytest_mock.MockFixture, *credentials_ids: str) -> 
         "backend.integrations.webhooks.graph_lifecycle_hooks.credentials_manager.store.get_all_creds",
         new=AsyncMock(return_value=[Mock(id=cid) for cid in credentials_ids]),
     )
-    # None was given to a team or the organization.
+    # A workflow of their own, and no sign-in given to a team or the organization.
+    mocker.patch(
+        "backend.integrations.webhooks.graph_lifecycle_hooks.files_it_comes_with",
+        new=AsyncMock(return_value={}),
+    )
     mocker.patch(
         "backend.integrations.picked_files.shared_credential_access_db",
         return_value=Mock(usable_shared_credential_ids=AsyncMock(return_value=[])),

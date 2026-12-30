@@ -239,6 +239,40 @@ async def test_a_sign_in_the_organization_has_shows_its_file_until_it_is_removed
     assert await shown() is None
 
 
+async def test_a_sign_in_another_team_has_shows_no_file(
+    api: httpx.AsyncClient, accounts: Accounts, scene: Scene
+) -> None:
+    others = await accounts.team(scene.org_id, scene.maker)
+    await prisma.teammember.update_many(
+        where={"teamId": others, "userId": scene.maker.user_id}, data={"isAdmin": True}
+    )
+
+    await _give(api, scene, others)
+
+    hidden = dict.fromkeys(READS)
+    assert await _seen(api, scene, scene.member) == hidden
+    assert await _seen(api, scene, scene.maker) == dict.fromkeys(READS, scene.sign_in)
+
+
+async def test_a_teams_entry_is_nobodys_own(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Of a workflow its reader owns, picked with a sign-in they have removed since: the
+    workflow still shows them their file, the team's entry of it shows nobody's."""
+    own = {"ownerType": OwnerType.USER, "userId": scene.maker.user_id}
+    await prisma.agentgraph.update_many(where={"id": scene.graph_id}, data={**own})
+    await (
+        IntegrationCredentialsManager()
+        .scoped(scene.org_id)
+        .delete(scene.maker.user_id, scene.sign_in)
+    )
+
+    seen = await _seen(api, scene, scene.maker)
+
+    in_library = {read for read in READS if read.startswith("library")}
+    assert {read for read, sign_in in seen.items() if sign_in is None} == in_library
+
+
 async def test_a_page_asks_once_and_only_about_picked_files(
     api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
 ) -> None:
@@ -724,13 +758,17 @@ async def _save(
     return saved.json()["id"]
 
 
-async def _give(api: httpx.AsyncClient, scene: Scene) -> None:
+async def _give(
+    api: httpx.AsyncClient, scene: Scene, team_id: str | None = None
+) -> None:
+    """The maker gives the sign-in to *team_id*, the scene's team unless named."""
+    team_id = team_id or scene.team_id
     given = await api.post(
         f"/api/integrations/credentials/{scene.sign_in}/give",
-        json={"team_id": scene.team_id, "confirm_sign_in": True},
-        headers=scene.headers(scene.maker),
+        json={"team_id": team_id, "confirm_sign_in": True},
+        headers=scene.maker.headers(scene.org_id, team_id),
     )
-    assert given.json()["credential"]["team_id"] == scene.team_id, given.text
+    assert given.json()["credential"]["team_id"] == team_id, given.text
 
 
 async def _runs(graph_id: str) -> list[GraphExecution]:

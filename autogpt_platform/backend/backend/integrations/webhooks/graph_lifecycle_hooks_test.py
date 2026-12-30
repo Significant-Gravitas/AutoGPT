@@ -370,6 +370,7 @@ async def test_a_save_reads_the_credential_store_once():
     ]
     graph = MagicMock(nodes=[_make_node(creds_id="oauth-0")])
     graph.auto_credentials_refs.return_value = []
+    graph.replaced_node_ids = {}
     graph.sub_graphs = [
         MagicMock(nodes=[_make_node(creds_id=f"oauth-{i}")]) for i in range(1, 4)
     ]
@@ -391,6 +392,7 @@ async def test_a_save_reads_the_credential_store_once():
 async def test_before_graph_activate_checks_sub_graph_credentials():
     graph = MagicMock(nodes=[])
     graph.auto_credentials_refs.return_value = []
+    graph.replaced_node_ids = {}
     graph.sub_graphs = [MagicMock(nodes=[_make_node()])]
 
     with patch(
