@@ -39,7 +39,11 @@ export function useSharedWithTeamsSection() {
   if (query.isSuccess && refusedOrgId === orgId && orgId !== null)
     setRefusedOrgId(null);
   const isRefused = isRefusal || (orgId !== null && refusedOrgId === orgId);
-  const grants = isShown && !isRefused ? (query.data ?? []) : [];
+  const received = isShown && !isRefused ? (query.data ?? []) : [];
+  // Only other teams' workflows: one of a team they're in is among their own.
+  const grants = received.filter(
+    (grant) => !teams.some((team) => team.id === grant.from_team_id),
+  );
 
   return {
     orgId,

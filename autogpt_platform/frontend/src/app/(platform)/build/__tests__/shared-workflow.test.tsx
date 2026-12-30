@@ -367,3 +367,12 @@ test("the bar names whose connections a shared run uses", async () => {
     ),
   ).toBeDefined();
 });
+
+test.each([
+  ["Elena Petrova", /To run it, ask Elena\./],
+  [null, /To run it, ask whoever shared it for run access\./],
+])("someone who may only view is told whom to ask: %s", async (name, words) => {
+  openFromTheCard([{ ...GRANT, capability: "VIEW", shared_by_name: name }]);
+
+  expect(await screen.findByText(words, undefined, LOAD_WAIT)).toBeDefined();
+});
