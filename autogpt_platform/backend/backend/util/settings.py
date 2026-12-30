@@ -199,7 +199,7 @@ class UpdateTrackingModel(BaseModel, Generic[T]):
     _updated_fields: Set[str] = PrivateAttr(default_factory=set)
 
     def __setattr__(self, name: str, value) -> None:
-        if name in UpdateTrackingModel.model_fields:
+        if name in type(self).model_fields:
             self._updated_fields.add(name)
         super().__setattr__(name, value)
 
