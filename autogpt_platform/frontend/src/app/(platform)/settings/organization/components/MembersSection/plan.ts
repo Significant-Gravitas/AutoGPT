@@ -3,6 +3,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 // Billing's email to AutoGPT, already written.
 export const ASK_FOR_SEATS_URL = "/settings/billing?email=seats";
 export const ASK_ABOUT_PLAN_URL = "/settings/billing?email=time";
+export const ASK_TO_DELETE_URL = "/settings/billing?email=delete";
 
 export function isPlanStopped(plan: OrgPlanResponse | undefined) {
   return plan?.state === "ended" || plan?.state === "canceled";

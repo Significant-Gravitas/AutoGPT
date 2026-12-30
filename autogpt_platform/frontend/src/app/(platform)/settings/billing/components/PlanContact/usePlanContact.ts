@@ -48,7 +48,11 @@ export function usePlanContact() {
     canSeeBalance,
     credits: balanceCents === null ? null : { balanceCents, centsPerDay },
     recipients: plan ? whoToAsk(plan, members) : [],
-    need: need === "credits" && !canSeeBalance ? null : need,
+    need:
+      (need === "credits" && !canSeeBalance) ||
+      (need === "delete" && !viewer?.is_owner)
+        ? null
+        : need,
     seatCount,
     openEmail,
     closeEmail,

@@ -727,5 +727,19 @@ describe("Your own row", () => {
     const panel = await open("Jane");
     expect(panel.getByText("You own Acme Inc")).toBeDefined();
     expect(panel.queryByRole("radio")).toBeNull();
+    const email = await panel.findByRole("link", { name: "email AutoGPT" });
+    expect(email.parentElement?.textContent).toBe(
+      "To delete Acme Inc, email AutoGPT.",
+    );
+    expect(email.getAttribute("href")).toBe("/settings/billing?email=delete");
+    expect(panel.queryByText(/hand/i)).toBeNull();
+  });
+
+  it("doesn't send the owner to AutoGPT where payments are off", async () => {
+    mockOrg({ plan: { ...TEAM_PLAN, state: "not_required" } });
+    render(<OrganizationSettingsPage />);
+    const panel = await open("Jane");
+    expect(panel.getByText("You own Acme Inc")).toBeDefined();
+    expect(panel.queryByText(/To delete/)).toBeNull();
   });
 });

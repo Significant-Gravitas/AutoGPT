@@ -87,17 +87,17 @@ export function ManagePerson({
           </Button>
         </div>
       ) : isOwner || isPlain ? (
-          <div className="border-t border-separator pt-4">
-            <Button
-              variant="link-quiet"
-              size="inline"
-              tone="error-strong"
-              leadingIcon={UserRemove01Icon}
-              onClick={onRemove}
-            >
-              Remove {name} from {org.name}
-            </Button>
-          </div>
+        <div className="border-t border-separator pt-4">
+          <Button
+            variant="link-quiet"
+            size="inline"
+            tone="error-strong"
+            leadingIcon={UserRemove01Icon}
+            onClick={onRemove}
+          >
+            Remove {name} from {org.name}
+          </Button>
+        </div>
       ) : null}
     </>
   );

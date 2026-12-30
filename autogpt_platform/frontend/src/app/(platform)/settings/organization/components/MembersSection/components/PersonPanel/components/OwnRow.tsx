@@ -4,7 +4,9 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import { Text } from "@/components/atoms/Text/Text";
 
 import { flagsToRole } from "../../../../../roleAccess";
+import { ASK_TO_DELETE_URL } from "../../../plan";
 import { ActionRow } from "../../ActionRow";
+import { InlineLink } from "../../InlineLink";
 import { ownRole } from "../helpers";
 
 interface Props {
@@ -30,11 +32,16 @@ export function OwnRow({
         <Text variant="body" weight="medium">
           {member.is_owner ? `You own ${orgName}` : own.title}
         </Text>
-        {member.is_owner ? null : (
+        {!member.is_owner ? (
           <Text variant="small" tone="muted">
             {own.detail} Only {ownerName} can change your role.
           </Text>
-        )}
+        ) : hasBilling ? (
+          <Text variant="small" tone="muted">
+            To delete {orgName},{" "}
+            <InlineLink href={ASK_TO_DELETE_URL}>email AutoGPT</InlineLink>.
+          </Text>
+        ) : null}
       </div>
       {member.is_billing_manager && !member.is_owner && hasBilling ? (
         <ActionRow
