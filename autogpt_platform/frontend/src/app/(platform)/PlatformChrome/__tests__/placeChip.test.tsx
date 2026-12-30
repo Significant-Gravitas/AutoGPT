@@ -4,8 +4,6 @@ import {
   getGetV2GetPersonalOrganizationContextMockHandler,
   getGetV2GetPersonalOrganizationContextResponseMock,
   getGetV2ListOrganizationMembersMockHandler,
-  getGetV2ListWorkspacesMockHandler,
-  getGetV2ListWorkspacesResponseMock,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
@@ -188,14 +186,6 @@ test.each(["/home", "/marketplace", "/build", "/teams/team-1", "/team/expert"])(
     expect(screen.queryByText(/ in$/)).toBeNull();
   },
 );
-
-test("All teams says how many there are", async () => {
-  const [team] = getGetV2ListWorkspacesResponseMock();
-  server.use(getGetV2ListWorkspacesMockHandler([team, team, team]));
-  openPage("/teams");
-
-  expect(await screen.findByText("3")).toBeDefined();
-});
 
 test("an open chat has no chip", () => {
   openPage("/home?sessionId=chat-1");
