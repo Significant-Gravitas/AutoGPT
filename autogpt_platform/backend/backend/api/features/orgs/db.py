@@ -597,8 +597,8 @@ async def create_org(
 
 
 TEAM_PLAN_NOT_READY = (
-    "Your team plan can't start with this organization any more, so it wasn't "
-    "created. Reload the page to see what changed."
+    "Your team plan changed while this page was open. If you didn't expect that, "
+    "reply to the person you bought it from."
 )
 
 

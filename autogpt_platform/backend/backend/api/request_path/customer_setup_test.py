@@ -1037,7 +1037,9 @@ async def test_the_guided_flow_creates_nothing_without_the_plan(
     refused = await shop.create_org(buyer, for_team_plan=True)
 
     assert refused.status_code == 409
-    assert "Reload the page" in refused.json()["detail"]
+    assert refused.json()["detail"].startswith(
+        "Your team plan changed while this page was open."
+    )
     assert await shop.orgs(buyer) == []
     assert (await shop.create_org(buyer)).status_code == 200
 

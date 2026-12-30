@@ -3,6 +3,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { cn } from "@/lib/utils";
 import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { TeamPlanForm } from "@/components/contextual/StartOrganization/components/TeamPlanForm";
 import { SubscriptionPlans } from "@/components/organisms/SubscriptionPlans/SubscriptionPlans";
@@ -88,7 +89,12 @@ function Paywall() {
       }}
     >
       <Dialog.Content>
-        <div className="relative flex w-full flex-col items-center gap-4 px-2 py-2">
+        <div
+          className={cn(
+            "relative flex w-full flex-col items-center gap-4 px-2",
+            !teamPlan && "py-2",
+          )}
+        >
           {teamPlan ? null : (
             <div className="flex w-full flex-wrap justify-start gap-1">
               <PaywallAccountActions onLogOut={handleLogout} />
@@ -185,7 +191,7 @@ function Paywall() {
           {teamPlan ? "See personal plans" : "Back to billing"}
         </Button>
         {teamPlan ? (
-          <div className="mt-2 flex w-full flex-wrap justify-center gap-1">
+          <div className="flex w-full flex-wrap justify-center gap-1">
             <PaywallAccountActions onLogOut={handleLogout} />
           </div>
         ) : null}

@@ -11,6 +11,9 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 
 import { creationError, type NewOrganizationValues } from "./helpers";
 
+// The only trace left of what they tried.
+const READING_TIME_MS = 15_000;
+
 /**
  * Where the plan is on the page itself: read again, the page shows what became
  * of it. Why nothing was created stands under the name, also when that is
@@ -29,7 +32,11 @@ export function useTeamPlanRefusal() {
         queryKey,
       );
     if (okData(answer)?.team_plan_waiting === false) {
-      toast({ title: creationError(error), variant: "destructive" });
+      toast({
+        title: creationError(error),
+        variant: "destructive",
+        duration: READING_TIME_MS,
+      });
       return;
     }
     setErrors({ name: { type: "server", message: creationError(error) } });
