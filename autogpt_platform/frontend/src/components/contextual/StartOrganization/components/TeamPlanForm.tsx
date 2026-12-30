@@ -45,17 +45,17 @@ function Form({ plan, refusal }: FormProps) {
       <PlanFacts terms={plan.terms} isLoading={false} hasCredits />
       <OrganizationFields organization={organization} />
       <PinnedFoot>
-        <div className="py-3">
+        <div className="flex flex-col gap-3">
           <Button type="submit" className="w-full" loading={isCreating}>
             {createLabel(lockedName ?? name)}
           </Button>
+          {lockedName ? null : (
+            <Text variant="small" tone="muted" className="text-center">
+              You can rename it later.
+            </Text>
+          )}
         </div>
       </PinnedFoot>
-      {lockedName ? null : (
-        <Text variant="small" tone="muted" className="-mt-5 text-center">
-          You can rename it later.
-        </Text>
-      )}
     </form>
   );
 }

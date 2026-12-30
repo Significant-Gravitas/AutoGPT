@@ -77,18 +77,17 @@ vi.mock("@/app/api/__generated__/endpoints/credits/credits", async (orig) => {
 // Radix portals don't render in happy-dom: the dialog, named by its title.
 function MockDialog({
   title,
-  screenReaderTitle,
   children,
   controlled,
 }: {
-  title?: string;
-  screenReaderTitle?: string;
+  title: ReactNode;
   children: ReactNode;
   controlled?: { isOpen: boolean };
 }) {
   if (controlled && !controlled.isOpen) return null;
   return (
-    <div role="dialog" aria-label={title ?? screenReaderTitle}>
+    <div role="dialog" aria-labelledby="title">
+      <h2 id="title">{title}</h2>
       {children}
     </div>
   );
@@ -105,6 +104,7 @@ vi.mock("@/components/molecules/Dialog/Dialog", () => ({
 import { PaywallGate } from "../PaywallGate";
 import { TEAM_PLAN_REFRESH_MS } from "../useWaitingTeamPlan";
 
+const TEAM_PLAN = /Your team plan is ready$/;
 const PERSONAL_ORG = {
   id: "personal-org",
   name: "Pat's Org",
@@ -218,7 +218,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
     render(<PaywallGate>protected</PaywallGate>);
 
     expect(
-      await screen.findByRole("dialog", { name: "Your team plan is ready" }),
+      await screen.findByRole("dialog", { name: TEAM_PLAN }),
     ).toBeDefined();
     expect(
       screen.getByText("Set up by AutoGPT for pat@acme.test"),
@@ -350,7 +350,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
     });
 
     it.each([
-      [true, "Your team plan is ready", "Or start your own"],
+      [true, TEAM_PLAN, "Or start your own"],
       [false, "Choose your plan", "Northwind pays for the work you do there."],
     ])(
       "offers it when a team plan waits: %s, and opens it over Home",

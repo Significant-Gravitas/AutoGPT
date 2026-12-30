@@ -16,7 +16,7 @@ import { CoveringOrgNotice } from "./components/CoveringOrgNotice/CoveringOrgNot
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
 import { PaywallAccountActions } from "./components/PaywallAccountActions";
 import { PaywallInvitations } from "./components/PaywallInvitations";
-import { PaywallTeamPlanHeading } from "./components/PaywallTeamPlanHeading";
+import { PaywallTeamPlanTitle } from "./components/PaywallTeamPlanTitle";
 import { PaywallPlanChoices } from "./components/PaywallPlanChoices";
 import { PaywallHeader } from "./components/PaywallHeader";
 import { usePaywallModal } from "./usePaywallModal";
@@ -65,15 +65,15 @@ function Paywall() {
   return (
     <Dialog
       variant="compact"
-      // With a team plan the content brings its own heading.
       title={
-        teamPlan
-          ? undefined
-          : recovery.paymentFailed
-            ? "Your plan"
-            : "Choose your plan"
+        teamPlan ? (
+          <PaywallTeamPlanTitle />
+        ) : recovery.paymentFailed ? (
+          "Your plan"
+        ) : (
+          "Choose your plan"
+        )
       }
-      screenReaderTitle="Your team plan is ready"
       styling={{
         maxWidth: getMaxWidth(
           !!trialOffer && !recovery.paymentFailed,
@@ -104,7 +104,6 @@ function Paywall() {
             </>
           ) : teamPlan ? (
             <>
-              <PaywallTeamPlanHeading />
               <PaywallInvitations hasTeamPlan />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
               <TeamPlanForm plan={teamPlan} />
