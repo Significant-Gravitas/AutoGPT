@@ -17,6 +17,7 @@ const STEPS: Step[] = ["buyer", "plan", "review"];
 
 interface Props {
   setups: PendingCustomerSetup[];
+  initialEmail?: string;
   onSaved: (
     email: string,
     result: CustomerSetupResult,
@@ -29,11 +30,12 @@ interface Props {
 /** Setting a customer up in three steps. Nothing is saved until the last. */
 export function SetUpCustomer({
   setups,
+  initialEmail,
   onSaved,
   onShowSetup,
   onClose,
 }: Props) {
-  const customer = useSetUpCustomer({ setups, onSaved });
+  const customer = useSetUpCustomer({ setups, initialEmail, onSaved });
   const { check, form, step } = customer;
 
   function getState(of: Step) {

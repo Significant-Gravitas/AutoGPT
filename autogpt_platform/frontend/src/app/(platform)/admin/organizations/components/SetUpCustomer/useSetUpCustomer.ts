@@ -22,12 +22,13 @@ import {
   type SetupForm,
   toSetupTerms,
 } from "../CustomerSetups/form";
-import { refreshSetups } from "../CustomerSetups/helpers";
+import { refreshSetups } from "../../refresh";
 import type { Destination } from "../SetupFixes/destination";
 import { placeRefusal, type Step } from "./refusals";
 
 interface Args {
   setups: PendingCustomerSetup[];
+  initialEmail?: string;
   onSaved: (
     email: string,
     result: CustomerSetupResult,
@@ -35,11 +36,11 @@ interface Args {
   ) => void;
 }
 
-export function useSetUpCustomer({ setups, onSaved }: Args) {
+export function useSetUpCustomer({ setups, initialEmail, onSaved }: Args) {
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const { mutateAsync } = usePostAdminSetUpACustomer();
-  const check = useAddressCheck(setups);
+  const check = useAddressCheck(setups, initialEmail);
   const [step, setStep] = useState<Step>("buyer");
   const [hasMoved, setHasMoved] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
