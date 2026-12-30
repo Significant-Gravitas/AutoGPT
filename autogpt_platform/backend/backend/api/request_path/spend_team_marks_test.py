@@ -4,6 +4,7 @@ real app and Postgres."""
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Literal
 
 import httpx
@@ -61,36 +62,38 @@ async def acme(accounts: Accounts) -> AsyncIterator[Acme]:
     sales = await accounts.team(org_id, member)
     await prisma.team.update(where={"id": sales}, data={"name": "Sales"})
     await prisma.teammember.create(data={"teamId": sales, "userId": lead.user_id})
-    for person, team in (
-        (lead, board),
-        (former, board),
-        (lead, sales),
-        (member, sales),
-        (owner, None),
-    ):
-        await prisma.orgcredittransaction.create(
-            data={
-                "orgId": org_id,
-                "teamId": team,
-                "initiatedByUserId": person.user_id,
-                "transactionKey": f"spend-{uuid.uuid4().hex}",
-                "amount": -10,
-                "type": CreditTransactionType.USAGE,
-            }
+    try:
+        for person, team in (
+            (lead, board),
+            (former, board),
+            (lead, sales),
+            (member, sales),
+            (owner, None),
+        ):
+            await prisma.orgcredittransaction.create(
+                data={
+                    "orgId": org_id,
+                    "teamId": team,
+                    "initiatedByUserId": person.user_id,
+                    "transactionKey": f"spend-{uuid.uuid4().hex}",
+                    "amount": -10,
+                    "type": CreditTransactionType.USAGE,
+                }
+            )
+        yield Acme(
+            owner=owner,
+            admin=admin,
+            billing=billing,
+            lead=lead,
+            former=former,
+            member=member,
+            org_id=org_id,
+            general=general,
+            board=board,
+            sales=sales,
         )
-    yield Acme(
-        owner=owner,
-        admin=admin,
-        billing=billing,
-        lead=lead,
-        former=former,
-        member=member,
-        org_id=org_id,
-        general=general,
-        board=board,
-        sales=sales,
-    )
-    await prisma.orgcredittransaction.delete_many(where={"orgId": org_id})
+    finally:
+        await prisma.orgcredittransaction.delete_many(where={"orgId": org_id})
 
 
 @pytest.mark.parametrize("read", ["spend", "charges"])
@@ -120,6 +123,17 @@ async def test_a_private_teams_name_shows_only_to_those_who_can_see_the_team(
     assert await _teams(api, acme, acme.former, read) == {acme.board: (None, True)}
     await prisma.team.update(where={"id": acme.board}, data={"joinPolicy": "OPEN"})
     assert await _teams(api, acme, acme.former, read) == {acme.board: ("Board", False)}
+
+    # Deleted while private: nobody is in it any more, its admin included.
+    await prisma.team.update(
+        where={"id": acme.board},
+        data={"joinPolicy": "PRIVATE", "archivedAt": datetime.now(UTC)},
+    )
+    assert await _teams(api, acme, acme.lead, read) == {
+        acme.board: (None, True),
+        acme.sales: sales,
+    }
+    assert await _teams(api, acme, acme.billing, read) == everything
 
 
 # A team's name, if it is told, and whether it is private.

@@ -36,8 +36,9 @@ class TeamSpend(BaseModel):
     team_id: str | None
     team_name: str | None
     team_is_private: bool = Field(
+        default=False,
         description="Whether the team is private. Its name is null for a reader who "
-        "can't see it."
+        "can't see it.",
     )
     # Whether the bucket counts everyone's charges there, or only the reader's.
     includes_everyone: bool
