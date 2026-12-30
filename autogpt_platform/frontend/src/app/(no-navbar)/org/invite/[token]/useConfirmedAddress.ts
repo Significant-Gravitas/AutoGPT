@@ -50,7 +50,8 @@ export function useConfirmedAddress({ user, isNeeded }: Args) {
 
   return {
     isConfirmed: query.data === true,
-    isOpening: query.isLoading,
+    // The first check alone: after one that failed, every other is loading too.
+    isOpening: query.isLoading && !query.isFetched,
     isChecking: query.isFetching,
     handleCheck,
   };

@@ -617,6 +617,17 @@ describe("one step before someone with a role joins", () => {
     );
   });
 
+  // Called when the text shows from now on, however briefly.
+  function recordShown(text: string) {
+    const seen = vi.fn();
+    const observer = new MutationObserver(() => {
+      if (screen.queryByText(text)) seen();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => observer.disconnect());
+    return seen;
+  }
+
   function comeBack() {
     act(() => {
       document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
@@ -677,7 +688,7 @@ describe("one step before someone with a role joins", () => {
     expect(await heading("Join Acme Inc?")).toBeDefined();
   });
 
-  it("still opens when the address can't be checked", async () => {
+  it("still opens when the address can't be checked, and keeps its place while it checks again", async () => {
     server.use(
       http.get("*/api/auth/get-session", () =>
         HttpResponse.json({ message: "Down" }, { status: 500 }),
@@ -687,7 +698,18 @@ describe("one step before someone with a role joins", () => {
     answerDetails(detailsWith({ is_admin: true }));
     openPage();
 
-    expect(await heading("One step before you join Acme Inc")).toBeDefined();
+    await sendTheLink();
+    const wait = recordShown("Opening your invitation");
+    await userEvent.click(button("I've confirmed it"));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "We couldn't check your address",
+        }),
+      ),
+    );
+    expect(button("I've confirmed it")).toBeDefined();
+    expect(wait).not.toHaveBeenCalled();
   });
 
   it.each([
