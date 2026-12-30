@@ -398,6 +398,6 @@ describe("The blank workflow the builder chat makes", () => {
     await screen.findByText("Could not create a blank workflow");
     expect(createdGraphs).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
-    expect(useOrgTeamStore.getState().isLoaded).toBe(false);
+    expect(useOrgTeamStore.getState().teamRetries).toBe(1);
   });
 });
