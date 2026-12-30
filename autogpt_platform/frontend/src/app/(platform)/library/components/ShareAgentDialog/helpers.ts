@@ -124,6 +124,16 @@ export function cannotShareCopy(args: {
   return "You can’t share this workflow.";
 }
 
+/** Who can share it again, to someone who may stop a share but not make one,
+ *  and so gets no Undo. */
+export function whoCanShareAgain(view: ShareView): string | null {
+  if (view.kind === "join")
+    return `A team admin of ${view.team.name} can share it again.`;
+  if (view.kind === "cannot" && view.reason === CannotShareReason.team_deleted)
+    return "It can't be shared again.";
+  return null;
+}
+
 // A refused share can mean their place changed, such as leaving the
 // workflow's team; a missing team or workflow, that one was deleted. Either
 // way the box asks the server again which teams there are.

@@ -11,6 +11,7 @@ import {
   shareRows,
   sortForSharing,
   teamsWithoutIt,
+  whoCanShareAgain,
   whoMayShare,
 } from "../../helpers";
 import { JoinTeamToShare } from "../JoinTeamToShare/JoinTeamToShare";
@@ -91,6 +92,7 @@ export function ShareBox({ agent, orgId }: Props) {
           versions={box.versions}
           organizationName={organizationName}
           mayShare={view.kind === "form"}
+          whoCanShareAgain={whoCanShareAgain(view)}
           actions={actions}
         />
       )}
