@@ -1,5 +1,18 @@
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
+// Past this many letters a team's name leaves sentences and buttons.
+const MAX_NAME_IN_SENTENCE = 24;
+
+export function isLongTeamName(name: string) {
+  return [...name].length > MAX_NAME_IN_SENTENCE;
+}
+
+/** The team's name where a sentence or a button says it, or `instead` when
+ *  the name is too long to read there. */
+export function teamInSentence(name: string, instead = "this team") {
+  return isLongTeamName(name) ? instead : name;
+}
+
 /** General first, then by name. */
 export function sortTeams(teams: TeamResponse[]) {
   return [...teams].sort(
