@@ -1,3 +1,4 @@
+import { getGetV2ListLibraryAgentsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getGetV2ListLibraryAgentsMockHandler,
   getGetV2ListLibraryAgentsResponseMock,
@@ -445,7 +446,8 @@ describe("AddToLibraryButton", () => {
     const add = screen.getByRole("button", {
       name: "Add Test Agent to library",
     });
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const queryKey = getGetV2ListLibraryAgentsQueryKey();
+    await waitFor(() => expect(queryClient.isFetching({ queryKey })).toBe(0));
     const retry = screen.getByRole("button", { name: /Try again$/ });
     expect(add).toHaveProperty("disabled", true);
 

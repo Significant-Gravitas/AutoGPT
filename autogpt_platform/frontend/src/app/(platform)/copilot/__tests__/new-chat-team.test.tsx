@@ -413,7 +413,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       ],
     });
     renderHost({ newChat: true });
-    const list = await openMenu("Acme");
+    const list = await openMenu("General");
     const [general, research, finance] = within(list).getAllByRole("radio");
 
     expect(
