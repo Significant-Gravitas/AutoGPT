@@ -1,0 +1,379 @@
+import {
+  getHireExpertMockHandler,
+  getListExpertsMockHandler,
+  getListExpertTemplatesMockHandler,
+} from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV2ListWorkspaceMembersMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import type { Expert } from "@/app/api/__generated__/models/expert";
+import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { server } from "@/mocks/mock-server";
+import { useHireTargetStore } from "@/services/experts/hire-target";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ExpertsSection } from "../components/ExpertsSection/ExpertsSection";
+import { ExpertPage } from "../experts/[expertId]/components/ExpertPage";
+
+const EXPERTS_URL = "*/api/orgs/org-acme/workspaces/:teamID/experts";
+
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => ({ push, prefetch: vi.fn(), replace: vi.fn() }),
+  usePathname: () => "/marketplace",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({ expertId: "template-remy" }),
+}));
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-lee" },
+    isLoggedIn: true,
+    isUserLoading: false,
+  }),
+}));
+
+function template(name: string): Expert {
+  return {
+    id: `template-${name.toLowerCase()}`,
+    name,
+    avatar_url: null,
+    role: "Marketing",
+    job_title: "Email Marketing Manager",
+    tagline: null,
+    bio: null,
+    skills: [],
+    identity: "",
+    voice_preferences: "",
+    boundaries: "",
+    protected_soul_rules: [],
+    is_template: true,
+    source_template_id: null,
+    is_archived: false,
+    workflows: [],
+  };
+}
+
+const REMY = template("Remy");
+const NOOR = template("Noor");
+
+// Whom each team has hired, and whether the person may hire for it.
+let hired: Record<string, string[]>;
+let mayHire: Record<string, boolean>;
+let asked: string[];
+let refuse: Record<string, object | undefined>;
+
+function serveTeams(...names: string[]) {
+  useOrgTeamStore.setState({
+    listedTeamIDs: [],
+    teams: ["General", ...names].map((name) => ({
+      id: name,
+      name,
+      slug: null,
+      isDefault: name === "General",
+      joinPolicy: name === "Finance" ? "PRIVATE" : "OPEN",
+      orgId: "org-acme",
+      memberCount: 4,
+    })),
+  });
+}
+
+function renderList() {
+  render(
+    <>
+      <ExpertsSection />
+      <Toaster />
+    </>,
+  );
+}
+
+function renderPage() {
+  render(
+    <>
+      <ExpertPage />
+      <Toaster />
+    </>,
+  );
+}
+
+function openList(name = "Remy") {
+  return userEvent.click(
+    screen.getByRole("button", { name: `Choose who to hire ${name} for` }),
+  );
+}
+
+function getRows() {
+  return screen.getAllByRole("option").map((row) => row.textContent);
+}
+
+function tick(name: string) {
+  return userEvent.click(
+    screen.getByRole("option", { name: new RegExp(`^.?${name}`) }),
+  );
+}
+
+const COMPUTER = window.innerWidth;
+
+function setScreenWidth(width: number) {
+  window.innerWidth = width;
+  window.dispatchEvent(new Event("resize"));
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  push.mockClear();
+  openCompany();
+  serveTeams("Design", "Finance", "Platform");
+  setLastUsedTeam("org-acme", "Platform");
+  hired = {};
+  mayHire = { Design: true, Finance: true, Platform: true };
+  asked = [];
+  refuse = {};
+  server.use(
+    getGetPlatformConfigMockHandler({ payment_enabled: false }),
+    getListExpertTemplatesMockHandler([REMY, NOOR]),
+    getListExpertsMockHandler([]),
+    getGetV2ListWorkspaceMembersMockHandler([
+      {
+        id: "nadia",
+        user_id: "nadia",
+        email: "nadia@example.com",
+        name: "Nadia Rahman",
+        is_admin: true,
+        is_billing_manager: false,
+        joined_at: new Date("2026-12-01T00:00:00Z"),
+      },
+    ]),
+    http.get(EXPERTS_URL, ({ params }) => {
+      const team = String(params.teamID);
+      return HttpResponse.json({
+        experts: (hired[team] ?? []).map((id) => ({
+          id: `${team}-${id}`,
+          source_template_id: id,
+        })),
+        permissions: {
+          access: "team_admin",
+          can_manage: mayHire[team] ?? false,
+          can_stop: true,
+          can_chat: false,
+        },
+      });
+    }),
+    http.post(`${EXPERTS_URL}/hire`, async ({ params, request }) => {
+      const team = String(params.teamID);
+      const { template_id } = (await request.json()) as { template_id: string };
+      asked.push(team);
+      const refusal = refuse[team];
+      if (refusal) return HttpResponse.json(refusal, { status: 409 });
+      hired[team] = [...(hired[team] ?? []), template_id];
+      return HttpResponse.json({
+        expert: { id: "new", name: "Remy", setup_status: "ready" },
+        permissions: {},
+      });
+    }),
+  );
+});
+
+afterEach(() => {
+  useHireTargetStore.getState().forget();
+  leaveCompany();
+  setScreenWidth(COMPUTER);
+});
+
+describe("Hiring for teams, from a card in the Marketplace", () => {
+  it("hires for the team the person works in, with one press", async () => {
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await userEvent.click(button);
+
+    expect(await screen.findByText("Remy joined Platform")).toBeDefined();
+    expect(asked).toEqual(["Platform"]);
+    expect(await screen.findByText("Platform's")).toBeDefined();
+    // A team's hire doesn't lead into a chat, which isn't ready.
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("lists who it can be for, and why not", async () => {
+    hired = { Finance: ["template-remy"] };
+    mayHire = { Platform: true, Finance: true };
+    renderList();
+    await screen.findAllByRole("button", { name: "Hire for Platform" });
+    await openList();
+
+    await screen.findByText("Nadia Rahman manages Design's experts.");
+    // General isn't in it, and who can't be picked comes last.
+    expect(getRows()).toEqual([
+      expect.stringMatching(/Just you$/),
+      "PPlatform4 members",
+      "DDesignNadia Rahman manages Design's experts.",
+      "FFinanceRemy is already Finance's.",
+    ]);
+    expect(
+      screen
+        .getAllByRole("option")
+        .map((row) => row.getAttribute("aria-disabled")),
+    ).toEqual(["false", "false", "true", "true"]);
+
+    await userEvent.type(screen.getByRole("combobox"), "xyz");
+    expect(screen.getByText("No team of yours matches “xyz”.")).toBeDefined();
+  });
+
+  it("asks once for each team, and again only for the one that failed", async () => {
+    refuse = { Design: { detail: "Down" } };
+    renderList();
+    await screen.findAllByRole("button", { name: "Hire for Platform" });
+    await openList();
+    await tick("Design");
+    const panel = screen.getByRole("dialog");
+    expect(
+      within(panel).getByText(
+        "Platform and Design each get their own Remy, with their own connections and weekly limit.",
+      ),
+    ).toBeDefined();
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Hire for 2 teams" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Remy joined Platform. Hiring for Design didn't work.",
+      ),
+    ).toBeDefined();
+    expect([...asked].sort()).toEqual(["Design", "Platform"]);
+    // The panel stays, with only Design ticked.
+    expect(
+      await within(panel).findByRole("button", { name: "Hire for Design" }),
+    ).toBeDefined();
+
+    refuse = {};
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Remy joined Design")).toBeDefined();
+    expect(asked.slice(2)).toEqual(["Design"]);
+  });
+
+  it("says that a team is full", async () => {
+    refuse = { Platform: { detail: { code: "active_expert_limit" } } };
+    renderList();
+    const [button] = await screen.findAllByRole("button", {
+      name: "Hire for Platform",
+    });
+    await userEvent.click(button);
+    expect(
+      await screen.findByText("Platform can't add another expert yet"),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("hires for the person and a team together", async () => {
+    const own = vi.fn();
+    server.use(
+      getHireExpertMockHandler(() => {
+        own();
+        return {} as never;
+      }),
+    );
+    renderList();
+    await screen.findAllByRole("button", { name: "Hire for Platform" });
+    await openList();
+    await tick("Just you");
+    const panel = screen.getByRole("dialog");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Hire for you and Platform" }),
+    );
+    expect(
+      await screen.findByText("Remy joined you and Platform"),
+    ).toBeDefined();
+    expect(own).toHaveBeenCalledOnce();
+    expect(asked).toEqual(["Platform"]);
+  });
+
+  it("keeps the ticks for the other experts", async () => {
+    renderList();
+    await screen.findAllByRole("button", { name: "Hire for Platform" });
+    await openList("Remy");
+    await tick("Platform");
+    await tick("Design");
+    await userEvent.keyboard("{Escape}");
+    expect(
+      screen.getAllByRole("button", { name: "Hire for Design" }),
+    ).toHaveLength(2);
+  });
+
+  it("offers no choice to somebody who may hire for no team", async () => {
+    mayHire = {};
+    renderList();
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole("button", { name: "Hire" })
+          .map((button) => button.hasAttribute("disabled")),
+      ).toEqual([false, false]),
+    );
+    expect(screen.queryByRole("button", { name: /^Choose who/ })).toBeNull();
+  });
+});
+
+describe("Hiring for teams, on an expert's own page", () => {
+  it("shows the field, what the hire means, and the button", async () => {
+    renderPage();
+    const field = await screen.findByRole("combobox", { name: "Hire for" });
+    expect(
+      screen.getByText(
+        "All 4 members of Platform will see Remy. Chat with a team's expert is not ready yet. Remy uses Platform's connections.",
+      ),
+    ).toBeDefined();
+
+    await userEvent.click(field);
+    await tick("Design");
+    await tick("Finance");
+    expect(
+      screen.getByText(
+        "Each team gets its own Remy, with its own connections and weekly limit.",
+      ),
+    ).toBeDefined();
+    // The list is open: the press on the button has to land.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Hire for 3 teams" }),
+    );
+    expect(
+      await screen.findByText("Remy joined Platform, Design and Finance"),
+    ).toBeDefined();
+    expect(await screen.findByText("3 teams'")).toBeDefined();
+  });
+
+  it("opens a drawer on a phone, and takes a chip off without it", async () => {
+    setScreenWidth(390);
+    renderPage();
+    const field = await screen.findByRole("button", { name: "Hire for" });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove Platform" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Hire" }).hasAttribute("disabled"),
+    ).toBe(true);
+
+    field.focus();
+    await userEvent.keyboard("{Enter}");
+    const drawer = await screen.findByRole("dialog", { name: "Hire for" });
+    await userEvent.click(
+      within(drawer).getByRole("option", { name: /Design/ }),
+    );
+    await userEvent.click(
+      within(drawer).getByRole("button", { name: "Hire for Design" }),
+    );
+    expect(await screen.findByText("Remy joined Design")).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});

@@ -71,7 +71,7 @@ export function useHireFor({ templateID, isYours }: Args) {
       {
         team,
         mayHire: answer.permissions.can_manage,
-        canChat: answer.permissions.can_chat,
+        canChat: answer.permissions.can_chat ?? false,
         hasExpert: answer.experts.some(
           (expert) => expert.source_template_id === templateID,
         ),
@@ -87,7 +87,8 @@ export function useHireFor({ templateID, isYours }: Args) {
   const free = hiringTeams.filter(isFree);
   const targets: HireTargets = {
     isYou: !isYours && wanted.includes(JUST_YOU),
-    teams: free.filter(({ team }) => wanted.includes(team.id)),
+    // In the order they were ticked in.
+    teams: wanted.flatMap((id) => free.filter(({ team }) => team.id === id)),
   };
 
   function getWanted() {
@@ -115,10 +116,11 @@ export function useHireFor({ templateID, isYours }: Args) {
     ownerTeams: hiringTeams
       .filter(({ hasExpert }) => hasExpert)
       .map(({ team }) => team),
-    pickedIDs: [
-      ...(targets.isYou ? [JUST_YOU] : []),
-      ...targets.teams.map(({ team }) => team.id),
-    ],
+    pickedIDs: wanted.filter(
+      (id) =>
+        (id === JUST_YOU && targets.isYou) ||
+        targets.teams.some(({ team }) => team.id === id),
+    ),
     pick: (ids: string[]) => {
       if (!company) return;
       // The ticks hold for every expert: one that this expert can't take now
