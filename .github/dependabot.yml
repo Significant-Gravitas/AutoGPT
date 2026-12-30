@@ -189,7 +189,7 @@ updates:
           - "websockets"
           - "cua-driver"
 
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directory: "autogpt_platform/autogpt_libs"
     schedule:
       interval: "weekly"
@@ -206,7 +206,7 @@ updates:
           - "cryptography"
           - "httpx*"
 
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directory: "autogpt_platform/backend"
     schedule:
       interval: "weekly"

@@ -541,8 +541,8 @@ same way. Run them from `autogpt_platform/`, in PowerShell on Windows:
 
    - with a consumer is still being worked through: wait.
    - with none has lost its reader. Look for a service that isn't running
-     (`docker compose ps -a`, and the `uv run app` process if you run the
-     backend outside Docker) or that keeps logging errors as it retries
+     (`docker compose ps -a`, and the backend's own process if you run it
+     outside Docker) or that keeps logging errors as it retries
      (`docker compose logs --since 5m`), get it going again, and wait.
    - is read by nothing in the version you run if it is a dead-letter queue,
      whose name starts with `failed_notifications` (it keeps emails that
@@ -573,8 +573,8 @@ same way. Run them from `autogpt_platform/`, in PowerShell on Windows:
    can add a message or take one, so this is the check that counts: every
    queue must show `0`, apart from those you noted in step 2. If any
    other queue holds a message, start everything again with
-   `docker compose start` (and `uv run app` in `backend/`, if you run the
-   backend outside Docker) and go back to step 1.
+   `docker compose start` (and the backend the way you usually do, if you run
+   it outside Docker) and go back to step 1.
 
 4. Update the stack, generate the passwords, and rebuild and start it:
 

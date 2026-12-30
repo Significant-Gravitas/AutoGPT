@@ -15,6 +15,8 @@ Usage::
 
     uv run python scripts/backfill_store_sub_headings.py            # dry run
     uv run python scripts/backfill_store_sub_headings.py --apply
+
+In a backend container, which has no uv, leave out ``uv run``.
 """
 
 from __future__ import annotations

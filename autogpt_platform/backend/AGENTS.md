@@ -47,6 +47,7 @@ More details can be found in @TESTING.md
 - `uv sync` removes packages that aren't in `uv.lock`, such as ones you installed with `uv pip install`.
 - When a new `prisma` version is installed, run `uv run prisma generate` again.
 - To stop something you started with `uv run`, use a plain `kill`, which uv passes on. `kill -9` leaves the program running.
+- The backend's image has no uv. In a container, leave out `uv run`: `python -m backend.…`, `memory-schedule-backfill`.
 
 ### Creating/Updating Snapshots
 

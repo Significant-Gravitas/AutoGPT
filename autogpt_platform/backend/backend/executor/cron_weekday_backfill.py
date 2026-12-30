@@ -42,6 +42,8 @@ code is 1: stop the scheduler if it is running, and run it again.
     uv run python -m backend.executor.cron_weekday_backfill            # dry run
     uv run python -m backend.executor.cron_weekday_backfill --apply
 
+In a backend container, which has no uv, leave out ``uv run``.
+
 Exit codes: 0 done, 1 some rows changed under the run (run again with the
 scheduler stopped), 2 ``DIRECT_URL`` missing or the table not found.
 """

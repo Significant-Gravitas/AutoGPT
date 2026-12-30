@@ -13,6 +13,8 @@ member still resolves, i.e. BEFORE any deploy that removes one.
 
     uv run python -m backend.executor.jobstore_backfill            # dry run
     uv run python -m backend.executor.jobstore_backfill --apply
+
+In a backend container, which has no uv, leave out ``uv run``.
 """
 
 import argparse

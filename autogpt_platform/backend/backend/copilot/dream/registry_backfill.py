@@ -2,6 +2,8 @@
 
     uv run memory-schedule-backfill [--dry-run] [--force]
 
+In a backend container, which has no uv, leave out ``uv run``.
+
 Schedules the dream-system crons of every memory scope that should have them
 and pauses the ones that should not. Scopes come from four places: every
 account with a FalkorDB graph (``GRAPH.LIST``), every account with

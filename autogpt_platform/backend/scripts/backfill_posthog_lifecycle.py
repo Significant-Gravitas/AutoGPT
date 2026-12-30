@@ -21,6 +21,8 @@ Usage::
     uv run python scripts/backfill_posthog_lifecycle.py             # dry run
     uv run python scripts/backfill_posthog_lifecycle.py --send
     uv run python scripts/backfill_posthog_lifecycle.py --send --all-users
+
+In a backend container, which has no uv, leave out ``uv run``.
 """
 
 from __future__ import annotations

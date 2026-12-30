@@ -12,6 +12,8 @@ Usage::
 
     uv run python scripts/backfill_private_media_urls.py
     uv run python scripts/backfill_private_media_urls.py --apply
+
+In a backend container, which has no uv, leave out ``uv run``.
 """
 
 from __future__ import annotations

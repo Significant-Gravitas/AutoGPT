@@ -57,7 +57,8 @@ Usage:
     uv run python -m backend.copilot.first_turn_memory_backfill \\
         [--apply] [--batch-size N] [--session ID]
 
-``--session`` handles one session (a canary).
+``--session`` handles one session (a canary). In a backend container, which has
+no uv, leave out ``uv run``.
 """
 
 import argparse

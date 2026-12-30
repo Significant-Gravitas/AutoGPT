@@ -132,7 +132,7 @@ pnpm exec playwright test   # run the same eight-spec Playwright suite directly
 1. Start the backend stack (Postgres, Redis, RabbitMQ, API):
    - From `autogpt_platform`: `docker compose --profile local up deps_backend -d`
 2. Seed rich E2E data (creates `test123@example.com` with library agents):
-   - From `autogpt_platform/backend`: `uv run python test/e2e_test_data.py`
+   - From `autogpt_platform/backend`: `uv run prisma generate` (the first time and after a schema change), then `uv run python test/e2e_test_data.py`
 
 ### How Playwright setup works
 
