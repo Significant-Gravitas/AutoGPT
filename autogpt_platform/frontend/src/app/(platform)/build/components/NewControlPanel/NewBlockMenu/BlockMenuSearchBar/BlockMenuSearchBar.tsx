@@ -3,6 +3,7 @@ import React from "react";
 import { BaseInput } from "@/components/atoms/Input/BaseInput";
 import { useBlockMenuSearchBar } from "./useBlockMenuSearchBar";
 import { Button } from "@/components/atoms/Button/Button";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -16,6 +17,7 @@ export const BlockMenuSearchBar: React.FC<BlockMenuSearchBarProps> = ({
   const {
     handleClear,
     inputRef,
+    searchPlan,
     localQuery,
     setLocalQuery,
     debouncedSetSearchQuery,
@@ -37,18 +39,24 @@ export const BlockMenuSearchBar: React.FC<BlockMenuSearchBarProps> = ({
           strokeWidth={2}
         />
       </div>
-      <BaseInput
-        ref={inputRef}
-        type="text"
-        value={localQuery}
-        onChange={(e) => {
-          setLocalQuery(e.target.value);
-          debouncedSetSearchQuery(e.target.value);
-        }}
-        placeholder={"Blocks, Workflows, Integrations or Keywords..."}
-        variant="bare"
-      />
-      {localQuery.length > 0 && (
+      <ReadOnlyReasonTooltip reason={searchPlan.offReason} className="flex-1">
+        <BaseInput
+          ref={inputRef}
+          type="text"
+          value={searchPlan.isOff ? "" : localQuery}
+          disabled={searchPlan.isOff}
+          onChange={(e) => {
+            setLocalQuery(e.target.value);
+            debouncedSetSearchQuery(e.target.value);
+          }}
+          placeholder={
+            searchPlan.hint ?? "Blocks, Workflows, Integrations or Keywords..."
+          }
+          variant="bare"
+          className="disabled:pointer-events-none"
+        />
+      </ReadOnlyReasonTooltip>
+      {!searchPlan.isOff && localQuery.length > 0 && (
         <Button
           variant="ghost"
           size="icon-xs"

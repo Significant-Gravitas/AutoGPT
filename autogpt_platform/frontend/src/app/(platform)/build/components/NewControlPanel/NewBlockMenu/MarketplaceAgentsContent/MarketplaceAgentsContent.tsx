@@ -10,6 +10,7 @@ import { blockMenuContainerStyle } from "../style";
 export const MarketplaceAgentsContent = () => {
   const {
     handleAddStoreAgent,
+    offReason,
     addingAgent,
     isListStoreAgentsLoading,
     isListStoreAgentsError,
@@ -75,6 +76,7 @@ export const MarketplaceAgentsContent = () => {
           creator_name={agent.creator}
           number_of_runs={agent.runs}
           loading={addingAgent === agent.slug}
+          offReason={offReason}
           onClick={() =>
             handleAddStoreAgent({
               creator_name: agent.creator,

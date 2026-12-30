@@ -2,6 +2,7 @@ import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 import { planLineSentence, type PlanLinePlace } from "./plan-line-words";
@@ -14,6 +15,10 @@ interface Props {
   place?: PlanLinePlace;
   // The top of a box that is off, in place of a line under a control.
   isJoined?: boolean;
+  // Joined to a box that draws its own top strip.
+  isFrameless?: boolean;
+  // Layout alone.
+  className?: string;
 }
 
 // Why work is off in an organization whose plan has stopped, and the one thing
@@ -22,13 +27,17 @@ export function PlanLine({
   organizationID,
   place = "page",
   isJoined = false,
+  isFrameless = false,
+  className,
 }: Props) {
   const { stoppedPlan: plan, orgName } = useOrgWork(organizationID);
   const { startsWithoutPlan: doChatsWork } = useChatWork(organizationID);
   if (!plan) return null;
 
   const sentence = planLineSentence({ plan, orgName, place, doChatsWork });
-  const link = <PlanLink plan={plan} organizationID={organizationID} />;
+  const link = (
+    <PlanLink plan={plan} organizationID={organizationID} isQuiet={isJoined} />
+  );
   const icon = (
     <Icon
       icon={InformationCircleIcon}
@@ -42,11 +51,20 @@ export function PlanLine({
     return (
       <div
         role="status"
-        className="flex items-start gap-2 border-b border-separator bg-surface-muted px-4 py-3"
+        className={
+          isFrameless
+            ? "flex items-start gap-2"
+            : "flex items-start gap-2 border-b border-separator bg-surface-muted px-4 py-3"
+        }
       >
         {icon}
-        <div className="flex min-w-0 flex-1 flex-col gap-x-6 gap-y-1 sm:flex-row sm:items-start sm:justify-between">
-          <Text variant="small" tone="body" className="min-w-0 break-words">
+        {/* The link goes below where the box, not the window, is narrow. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-start justify-between gap-x-6 gap-y-1">
+          <Text
+            variant="small"
+            tone="body"
+            className="min-w-0 grow basis-60 break-words"
+          >
             {sentence}
           </Text>
           {link}
@@ -55,7 +73,7 @@ export function PlanLine({
     );
 
   return (
-    <div role="status" className="flex items-start gap-2">
+    <div role="status" className={cn("flex items-start gap-2", className)}>
       {icon}
       <Text variant="small" tone="secondary" className="min-w-0 break-words">
         {sentence} {link}

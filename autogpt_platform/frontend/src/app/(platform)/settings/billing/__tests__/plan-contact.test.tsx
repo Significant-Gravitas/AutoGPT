@@ -416,13 +416,56 @@ describe("Asking the owner about the plan", () => {
     expect(
       screen.getByRole("radio", { name: "Jonas, billing manager" }),
     ).toBeDefined();
-    expect(screen.queryByRole("radio", { name: /Nadia/ })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Nadia, admin" })).toBeDefined();
 
     await user.click(
       screen.getByRole("radio", { name: "Priya, billing manager" }),
     );
     expect(sentEmail().to).toBe("priya@acme.com");
     expect(sentEmail().body).toMatch(/^Hi Priya,/);
+  });
+
+  it("keeps five in sight in a large organization, and the rest in a menu", async () => {
+    const admins = Array.from({ length: 7 }, (_, index) => ({
+      ...NADIA,
+      id: `member-admin-${index}`,
+      user_id: `user-admin-${index}`,
+      email: `admin${index}@acme.com`,
+      name: `Admin${index} Jones`,
+    }));
+    openOrgBilling({
+      viewer: SAM,
+      plan: planForMember(ENDED),
+      people: [...PEOPLE, ...admins],
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Ask Nicholas to renew" }),
+    );
+    await screen.findByRole("dialog");
+    const pills = () =>
+      screen
+        .getAllByRole("radio")
+        .map((pill) => pill.closest("label")?.textContent);
+    expect(pills()).toEqual([
+      "Nicholas, owner",
+      "Priya, billing manager",
+      "Jonas, billing manager",
+      "Nadia, admin",
+      "Admin0, admin",
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "and 6 others" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Admin4, admin" }),
+    );
+    expect(pills()).toHaveLength(6);
+    expect(screen.getByRole("radio", { name: "Admin4, admin" })).toHaveProperty(
+      "checked",
+      true,
+    );
+    expect(sentEmail().to).toBe("admin4@acme.com");
+    expect(screen.getByRole("button", { name: "and 5 others" })).toBeDefined();
   });
 
   it("doesn't call anything read-only in the grace days", async () => {

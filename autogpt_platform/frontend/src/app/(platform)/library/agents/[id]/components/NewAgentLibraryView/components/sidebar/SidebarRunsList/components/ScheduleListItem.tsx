@@ -10,7 +10,7 @@ import { SidebarItemCard } from "./SidebarItemCard";
 import { TimeScheduleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 interface Props {
   schedule: GraphExecutionJobInfo;
@@ -30,7 +30,7 @@ export function ScheduleListItem({
   onRunCreated,
 }: Props) {
   const { user } = useAuth();
-  const { readOnlyReason } = useOrgPlanStatus(
+  const { offReason } = useOrgWork(
     schedule.organization_id ?? agent.organization_id ?? null,
   );
 
@@ -38,7 +38,7 @@ export function ScheduleListItem({
     <SidebarItemCard
       title={schedule.name}
       description={
-        readOnlyReason ? (
+        offReason ? (
           "Paused"
         ) : (
           <span className="flex flex-wrap items-center gap-1">
@@ -52,12 +52,18 @@ export function ScheduleListItem({
         )
       }
       descriptionTitle={
-        readOnlyReason ?? new Date(schedule.next_run_time).toString()
+        offReason ?? new Date(schedule.next_run_time).toString()
       }
       onClick={onClick}
       selected={selected}
       icon={
-        <IconWrapper className="border-surface-muted bg-warning-surface text-yellow-foreground">
+        <IconWrapper
+          className={
+            offReason
+              ? "border-surface-muted bg-surface-hover text-foreground-secondary"
+              : "border-surface-muted bg-warning-surface text-yellow-foreground"
+          }
+        >
           <Icon icon={TimeScheduleIcon} size={16} />
         </IconWrapper>
       }

@@ -1,7 +1,9 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { beautifyString, cn } from "@/lib/utils";
-import React, { ButtonHTMLAttributes, memo, useState } from "react";
+import React, { ButtonHTMLAttributes, memo, useContext, useState } from "react";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
+import { WorkOffReasonContext } from "../../../WorkOffReasonContext";
 import { highlightText } from "./helpers";
 import { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
 import { useControlPanelStore } from "../../../stores/controlPanelStore";
@@ -42,6 +44,10 @@ function BlockCard({
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
 
   const isMCPBlock = blockData.uiType === BlockUIType.MCP_TOOL;
+  // Adding it starts with connecting a server, which needs the plan.
+  const workOffReason = useContext(WorkOffReasonContext);
+  const offReason = isMCPBlock ? workOffReason : null;
+  const isDisabled = rest.disabled || offReason !== null;
 
   const updateNodeData = useNodeStore((state) => state.updateNodeData);
 
@@ -117,56 +123,59 @@ function BlockCard({
 
   return (
     <>
-      <button
-        type="button"
-        draggable={!isMCPBlock}
-        data-id={blockDataId}
-        className={cn(
-          blockMenuButtonBase,
-          "group flex h-16 w-full min-w-[7.5rem] items-center justify-start space-x-3 rounded-xl bg-surface-muted px-3.5 py-2.5 text-start whitespace-normal",
-          "hover:cursor-default hover:bg-surface-hover active:bg-surface-hover active:ring-1 active:ring-border-strong disabled:cursor-not-allowed",
-          isMCPBlock && "hover:cursor-pointer",
-          className,
-        )}
-        onDragStart={handleDragStart}
-        onClick={handleClick}
-        {...rest}
-      >
-        <div className="flex flex-1 flex-col items-start gap-0.5">
-          {title && (
-            <Text
-              variant="body"
-              weight="medium"
-              as="span"
-              tone={rest.disabled ? "subtle" : "emphasis"}
-              className="line-clamp-1"
-            >
-              {highlightText(
-                beautifyString(title).replace(/ Block$/, ""),
-                highlightedText,
-              )}
-            </Text>
-          )}
-          {description && (
-            <Text
-              variant="small"
-              leading="5"
-              as="span"
-              tone={rest.disabled ? "subtle" : "muted"}
-              className="line-clamp-1"
-            >
-              {highlightText(description, highlightedText, "small", "5")}
-            </Text>
-          )}
-        </div>
-        <div
+      <ReadOnlyReasonTooltip reason={offReason} className="w-full">
+        <button
+          type="button"
+          draggable={!isMCPBlock}
+          data-id={blockDataId}
           className={cn(
-            "flex h-7 w-7 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
+            blockMenuButtonBase,
+            "group flex h-16 w-full min-w-[7.5rem] items-center justify-start space-x-3 rounded-xl bg-surface-muted px-3.5 py-2.5 text-start whitespace-normal",
+            "hover:cursor-default hover:bg-surface-hover active:bg-surface-hover active:ring-1 active:ring-border-strong disabled:cursor-not-allowed",
+            isMCPBlock && "hover:cursor-pointer",
+            className,
           )}
+          onDragStart={handleDragStart}
+          onClick={handleClick}
+          {...rest}
+          disabled={isDisabled}
         >
-          <Icon icon={PlusSignIcon} tone="inverse" className="h-5 w-5" />
-        </div>
-      </button>
+          <div className="flex flex-1 flex-col items-start gap-0.5">
+            {title && (
+              <Text
+                variant="body"
+                weight="medium"
+                as="span"
+                tone={isDisabled ? "subtle" : "emphasis"}
+                className="line-clamp-1"
+              >
+                {highlightText(
+                  beautifyString(title).replace(/ Block$/, ""),
+                  highlightedText,
+                )}
+              </Text>
+            )}
+            {description && (
+              <Text
+                variant="small"
+                leading="5"
+                as="span"
+                tone={isDisabled ? "subtle" : "muted"}
+                className="line-clamp-1"
+              >
+                {highlightText(description, highlightedText, "small", "5")}
+              </Text>
+            )}
+          </div>
+          <div
+            className={cn(
+              "flex h-7 w-7 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
+            )}
+          >
+            <Icon icon={PlusSignIcon} tone="inverse" className="h-5 w-5" />
+          </div>
+        </button>
+      </ReadOnlyReasonTooltip>
       {isMCPBlock && (
         <MCPToolDialog
           open={mcpDialogOpen}

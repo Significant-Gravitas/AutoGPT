@@ -8,9 +8,11 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { refetchPresets } from "../../../../helpers";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { AgentActionsDropdown } from "../../AgentActionsDropdown";
 import { Delete02Icon, FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -35,6 +37,7 @@ export function SelectedTriggerActions({
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const organizationId = agent.organization_id ?? null;
   const teamId = agent.team_id ?? null;
+  const { offReason } = useOrgWork(organizationId);
 
   const deleteMutation = useDeleteV2DeleteAPreset({
     request: getTenantRequestInit(organizationId, teamId),
@@ -72,19 +75,24 @@ export function SelectedTriggerActions({
   return (
     <>
       <div className="my-4 flex flex-col items-center gap-3">
-        <Button
-          variant="icon"
-          size="icon"
-          aria-label="Save changes"
-          onClick={onSaveChanges}
-          disabled={isSaving || deleteMutation.isPending}
-        >
-          {isSaving ? (
-            <LoadingSpinner size="small" />
-          ) : (
-            <Icon icon={FloppyDiskIcon} size={18} />
-          )}
-        </Button>
+        <ReadOnlyReasonTooltip reason={offReason}>
+          <Button
+            variant="icon"
+            size="icon"
+            aria-label="Save changes"
+            withTooltip={!offReason}
+            onClick={onSaveChanges}
+            disabled={
+              isSaving || deleteMutation.isPending || offReason !== null
+            }
+          >
+            {isSaving ? (
+              <LoadingSpinner size="small" />
+            ) : (
+              <Icon icon={FloppyDiskIcon} size={18} />
+            )}
+          </Button>
+        </ReadOnlyReasonTooltip>
         <Button
           variant="icon"
           size="icon"

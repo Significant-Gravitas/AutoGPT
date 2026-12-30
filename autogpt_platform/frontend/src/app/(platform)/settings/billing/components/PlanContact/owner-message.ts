@@ -17,17 +17,26 @@ interface Args {
   sender: OrgMemberResponse | null;
 }
 
-// The owner first, then the billing managers; without a plan, the owner alone.
-export function whoToAsk(plan: OrgPlanResponse, members: OrgMemberResponse[]) {
-  const reachable = members.filter((member) => member.email);
-  const owner = reachable.filter((member) => member.is_owner);
-  if (hasNoPlan(plan)) return owner;
+// The owner, then the billing managers, then the other admins.
+export function whoCanRenew(members: OrgMemberResponse[]) {
   return [
-    ...owner,
-    ...reachable.filter(
+    ...members.filter((member) => member.is_owner),
+    ...members.filter(
       (member) => member.is_billing_manager && !member.is_owner,
     ),
+    ...members.filter(
+      (member) =>
+        member.is_admin && !member.is_billing_manager && !member.is_owner,
+    ),
   ];
+}
+
+// Those of them with an address; without a plan, the owner alone.
+export function whoToAsk(plan: OrgPlanResponse, members: OrgMemberResponse[]) {
+  const reachable = members.filter((member) => member.email);
+  return hasNoPlan(plan)
+    ? reachable.filter((member) => member.is_owner)
+    : whoCanRenew(reachable);
 }
 
 export function displayName(member: OrgMemberResponse) {
@@ -35,7 +44,12 @@ export function displayName(member: OrgMemberResponse) {
 }
 
 export function recipientLabel(member: OrgMemberResponse) {
-  return `${displayName(member)}, ${member.is_owner ? "owner" : "billing manager"}`;
+  const role = member.is_owner
+    ? "owner"
+    : member.is_billing_manager
+      ? "billing manager"
+      : "admin";
+  return `${displayName(member)}, ${role}`;
 }
 
 export function askTitle(

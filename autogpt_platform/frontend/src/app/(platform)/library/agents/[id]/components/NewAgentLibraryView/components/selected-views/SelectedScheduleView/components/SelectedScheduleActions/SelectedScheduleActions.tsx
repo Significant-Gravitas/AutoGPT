@@ -6,7 +6,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { ReadOnlyReasonTooltip } from "../../../../ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { AgentActionsDropdown } from "../../../AgentActionsDropdown";
 import { SelectedActionsWrap } from "../../../SelectedActionsWrap";
 import { EditScheduleModal } from "../EditScheduleModal/EditScheduleModal";
@@ -39,7 +39,7 @@ export function SelectedScheduleActions({
     isDeleting,
     handleRunNow,
     isRunning,
-    runNowBlockedReason,
+    offReason = null,
   } = useSelectedScheduleActions({
     agent,
     scheduleId,
@@ -51,14 +51,14 @@ export function SelectedScheduleActions({
   return (
     <>
       <SelectedActionsWrap>
-        <ReadOnlyReasonTooltip reason={runNowBlockedReason ?? null}>
+        <ReadOnlyReasonTooltip reason={offReason}>
           <Button
             variant="icon"
             size="icon"
             aria-label="Run now"
-            withTooltip={!runNowBlockedReason}
+            withTooltip={!offReason}
             onClick={handleRunNow}
-            disabled={isRunning || !schedule || Boolean(runNowBlockedReason)}
+            disabled={isRunning || !schedule || offReason !== null}
           >
             {isRunning ? (
               <LoadingSpinner size="small" />
@@ -85,6 +85,7 @@ export function SelectedScheduleActions({
             schedule={schedule}
             agent={agent}
             iconOnly
+            offReason={offReason}
           />
         )}
         {canDelete ? (

@@ -6,7 +6,7 @@ import { OrgPlanBanner } from "@/app/(platform)/components/OrgPlanBanner/OrgPlan
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { AgentVersionChangelog } from "./components/AgentVersionChangelog";
 import { AgentSettingsModal } from "./components/modals/AgentSettingsModal/AgentSettingsModal";
 import { RunAgentModal } from "./components/modals/RunAgentModal/RunAgentModal";
@@ -38,6 +38,7 @@ import { useNewAgentLibraryView } from "./useNewAgentLibraryView";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 
 export function NewAgentLibraryView() {
   const view = useNewAgentLibraryView();
@@ -92,6 +93,8 @@ function LibraryView({ view }: Props) {
   } = useMarketplaceUpdate({ agent });
 
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const { offReason } = useOrgWork(agent?.organization_id ?? null);
+  const offReasonID = useId();
 
   // A triggered preset whose webhook was detached is filed under Templates, so
   // its stored inputs can still carry the trigger node's mask. Memoised because
@@ -280,19 +283,30 @@ function LibraryView({ view }: Props) {
               "border-b border-separator pb-5",
               AGENT_LIBRARY_SECTION_PADDING_X,
             )}
+            // On the frame, since a button that is off takes no pointer.
+            title={offReason ?? undefined}
           >
+            {offReason ? (
+              <span id={offReasonID} className="sr-only">
+                {offReason}
+              </span>
+            ) : null}
             <RunAgentModal
               triggerSlot={
                 <Button
                   variant="outline"
                   size="small"
                   className="w-full"
-                  disabled={isNewAgentTaskDisabled({
-                    sidebarLoading,
-                    sidebarHasError,
-                    isTemplateLoading,
-                    activeTab,
-                  })}
+                  aria-describedby={offReason ? offReasonID : undefined}
+                  disabled={
+                    offReason !== null ||
+                    isNewAgentTaskDisabled({
+                      sidebarLoading,
+                      sidebarHasError,
+                      isTemplateLoading,
+                      activeTab,
+                    })
+                  }
                 >
                   <Icon icon={PlusSignIcon} size={16} /> New workflow task
                 </Button>

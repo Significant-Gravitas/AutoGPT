@@ -9,7 +9,10 @@ import {
 import { FolderOpenIcon, Loading03Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
-export type Props = BaseProps;
+export interface Props extends BaseProps {
+  // Why no account can be connected now. A connected one still picks files.
+  connectOffReason?: string | null;
+}
 
 export function GoogleDrivePicker(props: Props) {
   const {
@@ -32,6 +35,7 @@ export function GoogleDrivePicker(props: Props) {
         schema={credentials.schema}
         selectedCredentials={selectedCredential}
         onSelectCredentials={setSelectedCredential}
+        connectOffReason={props.connectOffReason}
       />
     );
   }
@@ -46,6 +50,7 @@ export function GoogleDrivePicker(props: Props) {
           schema={credentials.schema}
           selectedCredentials={selectedCredential}
           onSelectCredentials={setSelectedCredential}
+          connectOffReason={props.connectOffReason}
         />
       )}
       <Button

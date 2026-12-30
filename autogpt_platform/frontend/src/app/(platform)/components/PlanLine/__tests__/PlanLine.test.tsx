@@ -125,6 +125,10 @@ describe("The line of a plan that has stopped", () => {
       "connect",
       "Acme's plan ended on Dec 20, so nothing new can be connected until it's renewed. Removing still works.",
     ],
+    [
+      "switches",
+      "Acme's plan ended on Dec 20, so nothing new can be turned on until it's renewed. Turning one off still works.",
+    ],
   ])("says on a %s that it has ended", async (place, sentence) => {
     open({ plan: planForMember(ENDED), place });
     await screen.findByRole("button", { name: "Ask Nicholas to renew" });
@@ -194,6 +198,9 @@ describe("The line of a plan that has stopped", () => {
         await screen.findByRole("dialog", {
           name: "Email AutoGPT about Acme's plan",
         }),
+      ).toBeDefined();
+      expect(
+        screen.getByText(/Acme then switches on by itself\.$/),
       ).toBeDefined();
     },
   );
@@ -272,6 +279,11 @@ describe("The line of a plan that has stopped", () => {
       "checked",
       true,
     );
+    expect(
+      screen.getByText(
+        "Nothing is bought here. A person at AutoGPT replies by email and sets it up. Acme then switches back on by itself.",
+      ),
+    ).toBeDefined();
   });
 
   it("asks the owner without naming them where only an address is known", async () => {

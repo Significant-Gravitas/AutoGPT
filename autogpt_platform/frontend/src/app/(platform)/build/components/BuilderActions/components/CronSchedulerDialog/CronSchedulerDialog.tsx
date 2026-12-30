@@ -36,9 +36,7 @@ export function CronSchedulerDialog({
     setScheduleName,
     scheduleNameError,
     isCreatingSchedule,
-    teamId,
-    setTeamId,
-    hasTeams,
+    teamSelection,
     isReady,
   } = useCronSchedulerDialog({
     open,
@@ -66,13 +64,14 @@ export function CronSchedulerDialog({
             error={scheduleNameError}
           />
 
-          <TeamPicker
-            hasTeams={hasTeams}
-            value={teamId}
-            onChange={setTeamId}
-            className="max-w-80"
-            wrapperClassName="!mb-0"
-          />
+          {teamSelection && (
+            <TeamPicker
+              selection={teamSelection}
+              organizationOption="company-wide"
+              className="max-w-80"
+              wrapperClassName="!mb-0"
+            />
+          )}
 
           <CronScheduler
             onCronExpressionChange={setCronExpression}

@@ -47,6 +47,7 @@ describe("BuilderActions", () => {
     expect(publishToMarketplaceMock).toHaveBeenCalledWith({
       flowID: "graph-1",
       flowVersion: 7,
+      blockedReason: null,
     });
   });
 
@@ -56,6 +57,7 @@ describe("BuilderActions", () => {
     expect(publishToMarketplaceMock).toHaveBeenCalledWith({
       flowID: "graph-1",
       flowVersion: null,
+      blockedReason: null,
     });
   });
 
@@ -65,6 +67,7 @@ describe("BuilderActions", () => {
     expect(publishToMarketplaceMock).toHaveBeenCalledWith({
       flowID: null,
       flowVersion: 7,
+      blockedReason: null,
     });
   });
 
@@ -74,6 +77,7 @@ describe("BuilderActions", () => {
     expect(publishToMarketplaceMock).toHaveBeenCalledWith({
       flowID: null,
       flowVersion: null,
+      blockedReason: null,
     });
   });
 
@@ -83,6 +87,7 @@ describe("BuilderActions", () => {
     expect(publishToMarketplaceMock).toHaveBeenCalledWith({
       flowID: "graph-1",
       flowVersion: null,
+      blockedReason: null,
     });
   });
 });

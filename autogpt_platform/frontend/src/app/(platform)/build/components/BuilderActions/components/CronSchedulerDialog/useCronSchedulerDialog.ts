@@ -46,8 +46,7 @@ export function useCronSchedulerDialog({
 
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
-  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
-    useCreateTeamSelection(tenantScope.organizationId);
+  const teamSelection = useCreateTeamSelection(tenantScope.organizationId);
 
   const { mutateAsync: createSchedule, isPending: isCreatingSchedule } =
     usePostV1CreateExecutionSchedule({
@@ -57,7 +56,7 @@ export function useCronSchedulerDialog({
             tenantScope.teamId,
             tenantScope.isReady,
           )
-        : teamRequestInit,
+        : teamSelection.teamRequestInit,
       mutation: {
         onSuccess: (response, create) => {
           forgetScheduleCreateKey({ userId, create });
@@ -86,6 +85,8 @@ export function useCronSchedulerDialog({
       },
     });
 
+  const isReady = flowID ? tenantScope.isReady : teamSelection.isReady;
+
   useEffect(() => {
     if (open) {
       setCronExpression(defaultCronExpression);
@@ -107,7 +108,7 @@ export function useCronSchedulerDialog({
   }
 
   async function handleCreateSchedule() {
-    if (!(flowID ? tenantScope.isReady : isReady)) return;
+    if (!isReady) return;
     if (!scheduleName || scheduleName.trim() === "") {
       setScheduleNameError("Schedule name is required");
       toast({
@@ -154,9 +155,8 @@ export function useCronSchedulerDialog({
     scheduleName,
     scheduleNameError,
     isCreatingSchedule,
-    teamId,
-    setTeamId,
-    hasTeams: !flowID && hasTeams,
-    isReady: flowID ? tenantScope.isReady : isReady,
+    // A saved workflow's schedule goes with it.
+    teamSelection: flowID ? null : teamSelection,
+    isReady,
   };
 }

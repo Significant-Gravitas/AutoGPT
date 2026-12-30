@@ -26,10 +26,9 @@ export const NewSaveControl = () => {
     isSaving,
     graphVersion,
     handleSave,
-    teamId,
-    setTeamId,
-    showTeamPicker,
+    teamSelection,
     isReady,
+    offReason,
   } = useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
     useControlPanelStore();
@@ -52,12 +51,14 @@ export const NewSaveControl = () => {
               data-testid="save-control-save-button"
               selected={saveControlOpen}
               className="rounded-none"
+              title={offReason ?? undefined}
+              disabled={offReason !== null}
             >
               <Icon icon={FloppyDiskIcon} className="size-5" aria-hidden />
             </ControlPanelButton>
           </PopoverTrigger>
         </TooltipTrigger>
-        <TooltipContent side="right">Save</TooltipContent>
+        <TooltipContent side="right">{offReason ?? "Save"}</TooltipContent>
       </Tooltip>
       <PopoverContent
         side="right"
@@ -107,12 +108,13 @@ export const NewSaveControl = () => {
                     )}
                   />
 
-                  <TeamPicker
-                    hasTeams={showTeamPicker}
-                    value={teamId}
-                    onChange={setTeamId}
-                    wrapperClassName="!mb-0"
-                  />
+                  {teamSelection && (
+                    <TeamPicker
+                      selection={teamSelection}
+                      organizationOption="company-wide"
+                      wrapperClassName="!mb-0"
+                    />
+                  )}
 
                   {graphVersion && (
                     <Input

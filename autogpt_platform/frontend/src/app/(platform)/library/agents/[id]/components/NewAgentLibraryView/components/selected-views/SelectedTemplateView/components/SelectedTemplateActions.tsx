@@ -8,9 +8,11 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { isWebhookPreset, refetchPresets } from "../../../../helpers";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { AgentActionsDropdown } from "../../AgentActionsDropdown";
 import {
   Delete02Icon,
@@ -45,6 +47,7 @@ export function SelectedTemplateActions({
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const organizationId = agent.organization_id ?? null;
   const teamId = agent.team_id ?? null;
+  const { offReason } = useOrgWork(organizationId);
 
   const deleteMutation = useDeleteV2DeleteAPreset({
     request: getTenantRequestInit(organizationId, teamId),
@@ -84,37 +87,53 @@ export function SelectedTemplateActions({
   return (
     <>
       <div className="my-4 flex flex-col items-center gap-3">
-        <Button
-          variant="icon"
-          size="icon"
-          aria-label="Save changes"
-          onClick={onSaveChanges}
-          disabled={isSaving || isStarting || deleteMutation.isPending}
-        >
-          {isSaving ? (
-            <LoadingSpinner size="small" />
-          ) : (
-            <Icon icon={FloppyDiskIcon} size={18} />
-          )}
-        </Button>
-        {onStartTask && (
+        <ReadOnlyReasonTooltip reason={offReason}>
           <Button
             variant="icon"
             size="icon"
-            aria-label="Start task from template"
-            onClick={onStartTask}
-            disabled={isSaving || isStarting || deleteMutation.isPending}
+            aria-label="Save changes"
+            withTooltip={!offReason}
+            onClick={onSaveChanges}
+            disabled={
+              isSaving ||
+              isStarting ||
+              deleteMutation.isPending ||
+              offReason !== null
+            }
           >
-            {isStarting ? (
-              <>
-                <LoadingSpinner size="small" />
-              </>
+            {isSaving ? (
+              <LoadingSpinner size="small" />
             ) : (
-              <>
-                <Icon icon={PlayIcon} size={16} />
-              </>
+              <Icon icon={FloppyDiskIcon} size={18} />
             )}
           </Button>
+        </ReadOnlyReasonTooltip>
+        {onStartTask && (
+          <ReadOnlyReasonTooltip reason={offReason}>
+            <Button
+              variant="icon"
+              size="icon"
+              aria-label="Start task from template"
+              withTooltip={!offReason}
+              onClick={onStartTask}
+              disabled={
+                isSaving ||
+                isStarting ||
+                deleteMutation.isPending ||
+                offReason !== null
+              }
+            >
+              {isStarting ? (
+                <>
+                  <LoadingSpinner size="small" />
+                </>
+              ) : (
+                <>
+                  <Icon icon={PlayIcon} size={16} />
+                </>
+              )}
+            </Button>
+          </ReadOnlyReasonTooltip>
         )}
         <Button
           variant="icon"

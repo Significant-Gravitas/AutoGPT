@@ -6,10 +6,10 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
 import { hasNoPlan, hasPlanEnded } from "@/services/org-team/plan-status";
-import { askTitle, recipientLabel, writeToOwner } from "../owner-message";
-import { ChoicePills } from "./ChoicePills";
+import { askTitle, writeToOwner } from "../owner-message";
 import { MessageActions } from "./MessageActions";
 import { MessagePreview } from "./MessagePreview";
+import { RecipientPills } from "./RecipientPills";
 
 interface Props {
   isOpen: boolean;
@@ -48,13 +48,8 @@ export function AskOwnerDialog({
       <Dialog.Content>
         <div className="flex flex-col gap-4">
           {recipients.length > 1 ? (
-            <ChoicePills
-              label="Send it to"
-              name="ask-recipient"
-              options={recipients.map((member) => ({
-                value: member.user_id,
-                label: recipientLabel(member),
-              }))}
+            <RecipientPills
+              recipients={recipients}
               value={recipient.user_id}
               onChange={setRecipientID}
             />
