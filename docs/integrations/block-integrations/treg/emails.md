@@ -1,7 +1,16 @@
+---
+description: Find work and personal email addresses and check that an address accepts mail, through Treg's contact-data providers.
+layout:
+  description:
+    visible: false
+---
+
 # Treg Emails
 <!-- MANUAL: file_description -->
 Find and check email addresses through [Treg](https://treg.to), which routes each lookup across dozens of contact-data providers (Hunter, Apollo, LeadMagic and others) and bills per call with no provider signup. Needs a Treg API key: a team token or dashboard API key from treg.to. Every paid call is billed by Treg from your team's prepaid balance at the provider's price, and the block reports the charge as `cost_usd`. Treg blocks run on your own Treg key, and the platform charges no credits for them.
 <!-- END MANUAL -->
+
+[Treg on AutoGPT](https://agpt.co/integrations/treg/)
 
 ## Treg Find Personal Email
 

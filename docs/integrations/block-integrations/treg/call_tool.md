@@ -1,7 +1,16 @@
+---
+description: Call any tool in Treg's catalog, or one your Treg team registered, by id, billed per call from your team's prepaid Treg balance.
+layout:
+  description:
+    visible: false
+---
+
 # Treg Call Tool
 <!-- MANUAL: file_description -->
 Call any tool in [Treg](https://treg.to)'s catalog, or one your Treg team registered, by id. Find ids, inputs and prices with Treg Search Catalog and Treg Get Tool. Needs a Treg API key from treg.to. Every paid call is billed by Treg from your team's prepaid balance at the provider's price, and the block reports the charge as `cost_usd`. Treg blocks run on your own Treg key, and the platform charges no credits for them.
 <!-- END MANUAL -->
+
+[Treg on AutoGPT](https://agpt.co/integrations/treg/)
 
 ## Treg Call Tool
 

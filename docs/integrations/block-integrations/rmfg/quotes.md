@@ -1,7 +1,16 @@
+---
+description: Get a live RMFG price for a configured design, with its manufacturability (DFM) check in the same call.
+layout:
+  description:
+    visible: false
+---
+
 # Rmfg Quotes
 <!-- MANUAL: file_description -->
 Blocks that price a configured design. Quoting runs DFM as well, so one call returns both price and manufacturability. A quote is immutable and never includes tax or a shipping selection; carts add those.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Create Quote
 

@@ -20,10 +20,12 @@ References:
 
 import json
 import logging
+import re
 from typing import Any, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.blocks.mcp.helpers import server_host
 from backend.blocks.mcp.protocol import (
     CLIENT_INFO,
     ERROR_HEADER_MISMATCH,
@@ -52,7 +54,12 @@ from backend.blocks.mcp.protocol import (
     name_header_for,
     negotiate_version,
 )
-from backend.util.request import HTTPClientError, Requests, Response
+from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
+from backend.util.request import (
+    HTTPClientError,
+    Requests,
+    Response,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +69,7 @@ _NO_FALLBACK_STATUSES = frozenset({401, 403, 407, 429})
 # Bound on ``input_required`` retries when the server only wants its
 # ``requestState`` echoed back (no interactive input requested).
 _MAX_INPUT_REQUIRED_RETRIES = 3
+_DATED_VERSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # How many times ``Requests`` sends a throttled/5xx call. MCP calls run inside
 # graph executions and chat turns, so they get the same small bound everywhere.
 _HTTP_RETRY_ATTEMPTS = 3
@@ -143,9 +151,12 @@ class MCPCallResult(BaseModel):
 
 
 class MCPClientError(Exception):
-    """Raised when an MCP protocol error occurs."""
+    """Raised when an MCP protocol error occurs. ``code`` is the JSON-RPC
+    error code when the server sent one."""
 
-    pass
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 class _Reply(BaseModel):
@@ -205,6 +216,8 @@ class MCPClient:
         self.server_info: dict[str, Any] = {}
         self.server_capabilities: dict[str, Any] = {}
         self._header_params: dict[str, list[HeaderParam]] = {}
+        # Whether the last tool list stopped before the server's last page.
+        self.tools_list_partial = False
 
     def _next_id(self) -> int:
         self._request_id += 1
@@ -264,7 +277,12 @@ class MCPClient:
 
     # ───────────────────────── HTTP plumbing ─────────────────────────
 
-    async def _post(self, payload: dict[str, Any], headers: dict[str, str]) -> Response:
+    async def _post(
+        self,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+        reply_bytes: ReplyBytes | None = None,
+    ) -> Response:
         """POST one JSON-RPC message and return the raw reply.
 
         Status handling is done by the caller: modern era detection needs to
@@ -278,6 +296,9 @@ class MCPClient:
         sent without the trailing slash a user may have pasted, and a server
         that serves only that form, as nginx does a ``location /mcp/``,
         redirects there, where a GET is not the call that was made.
+
+        The reply counts toward *reply_bytes*, and within its limit, as does
+        each one that was answered by a retry.
         """
         requests = Requests(
             raise_for_status=False,
@@ -286,6 +307,7 @@ class MCPClient:
             ),
             extra_headers=headers,
             keep_post_on_same_origin_redirect=True,
+            reply_bytes=reply_bytes,
         )
         return await requests.post(
             self.server_url, json=payload, allow_redirects=self.follow_redirects
@@ -327,20 +349,26 @@ class MCPClient:
     def _raise_jsonrpc_error(body: dict[str, Any]) -> NoReturn:
         error = body["error"]
         if isinstance(error, dict):
+            code = error.get("code")
             raise MCPClientError(
                 f"MCP server error [{error.get('code', '?')}]: "
-                f"{error.get('message', 'Unknown error')}"
+                f"{error.get('message', 'Unknown error')}",
+                code=code if isinstance(code, int) else None,
             )
         raise MCPClientError(f"MCP server error: {error}")
 
     # ───────────────────────── legacy era ─────────────────────────
 
     async def _send_legacy(
-        self, method: str, params: dict[str, Any] | None = None
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        reply_bytes: ReplyBytes | None = None,
     ) -> Any:
         """Legacy request: session header in, ``Mcp-Session-Id`` captured out."""
         payload = self._build_jsonrpc_request(method, params)
-        response = await self._post(payload, self._build_headers())
+        response = await self._post(payload, self._build_headers(), reply_bytes)
         response.raise_for_status()
 
         session_id = response.headers.get(HEADER_SESSION_ID)
@@ -381,7 +409,15 @@ class MCPClient:
         # Send initialized notification (no response expected)
         await self._send_notification("notifications/initialized")
         result = result or {}
-        self.protocol_version = result.get("protocolVersion") or LEGACY_PROTOCOL_VERSION
+        # Only a dated version is echoed back and cached; anything else falls
+        # back to the version we asked for.
+        version = result.get("protocolVersion")
+        self.protocol_version = (
+            version
+            if isinstance(version, str) and _DATED_VERSION_RE.fullmatch(version)
+            else LEGACY_PROTOCOL_VERSION
+        )
+        result["protocolVersion"] = self.protocol_version
         self.server_info = result.get("serverInfo") or {}
         self.server_capabilities = result.get("capabilities") or {}
         return result
@@ -415,13 +451,17 @@ class MCPClient:
         return headers
 
     async def _post_modern(
-        self, method: str, params: dict[str, Any] | None, protocol_version: str
+        self,
+        method: str,
+        params: dict[str, Any] | None,
+        protocol_version: str,
+        reply_bytes: ReplyBytes | None = None,
     ) -> _Reply:
         body_params = dict(params or {})
         body_params["_meta"] = build_request_meta(protocol_version)
         payload = self._build_jsonrpc_request(method, body_params)
         headers = self._modern_headers(method, params, protocol_version)
-        response = await self._post(payload, headers)
+        response = await self._post(payload, headers, reply_bytes)
         return self._decode_reply(response, strict=False)
 
     def _adopt_negotiated_version(self, reply: _Reply) -> str:
@@ -443,11 +483,12 @@ class MCPClient:
         method: str,
         params: dict[str, Any] | None = None,
         *,
+        reply_bytes: ReplyBytes | None = None,
         _retried_version: bool = False,
         _retried_headers: bool = False,
     ) -> Any:
         version = self.protocol_version or MODERN_PROTOCOL_VERSION
-        reply = await self._post_modern(method, params, version)
+        reply = await self._post_modern(method, params, version, reply_bytes)
 
         if reply.status in _NO_FALLBACK_STATUSES or reply.status >= 500:
             # Credential, rate-limit and server errors keep their HTTP meaning
@@ -463,6 +504,7 @@ class MCPClient:
             return await self._send_modern(
                 method,
                 params,
+                reply_bytes=reply_bytes,
                 _retried_version=True,
                 _retried_headers=_retried_headers,
             )
@@ -479,6 +521,7 @@ class MCPClient:
             return await self._send_modern(
                 method,
                 params,
+                reply_bytes=reply_bytes,
                 _retried_version=_retried_version,
                 _retried_headers=True,
             )
@@ -491,7 +534,7 @@ class MCPClient:
             )
 
         if reply.status == 404 and code == ERROR_METHOD_NOT_FOUND:
-            raise MCPClientError(f"MCP server does not support {method}")
+            raise MCPClientError(f"MCP server does not support {method}", code=code)
 
         if not reply.response.ok:
             if reply.body and "error" in reply.body:
@@ -682,7 +725,11 @@ class MCPClient:
     # ───────────────────────── public API ─────────────────────────
 
     async def _send_request(
-        self, method: str, params: dict[str, Any] | None = None
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        reply_bytes: ReplyBytes | None = None,
     ) -> Any:
         """Send a JSON-RPC request to the MCP server and return the result.
 
@@ -693,8 +740,8 @@ class MCPClient:
         if self.era is None:
             await self.initialize()
         if self.era is MCPProtocolEra.MODERN:
-            return await self._send_modern(method, params)
-        return await self._send_legacy(method, params)
+            return await self._send_modern(method, params, reply_bytes=reply_bytes)
+        return await self._send_legacy(method, params, reply_bytes=reply_bytes)
 
     async def discover_auth(self) -> dict[str, Any] | None:
         """Probe the MCP server's OAuth metadata (RFC 9728 / MCP spec).
@@ -828,13 +875,14 @@ class MCPClient:
         Returns a list of MCPTool objects with name, description, and input schema.
         On modern servers, tools whose ``x-mcp-header`` annotations are invalid
         are dropped (and logged), as the transport spec requires.
+        Follows ``nextCursor`` across pages.
         """
-        result = await self._send_request("tools/list")
-        if not result or "tools" not in result:
-            return []
-
+        pages = await collect_tool_pages(
+            self._send_request, server_host(self.server_url)
+        )
+        self.tools_list_partial = pages.cut_short
         tools = []
-        for tool_data in result["tools"]:
+        for tool_data in pages.tools:
             name = tool_data.get("name", "")
             input_schema = tool_data.get("inputSchema", {})
             if self.era is MCPProtocolEra.MODERN:
@@ -844,7 +892,7 @@ class MCPClient:
                     logger.warning(
                         "Dropping MCP tool %r from %s: invalid x-mcp-header (%s)",
                         name,
-                        self.server_url,
+                        server_host(self.server_url),
                         e,
                     )
                     self._header_params.pop(name, None)
@@ -877,7 +925,7 @@ class MCPClient:
                 logger.warning(
                     "MCP server %s returned a %s content item, not an object; "
                     "treating it as text",
-                    self.server_url,
+                    server_host(self.server_url),
                     type(item).__name__,
                 )
                 blocks.append({"type": "text", "text": str(item)})

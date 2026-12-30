@@ -9,6 +9,7 @@ import { TopUpPromptProvider } from "@/components/layout/TopUpPrompt/TopUpPrompt
 import { ChangelogPopup } from "@/components/molecules/ChangelogPopup/ChangelogPopup";
 import {
   getPersistedSidebarOpen,
+  getPersistedSidebarWidth,
   SidebarInset,
   SidebarProvider,
   SidebarTrigger,
@@ -21,27 +22,38 @@ import { FirstRunTour } from "../components/FirstRunTour/FirstRunTour";
 import { useFirstRunTourStore } from "../components/FirstRunTour/store";
 import { GlobalSearchOverlay } from "../components/GlobalSearchModal/GlobalSearchOverlay";
 import { NpsPrompt } from "../components/NpsPrompt/NpsPrompt";
+import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { PaywallGate } from "../PaywallGate/PaywallGate";
 import { ArtifactsPanelNavCollapse } from "./components/ArtifactsPanelNavCollapse/ArtifactsPanelNavCollapse";
 import { BuilderSidebarAutoClose } from "./components/BuilderSidebarAutoClose/BuilderSidebarAutoClose";
 import { InsetHeaderActions } from "./components/InsetHeaderActions/InsetHeaderActions";
 import { InsetHeaderSidebarTrigger } from "./components/InsetHeaderSidebarTrigger/InsetHeaderSidebarTrigger";
 import { InsetHeaderTitle } from "./components/InsetHeaderTitle/InsetHeaderTitle";
+import { PlaceChip } from "./components/PlaceChip/PlaceChip";
 import { usePlatformChrome } from "./usePlatformChrome";
 
 interface Props {
   children: ReactNode;
   // The request's sidebar cookie, for a server render.
   persistedSidebarOpen?: boolean;
+  // The request's sidebar width cookie, in pixels.
+  persistedSidebarWidth?: number;
 }
 
 // The provider and the NPS card sit above the shell's branches: moving between
 // them (into settings, say) remounts everything below, and an NPS card that
 // goes away can't come back, because its one showing is already used.
-export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
+export function PlatformChrome({
+  children,
+  persistedSidebarOpen,
+  persistedSidebarWidth,
+}: Props) {
   return (
     <TopUpPromptProvider>
-      <PlatformShell persistedSidebarOpen={persistedSidebarOpen}>
+      <PlatformShell
+        persistedSidebarOpen={persistedSidebarOpen}
+        persistedSidebarWidth={persistedSidebarWidth}
+      >
         {children}
       </PlatformShell>
       <NpsPrompt />
@@ -49,7 +61,11 @@ export function PlatformChrome({ children, persistedSidebarOpen }: Props) {
   );
 }
 
-function PlatformShell({ children, persistedSidebarOpen }: Props) {
+function PlatformShell({
+  children,
+  persistedSidebarOpen,
+  persistedSidebarWidth,
+}: Props) {
   const {
     showAppSidebar,
     showChangelog,
@@ -57,6 +73,7 @@ function PlatformShell({ children, persistedSidebarOpen }: Props) {
     overlayInsetHeader,
     hasInsetHeaderTitle,
     isBuilderRoute,
+    showOrgPlanBanner,
   } = usePlatformChrome();
   // Not mounted under the walkthrough: on a phone it lands inside the
   // walkthrough's window, over what it points at. It mounts, with its own
@@ -96,6 +113,8 @@ function PlatformShell({ children, persistedSidebarOpen }: Props) {
     return (
       <SidebarProvider
         persistState
+        resizable
+        defaultWidth={getPersistedSidebarWidth() ?? persistedSidebarWidth}
         defaultOpen={!isBuilderRoute && openOutsideBuilder}
         style={
           { "--sidebar-width": "var(--shell-sidebar-width)" } as CSSProperties
@@ -123,10 +142,20 @@ function PlatformShell({ children, persistedSidebarOpen }: Props) {
             <div className="mx-auto flex w-full max-w-7xl items-center gap-2 px-6 md:px-8">
               <InsetHeaderSidebarTrigger />
               <InsetHeaderTitle />
+              <PlaceChip />
               <InsetHeaderActions />
             </div>
           </header>
           <AdminImpersonationBanner />
+          {showOrgPlanBanner ? (
+            <OrgPlanBanner
+              className={cn(
+                "mx-auto w-full max-w-7xl px-6 pb-4 md:px-8",
+                // Titleless pages collapse the header on desktop.
+                !hasInsetHeaderTitle && "md:pt-4",
+              )}
+            />
+          ) : null}
           <GlobalSearchOverlay />
           <AppSidebarToggleProvider>
             <section className="flex-1">{content}</section>

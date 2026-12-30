@@ -1,7 +1,16 @@
+---
+description: List, get and delete AgentMail conversation threads, for one inbox or across your whole organization.
+layout:
+  description:
+    visible: false
+---
+
 # Agent Mail Threads
 <!-- MANUAL: file_description -->
 Blocks for listing, retrieving, and deleting conversation threads in AgentMail. Threads group related messages into a single conversation and can be queried per-inbox or across the entire organization.
 <!-- END MANUAL -->
+
+[AgentMail on AutoGPT](https://agpt.co/integrations/agentmail/)
 
 ## Agent Mail Delete Inbox Thread
 

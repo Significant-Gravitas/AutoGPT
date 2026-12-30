@@ -67,7 +67,7 @@ const QUOTED_PAGE_TOKEN = pageTokenAfter(/["']/);
 const FOOTER_LINK_QUERY = /\/settings\/account\/?(\?[^#\s"<>]*)/gi;
 const FOOTER_PARAM = /([?&;])([^=&;?]+)=([^&;?]+)/g;
 // Text with none of these holds nothing to mask.
-const MAY_HOLD_SECRET = /=|\/(?:link|share|api)\//i;
+const MAY_HOLD_SECRET = /=|\/(?:link|share|api|org\/invite)\//i;
 // How deep a value is read: one level for each URL it sits in, and one for
 // each time it was encoded. Anything deeper is masked whole.
 const MAX_DEPTH = 6;

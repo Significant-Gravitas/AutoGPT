@@ -15,6 +15,7 @@ from prisma.enums import ReviewStatus
 
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import chat_rules
+from backend.copilot.gate.chat_rules_test import _row
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.review import payload_headline, review_payload
@@ -74,7 +75,7 @@ def gate():
         classify=AsyncMock(return_value=Judgement(allowed=True, reason="")),
     )
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.review_store.find_review", store.find_review),
         patch(f"{_GATE}.review_store.open_review", store.open_review),
         patch(f"{_GATE}.review_store.consume", store.consume),
@@ -214,7 +215,7 @@ async def test_a_chat_ask_beats_a_wider_allow(gate, ran, wide):
     subject = gate.open_review.await_args.args[6]
     await _answer_with_rule(gate, "allow", maria, wide)
     maria_again = _session(session_id="chat-a2", expert_id="maria")
-    await chat_rules.set_rule("chat-a2", subject.key, "ask")
+    await chat_rules.set_rule("chat-a2", "user-1", subject.key, "ask")
 
     assert _is_held(await _call(maria_again, _OPEN_WORLD, "do_thing", {"n": 2}))
     assert not _is_held(await _call(maria, _OPEN_WORLD, "do_thing", {"n": 3}))
@@ -338,8 +339,8 @@ async def _answer_with_rule(
     """What the approve endpoint does for the card the gate just opened."""
     session = session or _session()
     subject = gate.open_review.await_args.args[6]
-    row = SimpleNamespace(status=ReviewStatus.APPROVED, payload={})
-    chat = SimpleNamespace(expert_id=session.expert_id)
+    row = _row(ReviewStatus.APPROVED, subject.key)
+    chat = SimpleNamespace(expert_id=session.expert_id, metadata=session.metadata)
     with patch(
         f"{_GATE}.chat_rules.get_chat_session_metadata", AsyncMock(return_value=chat)
     ):
@@ -365,7 +366,7 @@ async def _answer_with_rule(
 async def test_flag_off_the_verb_heuristic_decides_as_before(ran, server, tool, pauses):
     own_review = AsyncMock(return_value="copilot-mcp-x:1")
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)),
         patch(f"{_CAP}.open_mcp_review", own_review),
         patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
     ):

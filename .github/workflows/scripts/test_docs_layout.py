@@ -1,4 +1,4 @@
-"""docs/platform is part of the public docs site, so it holds only published pages.
+"""The published docs folders are the public docs site, so they hold only published pages.
 
 GitBook publishes a page once its folder's SUMMARY.md lists it. A file that sits
 in a published folder without being listed is one line away from going public,
@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 DOCS = Path(__file__).resolve().parents[3] / "docs"
-PUBLISHED = ("home", "platform", "integrations")
+PUBLISHED = ("home", "platform", "integrations", "classic", "contribute")
 # A Markdown link target that is a .md file, written bare or as
 # <a path with spaces>. The target has to end at ".md": "page.md.old" is not one.
 SUMMARY_LINK = re.compile(r"\]\((?:<([^>#]+\.md)(?:#[^>]*)?>|([^)#\s]+\.md)(?=[)#\s]))")
@@ -52,15 +52,21 @@ def unlisted_pages(folder: Path) -> list:
 
 
 class DocsLayoutTests(unittest.TestCase):
-    def test_every_platform_page_is_in_the_summary(self):
-        self.assertEqual(
-            unlisted_pages(DOCS / "platform"),
-            [],
-            "These files are in docs/platform but not in docs/platform/SUMMARY.md. "
-            "docs/platform is the public docs site, so move them to "
-            "docs/engineering. Only list a file in SUMMARY.md, which publishes "
-            "it, if it is a page meant for the site. See docs/AGENTS.md.",
-        )
+    def test_every_published_page_is_in_its_summary(self):
+        for name in PUBLISHED:
+            # generate_block_docs.py writes docs/integrations/SUMMARY.md, so
+            # that folder's listing is left to the script.
+            if name == "integrations":
+                continue
+            with self.subTest(folder=f"docs/{name}"):
+                self.assertEqual(
+                    unlisted_pages(DOCS / name),
+                    [],
+                    f"These files are in docs/{name} but not in docs/{name}/SUMMARY.md. "
+                    f"docs/{name} is part of the public docs site, so move them to "
+                    "docs/engineering. Only list a file in SUMMARY.md, which publishes "
+                    "it, if it is a page meant for the site. See docs/AGENTS.md.",
+                )
 
     def test_summaries_list_only_pages_in_their_own_folder(self):
         for name in PUBLISHED:

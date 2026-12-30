@@ -1076,12 +1076,15 @@ def _cmd_msg(argv=None, command=None, **kw) -> ExecuteCommandMessage:
 
 
 @pytest.mark.asyncio
-async def test_command_execution_is_disabled_by_default(tmp_path: Path) -> None:
+async def test_command_execution_that_is_turned_off_is_refused(tmp_path: Path) -> None:
+    """Commands are on unless a person turned them off; turned off, none
+    runs, whatever the platform sends."""
     config = make_config(tmp_path)
     config.enable_shell = False
     response = await CommandHandler(config).handle(_cmd_msg(argv=["echo", "blocked"]))
     assert isinstance(response, ErrorMessage)
     assert response.payload.code == ErrorCode.CAPABILITY_NOT_GRANTED
+    assert response.payload.message == "Commands are turned off on this computer."
 
 
 class _FakeProc:
@@ -1278,6 +1281,170 @@ async def test_concurrent_command_limit_rejects_without_queueing(tmp_path: Path)
 
     assert isinstance(second, ErrorMessage)
     assert second.payload.code == ErrorCode.SHIM_OVERLOADED
+
+
+def _ok_result(msg_id: str) -> CommandResultMessage:
+    return CommandResultMessage(
+        id=msg_id,
+        ts=now_ts(),
+        payload={
+            "stdout": "",
+            "stderr": "",
+            "exit_code": 0,
+            "timed_out": False,
+            "duration_seconds": 0,
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_command_waits_its_turn_when_the_owner_set_a_wait(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    config.max_concurrent_commands = 1
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    order: list[str] = []
+
+    async def execute(msg):
+        order.append(msg.payload.argv[0])
+        entered.set()
+        if msg.payload.argv[0] == "one":
+            await release.wait()
+        return _ok_result(msg.id)
+
+    with patch.object(handler, "_execute", side_effect=execute):
+        first = asyncio.create_task(handler.handle(_cmd_msg(argv=["one"])))
+        await entered.wait()
+        second = asyncio.create_task(handler.handle(_cmd_msg(argv=["two"])))
+        await asyncio.sleep(0.05)
+        assert not second.done() and order == ["one"]
+        release.set()
+        results = await asyncio.gather(first, second)
+
+    assert all(isinstance(r, CommandResultMessage) for r in results)
+    assert order == ["one", "two"]
+
+
+@pytest.mark.asyncio
+async def test_the_wait_for_a_place_counts_against_the_commands_timeout(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    config.max_concurrent_commands = 1
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    timeouts: dict[str, float | None] = {}
+
+    async def execute(msg):
+        timeouts[msg.payload.argv[0]] = msg.payload.timeout_seconds
+        entered.set()
+        if msg.payload.argv[0] == "one":
+            await release.wait()
+        return _ok_result(msg.id)
+
+    with patch.object(handler, "_execute", side_effect=execute):
+        first = asyncio.create_task(handler.handle(_cmd_msg(argv=["one"], timeout_seconds=30)))
+        await entered.wait()
+        second = asyncio.create_task(handler.handle(_cmd_msg(argv=["two"], timeout_seconds=30)))
+        await asyncio.sleep(0.3)
+        release.set()
+        await asyncio.gather(first, second)
+
+    assert timeouts["one"] == pytest.approx(30, abs=0.5)
+    two = timeouts["two"]
+    assert two is not None and two < 29.9
+
+
+@pytest.mark.asyncio
+async def test_a_command_is_turned_away_when_the_wait_leaves_too_little_time(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+
+    async def slow_slot(work):
+        await asyncio.sleep(1.2)  # the wait for a machine slot
+        return await work(True)
+
+    with patch.object(handler, "_execute") as execute:
+        response = await handler.handle(
+            _cmd_msg(argv=["make"], timeout_seconds=2), in_slot=slow_slot
+        )
+
+    execute.assert_not_called()
+    assert isinstance(response, ErrorMessage)
+    assert response.payload.code == ErrorCode.SHIM_OVERLOADED
+    assert response.payload.details == {"reason": "command_wait_limit"}
+    assert handler._concurrency.running == 0
+
+
+@pytest.mark.asyncio
+async def test_a_one_second_command_that_starts_at_once_runs(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+
+    with patch.object(handler, "_execute", return_value=_ok_result("x")) as execute:
+        await handler.handle(_cmd_msg(argv=["make"], timeout_seconds=1))
+
+    execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_the_command_time_starts_when_the_daemon_received_it(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+    asked: list[float | None] = []
+    real_admit = handler._concurrency.admit
+
+    async def admit(max_wait=None):
+        asked.append(max_wait)
+        return await real_admit(max_wait)
+
+    received_at = asyncio.get_running_loop().time() - 20
+    with (
+        patch.object(handler._concurrency, "admit", side_effect=admit),
+        patch.object(handler, "_execute", return_value=_ok_result("x")),
+    ):
+        await handler.handle(_cmd_msg(argv=["make"], timeout_seconds=30), received_at=received_at)
+
+    # 30 s in all, 20 already gone, and a second kept back to run in.
+    assert asked == [pytest.approx(9.0, abs=0.5)]
+
+
+@pytest.mark.asyncio
+async def test_a_command_is_turned_away_with_a_reason_while_the_processor_is_busy(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    config.max_cpu_percent = 70
+    handler = CommandHandler(config)
+    handler._concurrency._load = type("Busy", (), {"percent": lambda self: 97.0})()
+
+    with patch.object(handler, "_execute") as execute:
+        response = await handler.handle(_cmd_msg(argv=["make"]))
+
+    execute.assert_not_called()
+    assert isinstance(response, ErrorMessage)
+    assert response.payload.code == ErrorCode.SHIM_OVERLOADED
+    assert response.payload.details == {"reason": "command_load_limit"}
+    assert "over 70%" in response.payload.message
+
+
+@pytest.mark.asyncio
+async def test_chats_share_one_set_of_limits(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    config.max_cpu_percent = 70
+    parent = CommandHandler(config)
+    chat = CommandHandler(config)
+    parent.share_with(chat)
+    assert chat._concurrency is parent._concurrency
 
 
 @pytest.mark.asyncio
@@ -2307,6 +2474,57 @@ async def test_a_windows_command_that_cannot_get_a_job_is_refused_before_it_runs
     assert not handlers_module._command_jobs
     [(op, result)] = [record for record in records if record[0] == "EXECUTE_COMMAND"]
     assert result["error_code"] == "INTERNAL_ERROR"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects")
+def test_a_windows_command_ends_with_a_shim_that_died_and_what_it_started_with_it(
+    tmp_path: Path,
+) -> None:
+    """A shim that crashed, or was ended from Task Manager, left a command
+    it was running to run on, and what the command had started: nothing
+    was left to show or stop them. A process stands in for the shim: it
+    starts a command as the shim does, in a job of its own, and ends
+    without a word."""
+    import subprocess
+
+    from autogpt_local_executor import local_state
+
+    held, ready = tmp_path / "held", tmp_path / "ready"
+    command = (
+        "import subprocess, sys, time; "
+        f"subprocess.Popen([sys.executable, '-c', {_holding_child(held, ready)!r}]); "
+        "time.sleep(600)"
+    )
+    shim = (
+        "import os, subprocess, sys, time\n"
+        "from autogpt_local_executor import windows_jobs\n"
+        "nothing = subprocess.DEVNULL\n"
+        "command = subprocess.Popen(\n"
+        "    [sys.executable, '-c', sys.argv[1]], stdin=nothing, stdout=nothing, stderr=nothing,\n"
+        "    creationflags=windows_jobs.CREATE_SUSPENDED,\n"
+        ")\n"
+        "windows_jobs.run_in_job(command.pid)\n"
+        "print(command.pid, flush=True)\n"
+        "while not os.path.exists(sys.argv[2]):\n"
+        "    time.sleep(0.05)\n"
+        "os._exit(3)\n"
+    )
+    died = subprocess.Popen(
+        [sys.executable, "-c", shim, command, str(ready)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    assert died.stdout is not None
+    pid = int(died.stdout.readline())
+    try:
+        assert died.wait(120) == 3
+        give_up = time.monotonic() + 60
+        while not _released(held) or local_state.process_runs(pid):
+            assert time.monotonic() < give_up, "the command outlived the shim that ran it"
+            time.sleep(0.05)
+    finally:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
 
 
 @pytest.mark.asyncio

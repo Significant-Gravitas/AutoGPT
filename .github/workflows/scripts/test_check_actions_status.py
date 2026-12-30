@@ -150,6 +150,19 @@ class ProcessCheckRunsTests(unittest.TestCase):
         }
         self.assertEqual(process_check_runs([copilot, failed]), (False, False))
 
+    def test_reusable_journey_checks_keep_their_advisory_status(self):
+        failed = {**CANCELED_CHECK, "conclusion": "failure"}
+        for name, passes_gate in (
+            ("journeys / end-to-end tests (journeys)", True),
+            ("journeys / end-to-end tests (journeys 1/3)", True),
+            ("fullstack / end-to-end tests (smoke 1/4)", False),
+            ("journeys / check API types", False),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    process_check_runs([{**failed, "name": name}]), (False, passes_gate)
+                )
+
     def test_failing_journeys_shards_are_advisory_but_smoke_still_blocks(self):
         first = {
             "id": 9,

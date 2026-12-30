@@ -11,10 +11,8 @@ vi.mock("@/lib/hooks/useBreakpoint", () => ({
 const agent = getGetV2GetLibraryAgentResponseMock({
   id: "agent-1",
   has_human_in_the_loop: true,
-  has_sensitive_action: false,
   settings: {
     human_in_the_loop_safe_mode: true,
-    sensitive_action_safe_mode: false,
   },
 });
 

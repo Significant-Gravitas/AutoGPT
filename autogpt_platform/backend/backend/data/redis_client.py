@@ -187,14 +187,19 @@ async def connect_async() -> AsyncRedisClient:
         # Pass `retry` only to match the sync RedisCluster call above.
         retry=_build_async_retry(),
     )
-    # Close on PING failure so retries don't leak ClusterNodes (AUTOGPT-SERVER-8V6/8V4/8V3).
+    # Close on PING failure or cancellation so timeouts don't leak ClusterNodes (AUTOGPT-SERVER-8V6/8V4/8V3).
     try:
         await c.ping()
-    except Exception:
-        try:
-            await c.close()
-        except Exception:
-            pass
+    except BaseException:
+        for close in (
+            c.aclose,
+            c.nodes_manager.aclose,
+            lambda: c.nodes_manager.aclose("startup_nodes"),
+        ):
+            try:
+                await close()
+            except Exception:
+                pass
         raise
     return c
 

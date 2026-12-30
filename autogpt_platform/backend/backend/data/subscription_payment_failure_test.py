@@ -117,6 +117,17 @@ class FakeStripe:
         if sub["latest_invoice"] == invoice_id:
             sub["status"] = "active"
 
+    def credit_in_full(self, invoice_id: str) -> None:
+        """A credit note for the whole open invoice: paid, by nobody."""
+        invoice = self.invoices[invoice_id]
+        invoice.update(status="paid", amount_due=0)
+        self._cancel_open_payments(invoice)
+
+    def _cancel_open_payments(self, invoice: dict) -> None:
+        for payment in invoice["_payments"]:
+            if payment["status"] == "open":
+                payment["status"] = "canceled"
+
     def card_fails(self, invoice_id: str) -> None:
         """Stripe's own retry of the customer's card fails again."""
         invoice = self.invoices[invoice_id]
@@ -146,6 +157,14 @@ class FakeStripe:
         if pi and pi["status"] == "processing":
             raise stripe.InvalidRequestError("A payment is in progress", None)
         invoice.update(status="paid", paid_out_of_band=paid_out_of_band)
+        self._cancel_open_payments(invoice)
+        if paid_out_of_band:
+            invoice["_payments"].append(
+                {
+                    "status": "paid",
+                    "payment": {"type": "payment_record", "payment_record": "payrec"},
+                }
+            )
         self.paid_out_of_band.append(invoice_id)
         sub = self.subscriptions[invoice["subscription"]]
         if sub["latest_invoice"] == invoice_id:

@@ -1,7 +1,16 @@
+---
+description: Read, create, update and search files and directories in GitHub repositories.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Repo Files
 <!-- MANUAL: file_description -->
 Blocks for reading, creating, updating, and searching files and directories in GitHub repositories.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Create File
 

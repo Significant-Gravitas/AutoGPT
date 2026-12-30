@@ -17,7 +17,9 @@ _D = "backend.copilot.desktop_browser"
 
 
 def _session():
-    return SimpleNamespace(session_id="s-1", expert_id=None)
+    return SimpleNamespace(
+        session_id="s-1", expert_id=None, box_expert_id=None, box_teams_expert_id=None
+    )
 
 
 def _box():

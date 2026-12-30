@@ -13,12 +13,13 @@ const ADMIN_LINKS = [
   { text: "Bot Analytics", href: "/admin/bots" },
   { text: "Block Cost Estimates", href: "/admin/block-cost-estimates" },
   { text: "Memory Inspector", href: "/admin/memory" },
-  { text: "Admin settings", href: "/admin/settings" },
+  { text: "OAuth Apps", href: "/admin/oauth-apps" },
 ];
 
 describe("AdminLayout", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it("renders child content", () => {
@@ -43,6 +44,25 @@ describe("AdminLayout", () => {
       expect(link?.textContent).toContain(text);
     }
   });
+
+  it.each(["LOCAL", "CLOUD"])(
+    "lists the same pages when running as %s",
+    (behaveAs) => {
+      vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", behaveAs);
+      render(
+        <AdminLayout>
+          <div />
+        </AdminLayout>,
+      );
+
+      const hrefs = screen
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"));
+      expect(hrefs).toEqual(
+        expect.arrayContaining(ADMIN_LINKS.map(({ href }) => href)),
+      );
+    },
+  );
 
   it("shows the Test Data link on a local stack", () => {
     vi.spyOn(testDataHelpers, "isTestDataSurfaceEnabled").mockReturnValue(true);

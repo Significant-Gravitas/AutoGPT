@@ -1,0 +1,15 @@
+-- An old unique key goes, now that the key per organization or scope stands
+-- beside it. One live file per workspace path, from before organizations;
+-- UserWorkspaceFile_workspace_scope_path_live_key (20261219120005) keys it per
+-- scope. A server from before 20261219120005 relies on the old key, so it goes
+-- only once no such server runs.
+--
+-- Dropped CONCURRENTLY, so no read or write of the table waits for it, which is
+-- why this is the only statement in the file: Prisma sends a migration's
+-- statements together, and a second one would put both in a transaction. An
+-- interrupted drop can leave the index INVALID; IF EXISTS then finishes it. To
+-- recover: mark this migration rolled back (prisma migrate resolve
+-- --rolled-back 20261222120003_drop_workspace_file_path_key) and deploy again.
+--
+-- From 20261016120000_scope_live_workspace_names, line 2.
+DROP INDEX CONCURRENTLY IF EXISTS "UserWorkspaceFile_workspaceId_path_live_key";

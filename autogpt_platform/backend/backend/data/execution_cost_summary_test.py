@@ -7,11 +7,18 @@ from uuid import uuid4
 import pytest
 from prisma.enums import AgentExecutionStatus
 from prisma.errors import UniqueViolationError
-from prisma.models import AgentGraph, AgentGraphExecution, Expert, User
+from prisma.models import (
+    AgentGraph,
+    AgentGraphExecution,
+    Expert,
+    Organization,
+    OrgMember,
+    User,
+)
 
 from backend.data.execution_cost_summary import get_user_cost_summary
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +36,22 @@ async def _create_user(user_id: str) -> None:
         pass
 
 
+async def _create_member_org(user_id: str) -> str:
+    org = await Organization.prisma().create(
+        data={"name": "Cost summary test", "slug": f"cost-summary-{uuid4()}"}
+    )
+    await OrgMember.prisma().create(
+        data={"orgId": org.id, "userId": user_id, "isOwner": True}
+    )
+    return org.id
+
+
 async def _create_graph(graph_id: str, user_id: str, name: str = "Test") -> None:
+    await join_test_org(user_id)
     try:
         await AgentGraph.prisma().create(
             data={
+                "organizationId": "org-test",
                 "id": graph_id,
                 "version": 1,
                 "name": name,
@@ -73,7 +92,7 @@ async def _create_run(
     is_dry_run: bool = False,
     created_at: datetime | None = None,
     expert_id: str | None = None,
-    organization_id: str | None = None,
+    organization_id: str = "org-test",
 ) -> None:
     # `walltime` is the key the executor actually persists — it comes from
     # GraphExecutionStats.model_dump() in update_graph_execution_stats().
@@ -94,12 +113,12 @@ async def _create_run(
             "agentGraphVersion": 1,
             "executionStatus": status,
             "userId": user_id,
+            "organizationId": organization_id,
             "createdAt": created_at if created_at is not None else started_at,
             "startedAt": started_at,
             "endedAt": started_at + timedelta(seconds=duration or 0),
             "stats": SafeJson(stats),
             **({"expertId": expert_id} if expert_id else {}),
-            **({"organizationId": organization_id} if organization_id else {}),
         }
     )
 
@@ -126,6 +145,7 @@ async def test_empty_window_returns_zeroed_summary(server: SpinTestServer):
         now = datetime.now(timezone.utc)
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now,
             include_by_expert=True,
@@ -213,6 +233,7 @@ async def test_by_expert_rolls_up_stamped_runs_and_drops_unattributed(
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now + timedelta(minutes=1),
             include_by_expert=True,
@@ -231,6 +252,7 @@ async def test_by_expert_rolls_up_stamped_runs_and_drops_unattributed(
         # spend must not pay for it.
         without_experts = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now + timedelta(minutes=1),
         )
@@ -331,6 +353,7 @@ async def test_aggregates_by_agent_and_top_runs(server: SpinTestServer):
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=since,
             until=now + timedelta(minutes=1),
             top_runs_limit=3,
@@ -398,6 +421,7 @@ async def test_by_expert_covers_a_roster_larger_than_the_by_agent_cap(
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now + timedelta(minutes=1),
             include_by_expert=True,
@@ -410,17 +434,21 @@ async def test_by_expert_covers_a_roster_larger_than_the_by_agent_cap(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_an_organization_counts_its_own_runs_and_untagged_ones(
+async def test_an_organization_counts_only_its_own_runs(
     server: SpinTestServer,
 ):
-    """As `GET /runs` lists them: another organization's runs stay out."""
+    """Another organization's runs and untagged ones stay out, so no run is
+    counted in two organizations' spend; untagged runs count only without an
+    organization."""
     user_id = f"cs-org-{uuid4()}"
     graph_id = f"cs-g-o-{uuid4()}"
     await _create_user(user_id)
     await _create_graph(graph_id, user_id)
+    # A run tagged with an organization needs its owner to be a member of it.
+    org_a, org_b = [await _create_member_org(user_id) for _ in range(2)]
     try:
         now = datetime.now(timezone.utc)
-        for organization_id, cost in (("org-a", 100), ("org-b", 20), (None, 3)):
+        for organization_id, cost in ((org_a, 100), (org_b, 20)):
             await _create_run(
                 run_id=f"run-{uuid4()}",
                 user_id=user_id,
@@ -433,16 +461,18 @@ async def test_an_organization_counts_its_own_runs_and_untagged_ones(
         window = {"since": now - timedelta(days=1), "until": now + timedelta(minutes=1)}
 
         in_a = await get_user_cost_summary(
-            user_id=user_id, organization_id="org-a", **window
+            user_id=user_id, organization_id=org_a, **window
         )
-        everywhere = await get_user_cost_summary(user_id=user_id, **window)
+        no_org = await get_user_cost_summary(user_id=user_id, **window)
 
-        assert (in_a.total_cents, in_a.run_count) == (103, 2)
-        assert sorted(r.cost_cents for r in in_a.top_runs) == [3, 100]
-        assert sum(day.cost_cents for day in in_a.daily) == 103
-        assert (everywhere.total_cents, everywhere.run_count) == (123, 3)
+        assert (in_a.total_cents, in_a.run_count) == (100, 1)
+        assert [r.cost_cents for r in in_a.top_runs] == [100]
+        assert sum(day.cost_cents for day in in_a.daily) == 100
+        # Every run has an organization: one asked for with none counts none.
+        assert (no_org.total_cents, no_org.run_count) == (0, 0)
     finally:
         await _cleanup(user_id, [graph_id])
+        await Organization.prisma().delete_many(where={"id": {"in": [org_a, org_b]}})
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -485,6 +515,7 @@ async def test_excludes_dry_runs_and_outside_window(server: SpinTestServer):
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=now - timedelta(days=1),
             until=now + timedelta(minutes=1),
         )
@@ -548,6 +579,7 @@ async def test_daily_buckets_group_by_utc_date(server: SpinTestServer):
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=day1 - timedelta(hours=1),
             until=day2 + timedelta(hours=1),
         )
@@ -597,6 +629,7 @@ async def test_daily_buckets_follow_created_at_not_started_at(
 
         summary = await get_user_cost_summary(
             user_id=user_id,
+            organization_id="org-test",
             since=created_day - timedelta(hours=1),
             until=started_day + timedelta(hours=1),
         )

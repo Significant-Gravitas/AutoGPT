@@ -1,7 +1,16 @@
+---
+description: Create, list, update and delete Todoist projects, and list a project's collaborators.
+layout:
+  description:
+    visible: false
+---
+
 # Todoist Projects
 <!-- MANUAL: file_description -->
 Blocks for creating and managing projects in Todoist.
 <!-- END MANUAL -->
+
+[Todoist on AutoGPT](https://agpt.co/integrations/todoist/)
 
 ## Todoist Create Project
 

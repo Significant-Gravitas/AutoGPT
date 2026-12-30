@@ -210,7 +210,7 @@ def test_backstop_is_scaled_into_cli_units_for_non_anthropic_models():
     # The CLI counts Kimi at Sonnet prices; an unscaled backstop would stop
     # the turn at a fraction of its real budget.
     governor = _governor(TurnBudget(usd=2.0, limiting="daily"))
-    assert cli_price_ratio(KIMI) > 4
+    assert cli_price_ratio(KIMI) == pytest.approx(15 / 5.25, rel=0.05)
     assert governor.cli_budget_usd(KIMI) == pytest.approx(2.3 * cli_price_ratio(KIMI))
 
 

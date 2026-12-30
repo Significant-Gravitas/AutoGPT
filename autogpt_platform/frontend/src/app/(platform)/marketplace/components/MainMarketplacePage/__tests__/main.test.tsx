@@ -1,13 +1,16 @@
 import { getGetV2ListStoreAgentsResponseMock } from "@/app/api/__generated__/endpoints/store/store.msw";
 import {
+  act,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { peekTabIntroSeen } from "@/app/(platform)/components/TabIntroCard/helpers";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import userEvent from "@testing-library/user-event";
 import { MainMarkeplacePage } from "../MainMarketplacePage";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const mockUseMainMarketplacePage = vi.hoisted(() => vi.fn());
 const mockUseFlagSource = vi.hoisted(() => vi.fn());
@@ -76,6 +79,38 @@ describe("MainMarketplacePage", () => {
       hasError: false,
     });
   });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  test.each([MARKETPLACE_EXPERTS_HREF, "/marketplace#skills"])(
+    "a visit to %s skips the intro without using it up",
+    async (href) => {
+      onboarding.ready = true;
+      window.history.replaceState(null, "", href);
+
+      const { unmount } = await act(async () => render(<MainMarkeplacePage />));
+      expect(
+        screen.getByRole("heading", { name: /hire an AI expert/i }),
+      ).toBeDefined();
+      expect(screen.queryByTestId("tab-intro-overlay")).toBeNull();
+      expect(
+        screen.queryByRole("dialog", { name: "Workflows ready to work." }),
+      ).toBeNull();
+      expect(onboarding.completeStep).not.toHaveBeenCalled();
+      expect(peekTabIntroSeen("marketplace", "marketplace-intro-user")).toBe(
+        false,
+      );
+      unmount();
+
+      window.history.replaceState(null, "", "/marketplace");
+      render(<MainMarkeplacePage />);
+      expect(
+        await screen.findByRole("dialog", { name: "Workflows ready to work." }),
+      ).toBeDefined();
+    },
+  );
 
   test("renders the expert layout and workflow shelf before flags answer", () => {
     render(<MainMarkeplacePage />);

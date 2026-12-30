@@ -3,7 +3,7 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { ShowMoreText } from "@/components/molecules/ShowMoreText/ShowMoreText";
-import { humanizeCronExpression } from "@/lib/cron-expression-utils";
+import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
 
 interface ModalHeaderProps {
   agent: LibraryAgent;
@@ -45,7 +45,7 @@ export function ModalHeader({ agent }: ModalHeaderProps) {
 
             <Text variant="body">
               For best results, run this workflow{" "}
-              {humanizeCronExpression(
+              {safeHumanizeCronExpression(
                 agent.recommended_schedule_cron,
               ).toLowerCase()}
             </Text>

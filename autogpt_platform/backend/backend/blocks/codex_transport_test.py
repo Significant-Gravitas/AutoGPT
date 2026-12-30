@@ -54,21 +54,15 @@ def test_subscription_effort_mapping_includes_none_and_high():
 
 
 def test_openai_api_costs_are_model_specific():
-    assert (
-        CodeGenerationBlock._compute_token_usd(
-            CodexModel.GPT5_6_LUNA, 1_000_000, 1_000_000
-        )
-        == 7.0
-    )
-    assert (
-        CodeGenerationBlock._compute_token_usd(
-            CodexModel.GPT5_3_CODEX, 1_000_000, 1_000_000
-        )
-        == 15.75
-    )
+    assert CodeGenerationBlock._compute_token_usd(
+        CodexModel.GPT5_6_LUNA, 100_000, 100_000
+    ) == pytest.approx(0.14)
+    assert CodeGenerationBlock._compute_token_usd(
+        CodexModel.GPT6_2_SOL, 100_000, 1_000_000
+    ) == pytest.approx(10.2)
     assert CodeGenerationBlock._compute_token_usd(
         CodexModel.GPT5_6_TERRA, 100_000, 100_000
-    ) == pytest.approx(1.75)
+    ) == pytest.approx(1.4)
 
 
 @pytest.mark.parametrize(
@@ -76,10 +70,10 @@ def test_openai_api_costs_are_model_specific():
     [
         # Sol: $5/$30 up to 272K input tokens, OpenAI's $10/$45 above.
         (CodexModel.GPT5_6_SOL, 1.36 + 3.0, 2.73 + 4.5),
-        # Terra: $2.50/$15 up to 272K, OpenAI's $4/$18 above.
-        (CodexModel.GPT5_6_TERRA, 0.68 + 1.5, 1.092 + 1.8),
-        # Luna's $1/$6 already covers OpenAI's $0.40/$1.80 above 272K.
-        (CodexModel.GPT5_6_LUNA, 0.272 + 0.6, 0.273 + 0.6),
+        # Terra: $2/$12 up to 272K, OpenAI's $4/$18 above.
+        (CodexModel.GPT5_6_TERRA, 0.544 + 1.2, 1.092 + 1.8),
+        # Luna: $0.20/$1.20 up to 272K, OpenAI's $0.40/$1.80 above.
+        (CodexModel.GPT5_6_LUNA, 0.0544 + 0.12, 0.1092 + 0.18),
     ],
 )
 def test_openai_api_prompts_over_272k_never_bill_below_the_long_context_price(
@@ -193,7 +187,7 @@ async def test_codex_app_server_uses_existing_lease_and_records_non_usd_usage():
     input_data = CodeGenerationBlock.Input(
         prompt="implement it",
         system_prompt="be concise",
-        model=CodexModel.GPT5_3_CODEX,
+        model=CodexModel.GPT6_2_SOL,
         reasoning_effort=CodexReasoningEffort.HIGH,
         transport=CodexExecutionTransport.CODEX_APP_SERVER,
         credentials=_credential_metadata(credentials),

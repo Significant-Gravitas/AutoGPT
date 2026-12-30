@@ -1,6 +1,5 @@
 """Tests for the Teams adapter: inbound auth, activity mapping, and sends."""
 
-import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,6 +17,7 @@ from backend.copilot.bot.adapters.teams.text import mention_entities, to_teams_m
 from backend.copilot.bot.choices import ResolvedChoice
 from backend.copilot.bot.turn_stream import _clarification_message
 from backend.util.settings import AppEnvironment
+from backend.util.testing import wait_for_background_tasks
 
 _APP_ID = "11111111-2222-3333-4444-555555555555"
 _SERVICE_URL = "https://smba.trafficmanager.net/teams/"
@@ -756,8 +756,19 @@ async def test_open_dm_channel_uses_the_participant_bot_id(app_id):
 # ── Markup localization ────────────────────────────────────────────
 
 
-def test_headings_become_bold():
-    assert to_teams_markdown("## Results") == "**Results**"
+@pytest.mark.parametrize(
+    "heading", ["## Results", "## Results ##", "##\tResults \t###"]
+)
+def test_headings_become_bold(heading):
+    assert to_teams_markdown(heading) == "**Results**"
+
+
+def test_a_heading_with_a_long_inner_run_of_spaces_converts_cheaply():
+    gap = " " * 45_000
+    started = time.thread_time()
+    converted = to_teams_markdown(f"# a{gap}b")
+    assert time.thread_time() - started < 1.0
+    assert converted == f"**a{gap}b**"
 
 
 def test_tables_are_fenced_to_keep_alignment():
@@ -1025,8 +1036,7 @@ async def _drain(adapter: TeamsAdapter) -> None:
     the TestClient builds a portal per request and tears it down when the call
     returns, taking the loop that would run the dispatch with it.
     """
-    while adapter._activity_tasks:
-        await asyncio.gather(*tuple(adapter._activity_tasks))
+    await wait_for_background_tasks(adapter._activity_tasks)
 
 
 def test_unauthenticated_request_is_rejected_when_not_in_playground_mode(app_id):

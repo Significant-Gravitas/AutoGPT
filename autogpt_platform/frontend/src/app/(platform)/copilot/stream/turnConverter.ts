@@ -9,9 +9,13 @@ import {
   appendText,
   canonicalRows,
   openReasoning,
+  retireToolCall,
   setToolDisplayName,
   type TurnLog,
 } from "./turnLog";
+
+// Kept in step with `backend/copilot/constants.py` and `isRetiredCompactionRow`.
+const COMPACTION_TOOL_NAME = "context_compaction";
 
 /** One JSON chunk as it arrives on the wire. */
 export interface WireChunk {
@@ -229,7 +233,8 @@ function receiveToolInput(
 }
 
 // An output for a call the log never saw is still a row the backend persists,
-// so it is kept as well as reported.
+// so it is kept as well as reported. A retired compaction (empty string output)
+// never persists its call or result row, so it is removed instead.
 function receiveToolOutput(
   log: TurnLog,
   entryId: string,
@@ -238,6 +243,20 @@ function receiveToolOutput(
   const id = str(chunk.toolCallId);
   const known = log.tools[id];
   if (known?.phase === "output-available") return log;
+  if (
+    known?.name === COMPACTION_TOOL_NAME &&
+    typeof chunk.output === "string" &&
+    chunk.output.trim() === ""
+  ) {
+    const retired = retireToolCall(log, id);
+    return {
+      ...retired,
+      tools: {
+        ...retired.tools,
+        [id]: { name: known.name, phase: "output-available" as const },
+      },
+    };
+  }
   const withRow = {
     ...addToolResult(log, id, chunk.output),
     tools: {

@@ -31,6 +31,7 @@ from backend.copilot.scheduled_chats.outcomes import RunOutcome
 from backend.copilot.scheduled_chats.streaks import advance
 from backend.copilot.tools.models import ErrorResponse, ExecutionStartedResponse
 from backend.copilot.turn_pause import PauseReason, TurnPause
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.integrations.codex.transport import CodexCredentialIntegrityError
 from backend.monitoring.instrumentation import COPILOT_SCHEDULED_TURN_FAILURES
 
@@ -141,6 +142,24 @@ def test_the_watch_sees_a_refused_connection_as_one_failing_step():
     assert outcome.failure is not None
     assert outcome.failure.key == "connection:twitter"
     assert not outcome.whole_run
+
+
+def test_a_call_a_routines_run_may_not_make_is_no_failure():
+    """Three failed runs switch a routine off. One that wanted to send something
+    and couldn't still wrote its result."""
+    watch = ScheduledTurnWatch.for_entry(_entry(_weekly()))
+    assert watch is not None
+    refused = _run_agent_failure().model_copy(
+        update={
+            "output": ErrorResponse(
+                message="Nobody watches this run", error=NOT_IN_A_ROUTINES_RUN
+            ).model_dump_json(),
+            "success": False,
+        }
+    )
+    watch.observe(refused)
+    assert watch.outcome(None).failure is None
+    assert watch.tool_failures == []
 
 
 def test_a_compacted_history_is_not_work_done():
@@ -730,6 +749,7 @@ async def test_executor_alerts_when_the_codex_checkpoint_fails_after_a_scheduled
         error_code=None,
         turn_id=entry.turn_id,
         skip_error_publish=False,
+        turn_origin="scheduled",
     )
     sentry.capture_message.assert_called_once_with(
         "Scheduled copilot turn failed: the turn errored", level="error"

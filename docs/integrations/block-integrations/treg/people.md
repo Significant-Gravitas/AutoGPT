@@ -1,7 +1,16 @@
+---
+description: Search for people by description, company or job title, and look up who someone is from an email or LinkedIn URL, through Treg.
+layout:
+  description:
+    visible: false
+---
+
 # Treg People
 <!-- MANUAL: file_description -->
 Find people and look up who someone is through [Treg](https://treg.to), which routes each request across people-data providers (Apollo, People Data Labs, Crustdata and others) and bills per call with no provider signup. Needs a Treg API key from treg.to. Every paid call is billed by Treg from your team's prepaid balance at the provider's price, and the block reports the charge as `cost_usd`. Treg blocks run on your own Treg key, and the platform charges no credits for them.
 <!-- END MANUAL -->
+
+[Treg on AutoGPT](https://agpt.co/integrations/treg/)
 
 ## Treg Enrich Person
 

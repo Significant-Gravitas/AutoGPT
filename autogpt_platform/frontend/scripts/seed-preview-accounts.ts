@@ -17,14 +17,18 @@
  * support an explicit transaction on one checked-out client.)
  *
  * Behavior:
- *   - Idempotent: existing identities are kept (matched by email; role and
- *     emailVerified are converged to the roster), and an existing credential
- *     account is never overwritten — rotating PREVIEW_ACCOUNTS_PASSWORD only
- *     affects freshly seeded databases.
+ *   - Idempotent: earlier seeds are kept (matched by email; role and
+ *     emailVerified are converged to the roster).
+ *   - Roster addresses are public, so an identity that already exists is
+ *     trusted as an earlier seed only when its one sign-in method is a
+ *     credential that verifies against PREVIEW_ACCOUNTS_PASSWORD. Any other
+ *     is refused: it gets no role, the other accounts still seed, and the
+ *     script exits 1. That includes earlier seeds after
+ *     PREVIEW_ACCOUNTS_PASSWORD is rotated; delete them and re-run.
  *   - Exit codes are the cross-repo contract with the preview CD pipeline —
  *     see the named constants in seed-preview-accounts.orchestration.ts.
  */
-import { hash } from "bcryptjs";
+import { compare, hash } from "bcryptjs";
 import { Pool } from "pg";
 import { AUTH_PASSWORD_BCRYPT_COST } from "../src/lib/auth/password-policy";
 import {
@@ -72,6 +76,7 @@ async function main() {
       },
       {
         hashPassword: (value) => hash(value, AUTH_PASSWORD_BCRYPT_COST),
+        verifyPassword: (value, storedHash) => compare(value, storedHash),
       },
     );
   } finally {

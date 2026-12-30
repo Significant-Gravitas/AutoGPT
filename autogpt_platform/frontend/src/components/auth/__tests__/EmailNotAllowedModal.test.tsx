@@ -25,12 +25,19 @@ describe("EmailNotAllowedModal", () => {
     expect(within(dialog).getByText("Email Not Allowed")).toBeDefined();
   });
 
-  test("renders waitlist content when open", () => {
+  test("tells a hosted visitor the email can't sign up, with no waitlist", () => {
     render(<EmailNotAllowedModal isOpen={true} onClose={vi.fn()} />);
 
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText(/closed beta/i)).toBeDefined();
-    expect(within(dialog).getByText(/join waitlist/i)).toBeDefined();
+    expect(
+      within(dialog).getByText(/can't be used to create an account/i),
+    ).toBeDefined();
+    expect(
+      within(dialog).getByRole("link", { name: "contact@agpt.co" }),
+    ).toBeDefined();
+    expect(within(dialog).queryAllByText(/closed beta|waitlist/i)).toHaveLength(
+      0,
+    );
   });
 
   test("points a self-hoster at their administrator, not the hosted waitlist", () => {

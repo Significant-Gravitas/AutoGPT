@@ -1,4 +1,5 @@
 import { renderHook } from "@testing-library/react";
+import { withNuqsTestingAdapter } from "nuqs/adapters/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeExecutionResult } from "@/app/api/__generated__/models/nodeExecutionResult";
 import * as helpers from "../../../helpers";
@@ -38,10 +39,11 @@ interface Props {
 }
 
 function renderViewer(initialProps: Props) {
+  // The builder's tenant scope is read from the URL.
   return renderHook(
     ({ data, executionResults }: Props) =>
       useNodeDataViewer(data, "result", "exec-2", executionResults, "output"),
-    { initialProps },
+    { initialProps, wrapper: withNuqsTestingAdapter() },
   );
 }
 

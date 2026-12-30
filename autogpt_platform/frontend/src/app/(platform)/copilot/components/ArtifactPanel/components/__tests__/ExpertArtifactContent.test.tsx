@@ -1,6 +1,7 @@
 import { render, screen } from "@/tests/integrations/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import type { ExpertArtifact } from "../../../../store";
+import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { ExpertArtifactContent } from "../ExpertArtifactContent";
 
 const fetched = {
@@ -16,7 +17,19 @@ const fetched = {
     color: "",
   },
 };
-vi.mock("@/app/api/__generated__/endpoints/experts/experts", () => ({
+const roster: { data: Record<string, unknown>[] } = { data: [] };
+vi.mock("@/services/experts/scoped-queries", () => ({
+  useListExpertIdentities: (options: {
+    query: { enabled?: boolean; select: (r: unknown) => unknown };
+  }) => ({
+    data:
+      options.query.enabled === false
+        ? undefined
+        : options.query.select({ status: 200, data: roster.data }),
+    isError: false,
+    isFetching: false,
+    isSuccess: true,
+  }),
   useGetExpert: (
     _id: string,
     options: { query: { enabled: boolean; select: (r: unknown) => unknown } },
@@ -104,5 +117,80 @@ describe("ExpertArtifactContent", () => {
 
     expect(fetched.enabled).toBe(false);
     expect(screen.getByText("You group the morning inbox.")).toBeDefined();
+  });
+
+  it("shows the job title, else the role's title, under the name", () => {
+    const { rerender } = render(
+      <ExpertArtifactContent
+        expert={expert({
+          role: "Market & Competitor Intelligence",
+          jobTitle: "Lead Market Analyst",
+        })}
+      />,
+    );
+    expect(screen.getByText("Lead Market Analyst")).toBeDefined();
+
+    rerender(
+      <ExpertArtifactContent
+        expert={expert({ role: "Market & Competitor Intelligence" })}
+      />,
+    );
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("follows the roster's job title for an expert on the team", () => {
+    roster.data = [
+      {
+        id: "exp-1",
+        name: "Ada",
+        avatar_url: null,
+        role: "Market & Competitor Intelligence",
+        job_title: "Lead Market Analyst",
+        is_archived: false,
+      },
+    ];
+
+    render(
+      <ExpertArtifactContent
+        expert={expert({
+          id: "exp-1",
+          applied: true,
+          role: "Market & Competitor Intelligence",
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Lead Market Analyst")).toBeDefined();
+    roster.data = [];
+  });
+
+  it("leaves the viewer's roster unread on a shared chat", () => {
+    roster.data = [
+      {
+        id: "exp-1",
+        name: "Ada",
+        avatar_url: null,
+        role: "Market & Competitor Intelligence",
+        job_title: "Lead Market Analyst",
+        is_archived: false,
+      },
+    ];
+
+    render(
+      <CopilotChatActionsProvider onSend={vi.fn()} chatSurface="share">
+        <ExpertArtifactContent
+          expert={expert({
+            id: "exp-1",
+            applied: true,
+            role: "Market & Competitor Intelligence",
+          })}
+        />
+      </CopilotChatActionsProvider>,
+    );
+
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Lead Market Analyst")).toBeNull();
+    roster.data = [];
   });
 });

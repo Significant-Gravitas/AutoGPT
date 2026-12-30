@@ -30,6 +30,7 @@ const api = vi.hoisted(() => {
     useGetV2GetExecutionDiagnostics: vi.fn(defaultQuery),
     useGetV2GetAgentDiagnostics: vi.fn(defaultQuery),
     useGetV2GetScheduleDiagnostics: vi.fn(defaultQuery),
+    useGetV2GetMemoryHealth: vi.fn(defaultQuery),
     useGetV2ListRunningExecutions: vi.fn(defaultQuery),
     useGetV2ListOrphanedExecutions: vi.fn(defaultQuery),
     useGetV2ListFailedExecutions: vi.fn(defaultQuery),
@@ -43,7 +44,6 @@ const api = vi.hoisted(() => {
     usePostV2CleanupAllOrphanedExecutions: vi.fn(defaultMutation),
     usePostV2CleanupAllStuckQueuedExecutions: vi.fn(defaultMutation),
     usePostV2RequeueStuckExecution: vi.fn(defaultMutation),
-    usePostV2RequeueMultipleStuckExecutions: vi.fn(defaultMutation),
     usePostV2RequeueAllStuckQueuedExecutions: vi.fn(defaultMutation),
     useGetV2ListAllUserSchedules: vi.fn(defaultQuery),
     useGetV2ListOrphanedSchedules: vi.fn(defaultQuery),
@@ -57,6 +57,8 @@ vi.mock("@/app/api/__generated__/endpoints/admin/admin", () => ({
   useGetV2GetExecutionDiagnostics: api.useGetV2GetExecutionDiagnostics,
   useGetV2GetAgentDiagnostics: api.useGetV2GetAgentDiagnostics,
   useGetV2GetScheduleDiagnostics: api.useGetV2GetScheduleDiagnostics,
+  useGetV2GetMemoryHealth: api.useGetV2GetMemoryHealth,
+  getGetV2GetMemoryHealthQueryKey: () => ["/api/admin/memory/health"],
   useGetV2ListRunningExecutions: api.useGetV2ListRunningExecutions,
   useGetV2ListOrphanedExecutions: api.useGetV2ListOrphanedExecutions,
   useGetV2ListFailedExecutions: api.useGetV2ListFailedExecutions,
@@ -73,8 +75,6 @@ vi.mock("@/app/api/__generated__/endpoints/admin/admin", () => ({
   usePostV2CleanupAllStuckQueuedExecutions:
     api.usePostV2CleanupAllStuckQueuedExecutions,
   usePostV2RequeueStuckExecution: api.usePostV2RequeueStuckExecution,
-  usePostV2RequeueMultipleStuckExecutions:
-    api.usePostV2RequeueMultipleStuckExecutions,
   usePostV2RequeueAllStuckQueuedExecutions:
     api.usePostV2RequeueAllStuckQueuedExecutions,
   useGetV2ListAllUserSchedules: api.useGetV2ListAllUserSchedules,

@@ -1,3 +1,8 @@
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { getV2ListSessionGroups } from "@/app/api/__generated__/endpoints/chat/chat";
 import { SESSION_GROUPS_QUERY_KEY } from "@/app/(platform)/copilot/sessionGroups";
 import { shareSessionGroupsData } from "@/app/(platform)/copilot/sessionListSharing";
@@ -18,14 +23,28 @@ import {
  *  Plus the pinned chats on their own when the sidebar shows them in their
  *  own section. One request, read again every ten seconds. */
 export function useSessionGroups(pinnedSeparately: boolean) {
+  const organizationId = useOrgTeamStore((s) => s.activeOrgID);
+  const teamId = useOrgTeamStore((s) => s.activeTeamID);
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   const query = useQuery({
-    queryKey: [...SESSION_GROUPS_QUERY_KEY, { pinnedSeparately }],
+    queryKey: [
+      ...getTeamScopedQueryKey(
+        SESSION_GROUPS_QUERY_KEY,
+        organizationId,
+        teamId,
+      ),
+      { pinnedSeparately },
+    ],
     queryFn: () =>
-      getV2ListSessionGroups({
-        min_per_group: GROUP_MIN_CHATS,
-        limit: SIDEBAR_CHAT_LIMIT,
-        pinned_separately: pinnedSeparately,
-      }),
+      getV2ListSessionGroups(
+        {
+          min_per_group: GROUP_MIN_CHATS,
+          limit: SIDEBAR_CHAT_LIMIT,
+          pinned_separately: pinnedSeparately,
+        },
+        getTenantRequestInit(organizationId, teamId),
+      ),
+    enabled: isReady,
     structuralSharing: shareSessionGroupsData,
     refetchInterval: SESSION_LIST_REFETCH_INTERVAL_MS,
   });
@@ -37,7 +56,9 @@ export function useSessionGroups(pinnedSeparately: boolean) {
     pinnedSessions: (data?.pinned ?? []).filter(
       (session) => !deletingIds.includes(session.id),
     ),
-    isLoading: query.isLoading,
+    // Waiting for the workspace is loading too: a query that waits reports it
+    // isn't, and "No conversations yet" would show on every page load.
+    isLoading: query.isLoading || !isReady,
     // Only a read that never succeeded counts: a failed poll keeps showing
     // the chats it already has.
     loadError: !data && query.isError ? query.error : null,
