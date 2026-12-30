@@ -208,6 +208,18 @@ describe("SharedWithTeamsSection", () => {
     expect(kept.getAttribute("href")).toContain("flowVersion=2");
   });
 
+  it("opens ready to run from Run, and only opens from Look inside", async () => {
+    answerWith([RECEIVED_GRANT]);
+    render(<SharedWithTeamsSection />);
+
+    const run = await screen.findByRole("link", { name: "Run Ops Copilot" });
+    expect(run.getAttribute("href")).toContain("run=true");
+    for (const look of screen.getAllByRole("link", {
+      name: "Look inside Ops Copilot",
+    }))
+      expect(look.getAttribute("href")).not.toContain("run=");
+  });
+
   it.each([
     [6, 6],
     [7, 6],

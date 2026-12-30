@@ -6,6 +6,9 @@ interface BuilderHrefOptions {
   graphVersion?: number | string | null;
   executionId?: string | null;
   view?: string | null;
+  /** Opens with the run dialog open. It never starts the run: that is the
+   *  person's own press. */
+  opensRunDialog?: boolean;
   organizationId: string | null;
   teamId: string | null;
 }
@@ -20,6 +23,7 @@ export function getBuilderHref({
   graphVersion,
   executionId,
   view,
+  opensRunDialog = false,
   organizationId,
   teamId,
 }: BuilderHrefOptions): string {
@@ -30,6 +34,7 @@ export function getBuilderHref({
   }
   if (executionId) params.set("flowExecutionID", executionId);
   if (view) params.set("view", view);
+  if (opensRunDialog) params.set("run", "true");
   params.set("organizationId", organizationId ?? PERSONAL_ORGANIZATION);
   params.set("teamId", teamId ?? ORGANIZATION_HOME);
   return `/build?${params.toString()}`;

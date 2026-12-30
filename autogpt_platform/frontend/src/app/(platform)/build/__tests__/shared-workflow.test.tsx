@@ -20,7 +20,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  test,
+  vi,
+} from "vitest";
 import { setTabIntroSeen } from "../../components/TabIntroCard/helpers";
 import BuilderPage from "../page";
 import { useEdgeStore } from "../stores/edgeStore";
@@ -155,14 +163,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function openFromTheCard(grants: ReceivedGrantResponse[]) {
+function openFromTheCard(
+  grants: ReceivedGrantResponse[],
+  { opensRunDialog = false, plan = planStatus({ state: "none" }) } = {},
+) {
   const runs: {
     version: string;
     orgID: string | null;
     teamID: string | null;
   }[] = [];
   const saves: string[] = [];
-  workInAcme(planStatus({ state: "none" }));
+  workInAcme(plan);
   server.use(
     getGetV1GetSpecificGraphMockHandler200(SHARED_COPY),
     getGetV2GetSpecificBlocksMockHandler200([STORE_VALUE_BLOCK]),
@@ -189,6 +200,7 @@ function openFromTheCard(grants: ReceivedGrantResponse[]) {
     graphVersion: 3,
     organizationId: ACME.id,
     teamId: DESIGN,
+    opensRunDialog,
   });
   render(
     <QueryClientProvider
@@ -288,5 +300,75 @@ test("a share that couldn't be checked is checked again, not taken for none", as
 
   expect(
     await screen.findByRole("button", { name: "Run workflow" }),
+  ).toBeDefined();
+});
+
+describe("opened with Run, from the list of what was shared", () => {
+  it("opens the run dialog, and runs only once it is pressed there", async () => {
+    const { runs, saves } = openFromTheCard([GRANT], { opensRunDialog: true });
+
+    const run = await screen.findByRole(
+      "button",
+      { name: "Manual Run" },
+      LOAD_WAIT,
+    );
+    expect(runs).toEqual([]);
+
+    fireEvent.click(run);
+    await waitFor(() =>
+      expect(runs).toEqual([{ version: "3", orgID: ACME.id, teamID: DESIGN }]),
+    );
+    expect(saves).toEqual([]);
+  });
+
+  it("opens no dialog for a workflow shared to view", async () => {
+    const { runs } = openFromTheCard([{ ...GRANT, capability: "VIEW" }], {
+      opensRunDialog: true,
+    });
+
+    await screen.findByText(
+      /This workflow is shared with your team to view\./,
+      undefined,
+      LOAD_WAIT,
+    );
+    expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
+    expect(runs).toEqual([]);
+  });
+
+  it("opens no dialog once the organization's plan has ended", async () => {
+    openFromTheCard([GRANT], {
+      opensRunDialog: true,
+      plan: planStatus({ state: "ended" }),
+    });
+
+    const run = await screen.findByRole(
+      "button",
+      { name: "Run workflow" },
+      LOAD_WAIT,
+    );
+    await waitFor(() => expect(run.hasAttribute("disabled")).toBe(true));
+    expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
+  });
+
+  it("opens no dialog when only looking inside", async () => {
+    openFromTheCard([GRANT]);
+
+    await screen.findByRole("button", { name: "Run workflow" }, LOAD_WAIT);
+    await waitFor(() =>
+      expect(useGraphStore.getState().loadedGraph).not.toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: "Manual Run" })).toBeNull();
+  });
+});
+
+test("the bar names whose connections a shared run uses", async () => {
+  openFromTheCard([GRANT]);
+
+  expect(
+    await screen.findByText(
+      /It runs with your own connections, or ones your team or Acme lets you use\./,
+      undefined,
+      LOAD_WAIT,
+    ),
   ).toBeDefined();
 });
