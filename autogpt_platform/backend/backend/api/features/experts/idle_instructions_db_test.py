@@ -67,7 +67,12 @@ async def _chat(
 
 
 async def _message(
-    session_id: str, *, author: str | None, hours_ago: int, sequence: int
+    session_id: str,
+    *,
+    author: str | None,
+    hours_ago: int,
+    sequence: int,
+    sender: str | None = None,
 ) -> None:
     await prisma.models.ChatMessage.prisma().create(
         data={
@@ -77,6 +82,7 @@ async def _message(
             "sequence": sequence,
             "authorUserId": author,
             "createdAt": NOW - timedelta(hours=hours_ago),
+            **({"metadata": Json({"from_session_id": sender})} if sender else {}),
         }
     )
 
@@ -145,3 +151,22 @@ async def test_a_chat_that_another_chat_or_a_workflow_opened_is_not_use(
     )
 
     assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=4)
+
+
+async def test_a_chat_last_spoken_to_by_another_session_is_not_use(
+    owner_and_expert,
+):
+    """An idle run that writes into the owner's chat with ``message_session``
+    moves the chat's ``updatedAt``, and would start the next billed run."""
+    user_id, expert_id = owner_and_expert
+    chat = await _chat(user_id, expert_id, hours_ago=1, origin="interactive")
+    await _message(chat, author=user_id, hours_ago=9, sequence=0)
+    await _message(chat, author=None, hours_ago=2, sequence=1, sender="idle-chat")
+    # A later server row, such as a subtask's result, changes nothing.
+    await _message(chat, author=None, hours_ago=1, sequence=2)
+
+    assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=9)
+
+    await _message(chat, author=user_id, hours_ago=3, sequence=3)
+
+    assert await _last_used(user_id, expert_id) == NOW - timedelta(hours=1)
