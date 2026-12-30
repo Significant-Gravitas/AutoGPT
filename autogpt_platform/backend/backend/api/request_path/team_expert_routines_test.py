@@ -846,10 +846,10 @@ async def test_a_refused_change_in_a_chat_leaves_the_routine_on(
     assert (await _rows(expert_id))[0].enabledAt is not None
 
 
-async def test_who_may_only_stop_its_work_switches_one_off_in_a_chat(
+async def test_the_organizations_owner_in_the_team_sets_one_up_in_a_chat(
     api: httpx.AsyncClient, scene: Scene, chats_on: None
 ) -> None:
-    """The organization's owner, a plain member of the team."""
+    """A plain member of the team, who manages its experts as its admins do."""
     await db.teammember.create(
         data={"teamId": scene.squad, "userId": scene.owner.user_id}
     )
@@ -861,13 +861,15 @@ async def test_who_may_only_stop_its_work_switches_one_off_in_a_chat(
     async def asks(**what: Any) -> dict[str, Any]:
         return await _tool(chat, "schedule_routine", routine_id=routine_id, **what)
 
-    refused = await asks(enabled=False, title="Ours")
-    assert refused["error"] == "not_a_manager"
-    assert (await _rows(expert_id))[0].enabledAt is not None
     off = await asks(enabled=False)
     assert "switched off" in off["message"], off
     [row] = await _rows(expert_id)
     assert (row.enabledAt, row.title) == (None, "Digest")
+    renamed = await asks(enabled=True, title="Ours")
+    assert renamed["type"] == "routine", renamed
+    [row] = await _rows(expert_id)
+    assert row.enabledAt is not None
+    assert (row.title, row.responsibleUserId) == ("Ours", scene.owner.user_id)
 
 
 async def test_its_approval_card_says_in_which_time_zone_it_runs(
