@@ -6,6 +6,7 @@ sender is real, except the RPC hop to that service, which is called in-process.
 
 import asyncio
 import base64
+import logging
 import threading
 from datetime import UTC, datetime
 from html import escape
@@ -21,7 +22,7 @@ from postmarker.exceptions import ClientError
 from backend.blocks import email_me
 from backend.blocks.email_me import SendEmailToMeBlock
 from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
-from backend.copilot.expert_check_test import CHECK
+from backend.copilot.expert_check_test_data import CHECK
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.models import BlockOutputResponse, SetupRequirementsResponse
 from backend.copilot.tools.run_block import RunBlockTool
@@ -37,7 +38,11 @@ from backend.notifications import (
 from backend.notifications.email import EmailSender
 from backend.util import file as file_module
 from backend.util import workspace as workspace_module
-from backend.util.exceptions import BlockExecutionError
+from backend.util.exceptions import (
+    BlockExecutionError,
+    ExpertNotFoundError,
+    ExpertPrivateTenancyNotFoundError,
+)
 
 REFUSED = ClientError("[406] Recipient is marked inactive", error_code=406)
 OWNER = "owner-user"
@@ -178,6 +183,27 @@ async def test_chat_email_names_the_expert_from_the_turn(postmark):
         assert "turn off its schedule" in body
 
 
+async def _run_email_block(context: ExecutionContext):
+    block = SendEmailToMeBlock()
+    async with asyncio.timeout(30):
+        return [
+            output
+            async for output in block.run(
+                block.Input(subject="Digest", body="News"),
+                user_id=OWNER,
+                execution_context=context,
+            )
+        ]
+
+
+async def test_an_email_without_a_chat_or_workflow_uses_the_platform_name(postmark):
+    await _run_email_block(ExecutionContext(user_id=OWNER))
+    sent = _sent(postmark)
+    for body in (sent["HtmlBody"], sent["TextBody"]):
+        assert "FROM AUTOGPT" in body
+        assert "You asked AutoGPT to email you this." in body
+
+
 @pytest.mark.parametrize(
     "expert_id, organization_id, team_id, sender",
     [
@@ -198,9 +224,14 @@ async def test_workflow_email_uses_only_its_own_expert(
         )
     )
     if expert_id == "timeout":
-        lookup.side_effect = TimeoutError()
-    if expert_id == "missing":
-        lookup.return_value = None
+
+        async def stalled_lookup(*_):
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(email_me, "_SENDER_LOOKUP_TIMEOUT_SECONDS", 0.01)
+        lookup.side_effect = stalled_lookup
+    elif expert_id == "missing":
+        lookup.side_effect = ExpertNotFoundError(expert_id)
     db = SimpleNamespace(check_private_expert=lookup)
     monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
     context = ExecutionContext(
@@ -210,15 +241,7 @@ async def test_workflow_email_uses_only_its_own_expert(
         organization_id=organization_id,
         team_id=team_id,
     )
-    block = SendEmailToMeBlock()
-    results = [
-        output
-        async for output in block.run(
-            block.Input(subject="Digest", body="News"),
-            user_id=OWNER,
-            execution_context=context,
-        )
-    ]
+    results = await _run_email_block(context)
 
     assert results == [("status", "Email sent to your account address")]
     sent = _sent(postmark)
@@ -232,16 +255,46 @@ async def test_workflow_email_uses_only_its_own_expert(
         lookup.assert_not_awaited()
 
 
+async def test_image_failure_cancels_the_sender_lookup(monkeypatch):
+    started = asyncio.Event()
+    pending = asyncio.get_running_loop().create_future()
+
+    async def lookup(*_):
+        started.set()
+        return await pending
+
+    async def fail_after_lookup_starts(*_):
+        await started.wait()
+        raise ValueError("Image failed")
+
+    monkeypatch.setattr(email_me, "_sender_name", lookup)
+    monkeypatch.setattr(email_me, "fetch_images", fail_after_lookup_starts)
+    try:
+        results = await _run_email_block(ExecutionContext(graph_id="workflow"))
+        assert results == [("error", "Image failed")]
+        assert pending.cancelled()
+    finally:
+        pending.cancel()
+
+
+@pytest.mark.parametrize(
+    "error", [ExpertNotFoundError, ExpertPrivateTenancyNotFoundError]
+)
 async def test_chat_with_an_unavailable_expert_keeps_the_expert_label(
-    postmark, monkeypatch
+    postmark, monkeypatch, caplog, error
 ):
-    db = SimpleNamespace(check_private_expert=AsyncMock(side_effect=TimeoutError()))
+    db = SimpleNamespace(
+        check_private_expert=AsyncMock(side_effect=error(CHECK.expert.id))
+    )
     monkeypatch.setattr(email_me, "expert_check_db", lambda: db)
-    with patch(
+    with caplog.at_level(logging.DEBUG, logger=email_me.__name__), patch(
         "backend.copilot.tools.helpers._bills_own_wallet", AsyncMock(return_value=True)
     ):
         await run({"subject": "Digest", "body": "News"}, expert_id=CHECK.expert.id)
 
+    assert [r.levelno for r in caplog.records if r.name == email_me.__name__] == [
+        logging.DEBUG
+    ]
     sent = _sent(postmark)
     for body in (sent["HtmlBody"], sent["TextBody"]):
         assert "FROM YOUR EXPERT" in body

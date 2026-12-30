@@ -24,6 +24,10 @@ from backend.notifications.owner_email_body import (
 )
 from backend.notifications.owner_email_images import fetch_images
 from backend.util.clients import get_notification_manager_client
+from backend.util.exceptions import (
+    ExpertNotFoundError,
+    ExpertPrivateTenancyNotFoundError,
+)
 
 logger = logging.getLogger(__name__)
 _SENDER_LOOKUP_TIMEOUT_SECONDS = 2
@@ -95,10 +99,13 @@ class SendEmailToMeBlock(Block):
             sources = await asyncio.to_thread(
                 image_sources, input_data.body, input_data.body_format
             )
-            images, sender_name = await asyncio.gather(
-                fetch_images(sources, execution_context),
-                _sender_name(user_id, execution_context),
-            )
+            lookup = asyncio.create_task(_sender_name(user_id, execution_context))
+            try:
+                images = await fetch_images(sources, execution_context)
+            except BaseException:
+                lookup.cancel()
+                await asyncio.gather(lookup, return_exceptions=True)
+                raise
             await self.send_to_owner(
                 user_id,
                 input_data.subject,
@@ -106,7 +113,7 @@ class SendEmailToMeBlock(Block):
                 input_data.link or None,
                 input_data.body_format,
                 images,
-                sender_name=sender_name,
+                sender_name=await lookup,
             )
         except (ValueError, RuntimeError, TimeoutError) as e:
             yield "error", str(e)
@@ -148,12 +155,13 @@ async def _sender_name(user_id: str, context: ExecutionContext) -> str | None:
                 check = await expert_check_db().check_private_expert(
                     user_id, context.expert_id
                 )
+        except (ExpertNotFoundError, ExpertPrivateTenancyNotFoundError):
+            logger.debug("The expert for an owner email is no longer available")
         except Exception:
             # A missing name must not cost the user the email.
             logger.warning(
                 "Could not identify the expert for an owner email", exc_info=True
             )
-            return fallback
     if check is None or (check.organization_id, check.team_id) != (
         context.organization_id,
         context.team_id,
