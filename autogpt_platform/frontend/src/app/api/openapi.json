@@ -13360,14 +13360,35 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "403": {
-            "description": "The account hasn't proved its email is its own"
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "404": {
             "description": "No invitation with this id was sent to this account"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13396,14 +13417,35 @@
         ],
         "responses": {
           "204": { "description": "Successful Response" },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "403": {
-            "description": "The account hasn't proved its email is its own"
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "404": {
             "description": "No invitation with this id was sent to this account"
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13420,7 +13462,7 @@
       "get": {
         "tags": ["v2", "invitations", "invitations"],
         "summary": "List pending invitations for current user",
-        "description": "The invitations sent to the signed-in account's address. An account\nthat hasn't proved the address is its own (a verified email, or a Google\nsign-in) sees none, as anyone can sign up with an address and the list\nnames each invitation's organization; their emailed links still work.",
+        "description": "The invitations sent to the signed-in account's address. An account\nthat hasn't proved the address is its own (a verified email, or a Google\nsign-in) sees none, as anyone can sign up with an address and the list\nnames each invitation's organization and who sent it; their emailed links\nstill work.",
         "operationId": "getV2List pending invitations for current user",
         "responses": {
           "200": {
@@ -13469,8 +13511,32 @@
               }
             }
           },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13499,8 +13565,32 @@
         ],
         "responses": {
           "204": { "description": "Successful Response" },
+          "400": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13542,7 +13632,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
-          "403": { "description": "The organization isn't taking new members" },
+          "403": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "404": { "description": "No invitation has this token" },
           "422": {
             "description": "Validation Error",
@@ -17912,6 +18009,14 @@
           },
           "403": { "description": "Not a member of this organization" },
           "404": { "description": "Invitation not found in this organization" },
+          "409": {
+            "description": "Refused, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -37527,6 +37632,35 @@
         "title": "InvitationDetailsResponse",
         "description": "An invitation as its link shows it to a signed-in account. An account\nit wasn't sent to gets only the organization's name and, partly hidden,\nthe address it went to; the rest is None for it."
       },
+      "InvitationRefusal": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "type": "string",
+            "enum": [
+              "already_accepted",
+              "revoked",
+              "expired",
+              "no_longer_available",
+              "sent_to_another_address",
+              "email_not_proven",
+              "already_a_member",
+              "too_many_organizations",
+              "not_open_to_account",
+              "no_plan",
+              "no_free_seat",
+              "sender_may_not_give_role",
+              "personal_organization"
+            ],
+            "title": "Code",
+            "description": "`no_plan`: the organization's plan has ended, was canceled or was never set up. `no_free_seat`: its plan's seats are all taken. `sender_may_not_give_role`: whoever sent it can't give that role any more. `not_open_to_account`: organizations aren't on for this account."
+          }
+        },
+        "type": "object",
+        "required": ["detail", "code"],
+        "title": "InvitationRefusal",
+        "description": "The body of a refused answer. One that isn't found is a plain 404."
+      },
       "InvitationResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -51290,6 +51424,11 @@
           "is_billing_manager": {
             "type": "boolean",
             "title": "Is Billing Manager"
+          },
+          "invited_by": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By",
+            "description": "Who sent it, as its email and its link name them: name, else email. None once their account is gone."
           },
           "expires_at": {
             "type": "string",
