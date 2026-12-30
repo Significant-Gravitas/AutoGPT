@@ -49,7 +49,7 @@ function FoundTeam({ team, org }: FoundTeamProps) {
 
   return (
     <main className={MAIN_CLASS}>
-      <OrganizationTabTitle page={team.name} otherwise={team.name} />
+      <OrganizationTabTitle page="All teams" otherwise="Teams" />
       <span className="flex size-12 items-center justify-center rounded-2xl border border-border-base bg-surface shadow-sm">
         <Icon icon={Building03Icon} size={22} tone="secondary" />
       </span>
