@@ -20,6 +20,7 @@ from ._config import (
     NewItemsInput,
     NewItemsOutput,
     facebook_credentials_field,
+    handled_ids_field,
 )
 from ._oauth import FacebookScope
 from ._scan import NewestFirst
@@ -180,6 +181,7 @@ class FacebookGetNewConversationsBlock(Block):
         credentials: FacebookCredentialsInput = facebook_credentials_field(
             FacebookScope.MESSAGING, FacebookScope.MANAGE_METADATA
         )
+        handled_ids: list[str] = handled_ids_field("message_id")
 
     class Output(NewItemsOutput):
         conversations: list[MessengerConversation] = SchemaField(

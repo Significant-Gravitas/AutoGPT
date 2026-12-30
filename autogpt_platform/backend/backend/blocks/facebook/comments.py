@@ -35,6 +35,7 @@ from ._config import (
     NewItemsInput,
     NewItemsOutput,
     facebook_credentials_field,
+    handled_ids_field,
 )
 from ._oauth import FacebookScope
 from ._scan import NewestFirst
@@ -157,6 +158,7 @@ class FacebookGetNewCommentsBlock(Block):
             ge=1,
             le=500,
         )
+        handled_ids: list[str] = handled_ids_field("comment_id")
 
     class Output(NewItemsOutput):
         comments: list[FacebookComment] = SchemaField(

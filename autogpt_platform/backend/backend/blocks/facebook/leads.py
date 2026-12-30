@@ -22,6 +22,7 @@ from ._config import (
     NewItemsInput,
     NewItemsOutput,
     facebook_credentials_field,
+    handled_ids_field,
 )
 from ._oauth import FacebookScope
 
@@ -144,6 +145,7 @@ class FacebookGetNewLeadsBlock(Block):
             default="",
             advanced=False,
         )
+        handled_ids: list[str] = handled_ids_field("lead_id")
 
     class Output(NewItemsOutput):
         leads: list[FacebookLead] = SchemaField(description="New leads, oldest first")

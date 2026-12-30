@@ -70,6 +70,16 @@ def facebook_page_field() -> str:
     )
 
 
+def handled_ids_field(output: str) -> list[str]:
+    """`output` is the block's output whose IDs it can leave out."""
+    return SchemaField(
+        description=f"The `{output}` of each one that was handled already, to leave "
+        "it out. For a run that stopped before it could save its checkpoint",
+        default_factory=list,
+        advanced=True,
+    )
+
+
 class NewItemsInput(BlockSchemaInput):
     """What every block that returns only what is new asks for."""
 
@@ -90,13 +100,6 @@ class NewItemsInput(BlockSchemaInput):
         default=24,
         ge=1,
         le=MAX_FIRST_CHECK_HOURS,
-    )
-    handled_ids: list[str] = SchemaField(
-        description="The `lead_id`, `comment_id` or `message_id` of each one that was "
-        "handled already, to leave it out. For a run that stopped before it could "
-        "save its checkpoint",
-        default_factory=list,
-        advanced=True,
     )
     page: str = facebook_page_field()
 
