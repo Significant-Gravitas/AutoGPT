@@ -111,7 +111,10 @@ beforeEach(() => {
   asked = [];
   server.use(
     http.get(`${EXPERT_URL}/routines`, () =>
-      HttpResponse.json({ routines: [], permissions: MEMBER }),
+      HttpResponse.json({
+        routines: [{ id: "posts", title: "Posts check", enabled: true }],
+        permissions: MEMBER,
+      }),
     ),
     http.get(`${EXPERT_URL}/runs`, ({ request }) => {
       const params = new URL(request.url).searchParams;
@@ -207,7 +210,6 @@ describe("The Runs tab of a team's expert", () => {
   });
 
   it("shows only the runs of one routine, then all", async () => {
-    runs = [run("a")];
     renderPage("?tab=runs&routine=posts");
     expect(await screen.findByText("Only “Posts check”")).toBeDefined();
     expect(asked.some((params) => params.get("routine_id") === "posts")).toBe(
