@@ -145,7 +145,7 @@ describe("The tab No plan", () => {
     const [kai, mira] = rows.map((row) => within(row));
     expect(kai.getByText("Kai Moreno")).toBeDefined();
     expect(kai.getAllByText("No organization yet")).not.toHaveLength(0);
-    expect(kai.getByText("Testing team pages")).toBeDefined();
+    expect(kai.getAllByText("Testing team pages")).not.toHaveLength(0);
     expect(kai.getByText("Dec 8, 2026")).toBeDefined();
     expect(mira.getAllByText("Owns Oakline, no plan")).not.toHaveLength(0);
     // Nothing is asked for an account that a setup gave its access.
@@ -185,6 +185,10 @@ describe("The tab No plan", () => {
 
     expect(
       await screen.findByText("No account is on without a plan."),
+    ).toBeDefined();
+    expect(screen.queryByText(/^Organizations are on for these/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Turn on without a plan…" }),
     ).toBeDefined();
   });
 
@@ -284,7 +288,12 @@ describe("Turning organizations on without a plan", () => {
     accounts({
       email: MIRA.email,
       id: "mira",
-      organizations: [org("Oakline", "mira")],
+      organizations: [
+        { ...org("Oakline", "mira"), access_enabled: false },
+        { ...org("Paid", "mira", true), access_enabled: false },
+        org("Bare", "mira"),
+        org("Theirs", "somebody-else"),
+      ],
     });
     server.use(
       http.get(`${ACCESS}/users/mira`, () => HttpResponse.json(status())),
@@ -296,15 +305,23 @@ describe("Turning organizations on without a plan", () => {
     type(dialog, "Account email", MIRA.email);
     press(dialog, "Check");
     expect(
-      await dialog.findByText("Account made Mar 4, 2025 · owns Oakline"),
+      await dialog.findByText(
+        "Account made Mar 4, 2025 · owns Oakline, Paid, Bare",
+      ),
     ).toBeDefined();
     expect(dialog.getByText(`What ${MIRA.email} gets:`)).toBeDefined();
     expect(dialog.getByText("They can create an organization.")).toBeDefined();
+    // What goes on with the account, before the press.
     expect(
-      dialog.getByText(
-        "Oakline, which they own, has no plan. It can't invite anyone or run workflows.",
-      ),
-    ).toBeDefined();
+      dialog
+        .getAllByRole("listitem")
+        .slice(2)
+        .map((line) => line.textContent),
+    ).toEqual([
+      "Oakline, which they own, turns on too. It has no plan, so it can't invite anyone or run workflows.",
+      "Paid, which they own, turns on too.",
+      "Bare, which they own, has no plan, so it can't invite anyone or run workflows.",
+    ]);
     expect(turnOn).toHaveProperty("disabled", true);
     type(dialog, "Reason", " Demo ");
     fireEvent.click(turnOn);

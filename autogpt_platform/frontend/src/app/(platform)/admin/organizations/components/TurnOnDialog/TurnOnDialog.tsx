@@ -5,6 +5,7 @@ import {
   AvatarFallback,
   AvatarImage,
 } from "@/components/atoms/Avatar/Avatar";
+import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Input } from "@/components/atoms/Input/Input";
@@ -15,12 +16,9 @@ import { Mail01Icon } from "@hugeicons/core-free-icons";
 import { getDisplayName } from "../../../users/helpers";
 import { formatDay } from "../../dates";
 import { NOTE_MAX_LENGTH } from "../../plan";
+import { useShowEnd } from "../../useShowEnd";
 import { AddressField, CheckFailed } from "../AddressCheck/AddressField";
-import {
-  type CheckedAccount,
-  getOwned,
-  getOwnedWithoutPlan,
-} from "../AddressCheck/checkAddress";
+import { type CheckedAccount, getOwned } from "../AddressCheck/checkAddress";
 import { EffectLine } from "../EffectLine";
 import { useTurnOn } from "./useTurnOn";
 
@@ -35,6 +33,7 @@ interface Props {
 export function TurnOnDialog({ initialEmail, onSetUp, onClose }: Props) {
   const on = useTurnOn({ initialEmail, onClose });
   const { check, user } = on;
+  const endRef = useShowEnd<HTMLDivElement>(on.error);
 
   return (
     <Dialog
@@ -49,7 +48,10 @@ export function TurnOnDialog({ initialEmail, onSetUp, onClose }: Props) {
     >
       <Dialog.Content>
         {/* Keeps the account's address out of what clicks and replays record. */}
-        <div className="ph-no-capture flex flex-col gap-4 px-1 pb-1">
+        <div
+          ref={endRef}
+          className="ph-no-capture flex flex-col gap-4 px-1 pb-1"
+        >
           <AddressField
             id="turn-on-account"
             label="Account email"
@@ -79,7 +81,7 @@ export function TurnOnDialog({ initialEmail, onSetUp, onClose }: Props) {
               labelVariant="body"
               size="small"
               textSize="body-lg"
-              hint="Shown on the list"
+              hint="Needed. Shown on the list"
               placeholder="Testing team pages before the sale"
               autoComplete="off"
               maxLength={NOTE_MAX_LENGTH}
@@ -167,8 +169,6 @@ function NoAccount() {
 // True until creating an organization needs a plan: then they can only ask for
 // one.
 function WhatTheyGet({ account }: { account: CheckedAccount }) {
-  const withoutPlan = getOwnedWithoutPlan(account);
-
   return (
     <div className="flex flex-col gap-2">
       <Text variant="body" tone="secondary" className="break-words">
@@ -179,12 +179,24 @@ function WhatTheyGet({ account }: { account: CheckedAccount }) {
         <EffectLine isNot>
           {"It has no plan, so it can't invite anyone or run workflows."}
         </EffectLine>
-        {withoutPlan.map((org) => (
-          <EffectLine key={org.org_id} isNot>
-            {`${org.name}, which they own, has no plan. It can't invite anyone or run workflows.`}
-          </EffectLine>
-        ))}
+        {getOwned(account).map((org) => {
+          const line = describeOwned(org);
+          return line ? (
+            <EffectLine key={org.org_id} isNot={org.plan === null}>
+              {line}
+            </EffectLine>
+          ) : null;
+        })}
       </ul>
     </div>
   );
+}
+
+// Turning the account on turns on what it owns too.
+function describeOwned({ name, plan, access_enabled: isOn }: OrgPlanSummary) {
+  const nothing = "so it can't invite anyone or run workflows.";
+  if (plan) return isOn ? null : `${name}, which they own, turns on too.`;
+  return isOn
+    ? `${name}, which they own, has no plan, ${nothing}`
+    : `${name}, which they own, turns on too. It has no plan, ${nothing}`;
 }
