@@ -191,7 +191,7 @@ export function AppSidebar(props: Props) {
   const workspaceLinks = [
     {
       name: expertsLabels.name,
-      href: "/team",
+      href: "/experts",
       icon: AddTeamIcon,
       tourTarget: "team" as const,
     },

@@ -15,7 +15,7 @@ const PAGE_SIZE = 50;
 export function useWaitingSetups() {
   const query = useQuery({
     queryKey: [...getGetAdminListWaitingCustomerSetupsQueryKey(), "all"],
-    queryFn: loadAll,
+    queryFn: ({ signal }) => loadWaitingSetups(signal),
     staleTime: 0,
   });
 
@@ -27,7 +27,8 @@ export function useWaitingSetups() {
   };
 }
 
-async function loadAll({ signal }: { signal: AbortSignal }) {
+/** As the server has them now. */
+export async function loadWaitingSetups(signal?: AbortSignal) {
   // By id: a setup saved meanwhile moves the last of a page onto the next.
   const setups = new Map<string, PendingCustomerSetup>();
   for (let page = 1; ; page += 1) {

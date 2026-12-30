@@ -11,6 +11,7 @@ import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
   answers,
   EMAIL,
+  expectPrivate,
   findDialog,
   openRecord,
   ORGANIZATION,
@@ -25,7 +26,7 @@ import {
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 
 async function openChange(setup = SETUP) {

@@ -32,7 +32,7 @@ export function ReviewStep({ customer }: { customer: SetUpCustomerState }) {
           type="button"
           size="small"
           loading={customer.isSending}
-          disabled={!customer.isBuyerSettled}
+          disabled={!customer.isBuyerSettled || !customer.canReview}
           onClick={customer.save}
         >
           {name && fitsButton(name) ? `Set up ${name}` : "Set up this customer"}

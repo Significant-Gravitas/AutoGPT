@@ -5,7 +5,7 @@ import {
   usePutAdminEnableOrganizationAccess,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
@@ -20,7 +20,7 @@ interface Args {
 }
 
 export function useTurnOn({ initialEmail, onClose }: Args) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const { mutateAsync } = usePutAdminEnableOrganizationAccess();

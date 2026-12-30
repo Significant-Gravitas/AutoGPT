@@ -1,11 +1,11 @@
 "use client";
 
-import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useStaffToast } from "../../useStaffToast";
 
 /** Copies the message staff send the buyer themselves, as AutoGPT emails
  * nobody. */
 export function useCopyMessage() {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
 
   return async function copyMessage(message: string, email: string) {
     try {

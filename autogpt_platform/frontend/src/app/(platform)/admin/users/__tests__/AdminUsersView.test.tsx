@@ -328,6 +328,7 @@ describe("/admin/users", () => {
           title: `Organizations are on for ${ALEX.email}`,
           description: "The team organization they own is on too: Acme Inc.",
           variant: "success",
+          isPrivate: true,
         }),
       ),
     );
@@ -361,6 +362,7 @@ describe("/admin/users", () => {
         title: `Organizations are off for ${ALEX.email}`,
         description: expect.stringMatching(/still waiting for this address/),
         variant: "success",
+        isPrivate: true,
       }),
     );
   });

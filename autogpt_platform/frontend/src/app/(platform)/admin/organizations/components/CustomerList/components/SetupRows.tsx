@@ -1,7 +1,7 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import type { SetupFix } from "../../CustomerSetups/states";
+import { getSetupName, type SetupFix } from "../../CustomerSetups/states";
 import { matchesSearch, type SetupTabID, TABS } from "../helpers";
 import { CustomerRow } from "./CustomerRow";
 import { FailedRow, ListHeader, LoadingRows, MoreRow } from "./ListParts";
@@ -37,8 +37,7 @@ export function SetupRows({
   const isSearching = search.trim() !== "";
   const found = (setups ?? []).filter(
     (setup) =>
-      !isSearching ||
-      matchesSearch(search, setup.organization_name, setup.email),
+      !isSearching || matchesSearch(search, getSetupName(setup), setup.email),
   );
 
   return (

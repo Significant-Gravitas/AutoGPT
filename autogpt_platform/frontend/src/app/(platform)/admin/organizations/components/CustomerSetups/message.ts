@@ -169,5 +169,7 @@ function signOff(staff: User | null) {
 /** What the member of staff goes by: "Dana". */
 export function getStaffName(staff: User | null) {
   const { preferred_name: preferred, name } = staff?.user_metadata ?? {};
-  return preferred?.trim() || name?.trim().split(/\s+/)[0] || null;
+  const first = preferred?.trim() || name?.trim().split(/\s+/)[0];
+  // Some accounts have their email address for a name.
+  return first && !first.includes("@") ? first : null;
 }

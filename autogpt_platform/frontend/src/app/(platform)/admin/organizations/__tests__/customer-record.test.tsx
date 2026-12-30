@@ -12,6 +12,7 @@ import {
   accounts,
   answers,
   EMAIL,
+  expectPrivate,
   findDialog,
   ORGANIZATION,
   press,
@@ -23,7 +24,7 @@ import {
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 
 const ORGS = "*/api/admin/org-plans/orgs";

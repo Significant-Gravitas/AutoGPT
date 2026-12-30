@@ -18,12 +18,13 @@ import {
   SETUP,
   type,
   waiting,
+  expectPrivate,
 } from "./setups";
 
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 
 const ACCESS = "*/api/admin/org-access";
