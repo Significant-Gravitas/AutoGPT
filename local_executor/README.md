@@ -1218,14 +1218,6 @@ platform sees a new computer, and each chat that was bound to the old one
 asks for its computer and folder again. See
 [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#machine-id).
 
-### How many commands run at once
-
-A computer runs at most 10 commands at once, counted across every chat that
-uses it. One more is turned away with a message that says so
-(`SHIM_OVERLOADED`, `details.reason` is `command_commands_limit`), so the chat
-can try again. Set another number with `max_concurrent_commands` in the config
-file or `AUTOGPT_SHIM_MAX_CONCURRENT_COMMANDS`.
-
 ### Recording design preview (disabled)
 
 Recording protocol and macOS capture code exist for design/testing, but the

@@ -1275,10 +1275,12 @@ async def test_concurrent_command_limit_rejects_without_queueing(tmp_path: Path)
     with patch.object(handler, "_execute", side_effect=execute):
         first_task = asyncio.create_task(handler.handle(_cmd_msg(argv=["one"])))
         await entered.wait()
-        async with asyncio.timeout(5):
-            second = await handler.handle(_cmd_msg(argv=["two"]))
-        release.set()
-        await first_task
+        try:
+            async with asyncio.timeout(5):
+                second = await handler.handle(_cmd_msg(argv=["two"]))
+        finally:
+            release.set()
+            await first_task
         third = await handler.handle(_cmd_msg(argv=["three"]))
 
     assert isinstance(second, ErrorMessage)
