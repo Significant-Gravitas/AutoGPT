@@ -9,7 +9,7 @@ import { TeamRow } from "@/components/molecules/TeamRow/TeamRow";
 import { useTeamExperts } from "@/services/experts/useTeamExperts";
 import type { Org, Team } from "@/services/org-team/store";
 import { ArrowDown01Icon, SquareLock01Icon } from "@hugeicons/core-free-icons";
-import { listNames } from "./helpers";
+import { listNames } from "@/services/experts/team-managers";
 
 interface Props {
   company: Org;

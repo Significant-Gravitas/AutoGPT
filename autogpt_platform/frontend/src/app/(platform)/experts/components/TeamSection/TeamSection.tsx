@@ -12,7 +12,7 @@ import { SECTION_INSET_CLASS } from "../../helpers";
 import { ExpertRowSkeleton } from "../ExpertRow/ExpertRowSkeleton";
 import { ExpertList, SectionHeading } from "../ExpertsSection";
 import { ExpertTeamCardSkeleton } from "../ExpertTeamCardSkeleton";
-import { whoManages } from "./helpers";
+import { whoManages } from "@/services/experts/team-managers";
 import { TeamExpertItem } from "./TeamExpertItem";
 import { TeamSwitch } from "./TeamSwitch";
 import type { TeamSectionState } from "./useTeamSection";

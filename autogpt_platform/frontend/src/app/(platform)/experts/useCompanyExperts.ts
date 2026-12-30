@@ -1,8 +1,10 @@
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useCompany } from "@/services/org-team/useCompany";
 import { useCompanyMember } from "@/services/org-team/useCompanyMember";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useState } from "react";
+import { describeOwn } from "./own-sentence";
 import { useTeamSection } from "./components/TeamSection/useTeamSection";
 
 /** More experts than this get a search on a phone. */
@@ -10,17 +12,19 @@ const MOST_WITHOUT_SEARCH = 8;
 
 interface Args {
   hiredCount: number;
-  /** The roster has answered. */
-  isLoaded: boolean;
+  /** The roster hasn't answered yet. */
+  isLoading: boolean;
 }
 
 /** What a company changes about the page: whose the experts are, rows on a
  *  phone, and what its plan still allows. */
-export function useCompanyExperts({ hiredCount, isLoaded }: Args) {
+export function useCompanyExperts({ hiredCount, isLoading }: Args) {
   const company = useCompany();
   const { member, isLoading: isRoleLoading } = useCompanyMember(
     company?.id ?? null,
   );
+  const allTeams = useOrgTeamStore((state) => state.teams);
+  const areTeamsLoaded = useOrgTeamStore((state) => state.isLoaded);
   const { isReadOnly } = useOrgPlanStatus();
   const breakpoint = useBreakpoint();
   const isPhone = breakpoint === "base" || breakpoint === "sm";
@@ -28,22 +32,27 @@ export function useCompanyExperts({ hiredCount, isLoaded }: Args) {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const teamSection = useTeamSection(company);
   const expertCount = hiredCount + teamSection.experts.length;
-  const canSearchRows = isRows && expertCount > MOST_WITHOUT_SEARCH;
+  // An open search keeps its button, also once it's needed no more.
+  const canSearchRows =
+    isRows && (isSearchOpen || expertCount > MOST_WITHOUT_SEARCH);
 
   return {
     company,
     teamSection,
-    // Only the owner can't leave. Whoever's role can't be read is warned.
-    ownSentence: isRoleLoading
-      ? null
-      : company && !member?.is_owner
-        ? `Only you can use these. They are deleted if you leave ${company.name}.`
-        : "Only you can use these.",
+    // Said once both are known: a person's role and their teams.
+    ownSentence:
+      company && !isRoleLoading && areTeamsLoaded
+        ? describeOwn({
+            company,
+            teams: allTeams.filter(({ orgId }) => orgId === company.id),
+            isOwner: member?.is_owner ?? null,
+          })
+        : null,
     isReadOnly,
     isRows,
     isSearchShown: isRows
       ? canSearchRows && isSearchOpen
-      : !company || !isLoaded || expertCount > 0,
+      : !company || isLoading || expertCount > 0,
     searchToggle: canSearchRows
       ? {
           isOpen: isSearchOpen,

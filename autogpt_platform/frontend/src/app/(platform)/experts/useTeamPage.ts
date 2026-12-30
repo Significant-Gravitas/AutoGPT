@@ -36,7 +36,7 @@ export function useTeamPage() {
   const schedules = schedulesQuery.data ?? [];
   const companyExperts = useCompanyExperts({
     hiredCount: hiredExperts.length,
-    isLoaded: expertsQuery.isSuccess,
+    isLoading: expertsQuery.isPending,
   });
 
   function schedulesForExpert(expert: Expert) {

@@ -15,7 +15,7 @@ import {
   PlayIcon,
   Wallet01Icon,
 } from "@hugeicons/core-free-icons";
-import type { TeamExpertActions } from "./useTeamExpertActions";
+import type { TeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
 interface Props {
   name: string;

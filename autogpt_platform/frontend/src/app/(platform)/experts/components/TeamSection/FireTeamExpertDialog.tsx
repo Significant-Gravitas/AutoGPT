@@ -10,7 +10,7 @@ import {
   FireExpertFooter,
   FireLine,
 } from "../FireExpertDialog/FireExpertDialogSections";
-import type { TeamExpertActions } from "./useTeamExpertActions";
+import type { TeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
 interface Props {
   expert: TeamExpert;

@@ -15,7 +15,7 @@ import { SetupStatus } from "../ExpertTeamCard/components/SetupStatus";
 import { describeShare } from "./helpers";
 import { FireTeamExpertDialog } from "./FireTeamExpertDialog";
 import { TeamExpertMenu } from "./TeamExpertMenu";
-import { useTeamExpertActions } from "./useTeamExpertActions";
+import { useTeamExpertActions } from "@/services/experts/useTeamExpertActions";
 
 interface Props {
   expert: TeamExpert;
