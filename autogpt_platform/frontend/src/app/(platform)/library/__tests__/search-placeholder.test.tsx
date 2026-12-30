@@ -32,3 +32,15 @@ test.each([
 
   expect(screen.getByPlaceholderText(words)).toBeDefined();
 });
+
+test("with organizations off it names none, whatever was open", () => {
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+  useOrgTeamStore.setState({
+    activeOrgID: ACME.id,
+    personalOrgID: PERSONAL.id,
+    orgs: [PERSONAL, ACME],
+  });
+  render(<LibrarySearchBar setSearchTerm={vi.fn()} />);
+
+  expect(screen.getByPlaceholderText("Search workflows")).toBeDefined();
+});

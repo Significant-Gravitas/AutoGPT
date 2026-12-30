@@ -23,7 +23,14 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { InsetHeaderTitle } from "../components/InsetHeaderTitle/InsetHeaderTitle";
 import { PlaceChip } from "../components/PlaceChip/PlaceChip";
 
@@ -115,6 +122,14 @@ function planIs(
       ...status,
     }),
   );
+}
+
+function addHomeScroller() {
+  const scroller = document.createElement("div");
+  scroller.dataset.slot = HOME_SCROLLER;
+  document.body.append(scroller);
+  onTestFinished(() => scroller.remove());
+  return scroller;
 }
 
 async function openSheet(name = "Acme") {
@@ -215,9 +230,7 @@ test("with organizations off there is no chip", () => {
 
 test("the chip goes as Home scrolls down, and comes back at its top", () => {
   openPage("/home");
-  const scroller = document.createElement("div");
-  scroller.dataset.slot = HOME_SCROLLER;
-  document.body.append(scroller);
+  const scroller = addHomeScroller();
 
   scroller.scrollTop = 200;
   fireEvent.scroll(scroller);
@@ -226,7 +239,6 @@ test("the chip goes as Home scrolls down, and comes back at its top", () => {
   scroller.scrollTop = 0;
   fireEvent.scroll(scroller);
   expect(screen.getByTestId("place-chip")).toBeDefined();
-  scroller.remove();
 });
 
 const SETTINGS = ["Acme settings", "/settings/organization?tab=members"];
@@ -285,7 +297,7 @@ test("picking a place in the sheet opens it", async () => {
   openPage("/library");
   const sheet = await openSheet();
   await userEvent.click(
-    within(sheet).getByRole("button", { name: /Northwind/ }),
+    within(sheet).getByRole("button", { name: /^Northwind/ }),
   );
 
   expect(useOrgTeamStore.getState().activeOrgID).toBe(NORTHWIND.id);
@@ -301,7 +313,7 @@ test("in your own place the chip and its sheet say Personal", async () => {
 
   expect(within(sheet).getByText("Just you")).toBeDefined();
   expect(within(sheet).queryByRole("link")).toBeNull();
-  expect(within(sheet).getByRole("button", { name: /Acme/ })).toBeDefined();
+  expect(within(sheet).getByRole("button", { name: /^Acme/ })).toBeDefined();
 });
 
 test("a personal organization goes by its own name until it is known whose it is, and the sheet asks", async () => {
@@ -330,12 +342,9 @@ test("somebody in two personal organizations isn't taken to be on their own, and
 });
 
 test("the chip isn't there on a Home that is already scrolled when the organizations load", () => {
-  const scroller = document.createElement("div");
-  scroller.dataset.slot = HOME_SCROLLER;
-  document.body.append(scroller);
+  const scroller = addHomeScroller();
   scroller.scrollTop = 200;
   openPage("/home");
 
   expect(screen.queryByTestId("place-chip")).toBeNull();
-  scroller.remove();
 });

@@ -8,11 +8,7 @@ import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { CreateOrganizationRow } from "../../OrganizationSwitcher/components/CreateOrganizationRow";
 import { OrganizationButtons } from "../../OrganizationSwitcher/components/OrganizationButtons";
 import { SwitchToList } from "../../OrganizationSwitcher/components/SwitchToList";
-import {
-  JUST_YOU,
-  type Person,
-  settingsLabel,
-} from "../../OrganizationSwitcher/helpers";
+import { JUST_YOU, type Person } from "../../OrganizationSwitcher/helpers";
 import { useOrganizationFacts } from "../../OrganizationSwitcher/useOrganizationFacts";
 import { useOrganizationPlaces } from "../../OrganizationSwitcher/useOrganizationPlaces";
 import { InitialAvatar } from "./InitialAvatar";
@@ -99,9 +95,7 @@ function OrganizationCard({ org, letters }: OrganizationCardProps) {
         </div>
         <OpenMark />
       </div>
-      <OrganizationButtons facts={facts}>
-        {settingsLabel(org.name)}
-      </OrganizationButtons>
+      <OrganizationButtons facts={facts} name={org.name} />
     </div>
   );
 }
