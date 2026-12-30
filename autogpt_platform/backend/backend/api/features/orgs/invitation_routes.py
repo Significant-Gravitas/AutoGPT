@@ -30,7 +30,7 @@ from .db import (
 )
 from .invitation_email import invitation_join_url, send_invitation_email
 from .invitation_limits import check_invitation_rate
-from .invitation_refusal import InvitationRefusedError, refused_with
+from .invitation_refusal import NOT_SENT, InvitationRefusedError, refused_with
 from .model import (
     CreateInvitationRequest,
     InvitationAcceptResponse,
@@ -144,6 +144,7 @@ org_router = APIRouter()
     "",
     summary="Create invitation",
     tags=["orgs", "invitations"],
+    responses=NOT_SENT,
 )
 async def create_invitation(
     org_id: str,
@@ -399,7 +400,7 @@ async def revoke_invitation(
         400: {"description": "Invitation was already accepted or revoked"},
         403: {"description": "Not a member of this organization"},
         404: {"description": "Invitation not found in this organization"},
-        **refused_with(409),
+        **NOT_SENT,
     },
 )
 async def resend_invitation(

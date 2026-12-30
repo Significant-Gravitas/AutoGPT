@@ -17922,6 +17922,14 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Not sent, with why",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitationNotSent" }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -18010,10 +18018,10 @@
           "403": { "description": "Not a member of this organization" },
           "404": { "description": "Invitation not found in this organization" },
           "409": {
-            "description": "Refused, with why",
+            "description": "Not sent, with why",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/InvitationRefusal" }
+                "schema": { "$ref": "#/components/schemas/InvitationNotSent" }
               }
             }
           },
@@ -37636,6 +37644,23 @@
         ],
         "title": "InvitationDetailsResponse",
         "description": "An invitation as its link shows it to a signed-in account. An account\nit wasn't sent to gets only the organization's name and, partly hidden,\nthe address it went to; the rest is None for it."
+      },
+      "InvitationNotSent": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "code": {
+            "anyOf": [
+              { "type": "string", "enum": ["no_plan", "no_free_seat"] },
+              { "type": "null" }
+            ],
+            "title": "Code",
+            "description": "Set when the organization's plan is the reason: it has ended, was canceled or was never set up, or its seats are all taken"
+          }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "InvitationNotSent",
+        "description": "The body when an invitation can't be sent, or sent again, as things are."
       },
       "InvitationRefusal": {
         "properties": {

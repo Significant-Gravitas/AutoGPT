@@ -15,7 +15,10 @@ from pydantic import BaseModel
 
 from backend.api.features.orgs import db as org_db
 from backend.api.features.orgs import invitation_routes, invitee_routes, seats
-from backend.api.features.orgs.invitation_refusal import InvitationRefusalCode
+from backend.api.features.orgs.invitation_refusal import (
+    InvitationNotSent,
+    InvitationRefusalCode,
+)
 from backend.api.features.orgs.rollout import COLLABORATION_REFUSED
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data.db import prisma
@@ -341,6 +344,22 @@ async def test_a_member_without_a_seat_to_give_is_told_the_same_code(
         409,
         {"detail": SEATS_TAKEN, "code": "no_free_seat"},
     )
+
+
+async def test_an_invitation_not_sent_for_another_reason_has_no_code(
+    api: httpx.AsyncClient, invited: Invited
+) -> None:
+    refused = await api.post(
+        f"/api/orgs/{invited.org_id}/invitations",
+        json={"email": f"{invited.owner.user_id}@example.com"},
+        headers=invited.owner.headers(invited.org_id, invited.general),
+    )
+
+    assert (refused.status_code, refused.json()) == (
+        409,
+        {"detail": "This user is already a member"},
+    )
+    assert InvitationNotSent.model_validate(refused.json()).code is None
 
 
 async def test_the_list_of_ones_invitations_names_who_sent_each(
