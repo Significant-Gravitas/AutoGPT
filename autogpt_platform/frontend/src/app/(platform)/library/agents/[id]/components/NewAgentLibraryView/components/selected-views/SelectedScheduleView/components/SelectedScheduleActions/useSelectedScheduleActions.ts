@@ -17,7 +17,7 @@ import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-sc
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { getBuilderHref } from "@/services/org-team/builder";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { refetchSchedulesAfterDelete } from "../../../../../helpers";
 
 interface UseSelectedScheduleActionsProps {
@@ -40,8 +40,9 @@ export function useSelectedScheduleActions({
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const organizationId = schedule?.organization_id ?? agent.organization_id;
   const teamId = schedule?.team_id ?? agent.team_id;
-  // Run now runs in the schedule's organization, so its plan decides.
-  const { readOnlyReason } = useOrgPlanStatus(organizationId ?? null);
+  // Run now and an edit are work in the schedule's organization, so its plan
+  // decides.
+  const { offReason } = useOrgWork(organizationId ?? null);
 
   const deleteMutation = useDeleteV1DeleteExecutionSchedule({
     mutation: {
@@ -148,6 +149,6 @@ export function useSelectedScheduleActions({
     isDeleting: deleteMutation.isPending,
     handleRunNow,
     isRunning,
-    runNowBlockedReason: readOnlyReason,
+    offReason,
   };
 }

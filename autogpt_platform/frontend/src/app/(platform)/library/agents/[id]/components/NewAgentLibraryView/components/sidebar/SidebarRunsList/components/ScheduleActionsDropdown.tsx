@@ -23,7 +23,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
@@ -53,8 +53,8 @@ export function ScheduleActionsDropdown({
     schedule.organization_id ?? agent.organization_id ?? null;
   const teamId = schedule.team_id ?? agent.team_id ?? null;
   // Run now runs in the schedule's organization, so its plan decides.
-  const { readOnlyReason } = useOrgPlanStatus(organizationId);
-  const readOnlyReasonId = useId();
+  const { offReason } = useOrgWork(organizationId);
+  const offReasonID = useId();
 
   const [isDeleting, setIsDeleting] = useState(false);
   const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule({
@@ -152,12 +152,12 @@ export function ScheduleActionsDropdown({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {readOnlyReason ? (
+          {offReason ? (
             // Off, but kept in the menu's arrow-key order, unlike a disabled
             // item, so the reason is heard as well as seen.
             <DropdownMenuItem
               aria-disabled
-              aria-describedby={readOnlyReasonId}
+              aria-describedby={offReasonID}
               onClick={(e) => e.stopPropagation()}
               onSelect={(e) => e.preventDefault()}
             >
@@ -165,8 +165,8 @@ export function ScheduleActionsDropdown({
                 <Text variant="body" tone="disabled">
                   Run now
                 </Text>
-                <Text id={readOnlyReasonId} variant="small" tone="muted">
-                  {readOnlyReason}
+                <Text id={offReasonID} variant="small" tone="muted">
+                  {offReason}
                 </Text>
               </div>
             </DropdownMenuItem>

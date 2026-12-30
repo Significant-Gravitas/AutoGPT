@@ -2,7 +2,7 @@ import { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
-import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { ReadOnlyReasonTooltip } from "../../../../ReadOnlyReasonTooltip";
 import { AgentActionsDropdown } from "../../../AgentActionsDropdown";
 import { SelectedActionsWrap } from "../../../SelectedActionsWrap";
@@ -46,21 +46,21 @@ export function SelectedRunActions({
   const isRunning = run?.status === "RUNNING";
   const isRerunBusy = isRunningAgain || isOpeningRerunForm;
   // A rerun runs in the workflow's organization, so its plan decides.
-  const { readOnlyReason } = useOrgPlanStatus(agent?.organization_id ?? null);
+  const { offReason } = useOrgWork(agent?.organization_id ?? null);
 
   if (!run || !agent) return null;
 
   return (
     <SelectedActionsWrap>
       {canRunManually && !isRunning ? (
-        <ReadOnlyReasonTooltip reason={readOnlyReason}>
+        <ReadOnlyReasonTooltip reason={offReason}>
           <Button
             variant="icon"
             size="icon"
             aria-label="Rerun task"
-            withTooltip={!readOnlyReason}
+            withTooltip={!offReason}
             onClick={handleRunAgain}
-            disabled={isRerunBusy || readOnlyReason !== null}
+            disabled={isRerunBusy || offReason !== null}
           >
             {isRerunBusy ? (
               <LoadingSpinner size="small" />
