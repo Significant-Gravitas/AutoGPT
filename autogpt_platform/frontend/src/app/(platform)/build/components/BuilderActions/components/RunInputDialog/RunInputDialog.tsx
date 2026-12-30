@@ -91,7 +91,7 @@ function RunInputForm({
       >
         <Dialog.Content>
           <div
-            className="grid grid-cols-[1fr_auto] gap-10 p-1"
+            className="flex flex-col gap-6 p-1 lg:grid lg:grid-cols-[1fr_auto] lg:gap-10"
             data-id="run-input-dialog-content"
           >
             <div className="space-y-6">
@@ -148,7 +148,7 @@ function RunInputForm({
             </div>
 
             <div
-              className="flex flex-col items-end justify-start"
+              className="flex flex-col justify-start lg:items-end"
               data-id="run-input-actions-section"
             >
               {purpose === "run" && (
