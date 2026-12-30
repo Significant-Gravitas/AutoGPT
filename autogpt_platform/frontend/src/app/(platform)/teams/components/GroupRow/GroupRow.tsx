@@ -42,6 +42,8 @@ export function GroupRow({
 }: Props) {
   const canJoin = !team.is_member && !isPrivate(team);
 
+  const line = describeRow(team, orgName);
+
   return (
     <li
       aria-label={team.name}
@@ -91,12 +93,14 @@ export function GroupRow({
               {formatSize(team)}
             </Text>
           </div>
+          {/* A phone has no column for the workflows, so a team with nothing
+              written says them here. */}
           <Text
             variant="small"
             tone="secondary"
-            className="line-clamp-2 md:line-clamp-1"
+            className={line ? "line-clamp-2 md:line-clamp-1" : "md:hidden"}
           >
-            {describeRow(team, orgName)}
+            {line || formatWorkflows(team)}
           </Text>
         </div>
       </div>
