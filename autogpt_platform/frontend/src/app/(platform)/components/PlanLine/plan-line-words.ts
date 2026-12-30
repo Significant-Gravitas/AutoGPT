@@ -22,7 +22,7 @@ export function planLineSentence(
     case "run":
       return `${ended}. Runs start again when it's renewed.`;
     case "schedule":
-      return `Paused while ${orgName}'s plan is ended. It runs again by itself once the plan is renewed.`;
+      return `Paused because ${ended}. It runs again by itself once the plan is renewed.`;
     case "chat":
       return `${ended}. This chat is open to read, and everything is saved.`;
     case "connect":
