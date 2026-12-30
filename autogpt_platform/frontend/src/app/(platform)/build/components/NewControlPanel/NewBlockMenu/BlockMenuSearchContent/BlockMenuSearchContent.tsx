@@ -20,6 +20,7 @@ export const BlockMenuSearchContent = () => {
     searchLoading,
     handleAddLibraryAgent,
     handleAddMarketplaceAgent,
+    offReason,
     addingLibraryAgentId,
     addingMarketplaceAgentSlug,
   } = useBlockMenuSearchContent();
@@ -69,6 +70,7 @@ export const BlockMenuSearchContent = () => {
                   creator_name={data.creator}
                   number_of_runs={data.runs}
                   loading={addingMarketplaceAgentSlug === data.slug}
+                  offReason={offReason}
                   onClick={() =>
                     handleAddMarketplaceAgent({
                       creator_name: data.creator,

@@ -14,8 +14,7 @@ export function planLineSentence(
   if (plan.state === "canceled")
     return `${orgName}'s plan was canceled. Chats and workflows start again with a new plan.`;
 
-  const day = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";
-  const ended = `${orgName}'s plan ended${day}`;
+  const ended = whatStopped(plan, orgName);
   switch (place) {
     case "page":
       return `${ended}. It's read-only for now, and everything is saved.`;
@@ -28,4 +27,28 @@ export function planLineSentence(
     case "connect":
       return `${ended}, so nothing new can be connected until it's renewed. Removing still works.`;
   }
+}
+
+// What the builder holds that the server doesn't: changes to a saved workflow,
+// or a whole one that was never saved.
+export type UnsavedWork = "changes" | "workflow";
+
+// The builder's line while there is unsaved work. It stays in the browser for a
+// day, and what was never saved is only found again in the same tab.
+export function unsavedWorkSentence(
+  plan: OrgPlanResponse,
+  orgName: string,
+  unsaved: UnsavedWork,
+) {
+  const stopped = whatStopped(plan, orgName);
+  return unsaved === "changes"
+    ? `${stopped}, so your changes can't be saved. They stay in this browser for up to a day.`
+    : `${stopped}, so this workflow can't be saved. It stays in this tab for up to a day.`;
+}
+
+function whatStopped(plan: OrgPlanResponse, orgName: string) {
+  if (plan.state === "none") return `${orgName} has no plan yet`;
+  if (plan.state === "canceled") return `${orgName}'s plan was canceled`;
+  const day = plan.ends_at ? ` on ${formatPlanDay(plan.ends_at)}` : "";
+  return `${orgName}'s plan ended${day}`;
 }

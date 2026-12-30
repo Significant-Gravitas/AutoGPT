@@ -16,6 +16,7 @@ export const BlockMenuSearchBar: React.FC<BlockMenuSearchBarProps> = ({
   const {
     handleClear,
     inputRef,
+    offReason,
     localQuery,
     setLocalQuery,
     debouncedSetSearchQuery,
@@ -40,15 +41,18 @@ export const BlockMenuSearchBar: React.FC<BlockMenuSearchBarProps> = ({
       <BaseInput
         ref={inputRef}
         type="text"
-        value={localQuery}
+        value={offReason ? "" : localQuery}
+        disabled={offReason !== null}
         onChange={(e) => {
           setLocalQuery(e.target.value);
           debouncedSetSearchQuery(e.target.value);
         }}
-        placeholder={"Blocks, Workflows, Integrations or Keywords..."}
+        placeholder={
+          offReason ?? "Blocks, Workflows, Integrations or Keywords..."
+        }
         variant="bare"
       />
-      {localQuery.length > 0 && (
+      {!offReason && localQuery.length > 0 && (
         <Button
           variant="ghost"
           size="icon-xs"

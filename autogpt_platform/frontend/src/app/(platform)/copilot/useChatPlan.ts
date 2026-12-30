@@ -9,11 +9,13 @@ interface Args {
 
 // The plan that keeps an open chat from taking anything new, if one does.
 export function useChatPlan({ organizationID, needsPlan }: Args) {
-  const { stoppedPlan, orgName, isLoading } = useOrgWork(organizationID);
+  const { stoppedPlan, orgName, isLoading, offReason } =
+    useOrgWork(organizationID);
   const isOff =
     stoppedPlan !== null && (stoppedPlan.state === "ended" || needsPlan);
   return {
     isOff,
+    offReason: isOff ? offReason : null,
     hint: !isOff
       ? null
       : stoppedPlan.state === "ended"

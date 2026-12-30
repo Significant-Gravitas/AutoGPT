@@ -1,10 +1,15 @@
 import { PlanRenewalAction } from "@/app/(platform)/components/OrgPlanBanner/components/PlanRenewalAction/PlanRenewalAction";
 import { getBannerCopy } from "@/app/(platform)/components/OrgPlanBanner/helpers";
-import { planLineSentence } from "@/app/(platform)/components/PlanLine/plan-line-words";
+import {
+  planLineSentence,
+  unsavedWorkSentence,
+} from "@/app/(platform)/components/PlanLine/plan-line-words";
 import { PlanLink } from "@/app/(platform)/components/PlanLine/PlanLink";
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { Text } from "@/components/atoms/Text/Text";
 import { useOrgWork } from "@/services/org-team/useOrgWork";
+import { useUnsavedWork } from "../../../../hooks/useUnsavedWork";
 
 interface Props {
   organizationID: string | null;
@@ -27,7 +32,7 @@ export function BuilderPlanNotice({ organizationID, status }: Props) {
       <Text variant="small" tone="secondary" align="center">
         {stoppedPlan ? (
           <>
-            {planLineSentence(stoppedPlan, orgName, "page")}{" "}
+            <StoppedSentence plan={stoppedPlan} orgName={orgName} />{" "}
             <PlanLink plan={stoppedPlan} organizationID={organizationID} />
           </>
         ) : (
@@ -37,4 +42,17 @@ export function BuilderPlanNotice({ organizationID, status }: Props) {
       </Text>
     </div>
   );
+}
+
+interface StoppedSentenceProps {
+  plan: OrgPlanResponse;
+  orgName: string;
+}
+
+// Reads the canvas only while the plan has stopped.
+function StoppedSentence({ plan, orgName }: StoppedSentenceProps) {
+  const unsaved = useUnsavedWork();
+  return unsaved
+    ? unsavedWorkSentence(plan, orgName, unsaved)
+    : planLineSentence(plan, orgName, "page");
 }

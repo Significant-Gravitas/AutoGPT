@@ -66,14 +66,17 @@ vi.mock("@/lib/autogpt-server-api/context", () => {
   };
 });
 
-// IndexedDB does not exist in happy-dom
+// IndexedDB does not exist in happy-dom; `browser.draft` is what it holds.
+const browser = vi.hoisted(() => ({ draft: undefined as unknown }));
 vi.mock("@/lib/dexie/db", () => ({
   DRAFT_EXPIRY_MS: 24 * 60 * 60 * 1000,
   db: {
     drafts: {
       put: async () => undefined,
-      get: async () => undefined,
-      delete: async () => undefined,
+      get: async () => browser.draft,
+      delete: async () => {
+        browser.draft = undefined;
+      },
     },
   },
   cleanupExpiredDrafts: async () => 0,
@@ -130,6 +133,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  browser.draft = undefined;
   useNodeStore.getState().setNodes([]);
   useNodeStore.getState().setNodeCounter(0);
   useEdgeStore.getState().setEdges([]);
@@ -143,6 +147,8 @@ afterEach(() => {
 function openWorkflowInAcme(
   status: Partial<OrgPlanStatus>,
   answer?: () => RequestHandler,
+  // A workflow that was never saved has no address of its own.
+  searchParams = `?flowID=${GRAPH_ID}&flowVersion=1`,
 ) {
   workInAcme(planStatus(status));
   server.use(
@@ -157,7 +163,7 @@ function openWorkflowInAcme(
   render(
     <QueryClientProvider client={queryClient}>
       <NuqsTestingAdapter
-        searchParams={`?flowID=${GRAPH_ID}&flowVersion=1`}
+        searchParams={searchParams}
         hasMemory
         resetUrlUpdateQueueOnMount={false}
       >
@@ -205,6 +211,124 @@ test("once the plan ended, the builder says so, and what the server refuses is o
 
   // The reason stands where the button's name would, for a pointer and a key.
   act(() => button("Schedule Workflow").parentElement?.focus());
+  expect((await screen.findByRole("tooltip")).textContent).toBe(
+    "Read-only until Acme's plan is renewed",
+  );
+});
+
+const SAVED =
+  "Acme's plan ended on Jan 15. It's read-only for now, and everything is saved. Ask Dana to renew";
+const UNSAVED =
+  "Acme's plan ended on Jan 15, so your changes can't be saved. They stay in this browser for up to a day. Ask Dana to renew";
+
+function setFirstBlockInput(input: string) {
+  act(() => {
+    useNodeStore
+      .getState()
+      .updateNodeData(useNodeStore.getState().nodes[0].id, {
+        hardcodedValues: { input },
+      });
+  });
+}
+
+test("while the canvas has changes that aren't saved, the line says how long they stay", async () => {
+  openWorkflowInAcme({ state: "ended" });
+  const notice = await screen.findByTestId(
+    "builder-plan-notice",
+    undefined,
+    LOAD_WAIT,
+  );
+  await waitFor(() => expect(notice.textContent).toBe(SAVED));
+  await waitFor(() =>
+    expect(useGraphStore.getState().savedCanvas).not.toBeNull(),
+  );
+
+  setFirstBlockInput("changed");
+  await waitFor(() => expect(notice.textContent).toBe(UNSAVED));
+
+  setFirstBlockInput("hello");
+  await waitFor(() => expect(notice.textContent).toBe(SAVED));
+});
+
+const DRAFT = {
+  id: GRAPH_ID,
+  ownerId: USER_ID,
+  nodes: [],
+  edges: [],
+  graphSchemas: { input: null, credentials: null, output: null },
+  nodeCounter: 0,
+  flowVersion: 1,
+};
+
+async function openWithDraft() {
+  openWorkflowInAcme({ state: "ended" });
+  browser.draft = { ...DRAFT, savedAt: Date.now() - 60_000 };
+  await screen.findByText("Unsaved changes found", undefined, LOAD_WAIT);
+  const notice = await screen.findByTestId("builder-plan-notice");
+  await waitFor(() => expect(notice.textContent).toBe(UNSAVED));
+  return notice;
+}
+
+async function untilDraftBoxIsGone() {
+  await waitFor(() =>
+    expect(screen.queryByText("Unsaved changes found")).toBeNull(),
+  );
+}
+
+test("says so beside the box that found a draft, until it is discarded", async () => {
+  const notice = await openWithDraft();
+
+  fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+  await untilDraftBoxIsGone();
+  await waitFor(() => expect(notice.textContent).toBe(SAVED));
+});
+
+test("still says so once that box was closed without an answer", async () => {
+  const notice = await openWithDraft();
+
+  fireEvent.keyDown(document, { key: "Escape" });
+  await untilDraftBoxIsGone();
+  expect(notice.textContent).toBe(UNSAVED);
+});
+
+test("a workflow that was never saved stays in this tab, once it has a block", async () => {
+  openWorkflowInAcme({ state: "ended" }, undefined, "");
+  const notice = await screen.findByTestId(
+    "builder-plan-notice",
+    undefined,
+    LOAD_WAIT,
+  );
+  await waitFor(() => expect(notice.textContent).toBe(SAVED));
+
+  act(() => {
+    useNodeStore
+      .getState()
+      .addBlock(STORE_VALUE_BLOCK, { input: "hello" }, { x: 0, y: 0 });
+  });
+  await waitFor(() =>
+    expect(notice.textContent).toBe(
+      "Acme's plan ended on Jan 15, so this workflow can't be saved. It stays in this tab for up to a day. Ask Dana to renew",
+    ),
+  );
+});
+
+test("the chat with the builder, which the server wouldn't open, is off", async () => {
+  let opened = 0;
+  openWorkflowInAcme({ state: "ended" }, () =>
+    http.post("*/api/chat/sessions", () => {
+      opened += 1;
+      return HttpResponse.json({ detail: "refused" }, { status: 402 });
+    }),
+  );
+  await screen.findByTestId("builder-plan-notice", undefined, LOAD_WAIT);
+
+  const chat = button("Chat with builder");
+  expect(chat.disabled).toBe(true);
+  fireEvent.click(chat);
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(opened).toBe(0);
+
+  act(() => chat.parentElement?.focus());
   expect((await screen.findByRole("tooltip")).textContent).toBe(
     "Read-only until Acme's plan is renewed",
   );

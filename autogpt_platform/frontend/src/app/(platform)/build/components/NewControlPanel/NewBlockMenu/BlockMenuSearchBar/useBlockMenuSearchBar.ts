@@ -3,12 +3,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
 import { useShallow } from "zustand/react/shallow";
 import { getQueryClient } from "@/lib/react-query/queryClient";
+import { useBlockSearchOffReason } from "../hooks/useBlockSearchOffReason";
 import { getGetV2GetBuilderSuggestionsQueryKey } from "@/app/api/__generated__/endpoints/default/default";
 
 const SEARCH_DEBOUNCE_MS = 300;
 
 export const useBlockMenuSearchBar = () => {
   const inputRef = useRef<HTMLInputElement>(null);
+  const offReason = useBlockSearchOffReason();
   const [localQuery, setLocalQuery] = useState("");
   const { setSearchQuery, setSearchId, searchQuery } = useBlockMenuStore(
     useShallow((state) => ({
@@ -59,6 +61,7 @@ export const useBlockMenuSearchBar = () => {
   return {
     handleClear,
     inputRef,
+    offReason,
     localQuery,
     setLocalQuery,
     debouncedSetSearchQuery,
