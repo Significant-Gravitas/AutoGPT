@@ -15,7 +15,10 @@ import {
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 
 import { GrantCapability } from "../../../../helpers";
-import { keptIfNotEveryChange } from "../../../../keptVersion";
+import {
+  keptIfNotEveryChange,
+  sendChangesWords,
+} from "../../../../keptVersion";
 import type { TermsProps } from "./TeamTerms";
 
 const EVERY_CHANGE = "every-change";
@@ -77,7 +80,7 @@ export function TermsMenu({
       {kept.kind === "older" ? (
         <DropdownMenuItem onSelect={onSendChanges}>
           <Icon icon={ArrowUp02Icon} size={16} className="mr-2 shrink-0" />
-          Send them the changes since {kept.since}
+          {sendChangesWords(kept.since)}
         </DropdownMenuItem>
       ) : null}
       <DropdownMenuSeparator />

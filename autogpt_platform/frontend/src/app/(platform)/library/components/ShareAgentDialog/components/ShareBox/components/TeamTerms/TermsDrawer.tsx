@@ -7,7 +7,11 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { TeamChoice } from "@/components/molecules/TeamRow/TeamChoice";
 
 import { GrantCapability } from "../../../../helpers";
-import { keptIfNotEveryChange } from "../../../../keptVersion";
+import {
+  keptIfNotEveryChange,
+  sendChangesWords,
+} from "../../../../keptVersion";
+import { ChoiceGroup } from "../ChoiceGroup";
 import { ChoiceWords } from "../ChoiceWords";
 import type { TermsProps } from "./TeamTerms";
 
@@ -46,13 +50,10 @@ export function TermsDrawer({
       <Dialog.Content>
         <div className="flex flex-col gap-4">
           {head}
-          <div
-            role="radiogroup"
-            aria-label={`What ${names.inside} can do`}
-            className="flex flex-col rounded-xl border border-border-base p-1"
-          >
+          <ChoiceGroup aria-label={`What ${names.inside} can do`} actsAtOnce>
             <TeamChoice
               isSelected={capability === GrantCapability.Execute}
+              tabIndex={capability === GrantCapability.Execute ? 0 : -1}
               isDrawer={false}
               onSelect={() =>
                 choose(capability !== GrantCapability.Execute, () =>
@@ -64,6 +65,7 @@ export function TermsDrawer({
             </TeamChoice>
             <TeamChoice
               isSelected={capability === GrantCapability.View}
+              tabIndex={capability === GrantCapability.View ? 0 : -1}
               isDrawer={false}
               onSelect={() =>
                 choose(capability !== GrantCapability.View, () =>
@@ -73,7 +75,7 @@ export function TermsDrawer({
             >
               <ChoiceWords title="Can view" line="Look inside. No running." />
             </TeamChoice>
-          </div>
+          </ChoiceGroup>
           {kept.kind === "unknown" ? null : (
             <div className="flex flex-col gap-1.5">
               <Text
@@ -84,13 +86,10 @@ export function TermsDrawer({
               >
                 When this workflow changes
               </Text>
-              <div
-                role="radiogroup"
-                aria-labelledby="terms-when-it-changes"
-                className="flex flex-col rounded-xl border border-border-base p-1"
-              >
+              <ChoiceGroup aria-labelledby="terms-when-it-changes" actsAtOnce>
                 <TeamChoice
                   isSelected={!getsEveryChange}
+                  tabIndex={!getsEveryChange ? 0 : -1}
                   isDrawer={false}
                   onSelect={() =>
                     choose(getsEveryChange, () => onChangeKept(false))
@@ -103,6 +102,7 @@ export function TermsDrawer({
                 </TeamChoice>
                 <TeamChoice
                   isSelected={getsEveryChange}
+                  tabIndex={getsEveryChange ? 0 : -1}
                   isDrawer={false}
                   onSelect={() =>
                     choose(!getsEveryChange, () => onChangeKept(true))
@@ -113,7 +113,7 @@ export function TermsDrawer({
                     line="As soon as it is saved, even half-finished."
                   />
                 </TeamChoice>
-              </div>
+              </ChoiceGroup>
             </div>
           )}
           <div className="flex flex-col gap-2">
@@ -124,7 +124,7 @@ export function TermsDrawer({
                 onClick={() => choose(true, onSendChanges)}
                 className="w-full"
               >
-                Send them the changes since {kept.since}
+                {sendChangesWords(kept.since)}
               </Button>
             ) : null}
             <Button

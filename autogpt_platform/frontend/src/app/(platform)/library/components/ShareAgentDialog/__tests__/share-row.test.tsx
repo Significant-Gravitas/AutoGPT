@@ -16,6 +16,7 @@ import {
   seedPerson,
   sharedWith,
   ShareServer,
+  version,
 } from "./share-place";
 
 vi.mock("@/components/molecules/Dialog/Dialog", async () => ({
@@ -179,6 +180,38 @@ describe("what the menu offers", () => {
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Can run" }));
     await waitFor(() => expect(acme.shares).toHaveLength(1));
     expect(acme.shares[0]).toMatchObject({ graph_version: 2 });
+  });
+
+  it("names no day for a version too old for the workflow's history", async () => {
+    acme.versions = [version(60, day(12, 20), { is_active: true })];
+    openBox();
+    await openTerms("Sales");
+
+    expect(
+      await screen.findByRole("menuitemradio", {
+        name: "Sales keeps it as it was earlier",
+        checked: true,
+      }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("menuitem", { name: "Send them the changes" }),
+    ).toBeDefined();
+  });
+
+  it("only moves with the arrow keys on a phone, where a choice acts at once", async () => {
+    window.innerWidth = 390;
+    openBox();
+    await openTerms("Sales");
+    const picked = await screen.findByRole("radio", { name: /^Can view/ });
+    const other = screen.getByRole("radio", { name: /^Can run/ });
+
+    picked.focus();
+    fireEvent.keyDown(picked, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(other);
+    expect(acme.shares).toEqual([]);
+
+    fireEvent.click(other);
+    await waitFor(() => expect(acme.shares).toHaveLength(1));
   });
 
   it("doesn't name a private team the person can't see", async () => {
