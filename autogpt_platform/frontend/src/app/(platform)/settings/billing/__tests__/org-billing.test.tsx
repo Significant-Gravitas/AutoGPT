@@ -88,6 +88,14 @@ function spendOf(...teams: TeamSpend[]): OrgSpend {
 const SPEND = spendOf(usedBy("Sales", 100_000), usedBy("Platform", 77_000));
 // The plan's last day is today, which ends in six hours.
 const LAST_HOURS = new Date("2026-12-24T00:00:00Z");
+const JUST_PASSED = new Date(TODAY.getTime() - 60_000);
+
+function dollars(cents: number) {
+  return (cents / 100).toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+  });
+}
 
 const ENDED = {
   state: "ended",
@@ -301,6 +309,13 @@ describe("An organization's plan, for those who look after it", () => {
       { ends_at: LAST_HOURS },
       "Enough for the rest of the plan at this pace",
     ],
+    [
+      "the plan's end has just passed",
+      1_000,
+      SPEND,
+      { ends_at: JUST_PASSED },
+      "Less than a day at this pace",
+    ],
   ];
   it.each(BALANCES)(
     "says how long the credits last when %s",
@@ -315,7 +330,7 @@ describe("An organization's plan, for those who look after it", () => {
       });
       await waitFor(async () => {
         const [amount, said = null] = await fact("Credits left");
-        expect(amount).toMatch(/^\$/);
+        expect(amount).toBe(dollars(credits));
         expect(said).toBe(line);
       });
     },

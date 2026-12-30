@@ -36,7 +36,8 @@ export function balanceLine({ balanceCents, pace, plan, now }: BalanceArgs) {
     plan.state === "active" && plan.ends_at
       ? (new Date(plan.ends_at).getTime() - now.getTime()) / DAY_MS
       : null;
-  if (planDaysLeft !== null && daysLeft >= planDaysLeft)
+  // None left once the end has passed and the plan wasn't read again yet.
+  if (planDaysLeft !== null && planDaysLeft > 0 && daysLeft >= planDaysLeft)
     return "Enough for the rest of the plan at this pace";
   if (daysLeft < 1) return "Less than a day at this pace";
   return `About ${roughSpan(Math.round(daysLeft))} at this pace`;
