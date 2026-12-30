@@ -38,6 +38,7 @@ class TestConnectIntegrationTool:
                     user_id=_TEST_USER_ID,
                     session=session,
                     provider=" GitHub ",
+                    scopes=["workflow"],
                     for_shell=True,
                 )
             # An expected limit of the shell, not a failed call.
@@ -49,6 +50,8 @@ class TestConnectIntegrationTool:
             assert "enable a cloud sandbox" in result.message
             assert "E2B_API_KEY" not in result.message
             credentials.assert_not_awaited()
+            # No card was shown, so the scopes it named never reach a command
+            # of a cloud sandbox this chat gets later.
             session.messages.extend(
                 [
                     _connect_call('{"provider": "github", "scopes": ["read:org"]}'),
@@ -63,7 +66,6 @@ class TestConnectIntegrationTool:
                     ),
                 ]
             )
-            set_execution_context(_TEST_USER_ID, session, sandbox=Mock())
             assert requested_scopes(session)["github"] == {"repo", "read:org"}
         finally:
             set_execution_context(None, None)
@@ -72,7 +74,7 @@ class TestConnectIntegrationTool:
     @pytest.mark.parametrize(
         ("sandbox", "options"),
         [(None, {}), (Mock(), {"for_shell": True})],
-        ids=["standalone-without-shell", "cloud-shell"],
+        ids=["standalone-without-shell", "cloud-or-local-pc-shell"],
     )
     async def test_github_setup_card(self, sandbox, options):
         session = make_session(user_id=_TEST_USER_ID)
@@ -86,21 +88,6 @@ class TestConnectIntegrationTool:
                     user_id=_TEST_USER_ID, session=session, provider="github", **options
                 )
             assert isinstance(result, SetupRequirementsResponse)
-            assert json.loads(result.model_dump_json())["for_shell"] is (
-                sandbox is not None
-            )
-            if sandbox is not None:
-                session.messages.extend(
-                    [
-                        _connect_call('{"provider": "github", "for_shell": true}'),
-                        ChatMessage(
-                            role="tool",
-                            tool_call_id="call-1",
-                            content=result.model_dump_json(),
-                        ),
-                    ]
-                )
-                assert requested_scopes(session)["github"] == {"repo"}
             assert result.setup_info.agent_id == "connect_github"
         finally:
             set_execution_context(None, None)
@@ -244,104 +231,27 @@ def _connect_call(
 
 
 class TestRequestedScopes:
-    @pytest.mark.parametrize(
-        ("tool", "shell", "result", "expected"),
-        [
-            ("tool:connect_integration", True, "setup_requirements", "workflow"),
-            (" TOOL:Connect_Integration ", True, "setup_requirements", "workflow"),
-            ("tool:connect_integration", False, "setup_requirements", "read:org"),
-            ("tool:connect_integration", False, "description", "read:org"),
-            ("tool:connect_integration", True, "error", "read:org"),
-            ("tool:other", True, "setup_requirements", "read:org"),
-        ],
-    )
-    def test_baseline_shell_setup_uses_the_dispatched_card(
-        self, tool, shell, result, expected
-    ):
-        session = make_session("user-1", guide_read=False, library_check=False)
-        session.messages.extend(
-            [
-                _connect_call('{"provider":"github","scopes":["read:org"]}'),
-                _connect_call(
-                    json.dumps(
-                        {
-                            "id": tool,
-                            "input": {
-                                "provider": "github",
-                                **({"for_shell": True} if shell else {}),
-                                "scopes": ["workflow"],
-                            },
-                        }
-                    ),
-                    name="run_capability",
-                    call_id="shell",
-                ),
-                ChatMessage(
-                    role="tool",
-                    tool_call_id="shell",
-                    content=json.dumps({"type": result}),
-                ),
-            ]
-        )
-        assert requested_scopes(session)["github"] == {"repo", expected}
-
     def test_no_connect_call_asks_for_nothing(self):
         session = make_session("user-1", guide_read=False, library_check=False)
         assert requested_scopes(session) == {}
         assert requested_scopes(None) == {}
 
-    @pytest.mark.parametrize(
-        "name", ["connect_integration", "mcp__copilot__connect_integration"]
-    )
-    def test_saved_legacy_card_survives_new_standalone_setup(self, name):
+    @pytest.mark.parametrize("result", ["setup_requirements", "no_results", "error"])
+    def test_only_a_shell_refusal_is_left_out(self, result):
         session = make_session("user-1", guide_read=False, library_check=False)
         session.messages.extend(
             [
-                _connect_call(
-                    '{"provider":"github","scopes":["workflow"]}',
-                    name=name,
-                    call_id="old",
-                ),
+                _connect_call('{"provider": "github", "scopes": ["read:org"]}'),
                 ChatMessage(
                     role="tool",
-                    tool_call_id="old",
-                    content='{"type":"setup_requirements"}',
-                ),
-                _connect_call(
-                    '{"provider":"github","scopes":["read:org"]}',
-                    name=name,
-                    call_id="new",
-                ),
-                ChatMessage(
-                    role="tool",
-                    tool_call_id="new",
-                    content='{"type":"setup_requirements","for_shell":false}',
+                    tool_call_id="call-1",
+                    content=json.dumps(
+                        {"type": result, "message": "not shell_without_network"}
+                    ),
                 ),
             ]
         )
-        assert requested_scopes(session)["github"] == {"repo", "workflow"}
-        session.messages = session.messages[-2:]
-        assert requested_scopes(session) == {}
-
-    def test_sdk_standalone_card_preserves_prior_shell_scopes(self):
-        session = make_session("user-1", guide_read=False, library_check=False)
-        for call_id, options in [
-            ("shell", {"for_shell": True, "scopes": ["workflow"]}),
-            ("account", {"scopes": ["read:org"]}),
-        ]:
-            session.messages.extend(
-                [
-                    _connect_call(
-                        json.dumps({"provider": "github", **options}), call_id=call_id
-                    ),
-                    ChatMessage(
-                        role="tool",
-                        tool_call_id=call_id,
-                        content='{"type":"setup_requirements"}',
-                    ),
-                ]
-            )
-        assert requested_scopes(session)["github"] == {"repo", "workflow"}
+        assert requested_scopes(session) == {"github": frozenset({"repo", "read:org"})}
 
     def test_scopes_include_the_provider_defaults(self):
         # The card is built from defaults + requested, so the sandbox must be too.

@@ -4376,7 +4376,7 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interview", [False, True])
-async def test_github_guidance_only_for_a_turn_with_a_shell(interview):
+async def test_an_isolated_shell_is_explained_only_where_there_is_one(interview):
     turn = await _run_baseline_turn(
         _baseline_session("Clone a repository"),
         first_block=None,
@@ -4389,15 +4389,12 @@ async def test_github_guidance_only_for_a_turn_with_a_shell(interview):
             ),
         ],
     )
-    assert "gh auth status" not in turn.model_input()
     assert ("enable a cloud sandbox" in turn.model_input()) is not interview
     assert "E2B_API_KEY" not in turn.model_input()
 
 
 @pytest.mark.asyncio
-async def test_github_guidance_for_a_turn_with_a_cloud_sandbox():
-    """With a cloud sandbox the model is told how to use gh and connect GitHub
-    for the shell, never that the shell has no network."""
+async def test_a_cloud_sandbox_is_not_called_isolated():
     turn = await _run_baseline_turn(
         _baseline_session("Clone a repository"),
         first_block=None,
@@ -4414,8 +4411,6 @@ async def test_github_guidance_for_a_turn_with_a_cloud_sandbox():
             ),
         ],
     )
-    assert "gh auth status" in turn.model_input()
-    assert '"for_shell": true' in turn.model_input()
     assert "This shell has no network access" not in turn.model_input()
     assert "enable a cloud sandbox" not in turn.model_input()
 

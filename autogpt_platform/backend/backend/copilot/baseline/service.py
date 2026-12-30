@@ -135,7 +135,6 @@ from backend.copilot.pending_messages import (
 )
 from backend.copilot.permissions import allowed_providers, denied_tool_names
 from backend.copilot.prompting import (
-    GITHUB_SHELL_NOTES,
     ISOLATED_SHELL_NOTES,
     SHARED_TOOL_NOTES,
     approval_mode_supplement,
@@ -2475,13 +2474,11 @@ async def stream_chat_completion_baseline(
         # the ~20KB guide warm for the whole session.  Empty string for
         # non-builder sessions keeps the cross-user cache hot.
         builder_session_suffix = await build_builder_system_prompt_suffix(session)
-        shell_notes = (
-            GITHUB_SHELL_NOTES if e2b_sandbox is not None else ISOLATED_SHELL_NOTES
-        )
         system_prompt = (
             base_system_prompt
             + SHARED_TOOL_NOTES
-            + ("" if interview else shell_notes)
+            # An interview has no shell to explain.
+            + ("" if interview or e2b_sandbox is not None else ISOLATED_SHELL_NOTES)
             # Empty unless the run's permissions restrict connected accounts.
             + get_provider_ceiling_supplement(permissions)
             + delegation_supplement

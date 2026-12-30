@@ -10,7 +10,7 @@ import json
 from typing import Any, cast
 
 from backend.copilot.context import get_current_sandbox, get_execution_context
-from backend.copilot.model import ChatSession
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.providers import SUPPORTED_PROVIDERS, get_provider_auth_types
 from backend.copilot.tools.models import (
     ErrorResponse,
@@ -37,17 +37,13 @@ from .credential_gaps import annotate_credential_gaps, credentials_for_gaps
 from .expert_scope import annotate_expert_grants
 
 CONNECT_INTEGRATION_TOOL = "connect_integration"
+# ``name`` of the answer to a GitHub request for a shell that can't reach it.
+SHELL_WITHOUT_NETWORK = "shell_without_network"
 
 # Providers whose account AutoGPT holds: connecting shows the user a button to
 # link their own accounts to it, never a key or token field.  Kept out of
 # SUPPORTED_PROVIDERS, which also decides what is injected into the sandbox.
 MANAGED_PROVIDERS: dict[str, str] = {AYRSHARE: "Ayrshare"}
-
-
-class _IntegrationSetupResponse(SetupRequirementsResponse):
-    # Persist the purpose even when the SDK omits default arguments. A GitHub
-    # card without this field is read as a legacy shell request.
-    for_shell: bool | None = None
 
 
 def _supported_providers() -> list[str]:
@@ -68,102 +64,49 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
     same rule. Read from the transcript, which already survives every turn.
     """
     found: dict[str, frozenset[str]] = {}
-    legacy_github: frozenset[str] | None = None
-    results: dict[str, str] = {}
+    refused: set[str] = set()
     for message in reversed(session.messages if session else []):
-        if message.role == "tool" and message.tool_call_id and message.content:
-            results[message.tool_call_id] = message.content
+        if message.tool_call_id and _is_shell_refusal(message):
+            refused.add(message.tool_call_id)
         for call in reversed(message.tool_calls or []):
-            parsed = _connect_call(call)
-            if parsed is None:
+            # It showed no card, so it asked the user for nothing.
+            if call.get("id") in refused:
                 continue
-            tool, args = parsed
+            function = call.get("function") or {}
+            name = str(function.get("name") or call.get("name") or "")
+            if name.rsplit("__", 1)[-1] != CONNECT_INTEGRATION_TOOL:
+                continue
+            # Both transcript shapes: nested under "function", or flat.
+            raw = function.get("arguments") or call.get("arguments") or "{}"
+            try:
+                args = raw if isinstance(raw, dict) else json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(args, dict):
+                continue
             provider = str(args.get("provider") or "").strip().lower()
             if not provider or provider in found:
                 continue
-            if tool == "run_capability" and provider != "github":
-                continue
             scopes = args.get("scopes")
             extra = [str(x).strip() for x in scopes] if isinstance(scopes, list) else []
-            if provider == "github":
-                card = _github_shell_card(tool, args, results.get(str(call.get("id"))))
-                if card is None:
-                    continue
-                if card == "legacy":
-                    if legacy_github is None:
-                        legacy_github = _merged_scopes(provider, extra)
-                    continue
             found[provider] = _merged_scopes(provider, extra)
-    if legacy_github is not None:
-        found.setdefault("github", legacy_github)
     return found
 
 
-def _connect_call(call: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
-    """The tool name and ``connect_integration`` arguments of a recorded call,
-    or ``None`` for any other call.
-
-    Baseline records the dispatcher (``run_capability`` with
-    ``id="tool:connect_integration"``); the SDK records the tool it ran.  Both
-    transcript shapes are read: arguments nested under ``"function"``, or flat.
-    """
-    function = call.get("function") or {}
-    name = str(function.get("name") or call.get("name") or "")
-    tool = name.rsplit("__", 1)[-1]
-    if tool not in (CONNECT_INTEGRATION_TOOL, "run_capability"):
-        return None
-    raw = function.get("arguments") or call.get("arguments") or "{}"
+def _is_shell_refusal(message: ChatMessage) -> bool:
+    """Whether *message* is the ``SHELL_WITHOUT_NETWORK`` answer to a call."""
+    content = message.content or ""
+    if message.role != "tool" or SHELL_WITHOUT_NETWORK not in content:
+        return False
     try:
-        args = raw if isinstance(raw, dict) else json.loads(raw)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(args, dict):
-        return None
-    if tool == "run_capability":
-        if str(args.get("id") or "").strip().lower() != (
-            f"tool:{CONNECT_INTEGRATION_TOOL}"
-        ):
-            return None
-        args = args.get("input")
-        if not isinstance(args, dict):
-            return None
-    return tool, args
-
-
-def _github_shell_card(
-    tool: str, args: dict[str, Any], raw_result: str | None
-) -> str | None:
-    """Whether a recorded GitHub connect call sets the shell's scopes.
-
-    ``"shell"``: a setup card shown for a sandbox command (``for_shell``).
-    ``"legacy"``: a direct ``connect_integration`` card with no ``for_shell`` on
-    either the call or its result, recorded before the field existed; it counts
-    only when no explicit shell card does.  ``None``: a preview, a refusal, an
-    error or a standalone setup card, which leave the shell's scopes unchanged.
-
-    The legacy reading can be removed once no retained chat transcript can hold
-    a GitHub card without ``for_shell``.
-    """
-    result: Any = {}
-    if raw_result is not None:
-        try:
-            result = json.loads(raw_result)
-        except ValueError:
-            return None
-        if (
-            not isinstance(result, dict)
-            or result.get("type") != ResponseType.SETUP_REQUIREMENTS
-        ):
-            return None
-    if (
-        tool == CONNECT_INTEGRATION_TOOL
-        and "for_shell" not in args
-        and "for_shell" not in result
-    ):
-        return "legacy"
-    if not result or result.get("for_shell", args.get("for_shell")) is not True:
-        return None
-    return "shell"
+        result = json.loads(content)
+    except ValueError:
+        return False
+    return (
+        isinstance(result, dict)
+        and result.get("type") == ResponseType.NO_RESULTS
+        and result.get("name") == SHELL_WITHOUT_NETWORK
+    )
 
 
 class ConnectIntegrationTool(BaseTool):
@@ -182,13 +125,20 @@ class ConnectIntegrationTool(BaseTool):
             "'ayrshare' (post_to_* blocks) returns the card where the user "
             "links their social accounts, whenever they want to link them; "
             "never ask for its API key. "
-            "Only use listed providers. Do NOT use for Google, Gmail or Slack. "
-            "Use this for an explicit request to connect a supported account. "
-            "For sandbox CLI or API authentication, set for_shell=true and "
-            "call only when the relevant account is missing. "
-            "Do NOT call this for block credentials. `run_agent` prompts for the "
-            "correct provider automatically. Match `provider` to the failing "
-            "CLI/API and retry it after the user connects via the chat card. "
+            "ONLY call this tool for one of the supported providers listed above — "
+            "do NOT call it for Google, Gmail, Slack, or any other provider not in the list. "
+            "For the other providers, call this ONLY when an external CLI or API "
+            "call in the sandbox fails because the user has not connected the "
+            "relevant account. "
+            "Do NOT call this for agent block credential issues — `run_agent` "
+            "automatically detects and prompts for the correct provider based "
+            "on the agent's graph metadata. Using this tool for agent blocks "
+            "risks requesting the WRONG provider. "
+            "The `provider` parameter must match what the failing CLI/API "
+            "actually needs. "
+            "The tool surfaces a credentials setup card in the chat so the user "
+            "can authenticate without leaving the page. "
+            "After the user connects the account, retry the operation. "
             "In E2B/cloud sandbox mode the token (GH_TOKEN/GITHUB_TOKEN) is "
             "automatically injected per-command in bash_exec — no manual export needed. "
             "For git or gh in a network-isolated shell, skip sign-in and suggest "
@@ -211,8 +161,8 @@ class ConnectIntegrationTool(BaseTool):
                 "for_shell": {
                     "type": "boolean",
                     "description": (
-                        "Set true when connecting for a sandbox command such as "
-                        "git or gh. Omit for standalone account setup."
+                        "Set true when connecting for a shell command like "
+                        "git or gh. Omit for account setup."
                     ),
                 },
                 "reason": {
@@ -286,7 +236,7 @@ class ConnectIntegrationTool(BaseTool):
                     "Use a Local PC chat with GitHub access",
                     "Ask your administrator to enable a cloud sandbox",
                 ],
-                name="shell_without_network",
+                name=SHELL_WITHOUT_NETWORK,
                 session_id=session_id,
             )
 
@@ -383,9 +333,8 @@ class ConnectIntegrationTool(BaseTool):
                 user_id, session.expert_id, missing_credentials
             )
 
-        return _IntegrationSetupResponse(
+        return SetupRequirementsResponse(
             type=ResponseType.SETUP_REQUIREMENTS,
-            for_shell=for_shell if provider == "github" else None,
             message=" ".join(message_parts),
             session_id=session_id,
             setup_info=SetupInfo(

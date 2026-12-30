@@ -1148,17 +1148,6 @@ async def test_the_shell_never_holds_a_teams_key(
         assert ".." not in ran.message
 
 
-def _keep_git_name(
-    selection: tuple[str, str | None, str | None, frozenset[str] | None],
-    token: str,
-    profile: dict[str, str],
-) -> None:
-    """Cache a profile the way a resolved chat selection leaves it."""
-    key = integration_creds._profile_key(selection[0], token)
-    integration_creds._gh_identity_cache[key] = profile
-    integration_creds._gh_identity_accounts[selection] = key
-
-
 async def test_a_members_own_git_name_is_not_put_on_the_experts_commits(
     scene: Scene,
 ) -> None:
@@ -1166,7 +1155,7 @@ async def test_a_members_own_git_name_is_not_put_on_the_experts_commits(
     user_id = scene.member.user_id
     with credential_scope(scene.org_id):
         kept = (user_id, integration_creds._scope(), None, None)
-        _keep_git_name(kept, "own-token", {"GIT_AUTHOR_NAME": "Own"})
+        integration_creds._gh_identity_cache[kept] = {"GIT_AUTHOR_NAME": "Own"}
         own = await integration_creds.get_github_user_git_identity(
             user_id, allowed_ids=None
         )
@@ -1188,7 +1177,7 @@ async def test_the_teams_git_name_ends_with_its_connection(scene: Scene) -> None
 
     with _acting(await scene.actor(), scene):
         kept = (user_id, integration_creds._scope(), None, frozenset({scene.github}))
-        _keep_git_name(kept, "team-token", {"GIT_AUTHOR_NAME": "Team"})
+        integration_creds._gh_identity_cache[kept] = {"GIT_AUTHOR_NAME": "Team"}
         assert await git_name() == {"GIT_AUTHOR_NAME": "Team"}
         await _end(scene, "revoked")
         assert await git_name() is None
