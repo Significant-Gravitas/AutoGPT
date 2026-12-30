@@ -12,7 +12,6 @@ import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import { useSaveGraph } from "../../../hooks/useSaveGraph";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import {
-  CreateSurface,
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
@@ -40,10 +39,8 @@ export const useNewSaveControl = () => {
 
   // Only a brand-new agent gets a team owner; saving over an existing graph
   // (flowID present) reuses its ownership, so hide the picker then.
-  const { teamId, setTeamId, hasTeams, isReady } = useCreateTeamSelection(
-    CreateSurface.BuilderSave,
-    tenantScope.organizationId,
-  );
+  const selection = useCreateTeamSelection(tenantScope.organizationId);
+  const { teamId, setTeamId } = selection;
 
   const { saveGraph, isSaving } = useSaveGraph({
     showToast: true,
@@ -55,6 +52,8 @@ export const useNewSaveControl = () => {
     flowID: parseAsString,
     flowVersion: parseAsInteger,
   });
+
+  const isReady = flowID ? tenantScope.isReady : selection.isReady;
 
   const { data: graph } = useGetV1GetSpecificGraph(
     flowID ?? "",
@@ -123,7 +122,7 @@ export const useNewSaveControl = () => {
 
   // Show the picker only when creating a new agent (no flowID) and the user
   // actually has teams to choose from.
-  const showTeamPicker = !flowID && hasTeams;
+  const showTeamPicker = !flowID && selection.hasTeams;
 
   return {
     form,
@@ -133,6 +132,7 @@ export const useNewSaveControl = () => {
     teamId,
     setTeamId,
     showTeamPicker,
+    teamsFailed: !flowID && selection.teamsFailed,
     isReady,
   };
 };

@@ -76,7 +76,7 @@ export function AgentRow({ agent }: Props) {
         />
         <Button
           as="NextLink"
-          href={`/team/${agent.expert.id}`}
+          href={`/experts/${agent.expert.id}`}
           variant="icon"
           size="icon-sm"
           shape="soft"
