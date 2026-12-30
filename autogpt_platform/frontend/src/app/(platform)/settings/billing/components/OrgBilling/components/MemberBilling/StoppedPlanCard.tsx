@@ -3,7 +3,7 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 import { Text } from "@/components/atoms/Text/Text";
 import { useNowMinute } from "@/hooks/useNowMinute";
 
-import { useOrgPeople } from "../../../../useOrgPeople";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { AskOwner } from "../../../PlanContact/AskOwner";
 import { firstName } from "../../../PlanContact/message";
 import { describeStoppedPlan } from "../../member-words";
@@ -53,7 +53,7 @@ export function StoppedPlanCard({ plan, orgName }: Props) {
       </div>
       {isEnded ? <WhoCanRenew people={people} /> : null}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <AskOwner isProminent />
+        <AskOwner look="prominent" />
         {plan.state === "none" && owner ? (
           <Text variant="small" tone="secondary">
             {`${owner}, ${orgName}'s owner, can ask AutoGPT for one.`}

@@ -5,13 +5,8 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
-import {
-  askTitle,
-  hasNoPlan,
-  hasPlanEnded,
-  recipientLabel,
-  writeToOwner,
-} from "../owner-message";
+import { hasNoPlan, hasPlanEnded } from "@/services/org-team/plan-status";
+import { askTitle, recipientLabel, writeToOwner } from "../owner-message";
 import { ChoicePills } from "./ChoicePills";
 import { MessageActions } from "./MessageActions";
 import { MessagePreview } from "./MessagePreview";

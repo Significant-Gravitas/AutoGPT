@@ -4,7 +4,7 @@ import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResp
 import { useNowMinute } from "@/hooks/useNowMinute";
 
 import { useCreditsPace } from "../../../../useCreditsPace";
-import { useOrgPeople } from "../../../../useOrgPeople";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useOrgSpend } from "../../../../useOrgSpend";
 import { useAutomationCreditsBalance } from "../../../AutomationCreditsTab/useAutomationCreditsBalance";
 import { formatCents } from "../../../../helpers";

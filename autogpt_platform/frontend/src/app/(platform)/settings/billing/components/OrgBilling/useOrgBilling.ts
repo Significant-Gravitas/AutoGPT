@@ -3,8 +3,8 @@ import { parseAsString, useQueryState } from "nuqs";
 
 import { useNowMinute } from "@/hooks/useNowMinute";
 
-import { useOrgPeople } from "../../useOrgPeople";
-import { useOrgPlan } from "../../useOrgPlan";
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 import { useOrgSpend } from "../../useOrgSpend";
 import { useOrgTeams } from "../../useOrgTeams";
 import { firstName } from "../PlanContact/message";

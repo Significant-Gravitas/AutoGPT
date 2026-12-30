@@ -2,17 +2,26 @@ import { Mail01Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
 
+import { hasPlanEnded } from "@/services/org-team/plan-status";
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
 import { firstName } from "./message";
-import { displayName, hasPlanEnded } from "./owner-message";
+import { displayName } from "./owner-message";
 import { useAskOwner } from "./useAskOwner";
 
 interface Props {
-  // In the card of a plan that has stopped, where it is the one thing to do.
-  isProminent?: boolean;
+  organizationID?: string | null;
+  // Prominent in the card of a plan that has stopped, where it is the one
+  // thing to do; a link at the end of a sentence.
+  look?: "quiet" | "prominent" | "link";
 }
 
-export function AskOwner({ isProminent = false }: Props) {
+const LOOKS = {
+  quiet: { variant: "secondary", size: "small", className: "shrink-0" },
+  prominent: { variant: "primary", size: "small", className: "max-sm:w-full" },
+  link: { variant: "link", size: "inline-xs", className: "whitespace-nowrap" },
+} as const;
+
+export function AskOwner({ organizationID, look = "quiet" }: Props) {
   const {
     plan,
     orgName,
@@ -22,20 +31,20 @@ export function AskOwner({ isProminent = false }: Props) {
     isAsking,
     askOwner,
     stopAsking,
-  } = useAskOwner();
+  } = useAskOwner(organizationID);
   if (!plan || isNobodyReachable) return null;
 
-  const owner = recipients[0]
+  const name = recipients[0]
     ? displayName(recipients[0])
     : firstName(plan.owner_name);
+  // An address in place of a name is too long for a link.
+  const owner = look === "link" && name.includes("@") ? "the owner" : name;
   if (!owner) return null;
   return (
     <>
       <Button
-        variant={isProminent ? "primary" : "secondary"}
-        size="small"
-        leadingIcon={Mail01Icon}
-        className={isProminent ? "max-sm:w-full" : "shrink-0"}
+        {...LOOKS[look]}
+        leadingIcon={look === "link" ? undefined : Mail01Icon}
         onClick={askOwner}
       >
         {hasPlanEnded(plan) ? `Ask ${owner} to renew` : `Ask ${owner}`}

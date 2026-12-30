@@ -4,9 +4,9 @@ import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus
 import {
   formatComingPlanDay,
   formatPlanDay,
+  hasStopped,
 } from "@/services/org-team/plan-status";
 
-import { hasStopped } from "../PlanContact/owner-message";
 import {
   describePlan,
   NEEDS_A_NEW_PLAN,
