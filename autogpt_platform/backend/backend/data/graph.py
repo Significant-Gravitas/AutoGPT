@@ -80,6 +80,7 @@ from backend.data.tenancy import (
     tenancy_for_new_row,
     visibility_filter,
 )
+from backend.integrations.picked_files import usable_sign_ins
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
 from backend.util.cron import normalize_recommended_schedule
@@ -1090,6 +1091,10 @@ class GraphModel(Graph, GraphMeta):
             node.input_default[field_name] = None
         return cleared
 
+    def picked_sign_ins(self) -> set[str]:
+        """The sign-ins the files picked in it were picked with."""
+        return {id for _, _, id in self.auto_credentials_refs() if isinstance(id, str)}
+
     def auto_credentials_refs(self) -> list[tuple[Node, str, Any]]:
         """Files picked into auto-credentials inputs (e.g. a GoogleDriveFile), in
         this graph and its sub-graphs, as (node, input name, embedded
@@ -2067,10 +2072,14 @@ async def get_graph(
         graph_model = GraphModel.from_db(graph, for_export)
 
     if user_id is not None and not skip_access_check and not _picked_by(graph, user_id):
-        # Only whoever picked them sees the files picked in a version and the
-        # credentials embedded in them. Marketplace readers and teammates pick
-        # their own.
-        graph_model.clear_auto_credentials()
+        # The files picked in a version, and the credentials embedded in them, are
+        # for whoever picked them and whoever may use the sign-in they were picked
+        # with. Marketplace readers and other teammates pick their own.
+        graph_model.clear_auto_credentials(
+            keep_ids=await usable_sign_ins(
+                user_id, organization_id, graph_model.picked_sign_ins()
+            )
+        )
     return graph_model
 
 
@@ -2723,6 +2732,7 @@ def graph_model_reusing_sub_graph_models(
     sub_graphs: Sequence[AgentGraph],
     converted_sub_graphs: dict[tuple[str, int, str | None], GraphModel],
     user_id: str | None,
+    keep_ids: Container[str] = frozenset(),
 ) -> GraphModel:
     """One of several graphs read together, with its *sub_graphs*, as *user_id*
     sees it: whether the files picked in the graph and in each sub-graph are
@@ -2730,25 +2740,43 @@ def graph_model_reusing_sub_graph_models(
     *converted_sub_graphs* serves one reader and no more. Each sub-graph is
     converted once for all of them: pass every call the same, initially empty,
     mapping. A model it hands back to more than one caller must not be edited.
+    *keep_ids* are the sign-ins they may use (`picked_files.usable_sign_ins`), whose
+    files stay whoever owns the workflow.
     """
     # Built before its sub-graphs are attached, because clearing picked files
     # walks into them and these models are shared with every card reading them.
-    model = _graph_model_seen_by(graph, user_id)
+    model = _graph_model_seen_by(graph, user_id, keep_ids)
     for sub_graph in sub_graphs:
         key = (sub_graph.id, sub_graph.version, sub_graph.userId)
         if key not in converted_sub_graphs:
-            shared = _graph_model_seen_by(sub_graph, user_id)
+            shared = _graph_model_seen_by(sub_graph, user_id, keep_ids)
             shared._shared_memo = _SharedSubGraphMemo()
             converted_sub_graphs[key] = shared
         model.sub_graphs.append(converted_sub_graphs[key])
     return model
 
 
-def _graph_model_seen_by(graph: AgentGraph, user_id: str | None) -> GraphModel:
+def picked_sign_ins(graphs: Iterable[AgentGraph], user_id: str | None) -> set[str]:
+    """`GraphModel.picked_sign_ins` of those stored workflows that *user_id* doesn't
+    own, without building them. Of their own they see every file anyway."""
+    return {
+        value["_credentials_id"]
+        for graph in graphs
+        if user_id is None or graph.userId != user_id
+        for node in graph.Nodes or []
+        for value in type_utils.convert(node.constantInput, dict[str, Any]).values()
+        if isinstance(value, dict) and isinstance(value.get("_credentials_id"), str)
+    }
+
+
+def _graph_model_seen_by(
+    graph: AgentGraph, user_id: str | None, keep_ids: Container[str]
+) -> GraphModel:
     model = GraphModel.from_db(graph)
-    if model.user_id != user_id:
-        # Only the owner sees the files they picked and the credentials in them.
-        model.clear_auto_credentials()
+    if user_id is None or model.user_id != user_id:
+        # The files its owner picked, and the credentials in them, are theirs, and for
+        # whoever may use the sign-in.
+        model.clear_auto_credentials(keep_ids)
     return model
 
 

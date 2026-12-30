@@ -1,7 +1,7 @@
 import asyncio
 import itertools
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Literal, LiteralString, Optional, cast
 
@@ -58,6 +58,7 @@ from backend.data.tenancy import (
     visibility_filter,
     writable_organization_ids,
 )
+from backend.integrations import picked_files
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.webhooks.graph_lifecycle_hooks import (
     before_graph_activate,
@@ -448,6 +449,7 @@ async def list_library_agents(
         try:
             library_agent = library_model.LibraryAgent.from_db(
                 agent,
+                usable_sign_ins=await _usable_sign_ins(user_id, agent),
                 execution_count_override=execution_counts.get(
                     _library_agent_scope_key(agent)
                 ),
@@ -653,12 +655,15 @@ async def _get_checked_library_agent(
         settings_if_archived(library_agent, user_id),
     )
 
+    sign_ins = await _usable_sign_ins(user_id, library_agent, sub_graphs)
+
     def with_schedules(
         schedule_info: library_model.ScheduleInfo,
     ) -> library_model.LibraryAgent:
         shown = library_model.LibraryAgent.from_db(
             library_agent,
             sub_graphs=sub_graphs,
+            usable_sign_ins=sign_ins,
             store_listing=store_listing,
             schedule_info=schedule_info,
             store_listing_version_id=store_version_ids.get(
@@ -687,6 +692,20 @@ async def settings_if_archived(
             entry.teamId,
         )
     }
+
+
+async def _usable_sign_ins(
+    user_id: str,
+    entry: prisma.models.LibraryAgent,
+    sub_graphs: Sequence[prisma.models.AgentGraph] = (),
+) -> frozenset[str]:
+    """Of the sign-ins that files in the entry's workflow were picked with, those
+    *user_id* may use where the entry is. Files of a workflow the entry's own person
+    made show without it."""
+    graphs = [entry.AgentGraph, *sub_graphs] if entry.AgentGraph else []
+    return await picked_files.usable_sign_ins(
+        user_id, entry.organizationId, graph_db.picked_sign_ins(graphs, entry.userId)
+    )
 
 
 async def _fetch_store_listing(graph_id: str) -> prisma.models.StoreListing | None:
@@ -1116,7 +1135,10 @@ async def get_library_agent_by_graph_id(
         _fetch_schedule_info(user_id, graph_id=agent.agentGraphId, exact_scope=True),
     )
     result = library_model.LibraryAgent.from_db(
-        agent, sub_graphs=sub_graphs, schedule_info=schedule_info
+        agent,
+        sub_graphs=sub_graphs,
+        schedule_info=schedule_info,
+        usable_sign_ins=await _usable_sign_ins(user_id, agent, sub_graphs),
     )
     if resolved_via_grant:
         assert organization_id is not None
@@ -1424,7 +1446,11 @@ async def _create_library_agent_locked(
 
     schedule_info = await _fetch_schedule_info(user_id, exact_scope=True)
     return [
-        library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
+        library_model.LibraryAgent.from_db(
+            agent,
+            schedule_info=schedule_info,
+            usable_sign_ins=await _usable_sign_ins(user_id, agent),
+        )
         for agent in library_agents
     ]
 
@@ -1609,7 +1635,10 @@ async def update_agent_version_in_library(
         user_id, graph_id=agent_graph_id, exact_scope=True
     )
     library_agent = library_model.LibraryAgent.from_db(
-        lib, sub_graphs=sub_graphs, schedule_info=schedule_info
+        lib,
+        sub_graphs=sub_graphs,
+        schedule_info=schedule_info,
+        usable_sign_ins=await _usable_sign_ins(user_id, lib, sub_graphs or []),
     )
 
     # Re-embed so name/description/instructions changes are reflected in

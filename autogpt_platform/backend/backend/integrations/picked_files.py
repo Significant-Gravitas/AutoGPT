@@ -1,0 +1,50 @@
+"""To whom a workflow shows a file somebody picked in it.
+
+A file picked into a step, or as the default of a file input, carries the id of the
+sign-in it was picked with (``_credentials_id``), and a run opens it with that. So it is
+shown to whoever may run with that sign-in: its person and, once it was given to a team or
+the organization, everyone who may use it there. Anyone else sees the field empty, and
+picks a file of their own."""
+
+import asyncio
+import logging
+from collections.abc import Iterable
+
+from backend.data.db_accessors import shared_credential_access_db
+from backend.integrations.credential_scope import acting_team_expert
+from backend.integrations.creds_manager import IntegrationCredentialsManager
+
+logger = logging.getLogger(__name__)
+_manager = IntegrationCredentialsManager()
+
+
+async def usable_sign_ins(
+    user_id: str, organization_id: str | None, credential_ids: Iterable[str]
+) -> frozenset[str]:
+    """Those of *credential_ids* that a run of *user_id* in *organization_id* (None:
+    their personal one) could use, as `run_credentials` finds them. None for a team's
+    expert, who runs with what it was granted, nor when they can't be read: the field is
+    then shown empty."""
+    wanted = frozenset(credential_ids)
+    if not wanted or acting_team_expert() is not None:
+        return frozenset()
+    try:
+        store = _manager.scoped(organization_id).store
+        own = wanted & {c.id for c in await store.get_all_creds(user_id)}
+        others = sorted(wanted - own)
+        if organization_id is None or not others:
+            return own
+        shared = await asyncio.gather(
+            *(
+                shared_credential_access_db().get_usable_shared_credential(
+                    user_id, organization_id, credential_id
+                )
+                for credential_id in others
+            )
+        )
+    except Exception:
+        logger.exception(f"Could not read which picked files user #{user_id} may use")
+        return frozenset()
+    return own | {
+        credential_id for credential_id, found in zip(others, shared) if found
+    }

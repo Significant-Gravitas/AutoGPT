@@ -722,7 +722,12 @@ class AgentGoogleDriveFileInputBlock(AgentInputBlock):
             }
 
             if self.value is not None:
-                schema["default"] = self.value.model_dump()
+                # A saved default is read as it is stored, not made into a model.
+                schema["default"] = (
+                    self.value.model_dump(by_alias=True)
+                    if isinstance(self.value, GoogleDriveFile)
+                    else self.value
+                )
 
             return schema
 

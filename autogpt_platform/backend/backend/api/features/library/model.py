@@ -1,5 +1,6 @@
 import datetime
 import logging
+from collections.abc import Container
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -401,13 +402,16 @@ class LibraryAgent(pydantic.BaseModel):
         store_listing_version_id: Optional[str] = None,
         graph: Optional[GraphModel] = None,
         can_delete: Optional[bool] = None,
+        usable_sign_ins: Container[str] = frozenset(),
     ) -> "LibraryAgent":
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
         model instance. A caller reading several agents passes `graph`, built by
         `graph_model_reusing_sub_graph_models`, instead of `sub_graphs`. That graph
         must already be this reader's view of it: the picked files are cleared
-        while it is built, not here.
+        while it is built, not here. Without it, files show that were picked with
+        one of the reader's `usable_sign_ins`; an entry no person owns shows no
+        other.
         """
         if not agent.AgentGraph:
             raise ValueError("Associated Agent record is required.")
@@ -421,7 +425,11 @@ class LibraryAgent(pydantic.BaseModel):
             # embedded in them. That is the case for someone else's agent in
             # this user's library, e.g. one from the marketplace.
             graph = graph_model_reusing_sub_graph_models(
-                agent.AgentGraph, sub_graphs or [], {}, agent.userId
+                agent.AgentGraph,
+                sub_graphs or [],
+                {},
+                agent.userId,
+                keep_ids=usable_sign_ins,
             )
         elif (graph.id, graph.version) != (
             agent.agentGraphId,

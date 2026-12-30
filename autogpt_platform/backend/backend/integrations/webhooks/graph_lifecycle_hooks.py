@@ -10,6 +10,7 @@ from backend.data.integrations import get_webhook
 from backend.data.user import connected_credential_ids
 from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.picked_files import usable_sign_ins
 from backend.util.exceptions import GraphActivationError, SharedCredentialsRefusedError
 from backend.util.url_redaction import mask_credential
 
@@ -62,29 +63,27 @@ async def clear_unowned_auto_credentials(
     graph: "GraphModel", user_id: str, *, organization_id: str | None
 ) -> None:
     """
-    Keep picker-selected files (e.g. from the Google Drive picker) that embed one
-    of the user's own credentials in *organization_id*, where the graph is saved
-    (None is their personal one), and clear the rest. The user's own picks must
-    survive a save. An agent imported from someone else's export still embeds
-    their `_credentials_id`, which the executor can't resolve for this user.
+    Keep picker-selected files (e.g. from the Google Drive picker) that embed
+    credentials the user may use in *organization_id*, where the graph is saved
+    (None is their personal one), and clear the rest: the files they see in it
+    (`picked_files`). The user's own picks must survive a save. An agent imported
+    from someone else's export still embeds their `_credentials_id`, which the
+    executor can't resolve for this user.
 
     `before_graph_activate` runs this; a save that skips activation (an inactive
     version) must call it itself.
     """
     if not graph.auto_credentials_refs():
         return
-    owned_ids = {
-        c.id
-        for c in await credentials_manager.scoped(organization_id).store.get_all_creds(
-            user_id
-        )
-    }
+    usable_ids = await usable_sign_ins(
+        user_id, organization_id, graph.picked_sign_ins()
+    )
     for node, field_name, credentials_id in graph.clear_auto_credentials(
-        keep_ids=owned_ids
+        keep_ids=usable_ids
     ):
         logger.warning(
             f"Node #{node.id}: cleared the file picked for '{field_name}' because "
-            f"its credentials #{credentials_id} don't belong to user #{user_id}"
+            f"user #{user_id} may not use its credentials #{credentials_id}"
         )
 
 
