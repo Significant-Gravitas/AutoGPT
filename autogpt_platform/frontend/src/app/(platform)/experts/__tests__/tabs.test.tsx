@@ -24,7 +24,7 @@ vi.mock("next/navigation", () => ({
     forward: vi.fn(),
     refresh: vi.fn(),
   }),
-  usePathname: () => "/team",
+  usePathname: () => "/experts",
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
   notFound: vi.fn(),
@@ -274,6 +274,6 @@ describe("AutopilotCard", () => {
       within(autopilot)
         .getByRole("link", { name: "View Otto" })
         .getAttribute("href"),
-    ).toBe("/team/autopilot");
+    ).toBe("/experts/autopilot");
   });
 });

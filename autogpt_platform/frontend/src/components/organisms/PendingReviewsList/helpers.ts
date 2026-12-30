@@ -1,5 +1,6 @@
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
+import { getExpertWords } from "@/services/experts/experts-label";
 
 // Copilot action-gate approvals bind exact arguments; auto-approve cannot apply.
 export const COPILOT_GATE_NODE_PREFIX = "copilot-node-gate-";
@@ -24,6 +25,9 @@ export function waitingOnLine(groups: [string, PendingHumanReviewModel[]][]) {
     ),
   );
   const [expert] = experts;
-  const name = experts.size > 1 ? "Your team" : (expert ?? AUTOPILOT_NAME);
-  return `${name} is waiting for your approval before the action below.`;
+  const waiting =
+    experts.size > 1
+      ? getExpertWords().waiting
+      : `${expert ?? AUTOPILOT_NAME} is waiting`;
+  return `${waiting} for your approval before the action below.`;
 }

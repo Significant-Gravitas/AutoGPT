@@ -1,3 +1,4 @@
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { getListExpertsMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
 import {
@@ -28,7 +29,7 @@ vi.mock("next/navigation", () => ({
     forward: vi.fn(),
     refresh: vi.fn(),
   }),
-  usePathname: () => "/team/autopilot",
+  usePathname: () => "/experts/autopilot",
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
   notFound: () => {
@@ -189,6 +190,7 @@ beforeEach(() => {
 
 afterEach(() => {
   notFoundMock.mockReset();
+  leaveCompany();
 });
 
 async function openTab(name: string) {
@@ -196,6 +198,18 @@ async function openTab(name: string) {
 }
 
 describe("AutopilotPage", () => {
+  test("speaks of experts, not of a team, inside a company", async () => {
+    openCompany();
+    render(<AutopilotPage />);
+
+    expect(await screen.findByText("Built in, always with you.")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Your built-in generalist. It answers questions, runs workflows, and hands work to your experts.",
+      ),
+    ).toBeDefined();
+  });
+
   test("renders the Otto profile with a chat link and a way back", async () => {
     render(<AutopilotPage />);
 
@@ -210,7 +224,7 @@ describe("AutopilotPage", () => {
     ).toBe("/copilot");
     expect(
       screen.getByRole("link", { name: "Back to Team" }).getAttribute("href"),
-    ).toBe("/team");
+    ).toBe("/experts");
   });
 
   test("lists the team's schedules", async () => {
@@ -431,7 +445,7 @@ describe("AutopilotPage", () => {
 
     expect(
       screen.getByRole("link", { name: "Back to Team" }).getAttribute("href"),
-    ).toBe("/team");
+    ).toBe("/experts");
     await openTab("Schedules");
     expect(screen.getByText("Team schedules")).toBeDefined();
   });
@@ -441,7 +455,7 @@ describe("AutopilotPage", () => {
     render(<AutopilotPage />);
 
     const back = await screen.findByRole("link", { name: "Back to Experts" });
-    expect(back.getAttribute("href")).toBe("/team");
+    expect(back.getAttribute("href")).toBe("/experts");
     expect(screen.queryByRole("link", { name: "Back to Team" })).toBeNull();
     await openTab("Schedules");
     expect(screen.getByText("Expert schedules")).toBeDefined();

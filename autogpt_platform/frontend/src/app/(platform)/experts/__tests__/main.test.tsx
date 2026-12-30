@@ -1,3 +1,4 @@
+import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import {
   getArchiveExpertMockHandler,
   getArchiveExpertMockHandler401,
@@ -36,7 +37,15 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { delay, http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import TeamPage from "../page";
 
 vi.mock("@/lib/oauth-popup", async (importActual) => {
@@ -155,7 +164,7 @@ vi.mock("next/navigation", () => ({
     forward: vi.fn(),
     refresh: vi.fn(),
   }),
-  usePathname: () => "/team",
+  usePathname: () => "/experts",
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
   notFound: () => {
@@ -297,7 +306,7 @@ describe("TeamPage", () => {
 
     await screen.findByText("Maria");
     const link = screen.getByRole("link", { name: "View Maria" });
-    expect(link.getAttribute("href")).toBe("/team/expert-maria");
+    expect(link.getAttribute("href")).toBe("/experts/expert-maria");
   });
 
   test("opens an inline chat from the expert and Otto cards", async () => {
@@ -1094,40 +1103,52 @@ describe("TeamPage", () => {
     await waitFor(() => expect(archiveSpy).toHaveBeenCalled());
   });
 
-  test("keeps the expert and warns when firing fails", async () => {
-    server.use(
-      getListExpertsMockHandler([hiredMaria]),
-      getGetExpertDetachPreviewMockHandler({
-        schedule_names: [],
-        trigger_names: [],
-      }),
-      getArchiveExpertMockHandler401(),
-    );
-
-    render(<TeamPage />);
-
-    await screen.findByText("Maria");
-    fireEvent.pointerDown(screen.getByTestId("expert-card-actions"), {
-      button: 0,
-    });
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: /Fire Maria/ }),
-    );
-    const confirm = await screen.findByTestId("fire-expert-confirm");
-    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
-    fireEvent.click(confirm);
-
-    await waitFor(() =>
-      expect(toastMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: "Could not fire Maria",
-          description: "Maria is still on your team. Please try again.",
-          variant: "destructive",
+  test.each([
+    ["on your own", () => {}, "Maria is still on your team. Please try again."],
+    [
+      "in a company",
+      openCompany,
+      "Maria is still your expert. Please try again.",
+    ],
+  ])(
+    "keeps the expert and warns when firing fails, %s",
+    async (_, open, description) => {
+      open();
+      onTestFinished(leaveCompany);
+      server.use(
+        getListExpertsMockHandler([hiredMaria]),
+        getGetExpertDetachPreviewMockHandler({
+          schedule_names: [],
+          trigger_names: [],
         }),
-      ),
-    );
-    expect(screen.getByText("Maria")).toBeDefined();
-  });
+        getArchiveExpertMockHandler401(),
+      );
+
+      render(<TeamPage />);
+
+      await screen.findByText("Maria");
+      fireEvent.pointerDown(screen.getByTestId("expert-card-actions"), {
+        button: 0,
+      });
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: /Fire Maria/ }),
+      );
+      const confirm = await screen.findByTestId("fire-expert-confirm");
+      await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(confirm);
+
+      await waitFor(() =>
+        expect(toastMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: "Could not fire Maria",
+            description,
+            variant: "destructive",
+          }),
+        ),
+      );
+      expect(screen.getByText("Maria")).toBeDefined();
+    },
+  );
 
   test("shows empty state linking to the marketplace when no experts are hired", async () => {
     server.use(getListExpertsMockHandler([]));
