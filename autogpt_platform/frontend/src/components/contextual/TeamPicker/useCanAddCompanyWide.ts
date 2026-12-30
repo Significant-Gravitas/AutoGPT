@@ -4,8 +4,8 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 import { getTenantRequestInit } from "./helpers";
 
-// Whether to offer the organization's own place, which its owner and admins
-// look after. Only what is shown: the server decides who may add to it.
+// Whether to offer the organization's own place: only to its owner and admins.
+// It is no right of theirs, as the server takes such work from every member.
 export function useCanAddCompanyWide(enabled = true) {
   const viewerId = useAuthStore((state) => state.user?.id);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
