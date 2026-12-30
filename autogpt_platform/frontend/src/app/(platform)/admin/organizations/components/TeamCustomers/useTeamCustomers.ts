@@ -84,16 +84,15 @@ export function useTeamCustomers() {
   }
 
   // A setup that waits on keeps its record or receipt, which says how it is
-  // now. One that was given, or moved to another address, gets a receipt.
+  // now. One that was given gets a receipt.
   function handleDialogSaved(
-    email: string,
     result: CustomerSetupResult,
     terms: ChangedCustomerSetup,
   ) {
-    const isMoved = email !== dialog?.setup.email;
+    if (!dialog) return;
     setDialog(null);
-    if (result.organization || isMoved) {
-      showReceipt(email, result, terms);
+    if (result.organization) {
+      showReceipt(dialog.setup.email, result, terms);
     } else if (result.pending) {
       toast({ ...describeSaved(result.pending), variant: "success" });
     }
@@ -123,9 +122,5 @@ export function useTeamCustomers() {
     act: (setup: PendingCustomerSetup, job: SetupAction) =>
       setDialog({ setup, job }),
     closeDialog: () => setDialog(null),
-    showInstead: (setupID: string) => {
-      setDialog(null);
-      setPanel({ kind: "record", setupID });
-    },
   };
 }

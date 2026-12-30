@@ -27,8 +27,7 @@ export function useWaitingSetups() {
   };
 }
 
-/** As the server has them now. */
-export async function loadWaitingSetups(signal?: AbortSignal) {
+async function loadWaitingSetups(signal: AbortSignal) {
   // By id: a setup saved meanwhile moves the last of a page onto the next.
   const setups = new Map<string, PendingCustomerSetup>();
   for (let page = 1; ; page += 1) {

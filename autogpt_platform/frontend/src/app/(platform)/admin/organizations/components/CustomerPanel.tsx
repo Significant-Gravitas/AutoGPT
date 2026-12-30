@@ -2,10 +2,14 @@
 
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { useReturnFocus } from "@/components/molecules/Dialog/useReturnFocus";
 import { Sheet, SheetContent } from "@/components/molecules/Sheet/Sheet";
 import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { DialogTitle } from "@radix-ui/react-dialog";
 import { type ReactNode, useState } from "react";
+
+/** Takes the focus when a panel closes and what opened it is gone. */
+export const PAGE_HEADER_ID = "team-customers-header";
 
 interface Props {
   title: string;
@@ -32,6 +36,15 @@ export function CustomerPanel({
   // Kept while it is open: the other kind would lose what is typed in it.
   const [isPhone] = useState(breakpoint === "base" || breakpoint === "sm");
 
+  const { handleCloseAutoFocus } = useReturnFocus(true, false);
+
+  // The row that opened it goes with a setup that is canceled or given.
+  function returnFocus(event: Event) {
+    handleCloseAutoFocus(event);
+    if (document.activeElement !== document.body) return;
+    document.getElementById(PAGE_HEADER_ID)?.focus({ preventScroll: true });
+  }
+
   function handleOpenChange(open: boolean) {
     if (!open) onClose();
   }
@@ -57,6 +70,7 @@ export function CustomerPanel({
     <Sheet open onOpenChange={handleOpenChange}>
       <SheetContent
         aria-describedby={undefined}
+        onCloseAutoFocus={returnFocus}
         className={
           isWide
             ? "flex w-[34rem] max-w-full flex-col sm:max-w-[34rem]"

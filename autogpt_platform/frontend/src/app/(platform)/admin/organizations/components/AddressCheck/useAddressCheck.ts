@@ -1,9 +1,9 @@
 "use client";
 
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { checkAddress, normalizeAddress } from "./checkAddress";
+import { normalizeAddress } from "./checkAddress";
+import { useCheckedAccount } from "./useCheckedAccount";
 
 /** An address staff type and check before anything is saved for it. */
 export function useAddressCheck(setups: PendingCustomerSetup[]) {
@@ -53,16 +53,3 @@ export function useAddressCheck(setups: PendingCustomerSetup[]) {
 }
 
 export type AddressCheckState = ReturnType<typeof useAddressCheck>;
-
-/** What is known now of the account with *address*: never an older answer. */
-export function useCheckedAccount(address: string | null) {
-  return useQuery({
-    queryKey: ["admin", "address-check", address],
-    queryFn: () => checkAddress(address!),
-    enabled: address !== null,
-    retry: false,
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-  });
-}

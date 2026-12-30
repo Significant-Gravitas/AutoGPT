@@ -8,7 +8,7 @@ import { useState } from "react";
 import { pluralize } from "../../../../users/helpers";
 import { countDaysPast, formatLastDay } from "../../../dates";
 import type { CheckedAccount } from "../../AddressCheck/checkAddress";
-import { useCheckedAccount } from "../../AddressCheck/useAddressCheck";
+import { useCheckedAccount } from "../../AddressCheck/useCheckedAccount";
 import { nameInTitle, possessive } from "../../CustomerSetups/names";
 import { NowAfterHeader, NowAfterRow } from "../../NowAfter";
 import { StaffDialog } from "../../StaffDialog";
