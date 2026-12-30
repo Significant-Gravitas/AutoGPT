@@ -87,14 +87,16 @@ export const AccountMenuButton = forwardRef<HTMLButtonElement, Props>(
               >
                 {place.name}
               </Text>
-              <Text
-                as="span"
-                variant="small"
-                tone="secondary"
-                className="truncate"
-              >
-                {place.line}
-              </Text>
+              {place.line ? (
+                <Text
+                  as="span"
+                  variant="small"
+                  tone="secondary"
+                  className="truncate"
+                >
+                  {place.line}
+                </Text>
+              ) : null}
             </span>
             <Icon
               icon={UnfoldMoreIcon}
