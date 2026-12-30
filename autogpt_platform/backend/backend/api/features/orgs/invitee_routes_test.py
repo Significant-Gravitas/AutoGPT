@@ -224,7 +224,7 @@ class TestByID:
     @pytest.fixture(autouse=True)
     def edges(self, mocker):
         self.org_gate = mocker.patch.object(
-            invitee_routes, "require_org_collaboration", AsyncMock(return_value=None)
+            invitation_routes, "org_collaboration_enabled", AsyncMock(return_value=True)
         )
         self.proven = mocker.patch.object(
             invitee_routes,
