@@ -53,6 +53,11 @@ class Customers(BaseModel):
     ids: dict[str, str]
 
 
+@pytest.fixture(autouse=True)
+def no_grace_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(org_plan.settings.config, "org_plan_grace_days", 0)
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def customers(shop: Shop) -> AsyncIterator[Customers]:
     word = uuid.uuid4().hex[:10]
@@ -240,6 +245,18 @@ async def test_only_live_team_organizations_with_a_plan_are_in_it(
     left_out = {gone, own, planless, archived, no_tier}
     assert left_out.isdisjoint(p["org_id"] for p in listed["plans"])
     assert listed["total"] == 3
+
+
+async def test_who_read_it_is_logged_and_not_what_for(
+    shop: Shop, customers: Customers, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("INFO"):
+        await _search(shop, name_or_email=customers.word, states=["ended"], page=2)
+    logged = [r.getMessage() for r in caplog.records if r.name.startswith("backend")]
+    assert any(
+        shop.staff in line and "page=2" in line and "ended" in line for line in logged
+    )
+    assert customers.word not in "\n".join(logged)
 
 
 async def test_only_staff_read_it(shop: Shop, customers: Customers) -> None:

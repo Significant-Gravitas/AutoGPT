@@ -4,6 +4,7 @@ import json
 import sys
 
 import pytest
+from prisma.errors import RawQueryError
 from sentry_sdk.consts import DEFAULT_OPTIONS
 from sentry_sdk.utils import event_from_exception
 
@@ -12,6 +13,33 @@ from backend.data.org_plan_list import OrgPlanSearch, OrgPlansUnreadableError
 from backend.util.metrics import _before_send
 
 SEARCHED = "maya@bakery.example"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["counts", "page"])
+async def test_the_error_says_which_query_failed_and_how(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    async def fails(query: str, *args: object) -> list[object]:
+        if ("COUNT(*)::int AS plans" in query) is (failing == "page"):
+            return []
+        raise RawQueryError(
+            {
+                "user_facing_error": {
+                    "error_code": "P2010",
+                    "meta": {"code": "42703", "message": f"no column for {args}"},
+                }
+            }
+        )
+
+    monkeypatch.setattr(org_plan_list, "query_raw_with_schema", fails)
+    with pytest.raises(OrgPlansUnreadableError) as failed:
+        await org_plan_list.list_org_plans(OrgPlanSearch(name_or_email=SEARCHED))
+
+    assert str(failed.value) == (
+        "The list of plans couldn't be read: the query of the "
+        f"{failing} failed (RawQueryError, P2010, 42703)"
+    )
 
 
 @pytest.mark.asyncio
