@@ -78,7 +78,7 @@ export function useOrgInvitePage() {
     try {
       await accept.mutateAsync({ token });
     } catch (error) {
-      setRefusal(invitationRefusal(error));
+      setRefusal(invitationRefusal(error, details));
       return;
     }
     setHasJoined(true);

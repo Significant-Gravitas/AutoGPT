@@ -9,6 +9,7 @@ import {
   getGetV2ListOrganizationMembersMockHandler,
   getGetV2ListWorkspacesMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { InvitationRefusalCode } from "@/app/api/__generated__/models/invitationRefusalCode";
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -214,9 +215,15 @@ function mockCompany({ isOnboarded = true } = {}) {
   return joined;
 }
 
-function refuseJoining(detail: string, status = 409) {
+function refuseJoining(
+  detail: string,
+  status = 409,
+  code: InvitationRefusalCode = "no_longer_available",
+) {
   server.use(
-    http.post(ACCEPT_PATH, () => HttpResponse.json({ detail }, { status })),
+    http.post(ACCEPT_PATH, () =>
+      HttpResponse.json({ detail, code }, { status }),
+    ),
   );
 }
 
@@ -477,8 +484,7 @@ describe("the question on the page", () => {
   });
 
   it("keeps both buttons and gives the server's reason when joining is refused", async () => {
-    const reason =
-      "All 3 seats on this organization's plan are taken by members and pending invitations.";
+    const reason = "Invitation is no longer available";
     answerDetails(detailsWith({}));
     refuseJoining(reason);
     openPage();
@@ -489,6 +495,41 @@ describe("the question on the page", () => {
     expect(button("Join Acme Inc")).toBeDefined();
     expect(button("Not now")).toBeDefined();
   });
+
+  it.each([
+    [
+      "no_plan",
+      "Jane Doe",
+      "Acme Inc can't take new members right now. Ask Jane Doe.",
+    ],
+    [
+      "no_plan",
+      null,
+      "Acme Inc can't take new members right now. Ask the person who invited you.",
+    ],
+    [
+      "no_free_seat",
+      "Jane Doe",
+      "Acme Inc has no free seat right now. Ask Jane Doe to make room, then try again.",
+    ],
+    [
+      "no_free_seat",
+      null,
+      "Acme Inc has no free seat right now. Ask the person who invited you to make room, then try again.",
+    ],
+  ] as const)(
+    "says who can help when joining meets %s, invited by %s",
+    async (code, invited_by, words) => {
+      answerDetails(detailsWith({ invited_by }));
+      refuseJoining("Written for whoever invites.", 409, code);
+      openPage();
+      await heading("Join Acme Inc?");
+      await userEvent.click(button("Join Acme Inc"));
+
+      expect((await screen.findByRole("alert")).textContent).toBe(words);
+      expect(button("Join Acme Inc")).toBeDefined();
+    },
+  );
 });
 
 describe("one step before someone with a role joins", () => {

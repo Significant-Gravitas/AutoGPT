@@ -2,6 +2,7 @@ import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
+import { InvitedBy } from "@/components/contextual/InvitationSheet/components/InvitedBy";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useToast } from "@/components/molecules/Toast/use-toast";
@@ -10,7 +11,6 @@ import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 
 import { askForNewInvitation, theSender } from "../copy";
 import { InviteCard, InviteHeading } from "./InviteCard";
-import { InvitedBy } from "./InvitedBy";
 import { SignedInAs } from "./SignedInAs";
 
 interface Props {
@@ -43,7 +43,8 @@ export function EndedView({ details, userEmail, onSwitchAccount }: Props) {
   return (
     <InviteCard>
       <InvitedBy
-        details={details}
+        orgName={details.org_name}
+        sender={details.invited_by}
         line={`invited you to ${details.org_name}`}
         lineWithoutSender="An invitation to join"
       />
