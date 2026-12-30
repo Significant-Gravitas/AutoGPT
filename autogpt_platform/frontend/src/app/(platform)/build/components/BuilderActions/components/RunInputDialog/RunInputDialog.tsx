@@ -9,24 +9,40 @@ import { useRunInputDialog } from "./useRunInputDialog";
 import { CronSchedulerDialog } from "../CronSchedulerDialog/CronSchedulerDialog";
 import { useTutorialStore } from "@/app/(platform)/build/stores/tutorialStore";
 import { useEffect } from "react";
+import {
+  RunPlaceProvider,
+  useRunPlace,
+} from "@/components/contextual/CredentialsInput/run-place/RunPlaceProvider";
 import { CredentialsGroupedView } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import { Clock01Icon, PlayIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
-export const RunInputDialog = ({
-  isOpen,
-  setIsOpen,
-  purpose,
-  graphID,
-  graphVersion,
-}: {
+interface Props {
   isOpen: boolean;
   setIsOpen: (isOpen: boolean) => void;
   purpose: "run" | "schedule";
   graphID?: string;
   graphVersion?: number | null;
-}) => {
+}
+
+export function RunInputDialog(props: Props) {
+  const { organizationId, teamId } = useBuilderTenantScope();
+  return (
+    <RunPlaceProvider organizationID={organizationId} teamID={teamId}>
+      <RunInputForm {...props} />
+    </RunPlaceProvider>
+  );
+}
+
+function RunInputForm({
+  isOpen,
+  setIsOpen,
+  purpose,
+  graphID,
+  graphVersion,
+}: Props) {
+  const place = useRunPlace();
   const hasInputs = useGraphStore((state) => state.hasInputs);
   const hasCredentials = useGraphStore((state) => state.hasCredentials);
   const inputSchema = useGraphStore((state) => state.inputSchema);
@@ -83,7 +99,14 @@ export const RunInputDialog = ({
               {hasCredentials() && credentialFields.length > 0 && (
                 <div data-id="run-input-credentials-section">
                   <div className="mb-4">
-                    <Text variant="h4">Credentials</Text>
+                    <Text variant="h4">
+                      {place ? "Connections" : "Credentials"}
+                    </Text>
+                    {place ? (
+                      <Text variant="body" tone="secondary">
+                        This run uses these connections.
+                      </Text>
+                    ) : null}
                   </div>
                   <div className="px-2" data-id="run-input-credentials-form">
                     <CredentialsGroupedView
@@ -191,4 +214,4 @@ export const RunInputDialog = ({
       />
     </>
   );
-};
+}
