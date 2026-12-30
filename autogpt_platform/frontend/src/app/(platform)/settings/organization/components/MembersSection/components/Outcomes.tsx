@@ -24,8 +24,9 @@ export function Outcomes({ outcomes }: Props) {
     <ul className="flex flex-col divide-y divide-separator">
       {outcomes.map(({ icon, title, detail, fate, badge }) => (
         <IconRow key={title} icon={icon} title={title} detail={detail}>
-          <Badge variant={BADGES[fate]} size="small">
-            {badge}
+          {/* It can hold an organization's name, which can be long. */}
+          <Badge variant={BADGES[fate]} size="small" className="max-w-36">
+            <span className="truncate">{badge}</span>
           </Badge>
         </IconRow>
       ))}
