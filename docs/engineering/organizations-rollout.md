@@ -277,6 +277,15 @@ connection; once the plan has ended, everything.
 
 The plan's note is staff's, so nobody in the organization sees it.
 
+Its charges (`GET /api/credits/transactions`) are the ones the reader's role
+covers (`backend/data/spend_view.py`). They can be narrowed to a team
+(`team_id`, or `in_no_team` for the organization's own), to a person
+(`initiated_by_user_id`) and from a first day (`from`). A filter only leaves
+charges out of that list: a team or person the reader may not see gives an empty
+one, as one that doesn't exist does. A run counts whole, by its last entry, so
+its cost isn't cut at the first day, while `GET /api/orgs/{org_id}/spend` counts
+each entry by its own time.
+
 ### Where the plan lives
 
 `OrganizationSubscription`: `planTier`, `status`, and the `seats`, `endsAt` and

@@ -9,15 +9,16 @@ import type { CustomerSetupResult } from "@/app/api/__generated__/models/custome
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { describeFailure } from "../../failures";
+import { describeFailure, isRefusal } from "../../failures";
 import { useSending } from "../../useSending";
 import { useAddressCheck } from "../AddressCheck/useAddressCheck";
 import { refreshSetups, toUnchangedTerms } from "../CustomerSetups/helpers";
+import { loadWaitingSetups } from "../CustomerSetups/useWaitingSetups";
 import { describeLost, hasEnded } from "./helpers";
 import { useNewPlace } from "./useNewPlace";
+import { useStaffToast } from "../../useStaffToast";
 
 interface Args {
   setup: PendingCustomerSetup;
@@ -33,12 +34,13 @@ interface Args {
  * the old one is canceled and the same terms are saved for the new address,
  * in that order: an invoice that a waiting setup holds is refused. */
 export function useFixAddress({ setup, setups, onSaved }: Args) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const cancelMutation = useDeleteAdminCancelAWaitingCustomerSetup();
   const saveMutation = usePostAdminSetUpACustomer();
   const [isCanceled, setIsCanceled] = useState(false);
+  const [wasUnanswered, setWasUnanswered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [choice, setChoice] = useState<SetupChoice | null>(null);
   const [answers, setAnswers] = useState<Partial<ChangedCustomerSetup>>({});
@@ -57,24 +59,40 @@ export function useFixAddress({ setup, setups, onSaved }: Args) {
     setError(null);
   }
 
+  // Whether the old setup is out of the way, so that the new one can be saved.
   async function cancelOld() {
+    if (wasUnanswered && (await isGone())) return true;
     try {
       await cancelMutation.mutateAsync({ setupId: setup.id });
       setIsCanceled(true);
       return true;
     } catch (cancelError) {
+      if (isRefusal(cancelError)) {
+        setError(cancelError.message);
+        return false;
+      }
+      setWasUnanswered(true);
+      if (await isGone()) return true;
       setError(
-        describeFailure(
-          cancelError,
-          "No answer came, so it isn't known whether the setup was canceled. Nothing was saved for the new address. Close this and look at the list.",
-        ),
+        "No answer came, so it isn't known whether the setup was canceled. Nothing was saved for the new address. Try again: it looks first whether the old setup is gone.",
       );
       return false;
     }
   }
 
-  async function saveNew(email: string, patch: Partial<ChangedCustomerSetup>) {
-    if (!terms) return;
+  // The answer to a cancel was lost: the list says what came of it.
+  async function isGone() {
+    const left = await loadWaitingSetups().catch(() => null);
+    if (!left || left.some((other) => other.id === setup.id)) return false;
+    setIsCanceled(true);
+    return true;
+  }
+
+  async function saveNew(
+    email: string,
+    terms: ChangedCustomerSetup,
+    patch: Partial<ChangedCustomerSetup>,
+  ) {
     try {
       const newTerms = {
         ...terms,
@@ -101,7 +119,8 @@ export function useFixAddress({ setup, setups, onSaved }: Args) {
 
   function move(patch: Partial<ChangedCustomerSetup> = {}) {
     const email = check.checked;
-    if (!email || !check.isSettled || !place.isSettled) return;
+    // Nothing is canceled before all that a save needs is there.
+    if (!terms || !email || !check.isSettled || !place.isSettled) return;
     // The server refuses to save such terms, and would do so only once the old
     // setup is canceled.
     if (hasEnded(setup)) {
@@ -115,7 +134,7 @@ export function useFixAddress({ setup, setups, onSaved }: Args) {
       setChoice(null);
       try {
         if (isCanceled || (await cancelOld())) {
-          await saveNew(email, nextAnswers);
+          await saveNew(email, terms, nextAnswers);
         }
       } finally {
         refreshSetups(queryClient);

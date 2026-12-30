@@ -3,13 +3,13 @@
 import { useDeleteAdminCancelAWaitingCustomerSetup } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { Text } from "@/components/atoms/Text/Text";
-import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../../../failures";
 import { useSending } from "../../../../useSending";
 import { StaffDialog } from "../../../StaffDialog";
 import { refreshSetups } from "../../helpers";
+import { useStaffToast } from "../../../../useStaffToast";
 
 interface Props {
   setup: PendingCustomerSetup;
@@ -18,7 +18,7 @@ interface Props {
 }
 
 export function CancelSetupDialog({ setup, onCanceled, onClose }: Props) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const { mutateAsync } = useDeleteAdminCancelAWaitingCustomerSetup();

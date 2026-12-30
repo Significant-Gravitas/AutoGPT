@@ -16,7 +16,6 @@ import { PermissionsCheckboxGroup } from "@/components/molecules/PermissionsChec
 
 import { PERMISSION_GROUPS, type CreateAPIKeyFormValues } from "../schema";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 interface Props {
   form: UseFormReturn<CreateAPIKeyFormValues>;
@@ -78,7 +77,6 @@ export function CreateAPIKeyForm({
       />
 
       <TeamPicker
-        surfaceKey={CreateSurface.ApiKey}
         hasTeams={hasTeams}
         value={teamId}
         onChange={setTeamId}

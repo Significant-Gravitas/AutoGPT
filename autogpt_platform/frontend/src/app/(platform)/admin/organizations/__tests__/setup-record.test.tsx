@@ -19,13 +19,14 @@ import {
   SETUP,
   SETUPS,
   waiting,
+  expectPrivate,
 } from "./setups";
 
 const mockToast = vi.hoisted(() => vi.fn());
 const mockPush = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
-  useToast: () => ({ toast: mockToast }),
+  useToast: () => ({ toast: expectPrivate(mockToast) }),
 }));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/admin/organizations",
@@ -33,8 +34,9 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({}),
   useRouter: () => ({ push: mockPush }),
 }));
+const staff = vi.hoisted(() => ({ name: "Dana Whitlock" }));
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
-  useAuth: () => ({ user: { user_metadata: { name: "Dana Whitlock" } } }),
+  useAuth: () => ({ user: { user_metadata: { name: staff.name } } }),
 }));
 
 const writeText = vi.fn();
@@ -279,6 +281,22 @@ Dana, AutoGPT`,
       title: `Copied the message for ${EMAIL}`,
       variant: "success",
     });
+  });
+
+  it("doesn't sign with an email address", async () => {
+    staff.name = "dana@agpt.test";
+    try {
+      waiting(() => [SETUP]);
+      render(<TeamCustomers />);
+      press(await openRecord("Acme"), "Copy message");
+      await waitFor(() => expect(writeText).toHaveBeenCalled());
+
+      expect(writeText.mock.calls[0][0]).toMatch(
+        /with all of it\.\n\nAutoGPT$/,
+      );
+    } finally {
+      staff.name = "Dana Whitlock";
+    }
   });
 
   it("says when the message couldn't be copied", async () => {
