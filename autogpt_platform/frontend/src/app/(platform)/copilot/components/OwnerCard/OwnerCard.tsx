@@ -185,7 +185,7 @@ function OpenCard({ className, onHide, ...card }: OpenCardProps) {
             size="inline"
             tone="secondary"
           >
-            Make a first team
+            Make a team
           </Button>
         )}
       </div>

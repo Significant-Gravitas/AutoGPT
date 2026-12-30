@@ -274,7 +274,7 @@ describe("who sees the owner's card, and when", () => {
     ).toBe("/settings/organization?edit=1");
     expect(
       within(card)
-        .getByRole("link", { name: "Make a first team" })
+        .getByRole("link", { name: "Make a team" })
         .getAttribute("href"),
     ).toBe("/teams?new=1");
   });
