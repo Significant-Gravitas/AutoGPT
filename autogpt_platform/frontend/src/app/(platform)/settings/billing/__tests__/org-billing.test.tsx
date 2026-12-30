@@ -85,6 +85,8 @@ function spendOf(...teams: TeamSpend[]): OrgSpend {
 
 // $1,770 in 30 days is $59 a day.
 const SPEND = spendOf(usedBy("Sales", 100_000), usedBy("Platform", 77_000));
+// The plan's last day is today, which ends in six hours.
+const LAST_HOURS = new Date("2026-12-24T00:00:00Z");
 
 const ENDED = {
   state: "ended",
@@ -277,6 +279,27 @@ describe("An organization's plan, for those who look after it", () => {
       "About 11 months at this pace",
     ],
     ["it lasts for days", 59_000, SPEND, {}, "About 10 days at this pace"],
+    [
+      "it lasts for hours",
+      3_000,
+      SPEND,
+      { ends_at: null },
+      "Less than a day at this pace",
+    ],
+    [
+      "it won't last the plan's last six hours",
+      1_000,
+      SPEND,
+      { ends_at: LAST_HOURS },
+      "Less than a day at this pace",
+    ],
+    [
+      "it lasts longer than the plan's last six hours",
+      2_000,
+      SPEND,
+      { ends_at: LAST_HOURS },
+      "Enough for the rest of the plan at this pace",
+    ],
   ];
   it.each(BALANCES)(
     "says how long the credits last when %s",
@@ -506,20 +529,22 @@ describe("An organization's plan that needs something", () => {
         }),
       ],
     });
-    const renew = (await planCard()).getByRole("button", {
-      name: "Email AutoGPT to renew",
-    });
-    await userEvent.setup().click(renew);
-    await waitFor(() =>
-      expect(
-        screen
-          .getByRole("button", { name: "Email AutoGPT to renew" })
-          .hasAttribute("disabled"),
-      ).toBe(true),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    members.resolve();
+    try {
+      const renew = (await planCard()).getByRole("button", {
+        name: "Email AutoGPT to renew",
+      });
+      await userEvent.setup().click(renew);
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("button", { name: "Email AutoGPT to renew" })
+            .hasAttribute("disabled"),
+        ).toBe(true),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      members.resolve();
+    }
     expect(await screen.findByRole("dialog")).toBeDefined();
   });
 

@@ -2,11 +2,12 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
-import { daysToLastDay, plural, roughSpan } from "../../../../org-dates";
+import { plural, roughSpan } from "../../../../org-dates";
 import type { CreditsPace } from "../../../../useCreditsPace";
 import { DELETED_TEAM } from "../../../../org-places";
 import { displayName } from "../../../PlanContact/owner-message";
 
+const DAY_MS = 24 * 60 * 60_000;
 const TOO_EARLY_DAYS = 7;
 const NAMES_SHOWN = 3;
 
@@ -29,14 +30,16 @@ export function balanceLine({ balanceCents, pace, plan, now }: BalanceArgs) {
   if (pace.ageInDays < TOO_EARLY_DAYS)
     return "Too early to say how long they last";
 
-  const daysLeft = Math.round(balanceCents / pace.centsPerDay);
+  // Not rounded: on the plan's last day, hours decide.
+  const daysLeft = balanceCents / pace.centsPerDay;
   const planDaysLeft =
     plan.state === "active" && plan.ends_at
-      ? daysToLastDay(plan.ends_at, now)
+      ? (new Date(plan.ends_at).getTime() - now.getTime()) / DAY_MS
       : null;
   if (planDaysLeft !== null && daysLeft >= planDaysLeft)
     return "Enough for the rest of the plan at this pace";
-  return `About ${roughSpan(Math.max(1, daysLeft))} at this pace`;
+  if (daysLeft < 1) return "Less than a day at this pace";
+  return `About ${roughSpan(Math.round(daysLeft))} at this pace`;
 }
 
 // Null where the most went on the organization's own work, which has no
