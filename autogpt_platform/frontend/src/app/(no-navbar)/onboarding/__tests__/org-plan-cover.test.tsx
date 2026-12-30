@@ -395,7 +395,7 @@ describe("onboarding for someone a team organization's plan covers", () => {
     for (const [term, value] of [
       ["Seats", "15, one is yours"],
       ["Last day", "Jun 30, 2027"],
-      ["Credits", "$2,500.00"],
+      ["Credits", "$2,500.00, included"],
       ["Owner", "You"],
     ]) {
       const row = screen.getByText(term).parentElement;
@@ -567,9 +567,8 @@ describe("onboarding for someone a team organization's plan covers", () => {
       teamPlanWaiting: true,
       teamPlanName: "Globex",
     });
-    expect(
-      await screen.findByText("Failed to create organization"),
-    ).toBeDefined();
+    const refused = "We couldn't create it. Not ready";
+    expect(await screen.findByText(refused)).toBeDefined();
     const globex = { name: "Create Globex" };
     expect(await screen.findByRole("button", globex)).toBeDefined();
     expect(
@@ -586,8 +585,12 @@ describe("onboarding for someone a team organization's plan covers", () => {
       ),
     );
 
+    expect(screen.getByText(refused).closest("form")).not.toBeNull();
+
     refuse(globex.name, { covered: false });
     expect(await screen.findByTestId("step-team")).toBeDefined();
+    // The form is gone with its plan, so a message says why.
+    expect(await screen.findByText(refused)).toBeDefined();
     expect(screen.queryByText("Your team plan is ready")).toBeNull();
   });
 

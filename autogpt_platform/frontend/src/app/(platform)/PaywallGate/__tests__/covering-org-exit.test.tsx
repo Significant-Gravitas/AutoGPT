@@ -1,5 +1,7 @@
+import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetV2GetPersonalOrganizationContextResponseMock } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { INVITATION_PARAM } from "@/components/contextual/InvitationSheet/helpers";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -10,6 +12,8 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
+import { useQueryState } from "nuqs";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -29,9 +33,10 @@ const { router } = vi.hoisted(() => ({
     refresh: vi.fn(),
   },
 }));
+const page = vi.hoisted(() => ({ path: "/copilot" }));
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
-  usePathname: () => "/copilot",
+  usePathname: () => page.path,
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
 }));
@@ -46,6 +51,7 @@ vi.mock("@/services/environment", async (importOriginal) => {
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
     isLoggedIn: true,
+    user: { id: "user-pat", email: "pat@acme.test", user_metadata: {} },
     validateSession: vi.fn().mockResolvedValue(true),
   }),
 }));
@@ -71,16 +77,18 @@ vi.mock("@/app/api/__generated__/endpoints/credits/credits", async (orig) => {
 // Radix portals don't render in happy-dom: the dialog, named by its title.
 function MockDialog({
   title,
+  screenReaderTitle,
   children,
   controlled,
 }: {
-  title: string;
+  title?: string;
+  screenReaderTitle?: string;
   children: ReactNode;
   controlled?: { isOpen: boolean };
 }) {
   if (controlled && !controlled.isOpen) return null;
   return (
-    <div role="dialog" aria-label={title}>
+    <div role="dialog" aria-label={title ?? screenReaderTitle}>
       {children}
     </div>
   );
@@ -212,6 +220,9 @@ describe("Choose your plan, in the personal organization of someone a company's 
     expect(
       await screen.findByRole("dialog", { name: "Your team plan is ready" }),
     ).toBeDefined();
+    expect(
+      screen.getByText("Set up by AutoGPT for pat@acme.test"),
+    ).toBeDefined();
     // Nothing to buy beside it.
     expect(screen.queryByText("Choose your plan")).toBeNull();
     expect(screen.queryByRole("button", { name: "Start Pro" })).toBeNull();
@@ -221,7 +232,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Create Acme" })).toBeDefined();
     expect(
-      screen.getByRole("button", { name: "Back to billing" }),
+      screen.getByRole("button", { name: "See personal plans" }),
     ).toBeDefined();
   });
 
@@ -313,6 +324,89 @@ describe("Choose your plan, in the personal organization of someone a company's 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("with an invitation waiting", () => {
+    beforeEach(() => {
+      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+      server.use(
+        getGetV2ListPendingInvitationsForCurrentUserMockHandler([
+          {
+            id: "inv-northwind",
+            org_id: "org-northwind",
+            org_name: "Northwind",
+            org_slug: "northwind",
+            is_admin: false,
+            is_billing_manager: false,
+            expires_at: new Date("2026-12-28T12:00:00Z"),
+            created_at: new Date("2026-12-21T12:00:00Z"),
+          },
+        ]),
+      );
+    });
+    afterEach(() => {
+      page.path = "/copilot";
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      [true, "Your team plan is ready", "Or start your own"],
+      [false, "Choose your plan", "Northwind pays for the work you do there."],
+    ])(
+      "offers it when a team plan waits: %s, and opens it over Home",
+      async (hasTeamPlan, name, words) => {
+        covering(null, hasTeamPlan);
+        render(<PaywallGate>protected</PaywallGate>);
+
+        expect(await screen.findByText(words)).toBeDefined();
+        expect(screen.getByRole("dialog", { name })).toBeDefined();
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: "View the invitation to Northwind",
+          }),
+        );
+        expect(router.push).toHaveBeenCalledWith(
+          "/home?invitation=inv-northwind",
+        );
+      },
+    );
+
+    function AddressBar() {
+      const [, setParam] = useQueryState(INVITATION_PARAM);
+      return (
+        <>
+          <button onClick={() => void setParam("inv-northwind")}>Open</button>
+          <button onClick={() => void setParam(null)}>Close</button>
+        </>
+      );
+    }
+
+    it.each([
+      ["/home", 0],
+      ["/library", 1],
+    ])(
+      "with an invitation open on %s, shows %i paywalls, and one again after it",
+      async (path, count) => {
+        page.path = path;
+        covering(null);
+        render(
+          <NuqsTestingAdapter hasMemory>
+            <PaywallGate>
+              <AddressBar />
+            </PaywallGate>
+          </NuqsTestingAdapter>,
+        );
+        const paywall = { name: "Choose your plan" };
+        expect(await screen.findByRole("dialog", paywall)).toBeDefined();
+
+        fireEvent.click(screen.getByRole("button", { name: "Open" }));
+        await waitFor(() =>
+          expect(screen.queryAllByRole("dialog", paywall)).toHaveLength(count),
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        expect(await screen.findByRole("dialog", paywall)).toBeDefined();
+      },
+    );
   });
 
   it("says nothing of a company to someone no company's plan covers", async () => {
