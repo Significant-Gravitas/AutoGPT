@@ -102,7 +102,7 @@ export function ExpertTeamCard({
       </div>
 
       <Link
-        href={`/team/${expert.id}`}
+        href={`/experts/${expert.id}`}
         aria-label={`View ${expert.name}`}
         className="flex flex-1 flex-col items-center p-2 pb-4"
       >
