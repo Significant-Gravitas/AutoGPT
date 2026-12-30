@@ -1,6 +1,6 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQueryClient } from "@tanstack/react-query";
 
 import {
   getGetV2GetWorkspaceDetailsQueryKey,
@@ -16,18 +16,31 @@ export function useRefreshTeams(orgID: string) {
   const queryClient = useQueryClient();
 
   return async function refreshTeams(teamID: string) {
+    const listKey = getGetV2ListWorkspacesQueryKey(orgID);
+    // Any read under way may have started before the change.
+    await queryClient.cancelQueries({ queryKey: listKey });
+    let isListRead = false;
     try {
       const teams = await getV2ListWorkspaces(orgID);
-      if (teams.status === 200) syncMemberTeams(orgID, teams.data);
+      if (teams.status === 200) {
+        syncMemberTeams(orgID, teams.data);
+        queryClient.setQueryData(listKey, teams);
+        isListRead = true;
+      }
     } catch {
       // The change is made all the same; the list catches up on its next read.
     }
-    await Promise.all(
-      [
+    await Promise.all([
+      ...[
         getGetV2GetWorkspaceDetailsQueryKey(orgID, teamID),
         getGetV2ListWorkspaceMembersQueryKey(orgID, teamID),
-        getGetV2ListWorkspacesQueryKey(orgID),
       ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
-    );
+      // Its fuller versions, and the list itself unless it was just read.
+      queryClient.invalidateQueries({
+        queryKey: listKey,
+        predicate: (query) =>
+          !isListRead || query.queryHash !== hashKey(listKey),
+      }),
+    ]);
   };
 }

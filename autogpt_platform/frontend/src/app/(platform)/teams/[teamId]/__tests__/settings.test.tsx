@@ -267,7 +267,32 @@ describe("A team's settings", () => {
     await userEvent.click(dialog.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("Failed to update team")).toBeDefined();
-    expect(dialog.getByLabelText<HTMLInputElement>("Name").value).toBe("Brand");
+    const stillOpen = within(screen.getByRole("dialog"));
+    expect(stillOpen.getByLabelText<HTMLInputElement>("Name").value).toBe(
+      "Brand",
+    );
+  });
+
+  it("puts a refusal under the name only when the name was refused", async () => {
+    openPage();
+    server.use(
+      http.patch("/api/proxy/api/orgs/:orgId/workspaces/:wsId", () =>
+        HttpResponse.json(
+          { detail: "That can't be changed." },
+          { status: 400 },
+        ),
+      ),
+    );
+    const dialog = await openSettings();
+
+    await replaceText(dialog.getByLabelText("Name"), "Brand");
+    await replaceText(dialog.getByLabelText("What is it for?"), "Offers");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Failed to update team")).toBeDefined();
+    const stillOpen = within(screen.getByRole("dialog"));
+    expect(stillOpen.queryByText("That can't be changed.")).toBeNull();
+    expect(isOff(stillOpen.getByRole("button", { name: "Save" }))).toBe(false);
   });
 
   it("asks before an open team goes private, counting who stops seeing it", async () => {
@@ -285,10 +310,10 @@ describe("A team's settings", () => {
     ).toBeDefined();
     const [stay, stop] = dialog.getAllByRole("listitem");
     expect(within(stay).getByText("Stay in it")).toBeDefined();
-    expect(within(stay).getByText("4")).toBeDefined();
+    expect(await within(stay).findByText("4")).toBeDefined();
     // Priya. Elena isn't in the team either, but sees every team.
     expect(within(stop).getByText("Stop seeing Design")).toBeDefined();
-    expect(within(stop).getByText("1")).toBeDefined();
+    expect(await within(stop).findByText("1")).toBeDefined();
     expect(dialog.queryByText(/still see/)).toBeNull();
     expect(sent).toEqual([]);
 

@@ -14,21 +14,23 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
 export function StorageUsage() {
   const words = useExpertWords();
-  const { organizationId, teamId, isReady } = useFilesScope();
+  const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
+  const { teamId, isReady } = useFilesScope();
   const { data, isLoading, isError } = useGetWorkspaceStorageUsage({
     query: {
       enabled: isReady,
       queryKey: getTeamScopedQueryKey(
         getGetWorkspaceStorageUsageQueryKey(),
-        organizationId,
+        activeOrgID,
         teamId,
       ),
       select: (res) => (res.status === 200 ? res.data : null),
     },
-    request: getTenantRequestInit(organizationId, teamId, isReady),
+    request: getTenantRequestInit(activeOrgID, teamId, isReady),
   });
 
   // Until the workspace loads the query waits, which it reports as not
