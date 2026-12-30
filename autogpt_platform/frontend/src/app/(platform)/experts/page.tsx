@@ -70,12 +70,10 @@ export default function TeamPage() {
   const ownOnlyFilter = isOwnOnlyFilter(roster.filter)
     ? getFilterLabel(roster.filter)
     : null;
-  // Then nobody knows whether one of them matches.
-  const isTeamMissing = teamSection.isError && !teamSection.permissions;
   const isTeamShown =
     teamSection.team !== null &&
     (!roster.isNarrowed ||
-      isTeamMissing ||
+      teamSection.isUnknown ||
       ownOnlyFilter !== null ||
       visibleTeamExperts.length > 0);
   const isEmpty = !isLoading && !isError && hiredExperts.length === 0;
@@ -159,7 +157,7 @@ export default function TeamPage() {
             experts={hiredExperts}
             visibleExperts={roster.visibleExperts}
             isNarrowed={roster.isNarrowed}
-            isTeamShown={isTeamShown}
+            isTeamShown={isTeamShown || teamSection.isUnknown}
             heading={
               company && !isError ? (
                 <SectionHeading

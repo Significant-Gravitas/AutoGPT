@@ -26,7 +26,15 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import ExpertsPage from "../page";
 
 // The Experts page inside a company: whose the experts are, and rows on a
@@ -261,11 +269,15 @@ describe("The Experts page in a company", () => {
     ).toBeNull();
   });
 
-  it("keeps saying that a team's experts didn't load while you search", async () => {
+  it("doesn't say that nobody matches before a team's experts have loaded", async () => {
     let isDown = true;
+    let answer = () => {};
     server.use(
-      http.get("*/api/orgs/org-acme/workspaces/General/experts", () =>
-        isDown
+      http.get("*/api/orgs/org-acme/workspaces/General/experts", async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return isDown
           ? HttpResponse.json({ detail: "Down" }, { status: 500 })
           : HttpResponse.json({
               experts: [],
@@ -275,29 +287,39 @@ describe("The Experts page in a company", () => {
                 can_stop: true,
                 can_chat: false,
               },
-            }),
-      ),
+            });
+      }),
     );
+    onTestFinished(() => answer());
+    const ofYourOwn = "None of your own experts match that search or filter.";
+    const ofAll = "No experts match that search or filter.";
     render(<ExpertsPage />);
-    await screen.findByText("Couldn't load General's experts.");
-
+    await screen.findByRole("button", { name: "Alex actions" });
     await userEvent.type(
       screen.getByRole("textbox", { name: "Search experts" }),
       "nobody",
     );
-    expect(
-      await screen.findByText(
-        "None of your own experts match that search or filter.",
-      ),
-    ).toBeDefined();
-    expect(screen.getByText("Couldn't load General's experts.")).toBeDefined();
 
+    // On their way.
+    expect(await screen.findByText(ofYourOwn)).toBeDefined();
+    expect(screen.queryByText(ofAll)).toBeNull();
+
+    // Not loaded, which a search doesn't hide.
+    answer();
+    await screen.findByText("Couldn't load General's experts.");
+    expect(screen.getByText(ofYourOwn)).toBeDefined();
+
+    // On their way again.
     isDown = false;
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(
-      await screen.findByText("No experts match that search or filter."),
-    ).toBeDefined();
-    expect(screen.queryByText("Couldn't load General's experts.")).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load General's experts.")).toBeNull(),
+    );
+    expect(screen.getByText(ofYourOwn)).toBeDefined();
+
+    // There is nobody.
+    answer();
+    expect(await screen.findByText(ofAll)).toBeDefined();
   });
 
   it("starts nothing once the plan has ended, and still lets you fire", async () => {
