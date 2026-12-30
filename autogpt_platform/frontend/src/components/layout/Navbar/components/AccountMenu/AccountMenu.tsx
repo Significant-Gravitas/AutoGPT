@@ -50,8 +50,8 @@ export function AccountMenu({
   const { invitations } = useWaitingInvitations();
   // On a phone the chip on the page holds them. There is none while no place is
   // open: the list couldn't load, or the one that was open is lost.
-  const isChipMissing = listState !== "loading" \&\& !isAlone \&\& active === null;
-  const showsPlaces = isOn \&\& (!isPhone || isChipMissing);
+  const isChipMissing = listState !== "loading" && !isAlone && active === null;
+  const showsPlaces = isOn && (!isPhone || isChipMissing);
   // With no other place there is no chip.
   const isAloneOnPhone = isOn && isPhone && isAlone;
   // A phone's chip has the dot, where there is one.
