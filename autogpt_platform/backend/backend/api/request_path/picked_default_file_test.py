@@ -398,12 +398,12 @@ async def test_a_teams_expert_is_shown_no_picked_file_from_another_process(
     await _give(api, scene)
 
     async def shown() -> set[str | None]:
-        # Not the process's own, which an earlier test may have made for another port.
-        db = get_service_client(DatabaseManagerAsyncClient)
         where = {"organization_id": scene.org_id}
         person = scene.member.user_id
-        graph = await db.get_graph(scene.graph_id, None, person, **where)
-        entry = await db.get_library_agent(scene.entry_id, person, **where)
+        # Not the process's own, which an earlier test may have made for another port.
+        async with get_service_client(DatabaseManagerAsyncClient) as db:
+            graph = await db.get_graph(scene.graph_id, None, person, **where)
+            entry = await db.get_library_agent(scene.entry_id, person, **where)
         assert graph is not None
         return {_default(read.model_dump(mode="json")) for read in (graph, entry)}
 
@@ -570,12 +570,6 @@ async def test_a_marketplace_readers_run_takes_no_file_its_publisher_picked(
     publisher, reader = await accounts.personal(), await accounts.personal()
     sign_in = await _connect_google(publisher, publisher.org_id)
     graph_id = await _save(api, publisher.headers(), _handing_on(sign_in))
-    added = await api.post(
-        "/api/library/agents",
-        json={"store_listing_version_id": await _published(publisher, graph_id)},
-        headers=reader.headers(),
-    )
-    assert added.status_code == 201, added.text
 
     async def run(**inputs: Any) -> httpx.Response:
         return await api.post(
@@ -585,6 +579,13 @@ async def test_a_marketplace_readers_run_takes_no_file_its_publisher_picked(
         )
 
     try:
+        added = await api.post(
+            "/api/library/agents",
+            json={"store_listing_version_id": await _published(publisher, graph_id)},
+            headers=reader.headers(),
+        )
+        assert added.status_code == 201, added.text
+
         refused = await run()
         assert (refused.status_code, "file-1" in refused.text) == (400, False)
         assert await _runs(graph_id) == []
