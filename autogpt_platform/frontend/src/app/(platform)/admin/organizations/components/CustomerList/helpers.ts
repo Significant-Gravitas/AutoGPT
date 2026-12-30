@@ -1,5 +1,5 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { needsStaff } from "../CustomerSetups/states";
+import { getSetupName, needsStaff } from "../CustomerSetups/states";
 
 export const ROWS_AT_A_TIME = 25;
 
@@ -46,8 +46,8 @@ function toTime(value: Date | string) {
 
 export function matchesSearch(setup: PendingCustomerSetup, search: string) {
   const term = search.trim().toLowerCase();
-  return [setup.organization_name, setup.email].some((text) =>
-    text?.toLowerCase().includes(term),
+  return [getSetupName(setup), setup.email].some((text) =>
+    text.toLowerCase().includes(term),
   );
 }
 

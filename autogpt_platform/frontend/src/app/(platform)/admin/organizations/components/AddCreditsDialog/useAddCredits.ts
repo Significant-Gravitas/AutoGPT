@@ -3,7 +3,7 @@
 import { usePostAdminAddCreditsToATeamOrganization } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { formatCreditCount, formatDollars, parseDollars } from "../../dollars";
@@ -19,7 +19,7 @@ interface Args {
 /** Adds the credits an invoice paid for. The server adds them once for each
  * invoice, whatever is pressed, and nothing can take them back. */
 export function useAddCredits({ org, onClose }: Args) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const { mutateAsync } = usePostAdminAddCreditsToATeamOrganization();

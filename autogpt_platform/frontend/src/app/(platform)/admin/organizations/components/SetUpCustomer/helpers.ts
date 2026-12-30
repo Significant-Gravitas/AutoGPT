@@ -83,7 +83,7 @@ export function getReviewLines(
     about
       ? {
           label: "About",
-          value: about.split("\n")[0],
+          value: about.includes("\n") ? `${about.split("\n")[0]} …` : about,
           note: "The buyer reads it and can change it.",
         }
       : null,

@@ -12,7 +12,7 @@ import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSumma
 import type { OrgPlanView } from "@/app/api/__generated__/models/orgPlanView";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { formatDollars } from "../../dollars";
@@ -33,7 +33,7 @@ interface Args {
 /** Undoes a setup that reached the wrong account, a step at a time. Doing a
  * step twice changes nothing, so a try after a failure does them all again. */
 export function useTakeBack({ org, plan, setups, onClose }: Args) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const planMutation = usePutAdminSetATeamOrganizationSPlan();

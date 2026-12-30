@@ -5,7 +5,7 @@ import {
   usePutAdminEnableATeamOrganizationSAccess,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
-import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useStaffToast } from "../../useStaffToast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { describeFailure } from "../../failures";
@@ -14,7 +14,7 @@ import { useSending } from "../../useSending";
 
 /** Turns organizations on or off for one organization, whoever owns it. */
 export function useOrganizationSwitch(org: OrgPlanSummary) {
-  const { toast } = useToast();
+  const { toast } = useStaffToast();
   const queryClient = useQueryClient();
   const { isSending, send } = useSending();
   const onMutation = usePutAdminEnableATeamOrganizationSAccess();

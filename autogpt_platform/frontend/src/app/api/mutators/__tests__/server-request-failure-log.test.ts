@@ -80,6 +80,20 @@ describe("a request that fails while rendering on the server", () => {
     expect(JSON.stringify(crumbs)).not.toContain("[object Object]");
   });
 
+  it("leaves out a refusal that names somebody's address", async () => {
+    consoleError.mockClear();
+    failWith(
+      409,
+      "This payment reference is already on the setup waiting for ana@example.com.",
+    );
+
+    await expect(getV2GetLibraryAgent(AGENT)).rejects.toThrow();
+
+    expect(consoleError).toHaveBeenCalledExactlyOnceWith(
+      "Request failed on server: GET /api/library/agents/{id} 409: [REDACTED]",
+    );
+  });
+
   it("logs an outcome the app handles, like a deleted agent, as info", async () => {
     consoleError.mockClear();
     failWith(404, "Library agent not found");
