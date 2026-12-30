@@ -15,6 +15,7 @@ from backend.api.features.orgs.customer_setup_admin import (
     set_up_customer,
 )
 from backend.api.features.orgs.customer_setup_destination import ChangedCustomerSetup
+from backend.api.features.orgs.customer_setup_move import MovedCustomerSetup, move_setup
 from backend.util.models import MAX_PAGE
 
 router = APIRouter(
@@ -60,6 +61,19 @@ async def put_customer_setup(
     """Replace everything but the email of a setup that isn't applied yet.
     Admin-only."""
     return await change_setup(setup_id, admin.user_id, request)
+
+
+@router.post("/{setup_id}/move", summary="Move a waiting customer setup")
+async def move_customer_setup(
+    setup_id: str,
+    request: MovedCustomerSetup,
+    admin: User = Security(requires_admin_user),
+) -> CustomerSetupResult:
+    """Give a setup that isn't applied yet to another address, with what was sold.
+    Asks about the account there as setting one up does, with nothing changed until
+    it is answered, and takes back the organization access it gave before.
+    Admin-only."""
+    return await move_setup(setup_id, admin.user_id, request)
 
 
 @router.delete(

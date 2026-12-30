@@ -2413,14 +2413,14 @@ async def test_canceling_as_the_customer_signs_in_says_so(
 ) -> None:
     buyer = shop.buyer()
     setup = (await shop.saved(buyer))["pending"]
-    read = customer_setup_admin._waiting
+    read = customer_setup_admin.waiting_setup
 
     async def read_then_they_sign_in(setup_id: str) -> Any:
         found = await read(setup_id)
         await shop.sign_in(buyer)
         return found
 
-    monkeypatch.setattr(customer_setup_admin, "_waiting", read_then_they_sign_in)
+    monkeypatch.setattr(customer_setup_admin, "waiting_setup", read_then_they_sign_in)
     canceled = await shop.send(shop.staff, "DELETE", f"{SETUPS}/{setup['id']}")
 
     assert canceled.status_code == 409
