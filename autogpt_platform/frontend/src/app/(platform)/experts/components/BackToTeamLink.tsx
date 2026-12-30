@@ -9,7 +9,7 @@ export function BackToTeamLink() {
 
   return (
     <Link
-      href="/team"
+      href="/experts"
       className="group inline-flex items-center gap-1 text-foreground-tertiary hover:text-foreground-emphasis"
       data-testid="expert-back-to-team"
     >

@@ -5,6 +5,7 @@ import { useGetExpertDetachPreview } from "@/services/experts/scoped-queries";
 import { okData } from "@/app/api/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
+import { useExpertWords } from "@/services/experts/experts-label";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -24,6 +25,7 @@ export function useFireExpertDialog({
   onFired,
 }: Args) {
   const queryClient = useQueryClient();
+  const words = useExpertWords();
 
   const previewQuery = useGetExpertDetachPreview(expertId, {
     query: { enabled: open, select: (res) => okData(res) ?? null },
@@ -52,7 +54,7 @@ export function useFireExpertDialog({
       onError: () => {
         toast({
           title: `Could not fire ${expertName}`,
-          description: `${expertName} is still on your team. Please try again.`,
+          description: `${words.stillHired(expertName)} Please try again.`,
           variant: "destructive",
         });
       },

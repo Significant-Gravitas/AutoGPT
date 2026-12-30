@@ -15,6 +15,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import { useExpertWords } from "@/services/experts/experts-label";
 import { useExpertSettingsSection } from "./useExpertSettingsSection";
 
 const VISIBLE_PAUSE_NAMES = 4;
@@ -40,6 +41,7 @@ export function ExpertSettingsSection({ expert, onFire }: Props) {
     hasMoreFiles,
   } = useExpertSettingsSection(expert.id);
   const workflowCount = expert.workflows.length;
+  const words = useExpertWords();
   const pauseNames = pauseItems.slice(0, VISIBLE_PAUSE_NAMES);
   const hiddenPauseCount = pauseItems.length - pauseNames.length;
 
@@ -57,8 +59,8 @@ export function ExpertSettingsSection({ expert, onFire }: Props) {
             Fire {expert.name}
           </Text>
           <Text variant="body-md" tone="secondary" className="mt-0.5">
-            {expert.name} leaves your team and stops working for you. Here is
-            what that means for what you have set up.
+            {words.firingMeans(expert.name)} Here is what that means for what
+            you have set up.
           </Text>
         </div>
       </div>

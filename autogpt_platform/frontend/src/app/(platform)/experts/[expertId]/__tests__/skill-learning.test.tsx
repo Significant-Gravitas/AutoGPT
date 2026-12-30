@@ -59,7 +59,7 @@ vi.mock("next/navigation", () => ({
     forward: vi.fn(),
     refresh: vi.fn(),
   }),
-  usePathname: () => "/team/expert-1",
+  usePathname: () => "/experts/expert-1",
   useSearchParams: () => searchParams,
   useParams: () => ({ expertId: "expert-1" }),
   notFound: () => {
