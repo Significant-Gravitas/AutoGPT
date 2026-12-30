@@ -205,7 +205,7 @@ def test_public_session_metadata_carries_the_interview_stage() -> None:
 def test_public_session_metadata_carries_the_llm_endpoint_pair() -> None:
     metadata = ChatSessionMetadata(llm_endpoint_id="ollama", llm_endpoint_model="qwen3")
 
-    public = PublicChatSessionMetadata.from_internal(metadata)
+    public = PublicChatSessionMetadata.from_internal(metadata, for_creator=True)
 
     assert public.llm_endpoint_id == "ollama"
     assert public.llm_endpoint_model == "qwen3"

@@ -67,6 +67,8 @@
           "kind": "normal",
           "llm_auth_provider": "platform",
           "llm_credential_id": null,
+          "llm_endpoint_id": null,
+          "llm_endpoint_model": null,
           "llm_provider_session_ids": {},
           "onboarding_interview_ending": null,
           "onboarding_interview_first_task": null,
