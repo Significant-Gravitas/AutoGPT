@@ -31,7 +31,8 @@ export function WrongAccountView({
       <InviteHeading
         title={
           <>
-            This invitation is for <Address>{details.email}</Address>
+            This invitation is for{" "}
+            <Address isInHeading>{details.email}</Address>
           </>
         }
       >

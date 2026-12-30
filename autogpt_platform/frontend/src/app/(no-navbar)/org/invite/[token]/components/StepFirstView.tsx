@@ -50,7 +50,7 @@ export function StepFirstView({
           <InviteHeading
             title={
               <>
-                Check <Address>{email}</Address>
+                Check <Address isInHeading>{email}</Address>
               </>
             }
           >
