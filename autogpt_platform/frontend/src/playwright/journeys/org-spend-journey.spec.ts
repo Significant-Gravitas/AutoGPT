@@ -283,13 +283,19 @@ async function expectSlice(person: Person, org: Org, slice: Slice) {
 
   const history = page.getByRole("region", { name: slice.heading });
   await expect(history).toBeVisible();
+  const more = history.getByRole("button", { name: "Show more" });
   await expect
     .poll(
-      async () =>
-        (await history.getByTestId("charged-to").allTextContents())
-          // The credits an admin added are on it too.
-          .filter((line) => line !== "AutoGPT")
-          .sort(),
+      async () => {
+        // Five show first.
+        if (await more.isVisible()) await more.click();
+        return (
+          (await history.getByTestId("charged-to").allTextContents())
+            // The credits an admin added are on it too.
+            .filter((line) => line !== "AutoGPT")
+            .sort()
+        );
+      },
       {
         message: `${person.user.email}'s history should hold exactly their charges`,
       },

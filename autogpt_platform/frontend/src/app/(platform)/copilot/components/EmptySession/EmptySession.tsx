@@ -10,7 +10,10 @@ import { motion } from "framer-motion";
 import { useEffect, type ComponentProps, type ReactNode } from "react";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useCopilotUIStore } from "../../store";
-import { CLEAR_OF_BAND_CLASS } from "../../helpers/floatingControlsBand";
+import {
+  CLEAR_OF_BAND_CLASS,
+  HOME_SCROLLER,
+} from "../../helpers/floatingControlsBand";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
 import { ConnectionPicker } from "../ChatInput/components/ConnectionPicker/ConnectionPicker";
 import { RecipientChip } from "../ChatInput/components/RecipientChip";
@@ -203,6 +206,7 @@ export function EmptySession({
 
   return (
     <div
+      data-slot={HOME_SCROLLER}
       className={cn(
         "relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 md:px-6 md:py-10",
         CLEAR_OF_BAND_CLASS,

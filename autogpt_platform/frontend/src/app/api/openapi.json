@@ -17737,6 +17737,7 @@
       "get": {
         "tags": ["v2", "orgs", "invitations", "orgs", "invitations"],
         "summary": "List pending invitations",
+        "description": "Who is invited and hasn't answered, for the owner, admins and billing\nmanagers. An invitation's link and its token are never in it.",
         "operationId": "getV2List pending invitations",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -43690,6 +43691,26 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "shared_by_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Shared By Name",
+            "description": "Who shared it, as the members list names them; for someone who has left, only by a name they gave."
+          },
+          "from_team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team Id",
+            "description": "The team that owns it, if the caller may see that team. Null for a person's own workflow too."
+          },
+          "from_team_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Team Name"
+          },
+          "has_external_trigger": {
+            "type": "boolean",
+            "title": "Has External Trigger",
+            "description": "Whether it starts by itself, from a trigger.",
+            "default": false
           }
         },
         "type": "object",
@@ -48551,7 +48572,7 @@
             "type": "string",
             "enum": ["ADMINS", "MEMBERS"],
             "title": "Expert Managers",
-            "description": "Who may manage the team's experts: its admins, or all members.",
+            "description": "Who may manage the team's experts: its admins, or all members. The organization's owner and admins who are in the team always may.",
             "default": "ADMINS"
           },
           "last_used_at": {
@@ -50133,7 +50154,7 @@
               { "type": "null" }
             ],
             "title": "Expert Managers",
-            "description": "Who may manage the team's experts: its admins, or all members."
+            "description": "Who may manage the team's experts: its admins, or all members. The organization's owner and admins who are in the team always may."
           }
         },
         "type": "object",

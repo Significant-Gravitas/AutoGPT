@@ -19,10 +19,7 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { SessionSummaryResponse } from "@/app/api/__generated__/models/sessionSummaryResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
-import {
-  CreateSurface,
-  getLastUsedTeam,
-} from "@/components/contextual/TeamPicker/helpers";
+import { getLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { TEAM_HEADER_NAME } from "@/services/org-team/header-names";
@@ -259,16 +256,17 @@ describe("A member's team place", () => {
     await waitFor(() => expect(usesRecorded()).toHaveLength(1));
   });
 
-  it("starts a new chat in the team", async () => {
+  it.each([
+    ["New chat", "/home"],
+    ["New workflow", "/build"],
+  ])("%s starts in the team", async (name, path) => {
     openTeam(DESIGN);
 
     render(<TeamPlacePage />);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "New chat" }),
-    );
+    await userEvent.click(await screen.findByRole("button", { name }));
 
-    expect(route.push).toHaveBeenCalledWith("/home");
-    expect(getLastUsedTeam(ORG_ID, CreateSurface.Copilot)).toBe(DESIGN.id);
+    expect(route.push).toHaveBeenCalledWith(path);
+    expect(getLastUsedTeam(ORG_ID)).toBe(DESIGN.id);
   });
 
   it("says everyone is in General and offers no Leave there", async () => {

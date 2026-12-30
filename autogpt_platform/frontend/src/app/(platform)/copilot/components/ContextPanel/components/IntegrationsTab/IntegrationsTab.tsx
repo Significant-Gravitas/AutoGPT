@@ -10,13 +10,13 @@ import {
   Share01Icon,
 } from "@hugeicons/core-free-icons";
 import type { ExpertCredentialRef } from "@/app/api/__generated__/models/expertCredentialRef";
-import { ExpertConnectServiceDialog } from "@/app/(platform)/team/[expertId]/components/ExpertIntegrationsSection/ExpertConnectServiceDialog";
+import { ExpertConnectServiceDialog } from "@/app/(platform)/experts/[expertId]/components/ExpertIntegrationsSection/ExpertConnectServiceDialog";
 import {
   groupExpertIntegrations,
   TYPE_LABELS,
-} from "@/app/(platform)/team/[expertId]/components/ExpertIntegrationsSection/ExpertIntegrationGroups";
-import { UseExistingCredentialsDialog } from "@/app/(platform)/team/[expertId]/components/ExpertIntegrationsSection/UseExistingCredentialsDialog";
-import { useExpertIntegrationsSection } from "@/app/(platform)/team/[expertId]/components/ExpertIntegrationsSection/useExpertIntegrationsSection";
+} from "@/app/(platform)/experts/[expertId]/components/ExpertIntegrationsSection/ExpertIntegrationGroups";
+import { UseExistingCredentialsDialog } from "@/app/(platform)/experts/[expertId]/components/ExpertIntegrationsSection/UseExistingCredentialsDialog";
+import { useExpertIntegrationsSection } from "@/app/(platform)/experts/[expertId]/components/ExpertIntegrationsSection/useExpertIntegrationsSection";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
@@ -203,7 +203,7 @@ interface ExpertPageLinkProps {
 function ExpertPageLink({ expert, className }: ExpertPageLinkProps) {
   return (
     <Link
-      href={`/team/${expert.id}`}
+      href={`/experts/${expert.id}`}
       className={cn(
         "flex items-center gap-1 text-body-sm leading-inherit font-medium text-foreground-body transition-colors hover:text-foreground-base",
         className,

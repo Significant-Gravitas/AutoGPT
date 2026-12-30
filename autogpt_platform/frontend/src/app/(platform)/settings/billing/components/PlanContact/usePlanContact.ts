@@ -9,7 +9,7 @@ export function usePlanContact() {
   const { members, viewer, isLoading, ...people } = useOrgPeople();
   const { need, seatCount, openEmail, closeEmail } = useEmailAddress();
   const { balanceCents, isForbidden } = useAutomationCreditsBalance({
-    enabled: people.canSeeBalance,
+    enabled: plan?.can_renew === true,
   });
   // The server has the last word, on a role taken away since it was read.
   const canSeeBalance = people.canSeeBalance && !isForbidden;
@@ -25,7 +25,11 @@ export function usePlanContact() {
     memberCount: members.length,
     viewer,
     canSeeBalance,
-    credits: balanceCents === null ? null : { balanceCents, centsPerDay },
+    // A balance read before the server refused it is still in the cache.
+    credits:
+      canSeeBalance && balanceCents !== null
+        ? { balanceCents, centsPerDay }
+        : null,
     need: need === "credits" && !canSeeBalance ? null : need,
     seatCount,
     openEmail,
