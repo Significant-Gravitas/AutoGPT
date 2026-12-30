@@ -6,6 +6,7 @@ import { useOrgTeamStore } from "../store";
 
 function seedStore() {
   useOrgTeamStore.setState({
+    lostOrg: null,
     activeOrgID: null,
     activeTeamID: null,
     orgs: [],
