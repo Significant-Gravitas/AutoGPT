@@ -6,6 +6,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { InitialAvatar } from "@/components/layout/Navbar/components/AccountMenu/components/InitialAvatar";
 import { WaitingDot } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/WaitingDot";
+import { useAskForOwnPlace } from "@/components/layout/Navbar/components/OrganizationSwitcher/useAskForOwnPlace";
 import { useOrganizationPlaces } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOrganizationPlaces";
 import { useOwnProfile } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOwnProfile";
 import { useWaitingNews } from "@/components/layout/Navbar/components/OrganizationSwitcher/useWaitingNews";
@@ -24,6 +25,7 @@ export function PlaceChip() {
   const pathname = usePathname();
   const isChatSession = useIsChatSession();
   const { isAlone, active } = useOrganizationPlaces();
+  useAskForOwnPlace();
   if (isAlone || !active || isChatSession) return null;
   // Another page or place starts at its top.
   return <Chip key={`${pathname}:${active.id}`} pathname={pathname} />;
