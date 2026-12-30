@@ -1,5 +1,6 @@
 import type { AnchorHTMLAttributes, ReactNode } from "react";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { render, screen, within } from "@/tests/integrations/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockIsBillingEnabled = true;
@@ -60,6 +61,11 @@ vi.mock("next/link", () => ({
   useLinkStatus: () => ({ pending: false }),
 }));
 
+import {
+  PERSONAL_ORG,
+  TEAM_ORG,
+  seedActiveOrg,
+} from "../organization/__tests__/fixtures";
 import { SettingsSidebar } from "../components/SettingsSidebar/SettingsSidebar";
 
 const expectedItems = [
@@ -77,6 +83,7 @@ describe("SettingsSidebar", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     mockIsBillingEnabled = true;
     mockSkillLearningEnabled = false;
+    useOrgTeamStore.setState({ orgs: [], activeOrgID: null });
   });
 
   it("shows personal learning settings when Graphiti is disabled", () => {
@@ -127,12 +134,58 @@ describe("SettingsSidebar", () => {
     expect(integrations.getAttribute("aria-current")).toBe("page");
   });
 
-  it("shows organization settings only when its flag is enabled", () => {
+  const linksOf = (list: HTMLElement) =>
+    within(list)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, link.getAttribute("href")]);
+
+  it("keeps your pages and the organization's apart", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    usePathnameMock.mockReturnValue("/settings/organization");
+    seedActiveOrg(TEAM_ORG);
     render(<SettingsSidebar />);
 
+    expect(linksOf(screen.getByRole("group", { name: "You" }))).toEqual([
+      ["Profile", "/settings/profile"],
+      ["Account", "/settings/account"],
+      ["Memory", "/settings/memory"],
+      ["Integrations", "/settings/integrations"],
+      ["Bots", "/settings/bots"],
+      ["AutoGPT API Keys", "/settings/api-keys"],
+      ["Creator Dashboard", "/settings/creator-dashboard"],
+    ]);
+    expect(linksOf(screen.getByRole("group", { name: "Acme Inc" }))).toEqual([
+      ["Members", "/settings/organization"],
+      ["Billing", "/settings/billing"],
+    ]);
     expect(
-      screen.getByRole("link", { name: /organization/i }).getAttribute("href"),
-    ).toBe("/settings/organization");
+      screen
+        .getByRole("link", { name: "Members" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+  });
+
+  it("has no Billing for an organization where payments are off", () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    mockIsBillingEnabled = false;
+    seedActiveOrg(TEAM_ORG);
+    render(<SettingsSidebar />);
+    expect(linksOf(screen.getByRole("group", { name: "Acme Inc" }))).toEqual([
+      ["Members", "/settings/organization"],
+    ]);
+  });
+
+  it.each([
+    ["in your own place", PERSONAL_ORG, "true"],
+    ["while organizations are off", TEAM_ORG, "false"],
+  ])("stays one list %s", (_, org, flag) => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = flag;
+    seedActiveOrg(org);
+    render(<SettingsSidebar />);
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(linksOf(screen.getByRole("navigation"))).toHaveLength(8);
+    expect(
+      screen.queryByRole("link", { name: /organization|members/i }),
+    ).toBeNull();
   });
 });

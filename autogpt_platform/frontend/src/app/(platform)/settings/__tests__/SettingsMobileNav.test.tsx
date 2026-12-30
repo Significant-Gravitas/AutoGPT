@@ -4,13 +4,24 @@ import {
   screen,
   fireEvent,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // These cover the hosted billing UI, which self-hosted builds hide.
 vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useIsBillingEnabled: () => true,
   useBillingStatus: () => ({ isBillingEnabled: true, isResolved: true }),
+}));
+
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-owner" },
+    isLoggedIn: true,
+    isUserLoading: false,
+  }),
 }));
 
 type MockLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
@@ -48,6 +59,16 @@ vi.mock("next/link", () => ({
   useLinkStatus: () => ({ pending: false }),
 }));
 
+import {
+  ADMIN_MEMBER,
+  BILLING_MEMBER,
+  PLAIN_MEMBER,
+  TEAM_ORG,
+  TEAM_PLAN,
+  membersViewedAs,
+  mockOrg,
+  seedActiveOrg,
+} from "../organization/__tests__/fixtures";
 import { SettingsMobileNav } from "../components/SettingsMobileNav/SettingsMobileNav";
 
 describe("SettingsMobileNav", () => {
@@ -100,6 +121,100 @@ describe("SettingsMobileNav", () => {
       expect(
         screen.queryByRole("link", { name: /creator dashboard/i }),
       ).toBeNull();
+    });
+  });
+
+  describe("in an organization", () => {
+    const width = window.innerWidth;
+
+    beforeEach(() => {
+      vi.useFakeTimers({
+        toFake: ["Date"],
+        now: new Date("2026-12-23T15:00:00Z"),
+      });
+      process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+      window.innerWidth = 390;
+      seedActiveOrg(TEAM_ORG);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+      window.innerWidth = width;
+      useOrgTeamStore.setState({ orgs: [], activeOrgID: null });
+    });
+
+    const WAITING = {
+      id: "inv-1",
+      email: "mei@acme.test",
+      is_admin: false,
+      is_billing_manager: false,
+      team_ids: [],
+      created_at: new Date("2026-12-21T16:00:00Z"),
+      expires_at: new Date("2026-12-28T16:00:00Z"),
+    };
+    const LAPSED = {
+      ...WAITING,
+      id: "inv-2",
+      expires_at: new Date("2026-12-21T16:00:00Z"),
+    };
+
+    async function openList(viewer: OrgMemberResponse, plan = TEAM_PLAN) {
+      mockOrg({
+        members: membersViewedAs(viewer),
+        plan,
+        orgInvitations: [WAITING, LAPSED],
+      });
+      render(<SettingsMobileNav />);
+      fireEvent.click(
+        screen.getByRole("button", { name: /settings navigation/i }),
+      );
+      return within(await screen.findByRole("group", { name: "Acme Inc" }));
+    }
+
+    it.each([
+      ["an admin", ADMIN_MEMBER, "Members2, 1 invited", "BillingTeam plan"],
+      [
+        "a billing manager",
+        BILLING_MEMBER,
+        "Members2, 1 invited",
+        "BillingTeam plan",
+      ],
+      ["a member", PLAIN_MEMBER, "Members2", "BillingAcme Inc pays"],
+    ])("answers %s beside each page", async (_, viewer, members, billing) => {
+      const list = await openList(viewer);
+      await waitFor(() =>
+        expect(
+          list.getAllByRole("link").map((link) => link.textContent),
+        ).toEqual([members, billing]),
+      );
+    });
+
+    it.each([
+      ["ended" as const, "Plan ended"],
+      ["canceled" as const, "Plan canceled"],
+      ["none" as const, "No plan"],
+    ])("says when the plan is %s", async (state, answer) => {
+      const list = await openList(PLAIN_MEMBER, { ...TEAM_PLAN, state });
+      expect(await list.findByText(answer)).toBeDefined();
+    });
+
+    it.each([
+      ["/settings/organization", "Acme Inc/Members"],
+      ["/settings/billing", "Acme Inc/Billing"],
+      ["/settings/profile", "Profile"],
+    ])("names whose page %s is on its button", (pathname, label) => {
+      usePathnameMock.mockReturnValue(pathname);
+      mockOrg();
+      render(<SettingsMobileNav />);
+      const button = screen.getByRole("button", {
+        name: /settings navigation/i,
+      });
+      expect(
+        [...button.querySelectorAll("[data-slot=text]")]
+          .map((text) => text.textContent)
+          .join(""),
+      ).toContain(label);
     });
   });
 });

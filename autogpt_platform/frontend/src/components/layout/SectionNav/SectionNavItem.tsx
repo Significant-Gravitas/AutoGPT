@@ -6,13 +6,27 @@ import { cn } from "@/lib/utils";
 import { Text } from "@/components/atoms/Text/Text";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
+import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
+import type { ReactNode } from "react";
 import { duration, ease } from "@/components/styles/motion";
 
 export interface SectionNavLink {
   label: string;
   href: string;
   Icon: IconSvgElement;
+  /** How many there are of what it leads to. */
+  count?: number;
+  /** What a phone shows beside the label instead: its list has the room. */
+  answer?: string;
+  /** It leaves the section. */
+  isOutside?: boolean;
+}
+
+export interface SectionNavGroup {
+  /** Whose pages these are, where a section has more than one owner. */
+  owner?: { name: string; picture: ReactNode };
+  items: (SectionNavLink & { isActive: boolean })[];
 }
 
 type Props = {
@@ -20,15 +34,29 @@ type Props = {
   isActive: boolean;
 };
 
+export function SectionNavOwner({
+  owner,
+}: {
+  owner: SectionNavGroup["owner"];
+}) {
+  if (!owner) return null;
+  return (
+    <div className="flex h-[30px] w-full items-center gap-2 px-3">
+      {owner.picture}
+      <Text variant="small" as="span" tone="muted" className="min-w-0 truncate">
+        {owner.name}
+      </Text>
+    </div>
+  );
+}
+
 function NavItemContent({
   label,
   Icon,
+  count,
+  isOutside,
   isActive,
-}: {
-  label: string;
-  Icon: IconSvgElement;
-  isActive: boolean;
-}) {
+}: SectionNavLink & { isActive: boolean }) {
   const { pending } = useLinkStatus();
 
   return (
@@ -43,6 +71,14 @@ function NavItemContent({
       >
         {label}
       </Text>
+      {count === undefined ? null : (
+        <Text variant="small" as="span" tone="muted">
+          {count}
+        </Text>
+      )}
+      {isOutside ? (
+        <UIIcon icon={ArrowUpRight01Icon} size={14} tone="muted" />
+      ) : null}
       {pending ? <LoadingSpinner size="small" /> : null}
     </>
   );
@@ -78,11 +114,7 @@ export function SectionNavItem({ item, isActive }: Props) {
           isActive ? "bg-surface-hover" : "hover:bg-surface-hover/60",
         )}
       >
-        <NavItemContent
-          label={item.label}
-          Icon={item.Icon}
-          isActive={isActive}
-        />
+        <NavItemContent {...item} isActive={isActive} />
       </Link>
     </motion.div>
   );
