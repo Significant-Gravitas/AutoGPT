@@ -9,11 +9,12 @@ export function expertsHeading(teamName: string) {
     : `${teamName}'s experts`;
 }
 
-export function whoUsesThem(teamName: string, canChat: boolean) {
-  const team = teamInSentence(teamName, "the team");
-  return canChat
-    ? `Everyone in ${team} can use these, with ${team}'s connections`
-    : `Everyone in ${team} sees these. They work with ${team}'s connections.`;
+export const CONNECTIONS_ID = "team-connections";
+
+export function connectionsHeading(teamName: string) {
+  return isLongTeamName(teamName)
+    ? "The team's connections"
+    : `${teamName}'s connections`;
 }
 
 /** "Nadia Rahman manages Design's experts." Null while nobody is known to. */

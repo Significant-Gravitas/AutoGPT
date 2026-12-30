@@ -1,9 +1,11 @@
+import type { ReactNode } from "react";
+
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   title: string;
   count?: number;
-  sentence?: string;
+  sentence?: ReactNode;
 }
 
 export function ColumnHeading({ title, count, sentence }: Props) {

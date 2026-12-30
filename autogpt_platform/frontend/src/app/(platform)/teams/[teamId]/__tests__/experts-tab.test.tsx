@@ -9,8 +9,9 @@ import { server } from "@/mocks/mock-server";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 
-import { DESIGN, GENERAL, ORG_ID } from "../../__tests__/fixtures";
+import { DESIGN, GENERAL } from "../../__tests__/fixtures";
 import TeamPlacePage from "../page";
+import { MANAGES, MARIA, QUINN, READS, serveTeamExperts } from "./experts";
 import {
   GRACE,
   LEE,
@@ -29,58 +30,6 @@ vi.mock("next/navigation", async (importOriginal) => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-const MANAGES: TeamExpertPermissions = {
-  access: "team_admin",
-  can_manage: true,
-  can_stop: true,
-  can_chat: false,
-};
-const READS: TeamExpertPermissions = {
-  access: "team_member",
-  can_manage: false,
-  can_stop: false,
-  can_chat: false,
-};
-
-function teamExpert(
-  name: string,
-  fields: Partial<TeamExpert> = {},
-): TeamExpert {
-  return {
-    id: `expert-${name}`,
-    organization_id: ORG_ID,
-    team_id: DESIGN.id,
-    created_at: new Date("2026-12-01T10:00:00Z"),
-    created_by_user_id: null,
-    source_template_id: null,
-    name,
-    avatar_url: null,
-    color: "blue",
-    role: "Research",
-    job_title: null,
-    tagline: null,
-    bio: null,
-    categories: [],
-    identity: "",
-    voice_preferences: "",
-    boundaries: "",
-    workflows: [],
-    budgets: null,
-    connected_providers: [],
-    autopilot_mode: null,
-    paused_at: null,
-    setup_status: "ready",
-    setup_failures: [],
-    ...fields,
-  };
-}
-
-const MARIA = teamExpert("Maria", { job_title: "SEO Content Manager" });
-const QUINN = teamExpert("Quinn", {
-  job_title: "Bookkeeper",
-  paused_at: new Date("2026-12-20T10:00:00Z"),
-});
-
 interface Served {
   experts?: TeamExpert[];
   permissions?: TeamExpertPermissions;
@@ -95,11 +44,7 @@ async function openTab({
   members,
 }: Served = {}) {
   serveTeam({ team, members });
-  server.use(
-    http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () =>
-      HttpResponse.json({ experts, permissions }),
-    ),
-  );
+  serveTeamExperts({ experts, permissions });
   render(<TeamPlacePage />);
   await userEvent.click(await screen.findByRole("tab", { name: "Experts" }));
 }
@@ -206,6 +151,7 @@ describe("A team's Experts tab", () => {
   it("can be asked again when it doesn't load", async () => {
     let isDown = true;
     serveTeam();
+    serveTeamExperts();
     server.use(
       http.get("*/api/orgs/:orgId/workspaces/:teamId/experts", () =>
         isDown
