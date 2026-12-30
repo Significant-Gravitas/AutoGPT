@@ -82,31 +82,33 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
   }
   if (isLoading) return <Skeleton className="h-40 w-full" />;
 
+  const search = hasSearch ? (
+    <SearchInput
+      size="small"
+      value={query}
+      onChange={setQuery}
+      placeholder={`Search ${countMembers(members.length)}`}
+      aria-label={`Search ${countMembers(members.length)}`}
+      className="min-w-0 flex-1"
+    />
+  ) : null;
+
   return (
     <div className="flex max-w-[46rem] flex-col gap-3">
       <NotAddedStrip orgID={orgID} team={team} members={members} />
       {/* A box around it has said how many they are. */}
-      {isOutside && !mayChange && !hasSearch ? null : (
+      {isOutside && !mayChange ? null : (
         <div className="flex items-center justify-between gap-3">
-          {hasSearch ? (
-            <SearchInput
-              size="small"
-              value={query}
-              onChange={setQuery}
-              placeholder={`Search ${countMembers(members.length)}`}
-              aria-label={`Search ${countMembers(members.length)}`}
-              className="min-w-0 flex-1"
-            />
-          ) : (
-            <Text
-              variant={isOutside ? "small" : "body"}
-              weight={isOutside ? "medium" : undefined}
-              tone="secondary"
-            >
-              {isOutside
-                ? `Members of ${teamName}`
-                : `${countMembers(members.length)} of ${teamName}`}
+          {isOutside ? (
+            <Text variant="small" weight="medium" tone="secondary">
+              Members of {teamName}
             </Text>
+          ) : (
+            (search ?? (
+              <Text variant="body" tone="secondary">
+                {countMembers(members.length)} of {teamName}
+              </Text>
+            ))
           )}
           {mayChange ? (
             <Button
@@ -120,6 +122,7 @@ export function TeamMembersTab({ orgID, orgName, team, onAddPeople }: Props) {
           ) : null}
         </div>
       )}
+      {isOutside ? search : null}
       {shown.length ? (
         <ul className="flex flex-col divide-y divide-separator overflow-hidden rounded-lg border border-separator bg-surface">
           {shown.map((member) => {

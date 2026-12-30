@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { teamInSentence } from "../../../helpers";
 import { BoxHeading } from "../TeamChatsTab/components/BoxHeading";
 import { TeamMembersTab } from "../TeamMembersTab/TeamMembersTab";
+import { RowsSkeleton } from "../TeamPlaceSkeleton";
 import { JoinCard } from "./components/JoinCard";
 import { LookingInCard } from "./components/LookingInCard";
 import { useNotInTeam } from "./useNotInTeam";
@@ -23,11 +24,13 @@ interface Props {
 /** A team for someone who isn't in it: an open one they can join, or a
  *  private one the organization's owner and admins look after. */
 export function NotInTeam({ orgID, orgName, team, onAddPeople }: Props) {
-  const { isLookingIn, isOwner, askFor, sharing } = useNotInTeam({
+  const { wasAdded, isLookingIn, isOwner, askFor, sharing } = useNotInTeam({
     orgID,
     team,
   });
   const title = `Everyone in ${teamInSentence(team.name)}`;
+
+  if (wasAdded) return <RowsSkeleton />;
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)] lg:gap-6">

@@ -2,7 +2,10 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import {
+  getGetV2GetWorkspaceDetailsMockHandler,
+  getGetV2ListWorkspacesMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
@@ -76,6 +79,31 @@ describe("An open team, before joining", () => {
     expect(box.getByText("Nadia Rahman")).toBeDefined();
     expect(box.queryByRole("button")).toBeNull();
     expect(screen.queryByRole("button", { name: "Team settings" })).toBeNull();
+  });
+
+  it("opens for someone who was added meanwhile, and never says both", async () => {
+    let reads = 0;
+    const shown = { ...OPS, id: "team-design" };
+    serveTeam({ members: [...MEMBERS, teamMember(GRACE)] });
+    server.use(
+      getGetV2ListWorkspacesMockHandler([shown]),
+      getGetV2GetWorkspaceDetailsMockHandler(() => ({
+        ...shown,
+        is_member: reads++ > 0,
+      })),
+    );
+    let saidBoth = false;
+    const watcher = new MutationObserver(() => {
+      const text = document.body.textContent ?? "";
+      saidBoth ||= text.includes("You're not in") && text.includes("(you)");
+    });
+    watcher.observe(document.body, { childList: true, subtree: true });
+    render(<TeamPlacePage />);
+
+    expect(await screen.findByRole("tab", { name: "Chats" })).toBeDefined();
+    watcher.disconnect();
+    expect(saidBoth).toBe(false);
+    expect(screen.queryByText("You're not in Ops")).toBeNull();
   });
 
   it("lets an admin look after it too", async () => {

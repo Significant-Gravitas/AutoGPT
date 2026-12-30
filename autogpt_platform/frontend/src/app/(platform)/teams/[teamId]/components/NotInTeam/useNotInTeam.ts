@@ -1,6 +1,12 @@
 "use client";
 
-import { useGetV2ListWorkspaceMembers } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+
+import {
+  getGetV2GetWorkspaceDetailsQueryKey,
+  useGetV2ListWorkspaceMembers,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { okData } from "@/app/api/helpers";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
@@ -19,6 +25,17 @@ export function useNotInTeam({ orgID, team }: Args) {
   const { data: members } = useGetV2ListWorkspaceMembers(orgID, team.id, {
     query: { select: okData },
   });
+  const queryClient = useQueryClient();
+  // Somebody added them since the team was read: read it again, to open it.
+  const wasAdded =
+    userID !== null && !!members?.some((member) => member.user_id === userID);
+  useEffect(() => {
+    if (!wasAdded) return;
+    void queryClient.invalidateQueries({
+      queryKey: getGetV2GetWorkspaceDetailsQueryKey(orgID, team.id),
+    });
+  }, [wasAdded, queryClient, orgID, team.id]);
+
   const isLookingIn = isPrivate(team);
   const people = countMembers(team.member_count);
   const isOne = team.member_count === 1;
@@ -32,6 +49,7 @@ export function useNotInTeam({ orgID, team }: Args) {
   }
 
   return {
+    wasAdded,
     isLookingIn,
     isOwner: userID !== null && userID === ownerID,
     askFor: whomToAsk(members ?? []),
