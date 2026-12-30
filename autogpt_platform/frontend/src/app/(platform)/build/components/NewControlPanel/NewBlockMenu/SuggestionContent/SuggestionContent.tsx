@@ -6,7 +6,7 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { blockMenuContainerStyle } from "../style";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
-import { useBlockSearchOffReason } from "../hooks/useBlockSearchOffReason";
+import { useBlockSearchPlan } from "../hooks/useBlockSearchPlan";
 import { useShallow } from "zustand/react/shallow";
 import { DefaultStateType } from "../types";
 import { SearchHistoryChip } from "../SearchHistoryChip";
@@ -25,7 +25,7 @@ export const SuggestionContent = () => {
     );
   const { data, isLoading, isError, error, refetch } = useSuggestionContent();
   const suggestions = data?.suggestions;
-  const isSearchOff = useBlockSearchOffReason() !== null;
+  const isSearchOff = useBlockSearchPlan().isOff;
   const hasRecentSearches =
     !isSearchOff && (suggestions?.recent_searches?.length ?? 0) > 0;
 

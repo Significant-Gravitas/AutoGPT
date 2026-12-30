@@ -29,7 +29,12 @@ export function BuilderPlanNotice({ organizationID, status }: Props) {
       data-testid="builder-plan-notice"
       className="max-w-[calc(100vw-2rem)] rounded-3xl bg-surface px-4 py-2 shadow-lg sm:max-w-xl"
     >
-      <Text variant="small" tone="secondary" align="center">
+      <Text
+        variant="small"
+        tone="secondary"
+        align="center"
+        className="text-balance"
+      >
         {stoppedPlan ? (
           <>
             <StoppedSentence plan={stoppedPlan} orgName={orgName} />{" "}

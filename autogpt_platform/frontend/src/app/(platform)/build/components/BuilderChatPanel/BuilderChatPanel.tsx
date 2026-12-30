@@ -1,7 +1,7 @@
 "use client";
 
 import { PlanLine } from "@/app/(platform)/components/PlanLine/PlanLine";
-import { ReadOnlyReasonTooltip } from "@/app/(platform)/components/PlanLine/ReadOnlyReasonTooltip";
+import { ReadOnlyReasonTooltip } from "@/components/atoms/Tooltip/ReadOnlyReasonTooltip";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
 import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";

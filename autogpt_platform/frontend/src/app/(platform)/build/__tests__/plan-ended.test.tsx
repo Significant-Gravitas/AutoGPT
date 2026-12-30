@@ -88,7 +88,10 @@ const STORE_VALUE_BLOCK: BlockInfo = {
   description: "Forwards its input as its output.",
   inputSchema: {
     type: "object",
-    properties: { input: { title: "Input", type: "string" } },
+    properties: {
+      input: { title: "Input", type: "string" },
+      attachment: { title: "Attachment", type: "string", format: "file" },
+    },
   },
   outputSchema: { type: "object", properties: { output: { title: "Output" } } },
   costs: [],
@@ -208,6 +211,12 @@ test("once the plan ended, the builder says so, and what the server refuses is o
     ),
   );
   for (const name of REFUSED) expect(button(name).disabled).toBe(true);
+  const upload = await screen.findByText(
+    "Upload Attachment",
+    undefined,
+    LOAD_WAIT,
+  );
+  expect(upload.closest("button")?.disabled).toBe(true);
 
   // The reason stands where the button's name would, for a pointer and a key.
   act(() => button("Schedule Workflow").parentElement?.focus());

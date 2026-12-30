@@ -9,6 +9,8 @@ export interface ExtendedFormContextType extends FormContextType {
   showOptionalToggle?: boolean;
   organizationId?: string | null;
   teamId?: string | null;
+  // Why files and accounts can't be added now, or null.
+  workOffReason?: string | null;
   domIdPrefix?: string;
 }
 

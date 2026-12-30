@@ -11,6 +11,8 @@ import {
   getGetV2ListStoreAgentsMockHandler,
   getGetV2ListStoreAgentsResponseMock,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
+import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import type { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -32,12 +34,26 @@ import { BuilderChatPanel } from "../components/BuilderChatPanel/BuilderChatPane
 import { BlockMenuContent } from "../components/NewControlPanel/NewBlockMenu/BlockMenuContent/BlockMenuContent";
 import { DefaultStateType } from "../components/NewControlPanel/NewBlockMenu/types";
 import { ReadOnlyBanner } from "../components/ReadOnlyBanner/ReadOnlyBanner";
+import { Block } from "../components/NewControlPanel/NewBlockMenu/Block";
 import { useBlockMenuStore } from "../stores/blockMenuStore";
+import { WorkOffReasonContext } from "../WorkOffReasonContext";
 
 // What else in the builder the server refuses once the plan of the workflow's
 // organization has stopped: each is off and says why, and none is sent.
 
 const REASON = "Read-only until Acme's plan is renewed";
+const BLOCK: BlockInfo = {
+  id: "block-1",
+  name: "SendEmailBlock",
+  description: "",
+  inputSchema: {},
+  outputSchema: {},
+  costs: [],
+  categories: [],
+  contributors: [],
+  staticOutput: false,
+  uiType: "Standard",
+};
 
 let plan: OrgPlanStatus;
 let refused: string[];
@@ -169,6 +185,29 @@ describe("the block menu", () => {
     expect((await screen.findByRole("tooltip")).textContent).toBe(REASON);
   });
 
+  test("the MCP block, which starts with connecting a server, is off", async () => {
+    show(
+      <WorkOffReasonContext value={REASON}>
+        <Block title="MCP Tool" blockData={{ ...BLOCK, uiType: "MCP Tool" }} />
+        <Block title="Send Email" blockData={BLOCK} />
+      </WorkOffReasonContext>,
+    );
+
+    const mcp = screen.getByRole<HTMLButtonElement>("button", {
+      name: /MCP Tool/,
+    });
+    expect(mcp.disabled).toBe(true);
+    fireEvent.click(mcp);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: /Send Email/ })
+        .disabled,
+    ).toBe(false);
+
+    act(() => mcp.parentElement?.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(REASON);
+  });
+
   test("the search is off and says why, and earlier searches aren't offered", async () => {
     refuse("get", "*/api/builder/search");
     server.use(
@@ -180,8 +219,12 @@ describe("the block menu", () => {
     );
     show(<BlockMenuContent />);
 
-    const search = await screen.findByPlaceholderText(REASON);
+    const search = await screen.findByPlaceholderText(
+      "Search starts again when the plan is renewed",
+    );
     expect((search as HTMLInputElement).disabled).toBe(true);
+    act(() => search.parentElement?.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(REASON);
     await screen.findByText("Top blocks");
     expect(screen.queryByText("Recent searches")).toBeNull();
 
@@ -191,6 +234,31 @@ describe("the block menu", () => {
     expect(refused).toEqual([]);
   });
 });
+
+test.each(["none", "canceled"] as const)(
+  "with a plan that is %s the search says it needs one",
+  async (state) => {
+    server.use(
+      getGetV2GetOrganizationPlanMockHandler({
+        org_id: "org-acme",
+        state,
+        tier: null,
+        ends_at: null,
+        full_access_until: null,
+        seats: null,
+        seats_in_use: null,
+        owner_name: "Dana",
+        can_renew: false,
+      }),
+    );
+    show(<BlockMenuContent />);
+    expect(
+      await screen.findByPlaceholderText(
+        "Search starts again when Acme has a plan",
+      ),
+    ).toBeDefined();
+  },
+);
 
 test("a builder chat open when the plan stops stays to read and takes nothing new", async () => {
   plan = planStatus({ state: "ending" });
@@ -230,6 +298,12 @@ test("a builder chat open when the plan stops stays to read and takes nothing ne
     "Ask the builder to edit or run this workflow…",
   );
   await screen.findByText("Done, it is there.");
+  const box = screen.getByPlaceholderText(
+    "Ask the builder to edit or run this workflow…",
+  );
+  fireEvent.change(box, {
+    target: { value: "And a subject line" },
+  });
 
   plan = planStatus({ state: "ended" });
   fireEvent.click(screen.getByRole("button", { name: "Read the plan again" }));
@@ -238,6 +312,8 @@ test("a builder chat open when the plan stops stays to read and takes nothing ne
     "Chats start again when the plan is renewed",
   );
   expect((composer as HTMLTextAreaElement).disabled).toBe(true);
+  // What was typed stays in the box; the hint only shows in an empty one.
+  expect((composer as HTMLTextAreaElement).value).toBe("And a subject line");
   expect(
     screen.getByText(
       "Acme's plan ended on Jan 15. This chat is open to read, and everything is saved.",

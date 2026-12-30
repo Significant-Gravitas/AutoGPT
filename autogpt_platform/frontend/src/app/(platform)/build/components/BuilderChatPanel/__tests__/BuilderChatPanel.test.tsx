@@ -36,6 +36,7 @@ function makeMockHook(
     queuedMessages: [],
     isBootstrapping: false,
     hasNoModel: false,
+    chatPlan: { isOff: false, offReason: null, hint: null, isLoading: false },
     revertTargetVersion: null,
     handleRevert: vi.fn(),
     bindError: null,
