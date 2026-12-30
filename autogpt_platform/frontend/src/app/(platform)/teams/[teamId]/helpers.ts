@@ -1,7 +1,7 @@
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
-export const TEAM_TABS = ["chats", "workflows", "members"] as const;
+export const TEAM_TABS = ["chats", "experts", "workflows", "members"] as const;
 export type TeamTab = (typeof TEAM_TABS)[number];
 
 export function isTeamTab(value: string): value is TeamTab {
