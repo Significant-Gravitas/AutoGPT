@@ -24,6 +24,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { Component, type ReactNode } from "react";
@@ -173,6 +174,12 @@ async function switchList() {
   return screen.queryByRole("group", { name: "Switch to" });
 }
 
+async function expectPlainMenu() {
+  expect(await switchList()).toBeNull();
+  expect(screen.queryByTestId("account-menu-place")).toBeNull();
+  expect(screen.queryByTestId("create-organization-button")).toBeNull();
+}
+
 function picker() {
   return screen.queryByRole("combobox", { name: "Team" });
 }
@@ -265,8 +272,22 @@ it("keeps the team pages and the organization switcher", async () => {
 
   expect(screen.queryByText("Page not found")).toBeNull();
   expect(screen.getByRole("region", { name: "Your teams" })).toBeDefined();
-  expect(await switchList()).not.toBeNull();
+  const list = await switchList();
   expect(areOrganizationsOff()).toBe(false);
+
+  // A place in it can still be picked.
+  await until(() =>
+    expect(
+      within(list!).getByRole("button", { name: /just you$/ }),
+    ).toBeDefined(),
+  );
+  fireEvent.click(within(list!).getByRole("button", { name: /just you$/ }));
+  await until(() =>
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: "personal-sam",
+      isLoaded: true,
+    }),
+  );
 });
 
 it("closes everything as soon as the service says off, without a reload", async () => {
@@ -286,7 +307,7 @@ it("closes everything as soon as the service says off, without a reload", async 
   expect(areOrganizationsOff()).toBe(true);
   expect(picker()).toBeNull();
   expect(screen.getByText("Page not found")).toBeDefined();
-  expect(await switchList()).toBeNull();
+  await expectPlainMenu();
   expect(await create()).toEqual({ org: "personal-sam", team: "own-general" });
 });
 
@@ -306,7 +327,7 @@ it.each([
   await pass(LATE_MS);
 
   expect(picker()).toBeNull();
-  expect(await switchList()).toBeNull();
+  await expectPlainMenu();
   const personalID = `personal-${next}`;
   await until(() =>
     expect(useOrgTeamStore.getState().activeOrgID).toBe(personalID),

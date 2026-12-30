@@ -45,9 +45,11 @@ export function AccountMenu({
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
   const isPhone = useOptionalSidebar()?.isMobile ?? false;
-  const { isOn, isAlone, listState } = useOrganizationPlaces();
-  // On a phone the chip on the page holds them, once they have loaded.
-  const showsPlaces = isOn && (!isPhone || listState === "failed");
+  const { isOn, isAlone, active, listState } = useOrganizationPlaces();
+  // On a phone the chip on the page holds them. There is none while no place is
+  // open: the list couldn't load, or the one that was open is lost.
+  const isChipMissing = listState !== "loading" && !isAlone && active === null;
+  const showsPlaces = isOn && (!isPhone || isChipMissing);
   // With no other place there is no chip.
   const isAloneOnPhone = isOn && isPhone && isAlone;
   const person = {
