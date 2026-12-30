@@ -11,7 +11,7 @@ import { Providers } from "@/app/providers";
 import { setLastUsedTeam } from "@/components/contextual/TeamPicker/helpers";
 import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
-import { SwitchToList } from "@/components/layout/Navbar/components/OrganizationSwitcher/components/SwitchToList";
+import { AccountMenu } from "@/components/layout/Navbar/components/AccountMenu/AccountMenu";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
@@ -147,7 +147,7 @@ async function openInTeam() {
   await act(async () => {
     render(
       <Providers>
-        <SwitchToList person={{}} onSwitch={() => {}} />
+        <AccountMenu userName="Sam" menuItemGroups={[]} />
         <Composer />
         <NotFoundBoundary>
           <AllTeamsPage />
@@ -161,6 +161,16 @@ async function openInTeam() {
     expect(screen.getByRole("region", { name: "Your teams" })).toBeDefined();
   });
   await pass(LATE_MS);
+}
+
+// The menu's list of organizations, opening the menu if it is closed.
+async function switchList() {
+  if (!screen.queryByTestId("account-menu-popover")) {
+    fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+    await pass(0);
+  }
+  expect(screen.getByTestId("account-menu-popover")).toBeDefined();
+  return screen.queryByRole("group", { name: "Switch to" });
 }
 
 function picker() {
@@ -255,7 +265,7 @@ it("keeps the team pages and the organization switcher", async () => {
 
   expect(screen.queryByText("Page not found")).toBeNull();
   expect(screen.getByRole("region", { name: "Your teams" })).toBeDefined();
-  expect(screen.getByRole("group", { name: "Switch to" })).toBeDefined();
+  expect(await switchList()).not.toBeNull();
   expect(areOrganizationsOff()).toBe(false);
 });
 
@@ -276,7 +286,7 @@ it("closes everything as soon as the service says off, without a reload", async 
   expect(areOrganizationsOff()).toBe(true);
   expect(picker()).toBeNull();
   expect(screen.getByText("Page not found")).toBeDefined();
-  expect(screen.queryByRole("group", { name: "Switch to" })).toBeNull();
+  expect(await switchList()).toBeNull();
   expect(await create()).toEqual({ org: "personal-sam", team: "own-general" });
 });
 
@@ -296,7 +306,7 @@ it.each([
   await pass(LATE_MS);
 
   expect(picker()).toBeNull();
-  expect(screen.queryByRole("group", { name: "Switch to" })).toBeNull();
+  expect(await switchList()).toBeNull();
   const personalID = `personal-${next}`;
   await until(() =>
     expect(useOrgTeamStore.getState().activeOrgID).toBe(personalID),
