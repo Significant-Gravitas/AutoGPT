@@ -7,7 +7,7 @@ import { AdminSection } from "../../../components/AdminSection";
 import { AccessGrantList } from "../AccessGrantList/AccessGrantList";
 import { useAccessGrants } from "../AccessGrantList/useAccessGrants";
 import { CustomerList } from "../CustomerList/CustomerList";
-import { CustomerPanel } from "../CustomerPanel";
+import { CustomerPanel, PAGE_HEADER_ID } from "../CustomerPanel";
 import { CustomerSetups } from "../CustomerSetups/CustomerSetups";
 import { EnableAccessForm } from "../EnableAccessForm/EnableAccessForm";
 import { SetupDialog } from "../SetupDialog";
@@ -22,7 +22,11 @@ export function TeamCustomers() {
 
   return (
     <div className="flex w-full max-w-[1120px] flex-col gap-6">
-      <header className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-6">
+      <header
+        id={PAGE_HEADER_ID}
+        tabIndex={-1}
+        className="flex flex-col gap-3 focus:outline-none md:flex-row md:items-start md:justify-between md:gap-6"
+      >
         <div className="flex min-w-0 flex-col gap-1">
           <Text variant="h4" as="h1">
             Team customers
@@ -105,8 +109,6 @@ export function TeamCustomers() {
         <SetupDialog
           setup={dialog.setup}
           job={dialog.job}
-          setups={customers.setups ?? []}
-          onShowSetup={customers.showInstead}
           onClose={customers.closeDialog}
         />
       ) : null}
