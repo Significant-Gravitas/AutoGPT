@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { useState } from "react";
 import { getOwned, getOwnedWithoutPlan } from "../../AddressCheck/checkAddress";
-import { useCheckedAccount } from "../../AddressCheck/useAddressCheck";
+import { useCheckedAccount } from "../../AddressCheck/useCheckedAccount";
 import { nameInTitle, possessive } from "../../CustomerSetups/names";
 import { describeState } from "../../CustomerSetups/states";
 import { StaffDialog } from "../../StaffDialog";
