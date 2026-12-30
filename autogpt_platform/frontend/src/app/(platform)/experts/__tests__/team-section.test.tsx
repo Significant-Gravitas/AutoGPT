@@ -173,8 +173,11 @@ describe("One team's experts on the Experts page", () => {
       within(card).getByText("Chat with a team's expert is not ready yet."),
     ).toBeDefined();
     expect(within(card).queryByRole("button", { name: "Chat" })).toBeNull();
-    // It has no page yet.
-    expect(within(card).queryByRole("link")).toBeNull();
+    expect(
+      within(card)
+        .getByRole("link", { name: "View Maria" })
+        .getAttribute("href"),
+    ).toBe("/teams/design/experts/expert-maria");
   });
 
   it.each([
