@@ -26,7 +26,7 @@ export function formatInvitationDay(day: Date | string) {
 export function invitationRowDetail(
   invitation: InvitedRole & { expires_at: Date | string },
 ) {
-  return `As ${invitedRole(invitation)} · until ${formatInvitationDay(invitation.expires_at)}`;
+  return `As ${invitedRole(invitation)} · until\u00a0${formatInvitationDay(invitation.expires_at)}`;
 }
 
 /** What joining means for the person, by the role they are invited to. */
