@@ -5,6 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { AddressCheck } from "../AddressCheck/AddressCheck";
 import { SetupQuestion } from "../SetupFixes/components/SetupQuestion";
 import { StaffDialog } from "../StaffDialog";
+import { hasEnded } from "./helpers";
 import { useFixAddress } from "./useFixAddress";
 
 interface Props {
@@ -16,9 +17,7 @@ interface Props {
 export function FixAddressDialog({ setup, setups, onClose }: Props) {
   const fix = useFixAddress({ setup, setups, onClose });
   const { check } = fix;
-  // The server refuses to save such terms, which it would do only once the
-  // old setup is canceled.
-  const hasEnded = setup.ends_at !== null && setup.ends_at <= new Date();
+  const isTooLate = hasEnded(setup);
 
   return (
     <StaffDialog
@@ -27,7 +26,7 @@ export function FixAddressDialog({ setup, setups, onClose }: Props) {
       error={fix.error}
       keepLabel={fix.isCanceled ? "Close" : "Keep it"}
       actionLabel={fix.isCanceled ? "Try again" : "Move it"}
-      isOff={!check.isSettled || hasEnded || fix.choice !== null}
+      isOff={!check.isSettled || isTooLate || fix.choice !== null}
       isSending={fix.isSending}
       isHeld={fix.isCanceled}
       onAction={fix.move}
@@ -36,7 +35,7 @@ export function FixAddressDialog({ setup, setups, onClose }: Props) {
       <Text variant="body" weight="medium" className="break-all">
         {setup.email}
       </Text>
-      {hasEnded ? (
+      {isTooLate ? (
         <Text variant="body" tone="secondary">
           {
             "The plan's last day has already passed. Change the last day first, then fix the address."

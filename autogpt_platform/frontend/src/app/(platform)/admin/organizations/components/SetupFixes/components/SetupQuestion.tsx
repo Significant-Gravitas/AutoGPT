@@ -61,7 +61,7 @@ export function SetupQuestion({ email, choice, isSending, onAnswer }: Props) {
           organizations={organizations}
           value={destination}
           onChange={handleChange}
-          newNote={describeNewOne(organizations.length)}
+          newNote={describeNewOne()}
           disabled={isSending}
         />
       </div>

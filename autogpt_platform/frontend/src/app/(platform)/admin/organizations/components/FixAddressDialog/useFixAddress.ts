@@ -15,7 +15,7 @@ import { describeFailure } from "../../failures";
 import { useSending } from "../../useSending";
 import { useAddressCheck } from "../AddressCheck/useAddressCheck";
 import { refreshSetups, toUnchangedTerms } from "../CustomerSetups/helpers";
-import { describeLost } from "./helpers";
+import { describeLost, hasEnded } from "./helpers";
 
 interface Args {
   setup: PendingCustomerSetup;
@@ -95,6 +95,12 @@ export function useFixAddress({ setup, setups, onClose }: Args) {
   function move(patch: Partial<ChangedCustomerSetup> = {}) {
     const email = check.checked;
     if (!email || !check.isSettled) return;
+    // The server refuses to save such terms, and would do so only once the old
+    // setup is canceled.
+    if (hasEnded(setup)) {
+      setError("The plan's last day has already passed");
+      return;
+    }
     const nextAnswers = { ...answers, ...patch };
     setAnswers(nextAnswers);
     void send(async () => {

@@ -2,7 +2,6 @@ import { fetchRetryingDroppedConnection } from "@/lib/dropped-connection-retry";
 import { routeTemplate } from "@/lib/route-template";
 import { REDACTED } from "@/lib/credential-paths";
 import { redactURL } from "@/lib/sentry-url-redaction";
-import { holdsEmailAddress } from "@/lib/url-secrets";
 import * as Sentry from "@sentry/nextjs";
 
 interface RequestFailure {
@@ -163,8 +162,10 @@ const MAX_DETAIL_LENGTH = 300;
 
 // The server's sentence can name a person for the one who asked ("already on
 // the setup waiting for ana@example.com"), and a log is read by others.
+const MAY_HOLD_ADDRESS = /\S@\S/;
+
 function getLoggedDetail({ errorMessage }: RequestFailure) {
-  return holdsEmailAddress(errorMessage)
+  return MAY_HOLD_ADDRESS.test(errorMessage)
     ? REDACTED
     : errorMessage.slice(0, MAX_DETAIL_LENGTH);
 }

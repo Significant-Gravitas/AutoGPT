@@ -194,7 +194,7 @@ describe("A setup's record", () => {
 
 Your AutoGPT Team plan is ready: 15 seats, through Jun 30, 2027, with $2,500.00 of credits.
 
-1. Sign up at platform.agpt.co with exactly this address: ${EMAIL}
+1. Sign up at ${window.location.host} with exactly this address: ${EMAIL}
 2. Verify it from the email we send you.
 
 Acme will be there when you sign in, with all of it.
@@ -214,7 +214,7 @@ Dana, AutoGPT`,
 
 Your AutoGPT Pro plan is ready: 15 seats, with no last day.
 
-1. Sign up at platform.agpt.co with exactly this address: ${EMAIL}
+1. Sign up at ${window.location.host} with exactly this address: ${EMAIL}
 2. Verify it from the email we send you.
 3. Name your organization and create it. It starts with all of it.
 
@@ -241,7 +241,7 @@ Dana, AutoGPT`,
       },
       `Hello,
 
-Your AutoGPT Team plan is waiting. Sign in at platform.agpt.co with ${EMAIL} and press "Create organization". It starts with the Team plan and 15 seats.
+Your AutoGPT Team plan is waiting. Sign in at ${window.location.host} with ${EMAIL} and press "Create organization". It starts with the Team plan and 15 seats.
 
 Dana, AutoGPT`,
     ],
@@ -250,7 +250,7 @@ Dana, AutoGPT`,
       { state: "next_sign_in", ends_at: "2026-12-31T00:00:00Z" },
       `Hello,
 
-Your AutoGPT Team plan is ready. Sign in at platform.agpt.co with ${EMAIL}.
+Your AutoGPT Team plan is ready. Sign in at ${window.location.host} with ${EMAIL}.
 
 Acme is there, with the Team plan, 15 seats and $2,500.00 of credits, through Dec 30. Home asks who is joining you.
 
@@ -261,7 +261,7 @@ Dana, AutoGPT`,
       { state: "next_sign_in", organization_id: "org-acme" },
       `Hello,
 
-Your AutoGPT Team plan is ready. Sign in at platform.agpt.co with ${EMAIL}.
+Your AutoGPT Team plan is ready. Sign in at ${window.location.host} with ${EMAIL}.
 
 Acme is there, with the Team plan, 15 seats and $2,500.00 of credits, through Jun 30, 2027.
 

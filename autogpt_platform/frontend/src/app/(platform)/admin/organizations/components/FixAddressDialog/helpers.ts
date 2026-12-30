@@ -1,3 +1,5 @@
+import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+
 const ALREADY_WAITING = "A setup for this address is already waiting";
 
 /** The old setup is gone and the new one isn't there, or may not be: *refusal*
@@ -11,4 +13,8 @@ export function describeLost(oldAddress: string, refusal: string) {
   if (refusal.startsWith(ALREADY_WAITING)) return `${canceled}. ${refusal}`;
   const sentence = /[.!?]$/.test(refusal) ? refusal : `${refusal}.`;
   return `${canceled}, but the new one wasn't saved: ${sentence} Nothing waits for either address now.`;
+}
+
+export function hasEnded(setup: PendingCustomerSetup) {
+  return setup.ends_at !== null && setup.ends_at <= new Date();
 }

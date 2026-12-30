@@ -1,6 +1,7 @@
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import {
   type CheckedAccount,
+  getOwned,
   getOwnedWithoutPlan,
 } from "../AddressCheck/checkAddress";
 
@@ -14,7 +15,11 @@ export function describeWhereItGoes(
   if (setup.organization_id !== null) {
     return `${name ?? "Their organization"} gets its plan now, with everything above.`;
   }
-  if (name) return `${name} is created now, with everything above.`;
+  if (name) {
+    return account && ownsOneCalled(account, name)
+      ? `They have an organization called ${name} already, so this needs another name next.`
+      : `${name} is created now, with everything above.`;
+  }
   if (!account) {
     return "The plan goes on the organization they made, or waits for the one they create.";
   }
@@ -25,4 +30,12 @@ export function describeWhereItGoes(
   return free.length === 0
     ? "The plan waits for the organization they create."
     : "You are asked which of their organizations it is for.";
+}
+
+// As the server compares names.
+function ownsOneCalled(account: CheckedAccount, name: string) {
+  const wanted = name.trim().toLowerCase();
+  return getOwned(account).some(
+    (org) => org.name.trim().toLowerCase() === wanted,
+  );
 }
