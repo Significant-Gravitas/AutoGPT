@@ -22,8 +22,11 @@ export function WrongAccountView({
 }: Props) {
   return (
     <InviteCard>
-      <InvitedBy orgName={details.org_name}
-        sender={details.invited_by} line="An invitation to join" />
+      <InvitedBy
+        orgName={details.org_name}
+        sender={details.invited_by}
+        line="An invitation to join"
+      />
       <InviteHeading title={`This invitation is for ${details.email}`}>
         You&apos;re signed in as {userEmail}, so it won&apos;t open from here.
       </InviteHeading>

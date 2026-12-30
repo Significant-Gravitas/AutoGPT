@@ -159,10 +159,7 @@ function mockAnswer(
         const id = String(params.invitationId);
         answered.push(`${verb} ${id}`);
         if (refusal) {
-          return HttpResponse.json(
-            { detail: refusal, code },
-            { status: 409 },
-          );
+          return HttpResponse.json({ detail: refusal, code }, { status: 409 });
         }
         const invitation = waiting.find((each) => each.id === id);
         waiting = waiting.filter((each) => each.id !== id);
@@ -576,7 +573,9 @@ describe("the welcome after joining", () => {
     const dialog = await join();
 
     expect(answered).toEqual(["accept inv-acme"]);
-    expect(within(dialog).getByText("Nicholas invited you. You're a member.")).toBeDefined();
+    expect(
+      within(dialog).getByText("Nicholas invited you. You're a member."),
+    ).toBeDefined();
     const rows = await within(dialog).findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
       expect.stringContaining("GeneralEveryone at Acme · 13 members"),
