@@ -4,6 +4,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
+from itertools import chain
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -3006,8 +3007,16 @@ async def get_graph_all_versions(
     if not graph_versions:
         return []
 
+    async def usable(graphs: Iterable[AgentGraph]) -> frozenset[str]:
+        return await usable_sign_ins(
+            user_id, organization_id, picked_sign_ins(graphs, user_id)
+        )
+
     if not include_subgraphs:
-        return [_graph_model_seen_by(graph, user_id) for graph in graph_versions]
+        keep_ids = await usable(graph_versions)
+        return [
+            _graph_model_seen_by(graph, user_id, keep_ids) for graph in graph_versions
+        ]
     # A version past the bound is left out; with none left the history is refused,
     # since an empty list is how this function says the workflow does not exist.
     loaded = await get_sub_graphs_of_each(graph_versions)
@@ -3015,9 +3024,10 @@ async def get_graph_all_versions(
         raise SubGraphsTooLargeError(_too_large())
     # Versions often name the same sub-graph; each is converted once for all.
     converted_sub_graphs: dict[tuple[str, int, str | None], GraphModel] = {}
+    keep_ids = await usable([*graph_versions, *chain.from_iterable(loaded.values())])
     return [
         graph_model_reusing_sub_graph_models(
-            graph, loaded[i], converted_sub_graphs, user_id
+            graph, loaded[i], converted_sub_graphs, user_id, keep_ids
         )
         for i, graph in enumerate(graph_versions)
         if i in loaded

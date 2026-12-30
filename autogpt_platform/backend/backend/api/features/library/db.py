@@ -1446,11 +1446,7 @@ async def _create_library_agent_locked(
 
     schedule_info = await _fetch_schedule_info(user_id, exact_scope=True)
     return [
-        library_model.LibraryAgent.from_db(
-            agent,
-            schedule_info=schedule_info,
-            usable_sign_ins=await _usable_sign_ins(user_id, agent),
-        )
+        library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
         for agent in library_agents
     ]
 

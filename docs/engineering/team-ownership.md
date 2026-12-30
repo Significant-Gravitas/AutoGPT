@@ -175,6 +175,12 @@ written one row at a time (`backend/data/shared_credentials.py`,
   unknown, as a missing one does. Its title stays out of the run's record.
   Someone running a workflow shared with their team (a grant) does the same:
   a run never reads its workflow owner's own connections (SECRT-3068).
+- **Picked files.** A file picked in a workflow, in a step or as a file input's
+  default, names the sign-in it was picked with. Whoever may use that sign-in
+  sees the file wherever they open the workflow (`GET /graphs/{id}`, its
+  versions, the library) and keeps it when they save; anyone else sees the
+  field empty and picks a file of their own
+  (`backend/integrations/picked_files.py`).
 
 ## Experts
 
