@@ -88,6 +88,7 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
         />
         <TeamPicker
           hasTeams={upload.hasTeams}
+          teamsFailed={upload.teamsFailed}
           value={upload.teamId}
           onChange={upload.setTeamId}
           wrapperClassName="!mb-4"
