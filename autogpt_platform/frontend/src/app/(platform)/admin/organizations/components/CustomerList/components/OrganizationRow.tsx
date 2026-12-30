@@ -22,7 +22,7 @@ interface Props {
 
 /** A customer who has their organization. */
 export function OrganizationRow({ customer, onOpen, onRenew }: Props) {
-  const { name, ownerEmail } = customer;
+  const { name, ownerEmail, member } = customer;
   const plan = describeSeats(customer);
   const lastDay = customer.tier ? describeEnd(customer.endsAt) : null;
   const isActive = customer.state === "active" || customer.state === "ending";
@@ -61,15 +61,14 @@ export function OrganizationRow({ customer, onOpen, onRenew }: Props) {
               {ownerEmail}
             </Text>
           ) : null}
+          {member ? (
+            <Text variant="small" tone="muted" className="max-w-full break-all">
+              {`${member} is a member`}
+            </Text>
+          ) : null}
           <span className="flex max-w-full flex-col items-start gap-0.5 md:hidden">
             {state}
-            {lastDay ? (
-              // Beside "Renew" there may be no room for both on one line. The
-              // day itself never breaks in two.
-              <Text variant="small" as="span" tone="muted">
-                {`${plan} · ${lastDay.replaceAll(" ", "\u00a0")}`}
-              </Text>
-            ) : null}
+            {lastDay ? <PlanLine plan={plan} lastDay={lastDay} /> : null}
           </span>
         </div>
       </div>
@@ -104,5 +103,38 @@ export function OrganizationRow({ customer, onOpen, onRenew }: Props) {
         )}
       </span>
     </li>
+  );
+}
+
+interface PlanLineProps {
+  plan: string | null;
+  lastDay: string;
+}
+
+/** Beside "Renew" there may be no room for both on one line. The day then
+ * stands alone on the second: the dot between them is drawn left of the day,
+ * where the line's own edge cuts it off. */
+function PlanLine({ plan, lastDay }: PlanLineProps) {
+  return (
+    <span className="max-w-full overflow-hidden">
+      <span className="-ml-3 flex flex-wrap">
+        {[plan, lastDay].map((part, index) => (
+          <span key={index} className="relative pl-3 whitespace-nowrap">
+            <Text
+              variant="small"
+              as="span"
+              tone="muted"
+              className="absolute left-1"
+              aria-hidden
+            >
+              ·
+            </Text>
+            <Text variant="small" as="span" tone="muted">
+              {part}
+            </Text>
+          </span>
+        ))}
+      </span>
+    </span>
   );
 }

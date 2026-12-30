@@ -5,6 +5,7 @@ import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendin
 import { getPlanName, pluralize } from "../../../users/helpers";
 import { countDaysPast, getLastDay } from "../../dates";
 import { isCanceled } from "../../plan";
+import { normalizeAddress } from "../AddressCheck/checkAddress";
 import { getRenewedEnd } from "../PlanDialogs/helpers";
 
 /** How long before its last day the server lists a plan as ending. */
@@ -21,6 +22,8 @@ export interface Customer {
   endsAt: Date | null;
   worksUntil: Date | null;
   state: ListedOrgPlanState | "no_plan";
+  /** Whose address found it, when that isn't its owner's. */
+  member?: string;
 }
 
 export type ListRow =
@@ -41,8 +44,10 @@ export function fromListed(plan: ListedOrgPlan): Customer {
   };
 }
 
-/** One of an account's organizations, which may have no plan. */
-export function fromSummary(org: OrgPlanSummary): Customer {
+/** One of the organizations of the account with *address*, which may have no
+ * plan. */
+export function fromSummary(org: OrgPlanSummary, address: string): Customer {
+  const isTheirs = normalizeAddress(org.owner_email ?? "") === address;
   return {
     id: org.org_id,
     name: org.name,
@@ -53,6 +58,7 @@ export function fromSummary(org: OrgPlanSummary): Customer {
     endsAt: org.plan?.ends_at ?? null,
     worksUntil: null,
     state: getState(org),
+    member: isTheirs ? undefined : address,
   };
 }
 

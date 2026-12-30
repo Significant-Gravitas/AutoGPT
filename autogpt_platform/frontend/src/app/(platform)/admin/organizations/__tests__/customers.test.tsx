@@ -166,8 +166,9 @@ describe("Every customer in the list", () => {
       const row = await findRow(customer.name);
 
       expect(row.getAllByText(state)).not.toHaveLength(0);
-      expect(row.getByText(plan)).toBeDefined();
-      expect(row.getByText(lastDay)).toBeDefined();
+      // In its column, and in the line that a phone has for it.
+    expect(row.getAllByText(plan)).toHaveLength(2);
+      expect(row.getAllByText(lastDay)).toHaveLength(2);
       expect(row.getByText(customer.owner_email)).toBeDefined();
       expect(
         row.queryAllByRole("button", { name: `Renew ${customer.name}` }),
@@ -253,6 +254,7 @@ describe("Every customer in the list", () => {
           in_effect: true,
           note: null,
         }),
+        { ...org("Own", null), owner_email: "Mia@acme.test" },
       ],
     });
     window.history.replaceState(
@@ -268,7 +270,10 @@ describe("Every customer in the list", () => {
     expect(
       (await findRow("Hers")).getAllByText("Active, ends in 17 days"),
     ).not.toHaveLength(0);
-    expect(rowNames()).toHaveLength(2);
+    expect(rowNames()).toHaveLength(3);
+    // Why a row is there that the search doesn't explain.
+    expect(bare.getByText("mia@acme.test is a member")).toBeDefined();
+    expect((await findRow("Own")).queryByText(/is a member/)).toBeNull();
     expect(window.location.search).toBe("");
     expect(
       screen.getByRole("searchbox", { name: "Find a company" }),

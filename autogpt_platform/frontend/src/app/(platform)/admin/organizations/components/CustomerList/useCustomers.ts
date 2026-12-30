@@ -9,7 +9,7 @@ import type { OrgPlanSearch } from "@/app/api/__generated__/models/orgPlanSearch
 import { okData } from "@/app/api/helpers";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { checkAddress } from "../AddressCheck/checkAddress";
+import { checkAddress, normalizeAddress } from "../AddressCheck/checkAddress";
 import { fromListed, fromSummary } from "./customers";
 import { ROWS_AT_A_TIME, type TabID } from "./helpers";
 
@@ -64,7 +64,8 @@ export function useCustomers({ tab, search }: Args) {
   });
   // The search goes by the owner. An address can also be a member's, or its
   // organization can have no plan.
-  const address = tab === "all" && ADDRESS.test(sought) ? sought : null;
+  const address =
+    tab === "all" && ADDRESS.test(sought) ? normalizeAddress(sought) : null;
   const accountQuery = useQuery({
     queryKey: [PATH, "of-account", address],
     queryFn: () => checkAddress(address!),
@@ -78,7 +79,7 @@ export function useCustomers({ tab, search }: Args) {
   const customers = [...new Map(listed.map((one) => [one.id, one])).values()];
   const others = (accountQuery.data?.organizations ?? [])
     .filter((org) => !customers.some(({ id }) => id === org.org_id))
-    .map(fromSummary);
+    .map((org) => fromSummary(org, address ?? ""));
   const counts = countsQuery.data;
   const isLoading =
     ask !== undefined &&
