@@ -1,14 +1,17 @@
 "use client";
 
+import { ReadOnlyReasonTooltip } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/ReadOnlyReasonTooltip";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { motion, useReducedMotion } from "framer-motion";
 import { PlusSignIcon, Store01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { duration, ease } from "@/components/styles/motion";
 
 export function LibraryEmptyState() {
   const shouldReduceMotion = useReducedMotion();
+  const { offReason } = useOrgWork();
 
   function fadeUp(delay: number) {
     if (shouldReduceMotion) {
@@ -50,15 +53,27 @@ export function LibraryEmptyState() {
 
       <div className="flex flex-col items-center gap-3 sm:flex-row">
         <motion.div {...fadeUp(0.44)}>
-          <Button
-            as="NextLink"
-            href="/build"
-            variant="primary"
-            size="large"
-            leftIcon={<Icon icon={PlusSignIcon} className="h-4 w-4" />}
-          >
-            Build a workflow
-          </Button>
+          {offReason ? (
+            <ReadOnlyReasonTooltip reason={offReason}>
+              <Button
+                size="large"
+                disabled
+                leftIcon={<Icon icon={PlusSignIcon} className="h-4 w-4" />}
+              >
+                Build a workflow
+              </Button>
+            </ReadOnlyReasonTooltip>
+          ) : (
+            <Button
+              as="NextLink"
+              href="/build"
+              variant="primary"
+              size="large"
+              leftIcon={<Icon icon={PlusSignIcon} className="h-4 w-4" />}
+            >
+              Build a workflow
+            </Button>
+          )}
         </motion.div>
         <motion.div {...fadeUp(0.5)}>
           <Button
