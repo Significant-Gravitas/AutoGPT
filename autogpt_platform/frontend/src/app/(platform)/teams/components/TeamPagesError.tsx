@@ -12,7 +12,7 @@ export function TeamPagesError() {
       <OrganizationTabTitle page="All teams" otherwise="Teams" />
       <ErrorCard
         context="organizations"
-        responseError={{ message: "We couldn't load your organizations." }}
+        responseError={{ message: "Couldn't load your organizations." }}
         onRetry={retryLookup}
       />
     </main>
