@@ -280,6 +280,8 @@ CHAT_LLM_ENDPOINTS='[
 | `api_key` | no | Defaults to `local`, which most local servers accept. |
 | `request_timeout_s` | no | Overrides the client default for slow hardware. |
 | `max_output_tokens` | no | Cap on tokens per reply for Local PC chats. Defaults to 8192, because the CLI asks for far more than most local models allow. |
+| `input_usd_per_mtok` | no | What you pay per million input tokens. Set it with `output_usd_per_mtok`, or set neither. |
+| `output_usd_per_mtok` | no | What you pay per million output tokens. See **Cost** below. |
 
 Users then see a picker in the chat box (only when at least one endpoint is
 registered). The choice is saved on the chat, so reopening it keeps using the
@@ -307,9 +309,14 @@ Things to know:
 - **Removing an endpoint** stops chats that were set to it with an
   "endpoint is no longer available" message. They are never silently moved
   to another provider. Pick another endpoint or "Default" to continue.
-- **Cost** is not metered for endpoint turns (they are logged under the same
-  `ollama` label as the local transport, at `$0`). On Local PC chats only
-  token counts are recorded.
+- **Cost.** Set both prices on any endpoint you pay for, such as a hosted API
+  with its own key: each turn's cost then counts toward the user's plan. Without
+  them every turn costs `$0` and only its tokens are recorded, which suits a
+  server you run yourself. Turns are logged under the same `ollama` label as the
+  local transport.
+- **No spend limit during a turn.** A priced turn is recorded when it ends and
+  is not stopped when it passes what the user has left. An AutoPilot block turn
+  billed to credits is not charged beyond what the turn held.
 - Context compaction reads the context window from the endpoint itself, the
   same way it does for `CHAT_USE_LOCAL`. The Local PC system prompt and tools
   take roughly 19k tokens, so a model with a smaller window will struggle.

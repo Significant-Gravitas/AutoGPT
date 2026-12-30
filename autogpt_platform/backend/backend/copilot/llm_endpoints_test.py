@@ -172,3 +172,25 @@ def test_prices_must_be_set_together_and_not_negative():
         _endpoint(input_usd_per_mtok=1.0)
     with pytest.raises(ValidationError):
         _endpoint(input_usd_per_mtok=-1.0, output_usd_per_mtok=1.0)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [{}, {"models": ["m1"], "input_usd_per_mtok": 1.0}],
+    ids=["no-models", "one-price"],
+)
+def test_a_config_mistake_never_prints_an_endpoints_key(monkeypatch, broken):
+    entry = {
+        "id": "a",
+        "name": "A",
+        "base_url": "http://h/v1",
+        "api_key": "sk-THISISASECRETKEY1234",
+        **broken,
+    }
+    monkeypatch.setenv("CHAT_LLM_ENDPOINTS", json.dumps([entry]))
+
+    with pytest.raises(ValidationError) as refused:
+        ChatConfig()
+
+    assert "llm_endpoints" in str(refused.value)
+    assert "1234" not in str(refused.value)

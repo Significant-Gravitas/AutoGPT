@@ -37,14 +37,12 @@ from backend.copilot.sdk.openai_translate import (
 logger = logging.getLogger(__name__)
 
 _MAX_REQUEST_BYTES = 64 * 1024 * 1024
-_MAX_ERROR_CHARS = 300
 # What an upstream status becomes for the CLI. 401 and 403 are not relayed:
 # the CLI would read them as a bad Anthropic login.
 # Failures no retry can clear (a rejected key, no credit, a server that is not
 # running) go out as a 400: the CLI retries 5xx with backoff, and would keep
 # asking before showing the message that names the endpoint.
 _NOT_RETRIED = 400
-_MIN_REDACTED_KEY_CHARS = 8
 _RELAYED = {
     400: "invalid_request_error",
     404: "not_found_error",
@@ -222,20 +220,12 @@ class LlmEndpointGateway:
         return web.json_response(_error_body(error_type, message), status=status)
 
     def _describe(self, exc: Exception) -> tuple[int, str, str]:
-        """Status, Anthropic error type and a message for an endpoint failure.
-
-        The endpoint's own error text is kept (it names the real problem, such
-        as an unknown model) with the key redacted in case a server echoes it.
-        """
+        """Status, Anthropic error type and a message for an endpoint failure."""
         name = self._endpoint.name
         if isinstance(exc, EndpointStreamError):
             return 502, "api_error", f"{name} {exc}"
         if isinstance(exc, openai.APIStatusError):
-            detail = self._redact(str(exc.message) or "")[:_MAX_ERROR_CHARS]
-            if exc.status_code in (401, 403):
-                message = f"{name} rejected the API key set for it ({exc.status_code})."
-            else:
-                message = f"{name} answered {exc.status_code}: {detail}"
+            message = self._endpoint.describe_refusal(exc.status_code, exc.message)
             if exc.status_code in (401, 402, 403):
                 return _NOT_RETRIED, "invalid_request_error", message
             status = exc.status_code if exc.status_code in _RELAYED else 502
@@ -250,15 +240,6 @@ class LlmEndpointGateway:
             )
         logger.exception("LLM endpoint gateway failed for %s", self._endpoint.id)
         return 502, "api_error", f"{name} failed to answer."
-
-    def _redact(self, text: str) -> str:
-        """Hide the key if the server echoed it. A short or empty key (a local
-        server's placeholder) would also match ordinary words, so it is left."""
-        # Held as ``api_key``, a name Sentry masks in frame variables.
-        api_key = self._endpoint.api_key.get_secret_value()
-        if len(api_key) < _MIN_REDACTED_KEY_CHARS:
-            return text
-        return text.replace(api_key, "[REDACTED]")
 
     def _upstream_failure(self, exc: Exception) -> web.Response:
         status, error_type, message = self._describe(exc)

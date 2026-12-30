@@ -36,6 +36,8 @@ from backend.util.per_loop_cache import per_loop_cached, same_loop_hooks
 ENDPOINT_COST_LOG_PROVIDER = "ollama"
 
 _ENDPOINT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_MAX_ERROR_CHARS = 300
+_MIN_REDACTED_KEY_CHARS = 8
 
 
 class LlmEndpoint(BaseModel):
@@ -79,6 +81,25 @@ class LlmEndpoint(BaseModel):
             max(0, prompt_tokens) * self.input_usd_per_mtok
             + max(0, completion_tokens) * self.output_usd_per_mtok
         ) / 1_000_000
+
+    def redact(self, text: str) -> str:
+        """Hide the key if the server echoed it. A short or empty key (a local
+        server's placeholder) would also match ordinary words, so it is left."""
+        # Held as ``api_key``, a name Sentry masks in frame variables.
+        api_key = self.api_key.get_secret_value()
+        if len(api_key) < _MIN_REDACTED_KEY_CHARS:
+            return text
+        return text.replace(api_key, "[REDACTED]")
+
+    def describe_refusal(self, status_code: int, detail: str) -> str:
+        """What a user reads when this endpoint answers with an error status.
+        Its own text is kept, as it names the problem, without the key."""
+        if status_code in (401, 403):
+            return f"{self.name} rejected the API key set for it ({status_code})."
+        return (
+            f"{self.name} answered {status_code}: "
+            f"{self.redact(detail)[:_MAX_ERROR_CHARS]}"
+        )
 
     @field_validator("id")
     @classmethod

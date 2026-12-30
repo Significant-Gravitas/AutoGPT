@@ -47,6 +47,8 @@ def _session(
     sess.team_id = team_id
     sess.metadata.llm_auth_provider = "platform"
     sess.metadata.llm_credential_id = None
+    sess.metadata.llm_endpoint_id = None
+    sess.metadata.llm_endpoint_model = None
     # Set explicitly: a bare MagicMock attribute is truthy, so an origin
     # assertion would pass even if the kwarg were dropped — and a truthy
     # delegator id would send the chain walk off reading ancestors.
@@ -153,6 +155,8 @@ def mock_sessions(monkeypatch, deleted_sessions):
             team_id=kwargs.get("team_id"),
         )
         sess.dry_run = kwargs.get("dry_run", False)
+        sess.metadata.llm_endpoint_id = kwargs.get("llm_endpoint_id")
+        sess.metadata.llm_endpoint_model = kwargs.get("llm_endpoint_model")
         sess.metadata.delegated_by_expert_id = kwargs.get("delegated_by_expert_id")
         sess.metadata.delegated_by_session_id = kwargs.get("delegated_by_session_id")
         # Without this the MagicMock answers any origin assertion truthily, so
@@ -976,4 +980,24 @@ class TestHandoffTenantScope:
         assert (mock_sessions[0].organization_id, mock_sessions[0].team_id) == (
             "org-1",
             "team-1",
+        )
+
+
+class TestHandoffEndpoint:
+    @pytest.mark.asyncio
+    async def test_the_receiving_thread_runs_on_the_chats_endpoint(
+        self, roster, mock_turn, mock_sessions
+    ):
+        parent = _session(session_id="s1")
+        parent.metadata.llm_endpoint_id = "ollama"
+        parent.metadata.llm_endpoint_model = "llama3.1"
+
+        await HandoffToExpertTool()._execute(
+            user_id="alice", session=parent, expert_id="expert-b", prompt="take it"
+        )
+
+        thread = mock_sessions[0].metadata
+        assert (thread.llm_endpoint_id, thread.llm_endpoint_model) == (
+            "ollama",
+            "llama3.1",
         )

@@ -1697,6 +1697,8 @@ class ChatConfig(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",  # Ignore extra environment variables
+        # A refused value is often a whole entry with its API key in it.
+        hide_input_in_errors=True,
         # Accept both the Python attribute name and the validation_alias when
         # constructing a ``ChatConfig`` directly (e.g. in tests passing
         # ``thinking_standard_model=...``).  Without this, pydantic only

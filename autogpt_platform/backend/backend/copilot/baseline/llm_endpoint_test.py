@@ -2,8 +2,10 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-from openai import APIConnectionError
+from openai import APIConnectionError, APIStatusError
+from pydantic import SecretStr
 
 from backend.copilot.baseline import stream_chat_completion_baseline
 from backend.copilot.baseline.service import (
@@ -123,3 +125,15 @@ def test_connection_error_names_the_endpoint_not_the_global_url():
     message = _humanize_baseline_error(error, ENDPOINT)
     assert "Ollama" in message
     assert "localhost" not in message
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_an_endpoint_refusal_never_shows_its_key(status):
+    endpoint = ENDPOINT.model_copy(update={"api_key": SecretStr("sk-SECRETKEY1234")})
+    response = httpx.Response(status, request=httpx.Request("POST", "http://h/v1"))
+    error = APIStatusError("bad key sk-SECRETKEY1234", response=response, body=None)
+
+    message = _humanize_baseline_error(error, endpoint)
+
+    assert "sk-SECRETKEY1234" not in message
+    assert endpoint.name in message and str(status) in message

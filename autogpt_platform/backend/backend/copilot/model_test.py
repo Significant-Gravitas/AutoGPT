@@ -3982,3 +3982,42 @@ async def test_folder_notice_cache_write_needs_the_session_lock(
 
     db.update_chat_session_folder_notice_roots.assert_not_awaited()
     evict.assert_awaited_once_with("session-1")
+
+
+@pytest.mark.asyncio
+async def test_a_team_experts_new_chat_never_takes_an_endpoint(
+    mocker: MockerFixture,
+) -> None:
+    """Its model is the platform's, whichever chat opens the thread."""
+    mocker.patch.object(
+        chat_model,
+        "team_expert_actor",
+        mocker.AsyncMock(
+            return_value=SimpleNamespace(
+                expert_id="expert-1", organization_id="org-1", team_id="team-1"
+            )
+        ),
+    )
+    mocker.patch.object(
+        chat_model, "team_expert_chats_enabled", mocker.AsyncMock(return_value=True)
+    )
+    mocker.patch.object(
+        chat_model,
+        "_resolve_new_session_autopilot_mode",
+        mocker.AsyncMock(return_value=None),
+    )
+    db = mocker.MagicMock()
+    db.create_chat_session = mocker.AsyncMock(side_effect=RuntimeError("stop"))
+    mocker.patch.object(chat_model, "chat_db", return_value=db)
+
+    with pytest.raises(DatabaseError):
+        await chat_model.create_chat_session(
+            "user-1",
+            dry_run=False,
+            expert_id="expert-1",
+            llm_endpoint_id="ollama",
+            llm_endpoint_model="qwen3",
+        )
+
+    stored = db.create_chat_session.await_args.kwargs["metadata"]
+    assert (stored.llm_endpoint_id, stored.llm_endpoint_model) == (None, None)

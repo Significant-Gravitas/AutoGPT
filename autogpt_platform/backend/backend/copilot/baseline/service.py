@@ -21,7 +21,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 import orjson
-from openai import APIConnectionError, APIError, AsyncOpenAI
+from openai import APIConnectionError, APIError, APIStatusError, AsyncOpenAI
 from openai import omit as openai_omit
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
@@ -1851,11 +1851,15 @@ def _humanize_baseline_error(e: Exception, endpoint: LlmEndpoint | None = None) 
     operator's LLM backend (Ollama/vLLM/…) isn't running — say so, instead of
     surfacing a bare "Connection error.".
     """
-    if isinstance(e, APIConnectionError) and endpoint is not None:
-        return (
-            f"Can't reach the LLM endpoint '{endpoint.name}'. Make sure its "
-            "server is running, or pick another endpoint for this chat."
-        )
+    if endpoint is not None:
+        if isinstance(e, APIConnectionError):
+            return (
+                f"Can't reach the LLM endpoint '{endpoint.name}'. Make sure its "
+                "server is running, or pick another endpoint for this chat."
+            )
+        if isinstance(e, APIStatusError):
+            return endpoint.describe_refusal(e.status_code, e.message)
+        return endpoint.redact(str(e)) or type(e).__name__
     if isinstance(e, APIConnectionError) and config.effective_transport == "local":
         return (
             f"Can't reach the local LLM backend at {config.base_url}. Make sure "
@@ -3566,7 +3570,10 @@ async def stream_chat_completion_baseline(
             if out_of_credits
             else _humanize_baseline_error(e, endpoint)
         )
-        logger.error("[Baseline] Streaming error: %s", error_msg, exc_info=True)
+        # An endpoint's traceback would log its raw reply, which can hold the key.
+        logger.error(
+            "[Baseline] Streaming error: %s", error_msg, exc_info=endpoint is None
+        )
         if out_of_credits:
             report_provider_out_of_credits(
                 provider=config.effective_transport,

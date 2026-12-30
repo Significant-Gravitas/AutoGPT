@@ -189,6 +189,8 @@ class HandoffToExpertTool(BaseTool):
             team_id=session.team_id,
             llm_auth_provider=session.metadata.llm_auth_provider,
             llm_credential_id=session.metadata.llm_credential_id,
+            llm_endpoint_id=session.metadata.llm_endpoint_id,
+            llm_endpoint_model=session.metadata.llm_endpoint_model,
             expert_id=target.id,
             delegated_by_expert_id=session.expert_id,
             delegated_by_session_id=session.session_id,

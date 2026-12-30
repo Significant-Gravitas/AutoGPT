@@ -2088,6 +2088,17 @@ def _next_sequence_held(messages: list[ChatMessage]) -> int | None:
     return max(saved, default=-1) + 1
 
 
+def is_on_another_endpoint(thread: ChatSession, parent: ChatSession) -> bool:
+    """Whether resuming *thread* from *parent* would leave *parent*'s endpoint.
+    A team's expert is on the platform's model whichever chat asks."""
+    if thread.metadata.team_expert:
+        return False
+    return (thread.metadata.llm_endpoint_id, thread.metadata.llm_endpoint_model) != (
+        parent.metadata.llm_endpoint_id,
+        parent.metadata.llm_endpoint_model,
+    )
+
+
 async def create_chat_session(
     user_id: str,
     *,
@@ -2173,6 +2184,7 @@ async def create_chat_session(
         # The platform's model, never a sign-in of the person's own, whoever
         # makes the chat: a subtask passes its parent's on.
         llm_auth_provider, llm_credential_id = "platform", None
+        llm_endpoint_id = llm_endpoint_model = None
     elif expert_id is not None:
         organization_id, team_id = await experts_db().resolve_private_expert_tenancy(
             user_id, expert_id

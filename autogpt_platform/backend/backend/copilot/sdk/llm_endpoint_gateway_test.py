@@ -304,13 +304,12 @@ async def test_close_stops_listening_and_base_url_is_unavailable():
 
 
 def test_a_short_or_empty_key_does_not_mangle_the_error():
-    gw = LlmEndpointGateway.__new__(LlmEndpointGateway)
     for key in ("", "local"):
-        gw._endpoint = LlmEndpoint(
+        endpoint = LlmEndpoint(
             id="e",
             name="E",
             base_url="http://localhost:1/v1",
             api_key=key,  # type: ignore[arg-type]
             models=("m",),
         )
-        assert gw._redact("localhost refused") == "localhost refused"
+        assert endpoint.redact("localhost refused") == "localhost refused"
