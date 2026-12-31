@@ -1,3 +1,4 @@
+import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
@@ -5,12 +6,13 @@ import { useCreditsPace } from "../../useCreditsPace";
 import { useAutomationCreditsBalance } from "../AutomationCreditsTab/useAutomationCreditsBalance";
 
 interface Args {
+  plan: OrgPlanResponse | undefined;
   organizationID?: string | null;
   isWriting: boolean;
 }
 
 // What a message to AutoGPT says of the organization and of who sends it.
-export function usePlanWriter({ organizationID, isWriting }: Args) {
+export function usePlanWriter({ plan, organizationID, isWriting }: Args) {
   const { members, viewer, isLoading, ...people } =
     useOrgPeople(organizationID);
   // The balance is read for the open organization alone.
@@ -19,7 +21,7 @@ export function usePlanWriter({ organizationID, isWriting }: Args) {
       organizationID === undefined || organizationID === state.activeOrgID,
   );
   const { balanceCents, isForbidden } = useAutomationCreditsBalance({
-    enabled: people.canSeeBalance && isOpenOrg,
+    enabled: plan?.can_renew === true && isOpenOrg,
   });
   // The server has the last word, on a role taken away since it was read.
   const canSeeBalance = people.canSeeBalance && isOpenOrg && !isForbidden;
@@ -33,6 +35,10 @@ export function usePlanWriter({ organizationID, isWriting }: Args) {
     memberCount: members.length,
     sender: viewer,
     canSeeBalance,
-    credits: balanceCents === null ? null : { balanceCents, centsPerDay },
+    // A balance read before the server refused it is still in the cache.
+    credits:
+      canSeeBalance && balanceCents !== null
+        ? { balanceCents, centsPerDay }
+        : null,
   };
 }

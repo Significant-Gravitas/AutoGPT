@@ -11,7 +11,7 @@ from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, HTTPException, Query, Security
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
-from prisma.models import OrgInvitation
+from prisma.models import OrgInvitation, User
 from prisma.types import OrgInvitationWhereInput
 
 from backend.api.live_auth import requires_live_org_permission
@@ -23,9 +23,15 @@ from backend.data.tenancy import lock_live_org_permission_scope
 from backend.util.exceptions import NotFoundError
 
 from . import general_team
-from .db import check_membership_count, lock_org_membership
+from .db import (
+    TooManyOrganizationsError,
+    check_membership_count,
+    lock_org_membership,
+)
 from .invitation_email import invitation_join_url, send_invitation_email
 from .invitation_limits import check_invitation_rate
+from .invitation_list import described
+from .invitation_refusal import NOT_SENT, InvitationRefusedError, refused_with
 from .model import (
     CreateInvitationRequest,
     InvitationAcceptResponse,
@@ -34,7 +40,11 @@ from .model import (
     UserInvitationResponse,
 )
 from .roles import require_owner_for_role_change, require_owner_for_role_holder
-from .rollout import require_org_collaboration
+from .rollout import (
+    COLLABORATION_REFUSED,
+    org_collaboration_enabled,
+    require_org_collaboration,
+)
 from .seats import assert_free_seat
 
 logger = logging.getLogger(__name__)
@@ -135,6 +145,7 @@ org_router = APIRouter()
     "",
     summary="Create invitation",
     tags=["orgs", "invitations"],
+    responses=NOT_SENT,
 )
 async def create_invitation(
     org_id: str,
@@ -298,7 +309,7 @@ async def _email_invitation(invitation: OrgInvitation) -> InvitationCreateRespon
     """Email *invitation*'s link and answer with it, so the link the inviter
     can copy is the one the email carries."""
     join_url = invitation_join_url(invitation.token)
-    email_sent = await send_invitation_email(invitation, join_url, INVITATION_TTL_DAYS)
+    email_sent = await send_invitation_email(invitation, join_url)
     return InvitationCreateResponse.from_db(
         invitation, email_sent=email_sent, join_url=join_url
     )
@@ -313,7 +324,7 @@ async def list_invitations(
     org_id: str,
     ctx: Annotated[
         RequestContext,
-        requires_live_org_permission(OrgAction.MANAGE_MEMBERS),
+        requires_live_org_permission(OrgAction.VIEW_INVITATIONS),
     ],
     include_expired: Annotated[
         bool,
@@ -325,6 +336,9 @@ async def list_invitations(
         ),
     ] = False,
 ) -> list[InvitationResponse]:
+    """Who is invited and hasn't answered, for the owner, admins and billing
+    managers, with who sent each and the names of its teams, private ones too. An
+    invitation's link and its token are never in it."""
     await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     where: OrgInvitationWhereInput = {
@@ -338,7 +352,7 @@ async def list_invitations(
         where=where,
         order={"createdAt": "desc"},
     )
-    return [InvitationResponse.from_db(inv) for inv in invitations]
+    return await described(invitations, org_id)
 
 
 @org_router.delete(
@@ -388,6 +402,7 @@ async def revoke_invitation(
         400: {"description": "Invitation was already accepted or revoked"},
         403: {"description": "Not a member of this organization"},
         404: {"description": "Invitation not found in this organization"},
+        **NOT_SENT,
     },
 )
 async def resend_invitation(
@@ -493,12 +508,13 @@ async def _surviving_team_ids(
     summary="Accept invitation",
     tags=["invitations"],
     dependencies=[Security(requires_user)],
+    responses=refused_with(400, 403, 409),
 )
 async def accept_invitation(
     token: str,
     user_id: Annotated[str, Security(get_user_id)],
 ) -> InvitationAcceptResponse:
-    await require_org_collaboration(user_id, recheck_refusal=True)
+    await require_open_to_invitee(user_id)
     invitation = await prisma.orginvitation.find_unique(
         where={"token": token}, include={"Org": True}
     )
@@ -514,11 +530,13 @@ async def join_from_invitation(
     or by its id in the invitee's own list. The only way into an
     organization: the signed-in account's email must be the invitation's."""
     if invitation.acceptedAt is not None:
-        raise HTTPException(400, detail="Invitation already accepted")
+        raise InvitationRefusedError(
+            400, "Invitation already accepted", "already_accepted"
+        )
     if invitation.revokedAt is not None:
-        raise HTTPException(400, detail="Invitation has been revoked")
+        raise InvitationRefusedError(400, "Invitation has been revoked", "revoked")
     if invitation_expired(invitation):
-        raise HTTPException(400, detail="Invitation has expired")
+        raise InvitationRefusedError(400, "Invitation has expired", "expired")
 
     if invitation.Org is None or invitation.Org.deletedAt is not None:
         raise NotFoundError("Invitation not found")
@@ -528,17 +546,24 @@ async def join_from_invitation(
     if accepting_user is None:
         raise HTTPException(401, detail="User not found")
     if accepting_user.email.lower() != invitation.email.lower():
-        raise HTTPException(
+        raise InvitationRefusedError(
             403,
-            detail="This invitation was sent to a different email address",
+            "This invitation was sent to a different email address",
+            "sent_to_another_address",
         )
+
+    # Before the join, so that failing to read it can't fail one that is done.
+    sender = await prisma.user.find_unique(where={"id": invitation.invitedByUserId})
 
     accepted_at = datetime.now(timezone.utc)
     already_member = False
     async with transaction() as tx:
         # Joining is a membership like any other; first, as it sets the
         # transaction's isolation.
-        await check_membership_count(tx, user_id, joining_org_id=invitation.orgId)
+        try:
+            await check_membership_count(tx, user_id, joining_org_id=invitation.orgId)
+        except TooManyOrganizationsError as e:
+            raise InvitationRefusedError(400, str(e), "too_many_organizations") from e
         await lock_org_membership(tx, invitation.orgId, user_id)
         # One that makes someone an admin or a billing manager is accepted
         # only by an account that has proved the address it was sent to is its
@@ -546,18 +571,24 @@ async def join_from_invitation(
         if (
             invitation.isAdmin or invitation.isBillingManager
         ) and not await has_proven_email(user_id, invitation.email, client=tx):
-            raise HTTPException(403, detail=ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL)
+            raise InvitationRefusedError(
+                403, ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL, "email_not_proven"
+            )
         if invitation.isBillingManager:
             await lock_org_membership(tx, invitation.orgId, invitation.invitedByUserId)
             if not await _inviter_may_grant_billing(invitation, client=tx):
-                raise HTTPException(409, detail=BILLING_INVITE_LAPSED)
+                raise InvitationRefusedError(
+                    409, BILLING_INVITE_LAPSED, "sender_may_not_give_role"
+                )
         org = await tx.organization.find_first(
             where={"id": invitation.orgId, "deletedAt": None}
         )
         if org is None:
             raise NotFoundError("Invitation not found")
         if org.isPersonal:
-            raise HTTPException(409, detail=PERSONAL_ORG_JOIN_REFUSED)
+            raise InvitationRefusedError(
+                409, PERSONAL_ORG_JOIN_REFUSED, "personal_organization"
+            )
 
         active_member = await tx.orgmember.find_unique(
             where={
@@ -578,7 +609,7 @@ async def join_from_invitation(
                 data={"revokedAt": accepted_at, "targetUserId": user_id},
             )
             if revoked != 1:
-                raise HTTPException(409, detail="Invitation is no longer available")
+                raise _no_longer_available()
             already_member = True
 
         if already_member:
@@ -645,7 +676,7 @@ async def join_from_invitation(
             else 1
         )
         if claimed != 1:
-            raise HTTPException(409, detail="Invitation is no longer available")
+            raise _no_longer_available()
 
         if continue_accept:
             org_member = await tx.orgmember.upsert(
@@ -701,10 +732,28 @@ async def join_from_invitation(
                 )
 
     if already_member:
-        raise HTTPException(409, detail="This user is already a member")
+        raise InvitationRefusedError(
+            409, "This user is already a member", "already_a_member"
+        )
     return InvitationAcceptResponse(
-        orgId=invitation.orgId, message="Invitation accepted"
+        orgId=invitation.orgId,
+        message="Invitation accepted",
+        invited_by=sender_label(sender) if sender is not None else None,
     )
+
+
+def _no_longer_available() -> InvitationRefusedError:
+    """Answered, taken back or run out while this answer was on its way."""
+    return InvitationRefusedError(
+        409, "Invitation is no longer available", "no_longer_available"
+    )
+
+
+async def require_open_to_invitee(user_id: str) -> None:
+    """Refuse an account that organizations aren't on for, asking the database
+    before a no stands: the invitation may be newer than the cached answer."""
+    if not await org_collaboration_enabled(user_id, recheck_refusal=True):
+        raise InvitationRefusedError(403, COLLABORATION_REFUSED, "not_open_to_account")
 
 
 async def _inviter_may_grant_billing(
@@ -727,6 +776,7 @@ async def _inviter_may_grant_billing(
     tags=["invitations"],
     dependencies=[Security(requires_user)],
     status_code=204,
+    responses=refused_with(400, 403, 409),
 )
 @org_rollout_cleanup
 async def decline_invitation(
@@ -745,11 +795,13 @@ async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> 
     """Turn *invitation* down for *user_id*, whose email must be its own."""
     # State checks — same as join_from_invitation
     if invitation.acceptedAt is not None:
-        raise HTTPException(400, detail="Invitation already accepted")
+        raise InvitationRefusedError(
+            400, "Invitation already accepted", "already_accepted"
+        )
     if invitation.revokedAt is not None:
-        raise HTTPException(400, detail="Invitation already revoked")
+        raise InvitationRefusedError(400, "Invitation already revoked", "revoked")
     if invitation_expired(invitation):
-        raise HTTPException(400, detail="Invitation has expired")
+        raise InvitationRefusedError(400, "Invitation has expired", "expired")
 
     if invitation.Org is None or invitation.Org.deletedAt is not None:
         raise NotFoundError("Invitation not found")
@@ -759,8 +811,10 @@ async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> 
     if declining_user is None:
         raise HTTPException(401, detail="User not found")
     if declining_user.email.lower() != invitation.email.lower():
-        raise HTTPException(
-            403, detail="This invitation was sent to a different email address"
+        raise InvitationRefusedError(
+            403,
+            "This invitation was sent to a different email address",
+            "sent_to_another_address",
         )
 
     changed = await prisma.orginvitation.update_many(
@@ -775,7 +829,7 @@ async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> 
         data={"revokedAt": datetime.now(timezone.utc)},
     )
     if changed != 1:
-        raise HTTPException(409, detail="Invitation is no longer available")
+        raise _no_longer_available()
 
 
 @router.get(
@@ -790,7 +844,8 @@ async def list_pending_for_user(
     """The invitations sent to the signed-in account's address. An account
     that hasn't proved the address is its own (a verified email, or a Google
     sign-in) sees none, as anyone can sign up with an address and the list
-    names each invitation's organization; their emailed links still work."""
+    names each invitation's organization and who sent it; their emailed links
+    still work."""
     await require_org_collaboration(user_id)
     user = await prisma.user.find_unique(where={"id": user_id})
     if user is None or not await has_proven_email(user_id, user.email):
@@ -807,4 +862,19 @@ async def list_pending_for_user(
         include={"Org": True},
         order={"createdAt": "desc"},
     )
-    return [UserInvitationResponse.from_db(inv) for inv in invitations]
+    if not invitations:
+        return []
+    senders = await prisma.user.find_many(
+        where={"id": {"in": list({inv.invitedByUserId for inv in invitations})}}
+    )
+    names = {sender.id: sender_label(sender) for sender in senders}
+    return [
+        UserInvitationResponse.from_db(inv, names.get(inv.invitedByUserId))
+        for inv in invitations
+    ]
+
+
+def sender_label(sender: User) -> str:
+    """Who sent an invitation, as the email and its link tell the invitee: their
+    name, or else their address."""
+    return sender.name or sender.email

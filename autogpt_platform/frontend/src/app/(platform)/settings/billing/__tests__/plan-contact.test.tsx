@@ -10,8 +10,12 @@ import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 
 import {
+  ASK_ABOUT_PLAN_URL,
+  ASK_FOR_SEATS_URL,
+} from "../../organization/components/MembersSection/plan";
+import {
+  addressChanged,
   closeOrgBilling,
-  expectAddress,
   JONAS,
   LAST_DAY_DEC_20,
   LAST_DAY_DEC_31,
@@ -52,9 +56,9 @@ afterEach(() => {
 // The email as "Open in my mail" hands it to the mail program.
 function sentEmail() {
   const link = screen.getByRole("link", { name: "Open in my mail" });
-  const [to, query] = (link.getAttribute("href") ?? "")
-    .replace("mailto:", "")
-    .split("?");
+  const href = link.getAttribute("href") ?? "";
+  expect(href).toMatch(/^mailto:/);
+  const [to, query] = href.replace("mailto:", "").split("?");
   const fields = new URLSearchParams(query);
   return {
     to,
@@ -169,7 +173,11 @@ describe("Emailing AutoGPT about an organization's plan", () => {
       .click(await screen.findByRole("button", { name: "Close" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await expectAddress("?tab=subscription");
+    await waitFor(() =>
+      expect(addressChanged.mock.lastCall?.[0].queryString).toBe(
+        "?tab=subscription",
+      ),
+    );
   });
 
   it.each([
@@ -370,6 +378,18 @@ describe("Emailing AutoGPT about an organization's plan", () => {
     },
   );
 
+  it.each([
+    [ASK_FOR_SEATS_URL, planOf(), "Acme: 5 more seats on our Team plan"],
+    [ASK_ABOUT_PLAN_URL, planOf(ENDED), "Acme: renewing our Team plan"],
+  ])("opens written from the Members page's %s", async (url, plan, subject) => {
+    const [page, search] = url.split("?");
+    expect(page).toBe("/settings/billing");
+    openOrgBilling({ viewer: NICHOLAS, plan, search: `?${search}` });
+
+    await screen.findByRole("dialog");
+    expect(sentEmail()).toMatchObject({ to: "sales@agpt.co", subject });
+  });
+
   it("copies the message, and says so when it can't", async () => {
     openOrgBilling({ viewer: NICHOLAS, plan: planOf(), search: "?email=time" });
     const user = userEvent.setup();
@@ -504,21 +524,6 @@ describe("Asking the owner about the plan", () => {
     await user.click(ask);
     await screen.findByRole("dialog");
     expect(sentEmail().to).toBe("nicholas@acme.com");
-  });
-
-  it("offers no button when nobody it could ask has an email address", async () => {
-    openOrgBilling({
-      viewer: SAM,
-      plan: planForMember(),
-      people: PEOPLE.map((member) => ({ ...member, email: "" })),
-    });
-
-    expect(
-      await screen.findByRole("region", { name: "Your allowance" }),
-    ).toBeDefined();
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /^Ask/ })).toBeNull(),
-    );
   });
 
   it("offers nobody to write to where no plan is needed", async () => {

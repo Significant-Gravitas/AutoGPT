@@ -1,8 +1,8 @@
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
-
 import { hasPlanEnded } from "@/services/org-team/plan-status";
+
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
 import { firstName } from "./message";
 import { displayName } from "./owner-message";

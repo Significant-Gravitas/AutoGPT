@@ -1,21 +1,16 @@
-import { startOfMonth } from "date-fns";
 import { parseAsString, useQueryState } from "nuqs";
-
-import { useNowMinute } from "@/hooks/useNowMinute";
 
 import { useOrgPeople } from "@/services/org-team/useOrgPeople";
 import { useOrgPlan } from "@/services/org-team/useOrgPlan";
-import { useOrgSpend } from "../../useOrgSpend";
-import { useOrgTeams } from "../../useOrgTeams";
+
+import { useSpendPart } from "../../useSpendPart";
 import { firstName } from "../PlanContact/message";
-import { managedTeams, wholeTeams } from "./components/SpendCard/spend-scope";
 import type { BillingSide } from "./helpers";
 
 export function useOrgBilling() {
   const { plan, orgName, updatedAt, isLoading, retry } = useOrgPlan();
   const people = useOrgPeople();
-  const { teams } = useOrgTeams();
-  const month = useOrgSpend({ from: startOfMonth(useNowMinute()) });
+  const spend = useSpendPart({ plan, isPlanLoading: isLoading });
   const [tab, setTab] = useQueryState("tab", parseAsString);
 
   const { viewer } = people;
@@ -36,16 +31,12 @@ export function useOrgBilling() {
     // Whether the viewer looks after the plan, which decides the page's shape.
     isRoleKnown: plan !== undefined || !people.isLoading,
     looksAfterPlan,
-    // The server's word: a team's own billing manager sees its spend too. Null
-    // for someone who manages none.
-    managedTeams:
-      month.data?.view === "teams"
-        ? managedTeams(teams, wholeTeams(month.data))
-        : null,
-    isManagingKnown: !month.isLoading,
+    // The server's word: a team's own billing manager sees its spend too.
+    managesTeams: spend.month?.view === "teams",
+    spend,
     side: (tab === "you" ? "you" : "org") as BillingSide,
     setSide: (side: string) => void setTab(side === "you" ? "you" : null),
-    // The old address of the charges.
+    // `?tab=automation-credits` links land on the charges.
     opensAtCharges: tab === "automation-credits",
   };
 }

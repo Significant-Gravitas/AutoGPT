@@ -567,6 +567,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                         {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
                     ]
                 },
+                {"OR": [{"userId": "test-user"}, {"userId": None}]},
                 {"OR": [{"id": {"in": []}}, {"agentGraphId": {"in": ["graph-2"]}}]},
             ],
         ),
@@ -580,6 +581,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                         {"organizationId": "org-1", "teamId": {"in": ["team-1"]}},
                     ]
                 },
+                {"OR": [{"userId": "test-user"}, {"userId": None}]},
                 {"organizationId": "org-1", "teamId": None},
             ],
         ),
@@ -1300,6 +1302,7 @@ async def test_get_library_agent_by_graph_id_resolves_granted_source_row(mocker)
         side_effect=[granted_agent, granted_agent]
     )
     grant = MagicMock(
+        agentGraphId="agent1",
         organizationId="org-1",
         followLatest=False,
         agentGraphVersion=7,
