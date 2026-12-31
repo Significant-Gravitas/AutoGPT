@@ -1,7 +1,15 @@
 import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
@@ -429,6 +437,7 @@ describe("A team admin's Billing", () => {
   it("doesn't go back to waiting when a month that failed answers after all", async () => {
     let isDown = true;
     const arrival = Promise.withResolvers<void>();
+    onTestFinished(() => arrival.resolve());
     const askedForAll = vi.fn();
     openOrgBilling({
       viewer: SAM,
@@ -458,14 +467,12 @@ describe("A team admin's Billing", () => {
 
     isDown = false;
     await userEvent.setup().click(retry);
-    try {
-      await waitFor(() => expect(askedForAll).toHaveBeenCalled());
-      expect(
-        await screen.findByRole("tab", { name: "Your teams" }),
-      ).toBeDefined();
-    } finally {
-      arrival.resolve();
-    }
+    await waitFor(() => expect(askedForAll).toHaveBeenCalled());
+    expect(
+      await screen.findByRole("tab", { name: "Your teams" }),
+    ).toBeDefined();
+
+    arrival.resolve();
     expect(await screen.findByRole("tab", { name: "Platform" })).toBeDefined();
   });
 
