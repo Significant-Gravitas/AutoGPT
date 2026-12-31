@@ -11,6 +11,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 
 import { refreshPeople } from "../../../../refreshPeople";
+import { useShowSavedMembers } from "../../useShowSavedMembers";
 
 interface Args {
   org: OrgResponse;
@@ -20,6 +21,7 @@ interface Args {
 
 export function useHandoverDialog({ org, member, onHandedOver }: Args) {
   const queryClient = useQueryClient();
+  const showSavedMembers = useShowSavedMembers(org.id);
   const [state, setState] = useState<
     "asking" | "busy" | "unchanged" | "unknown" | "done"
   >("asking");
@@ -49,8 +51,16 @@ export function useHandoverDialog({ org, member, onHandedOver }: Args) {
   }
 
   // The page changes with it, the reader's own rights first of all, so it is
-  // ready before the dialog goes.
+  // ready before the dialog goes. The last owner stays an admin.
   async function finish() {
+    await showSavedMembers((row) => {
+      const isOwner = row.user_id === member.user_id;
+      return {
+        ...row,
+        is_owner: isOwner,
+        is_admin: row.is_admin || row.is_owner || isOwner,
+      };
+    });
     await refreshPeople(queryClient, org.id);
     setState("done");
     onHandedOver();

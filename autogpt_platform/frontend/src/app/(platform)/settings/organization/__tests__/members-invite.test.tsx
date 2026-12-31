@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import OrganizationSettingsPage from "../page";
 import {
+  OWNER_MEMBER,
   ADMIN_MEMBER,
   BILLING_MEMBER,
   DEFAULT_TEAM,
@@ -634,6 +635,38 @@ describe("Sending", () => {
       "omar@acme.testNot sent. A seat is free again.Try again",
       "zoe@acme.testNot sent. No seat is free.Ask for more seats",
     ]);
+  });
+
+  it("keeps the links when the page can't be read again", async () => {
+    let hasSent = false;
+    const readAgain = vi.fn();
+    mockOrg({ members: [OWNER_MEMBER] });
+    server.use(
+      http.get("*/api/orgs/:orgId/members", () => {
+        if (!hasSent) return HttpResponse.json([OWNER_MEMBER]);
+        readAgain();
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      }),
+    );
+    serveInvitations((email) => {
+      hasSent = true;
+      return made(email);
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const dialog = await openInvite({ queryClient });
+    await userEvent.type(field(dialog), "hana@acme.test ");
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Send invitation" }),
+    );
+    await screen.findByRole("dialog", { name: "Invitation sent" });
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const sentTo = within(
+      screen.getByRole("dialog", { name: "Invitation sent" }),
+    );
+    expect(sentTo.getByRole("button", { name: /^Copy link/ })).toBeDefined();
   });
 
   it("offers no seat when the plan can't be read again", async () => {

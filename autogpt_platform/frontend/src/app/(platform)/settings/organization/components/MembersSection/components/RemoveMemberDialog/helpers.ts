@@ -75,12 +75,8 @@ export function seatsFreed(
   seats: NonNullable<ReturnType<typeof seatCount>>,
   waiting: InvitationResponse[] | null,
 ) {
-  if (!waiting) {
-    const seat = `This frees ${wordsFor(member).their} seat`;
-    return member.is_admin
-      ? `${seat}, and one more for each invitation taken back.`
-      : `${seat}.`;
-  }
+  if (!waiting)
+    return `This frees ${wordsFor(member).their} seat, and one more for each invitation taken back.`;
   const takenBack = waiting.filter(
     (invitation) =>
       invitation.invited_by_user_id === member.user_id ||
