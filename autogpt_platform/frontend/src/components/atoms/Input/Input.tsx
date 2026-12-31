@@ -209,6 +209,8 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
           className={cn(
             baseStyles,
             errorStyles,
+            // As the other kinds, which BaseInput draws.
+            "disabled:cursor-not-allowed disabled:opacity-50",
             // Size variants
             size === "small" && [
               "h-9",
