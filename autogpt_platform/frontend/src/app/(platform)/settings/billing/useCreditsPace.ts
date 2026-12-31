@@ -9,9 +9,15 @@ import { useOrgSpend } from "./useOrgSpend";
 
 const PACE_DAYS = 30;
 
+export interface CreditsPace {
+  // Null until it is known.
+  centsPerDay: number | null;
+  ageInDays: number;
+}
+
 // What the organization uses a day: the last 30 days, or its whole life if it
 // is younger.
-export function useCreditsPace({ enabled }: { enabled: boolean }) {
+export function useCreditsPace({ enabled }: { enabled: boolean }): CreditsPace {
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
   const now = useNowMinute();
   // The same instant all day, so the spend is asked for once.
@@ -36,5 +42,6 @@ export function useCreditsPace({ enabled }: { enabled: boolean }) {
 
   return {
     centsPerDay: isKnown ? (spend.data?.total_spent ?? 0) / days : null,
+    ageInDays,
   };
 }

@@ -2,19 +2,23 @@
 
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
-import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { Button } from "@/components/atoms/Button/Button";
 
-import type { EmailNeed } from "./autogpt-message";
 import { AskOwnerDialog } from "./components/AskOwnerDialog";
 import { EmailAutoGPTDialog } from "./components/EmailAutoGPTDialog";
+import { emailButton, needsAttention } from "./email-button";
 import { firstName } from "./message";
 import { displayName, hasPlanEnded } from "./owner-message";
 import { usePlanContact } from "./usePlanContact";
 
+interface Props {
+  isPlanCardShown: boolean;
+}
+
 // Whom to write to about a team organization's plan, with the message already
-// written: AutoGPT for those who can renew it, its owner for everyone else.
-export function PlanContact() {
+// written: AutoGPT for those who can renew it, its owner for everyone else. The
+// button that renews a plan is in its card.
+export function PlanContact({ isPlanCardShown }: Props) {
   const {
     plan,
     orgName,
@@ -35,10 +39,18 @@ export function PlanContact() {
   if (!plan) return null;
 
   if (plan.can_renew) {
-    const { label, start } = emailButton(plan);
+    const { label, need: usualNeed } = emailButton(plan);
+    // An empty balance decides only for the button that says nothing of its own.
+    const isOutOfCredits =
+      !needsAttention(plan) && credits !== null && credits.balanceCents <= 0;
     return (
       <>
-        <ContactButton label={label} onClick={() => openEmail(start)} />
+        {needsAttention(plan) && isPlanCardShown ? null : (
+          <ContactButton
+            label={label}
+            onClick={() => openEmail(isOutOfCredits ? "credits" : usualNeed)}
+          />
+        )}
         <EmailAutoGPTDialog
           need={need}
           seatCount={seatCount}
@@ -96,21 +108,4 @@ function ContactButton({
       {label}
     </Button>
   );
-}
-
-function emailButton({ state }: OrgPlanResponse): {
-  label: string;
-  start: EmailNeed;
-} {
-  switch (state) {
-    case "grace":
-    case "ended":
-      return { label: "Email AutoGPT to renew", start: "time" };
-    case "canceled":
-      return { label: "Email AutoGPT to start a new one", start: "seats" };
-    case "none":
-      return { label: "Email AutoGPT to set one up", start: "seats" };
-    default:
-      return { label: "Email AutoGPT", start: "seats" };
-  }
 }

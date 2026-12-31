@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { useFilesScope } from "../../useFilesScope";
 import { formatFileSize } from "../ArtifactsList/helpers";
-import { useExpertWords } from "@/services/experts/experts-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -17,7 +17,7 @@ import {
 import { useOrgTeamStore } from "@/services/org-team/store";
 
 export function StorageUsage() {
-  const words = useExpertWords();
+  const words = useExpertsLabels();
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const { teamId, isReady } = useFilesScope();
   const { data, isLoading, isError } = useGetWorkspaceStorageUsage({
