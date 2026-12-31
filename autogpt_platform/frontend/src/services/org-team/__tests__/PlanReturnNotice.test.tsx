@@ -1,7 +1,17 @@
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
+import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
 import type { OrgPlanResponse } from "@/app/api/__generated__/models/orgPlanResponse";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
@@ -48,11 +58,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function openPage(state: State, ends_at: string | null = null) {
+async function openPage(
+  state: State,
+  ends_at: string | null = null,
+  beside: ReactNode = null,
+) {
   plan = { state, ends_at };
   rendered = render(
     <>
       <PlanReturnNotice />
+      {beside}
       <Toaster />
     </>,
     // Its own, which a second render keeps.
@@ -139,6 +154,20 @@ it("tells of one return once, though Home watched that company too", async () =>
   expect(screen.queryByText("Acme's plan was renewed")).toBeNull();
 });
 
+it("tells of one return once with both watches on the same company", async () => {
+  function HomeInAcme() {
+    usePlanReturn(ACME.id);
+    return null;
+  }
+  await openPage("ended", null, <HomeInAcme />);
+  plan = { state: "active", ends_at: null };
+  await pass(5 * MINUTE);
+  expect(await screen.findAllByText("Acme's plan was renewed")).toHaveLength(1);
+  // Shorter than a message stays.
+  await pass(2_000);
+  expect(screen.getAllByText("Acme's plan was renewed")).toHaveLength(1);
+});
+
 describe("what it asks for", () => {
   it("is the plan once a day while its last day is far away", async () => {
     await openPage("active", "2027-07-01T00:00:00Z");
@@ -166,6 +195,20 @@ describe("what it asks for", () => {
     await openPage("active", "2027-01-05T11:59:00Z");
     await pass(5 * MINUTE + 1_000);
     await waitFor(() => expect(asked).toHaveLength(2));
+  });
+
+  it("is nothing at all with payments off", async () => {
+    server.use(getGetPlatformConfigMockHandler({ payment_enabled: false }));
+    const configs = vi.fn();
+    server.events.on("response:mocked", ({ request }) => {
+      if (request.url.includes("platform-config")) configs();
+    });
+    onTestFinished(() => server.events.removeAllListeners());
+    render(<PlanReturnNotice />);
+    await waitFor(() => expect(configs).toHaveBeenCalled());
+    await pass(10 * MINUTE);
+
+    expect(asked).toEqual([]);
   });
 
   it("is nothing at all with no company open", async () => {

@@ -2,9 +2,13 @@ import { RefreshIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { AskOwner } from "@/components/contextual/PlanContact/AskOwner";
 import { EmailAutoGPT } from "@/components/contextual/PlanContact/EmailAutoGPT";
+
+import { useOrgPeople } from "@/services/org-team/useOrgPeople";
+import { useOrgPlan } from "@/services/org-team/useOrgPlan";
 
 import { getCardCopy, type PlanNotice } from "./helpers";
 
@@ -19,7 +23,7 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
   const [check, setCheck] = useState<"checking" | "checked" | null>(null);
   const titleId = useId();
   const { title, description, stillOff } = getCardCopy(notice);
-  const { organizationId, canRenew } = notice;
+  const { canRenew } = notice;
 
   async function checkAgain() {
     setCheck("checking");
@@ -47,7 +51,7 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
       </div>
       {canRenew ? (
         <div className="flex flex-wrap items-center gap-2">
-          <EmailAutoGPT organizationID={organizationId} look="card" />
+          <ContactButton notice={notice} />
           <Button
             variant="ghost"
             size="small"
@@ -61,7 +65,7 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
         </div>
       ) : (
         <div className="flex empty:hidden">
-          <AskOwner organizationID={organizationId} look="card" />
+          <ContactButton notice={notice} />
         </div>
       )}
       <div role="status" className="empty:hidden">
@@ -72,5 +76,25 @@ export function PlanCard({ notice, onCheckAgain }: Props) {
         ) : null}
       </div>
     </section>
+  );
+}
+
+// The message says the plan and who writes it, so the button waits for both.
+function ContactButton({ notice }: Pick<Props, "notice">) {
+  const { organizationId, canRenew } = notice;
+  const { isLoading: isPlanLoading } = useOrgPlan(organizationId);
+  const { isLoading: arePeopleLoading } = useOrgPeople(organizationId);
+  if (isPlanLoading || arePeopleLoading) {
+    return (
+      <Skeleton
+        data-testid="plan-button-loading"
+        className={canRenew ? "h-9 w-52 rounded-pill" : "h-9 w-32 rounded-pill"}
+      />
+    );
+  }
+  return canRenew ? (
+    <EmailAutoGPT organizationID={organizationId} look="card" />
+  ) : (
+    <AskOwner organizationID={organizationId} look="card" />
   );
 }

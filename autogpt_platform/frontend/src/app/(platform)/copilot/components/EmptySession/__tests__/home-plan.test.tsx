@@ -452,6 +452,25 @@ describe("a plan that has ended", () => {
     expect(said).not.toContain(false);
   });
 
+  it.each([
+    { can_renew: true, name: "Email AutoGPT to renew" },
+    { can_renew: false, name: "Ask Dana to renew" },
+  ])("keeps the place of $name while it loads", async ({ can_renew, name }) => {
+    workInAcme(planStatus({ state: "ended", can_renew }));
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/:what`, async ({ params }) => {
+        if (params.what === "plan-status") return;
+        await delay(200);
+      }),
+    );
+    openHome();
+
+    const card = await screen.findByRole("region", { name: /plan ended/ });
+    expect(within(card).getByTestId("plan-button-loading")).toBeDefined();
+    expect(await within(card).findByRole("button", { name })).toBeDefined();
+    expect(within(card).queryByTestId("plan-button-loading")).toBeNull();
+  });
+
   it("tells a member whom to ask", async () => {
     workInAcme(planStatus({ state: "ended", owner_name: "Dana Scully" }));
     openHome();
@@ -716,7 +735,7 @@ describe("an organization without a plan", () => {
     ).toBeDefined();
 
     answerPlan("active");
-    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
     expect(await screen.findByText("Acme has a plan")).toBeDefined();
   });
 
