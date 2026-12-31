@@ -802,9 +802,22 @@ describe("Taking a setup back", () => {
       `${OFF} ${EMAIL} still has them through Birch.`,
     ],
     [
-      "loses theirs, and has them another way",
-      decided("turned_off", [], status(["Acme"], { through: ["Birch"] })),
-      `${OFF} ${EMAIL} still has them through Birch.`,
+      "loses theirs, and has them two other ways",
+      decided(
+        "turned_off",
+        [],
+        status(["Acme"], { through: ["Birch", "Cedar"] }),
+      ),
+      `${OFF} ${EMAIL} still has them through Birch and Cedar.`,
+    ],
+    [
+      "loses theirs, and has them many other ways",
+      decided(
+        "turned_off",
+        [],
+        status(["Acme"], { through: ["Birch", "Cedar", "Elm"] }),
+      ),
+      `${OFF} ${EMAIL} still has them through Birch and 2 others.`,
     ],
     [
       "owns another one",

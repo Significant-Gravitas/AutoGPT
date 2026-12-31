@@ -3,6 +3,7 @@ import type { OrgAccessTakenBack } from "@/app/api/__generated__/models/orgAcces
 import { OrgAccessTakenBackKeptBecauseItem as KeptBecause } from "@/app/api/__generated__/models/orgAccessTakenBackKeptBecauseItem";
 import { OrgAccessTakenBackOutcome } from "@/app/api/__generated__/models/orgAccessTakenBackOutcome";
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
+import { joinNames } from "../CustomerSetups/names";
 
 /** Whether organizations are off for the owner of *org* too, now that they are
  * off for *org*, and why not if they aren't. */
@@ -20,9 +21,9 @@ export function describeOwner(answer: OrgAccessTakenBack, org: OrgPlanSummary) {
 
 /** For an owner whose own access is off. */
 export function describeOwnerOff(status: OrgAccessStatus, org: OrgPlanSummary) {
-  const others = status.inherited_from.map(({ org_name }) => org_name);
-  return others.length > 0
-    ? `${describeOff(org)} ${status.email} still has them through ${others.join(", ")}.`
+  const through = status.inherited_from.map(({ org_name }) => org_name);
+  return through.length > 0
+    ? `${describeOff(org)} ${status.email} still has them through ${joinNames(through)}.`
     : `Organizations are off for ${org.name} and for ${status.email}.`;
 }
 
