@@ -18,6 +18,7 @@ References:
   https://modelcontextprotocol.io/specification/2025-03-26/basic/transports
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -54,6 +55,11 @@ from backend.blocks.mcp.protocol import (
     name_header_for,
     negotiate_version,
 )
+from backend.blocks.mcp.resource_metadata import (
+    describes_server,
+    is_safe_metadata_url,
+    resource_metadata_url,
+)
 from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
 from backend.util.request import (
     HTTPClientError,
@@ -73,10 +79,21 @@ _DATED_VERSION_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # How many times ``Requests`` sends a throttled/5xx call. MCP calls run inside
 # graph executions and chat turns, so they get the same small bound everywhere.
 _HTTP_RETRY_ATTEMPTS = 3
+# Bound on asking a server for its sign-in challenge. The well-known lookups
+# still run when it is too slow to answer.
+_CHALLENGE_TIMEOUT_SECONDS = 15
 _SUPPORTED_AUTH_SCHEMES = {
     "basic": "Basic",
     "bearer": "Bearer",
 }
+
+
+def _initialize_params() -> dict[str, Any]:
+    return {
+        "protocolVersion": LEGACY_PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": dict(CLIENT_INFO),
+    }
 
 
 def normalize_mcp_authorization(value: str) -> str:
@@ -400,11 +417,7 @@ class MCPClient:
     async def _legacy_initialize(self) -> dict[str, Any]:
         result = await self._send_legacy(
             "initialize",
-            {
-                "protocolVersion": LEGACY_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": dict(CLIENT_INFO),
-            },
+            _initialize_params(),
         )
         # Send initialized notification (no response expected)
         await self._send_notification("notifications/initialized")
@@ -760,28 +773,76 @@ class MCPClient:
         parsed = urlparse(self.server_url)
         base = f"{parsed.scheme}://{parsed.netloc}"
 
-        # Build candidates for protected-resource metadata (per RFC 9728)
+        # The well-known URLs for protected-resource metadata (RFC 9728 §3.1)
         path = parsed.path.rstrip("/")
-        candidates = []
-        if path and path != "/":
-            candidates.append(f"{base}/.well-known/oauth-protected-resource{path}")
-        candidates.append(f"{base}/.well-known/oauth-protected-resource")
+        well_known = [f"{base}/.well-known/oauth-protected-resource"]
+        if path:
+            well_known.insert(0, f"{base}/.well-known/oauth-protected-resource{path}")
 
         requests = Requests(
             raise_for_status=False,
             retry_max_attempts=_HTTP_RETRY_ATTEMPTS,
         )
-        for url in candidates:
-            try:
-                resp = await requests.get(url)
-                if resp.status == 200:
-                    data = resp.json()
-                    if isinstance(data, dict) and "authorization_servers" in data:
-                        return data
-            except Exception:
-                continue
+        # The server's own link to its metadata comes first (RFC 9728 §5.1). It
+        # is held to a stricter check than the well-known URLs, which are tried
+        # in full when it fails, even if it names one of them.
+        linked = await self._challenged_metadata_url()
+        if linked and linked != well_known[0]:
+            metadata = await self._fetch_resource_metadata(requests, linked)
+            if metadata and describes_server(metadata, self.server_url):
+                return metadata
+            logger.info(
+                f"Not using the metadata {server_host(self.server_url)} links to: "
+                "it could not be read or does not describe that server"
+            )
+
+        for url in well_known:
+            metadata = await self._fetch_resource_metadata(requests, url)
+            if metadata:
+                return metadata
 
         return None
+
+    @staticmethod
+    async def _fetch_resource_metadata(
+        requests: Requests, url: str
+    ) -> dict[str, Any] | None:
+        try:
+            resp = await requests.get(url)
+            data = resp.json() if resp.status == 200 else None
+        except Exception:
+            return None
+        if isinstance(data, dict) and "authorization_servers" in data:
+            return data
+        return None
+
+    async def _challenged_metadata_url(self) -> str | None:
+        """The metadata URL the server names when it refuses an unauthenticated call.
+
+        Best-effort: a server that lets the call through, fails it or never
+        answers has named nothing. The call is made by a client of its own,
+        so it carries no credential and leaves this one's session alone.
+        """
+        probe = MCPClient(self.server_url, follow_redirects=self.follow_redirects)
+        try:
+            async with asyncio.timeout(_CHALLENGE_TIMEOUT_SECONDS):
+                response = await probe._post(
+                    probe._build_jsonrpc_request("initialize", _initialize_params()),
+                    probe._build_headers(),
+                )
+                probe._session_id = response.headers.get(HEADER_SESSION_ID)
+                await probe.close()
+        except Exception as e:
+            logger.debug(
+                "No sign-in challenge from %s: %s",
+                server_host(self.server_url),
+                type(e).__name__,
+            )
+            return None
+        if response.status != 401:
+            return None
+        url = resource_metadata_url(response.headers.getall("WWW-Authenticate", []))
+        return url if url and is_safe_metadata_url(url, self.server_url) else None
 
     async def discover_auth_server_metadata(
         self, auth_server_url: str
@@ -807,13 +868,20 @@ class MCPClient:
         base = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
         path = parsed.path.rstrip("/")
 
-        # Try standard metadata endpoints (RFC 8414 and OpenID Connect), each
-        # paired with the issuer a document served there must declare.
+        # Try standard metadata endpoints (RFC 8414 and OpenID Connect) in the
+        # order the MCP authorization spec lists them, each paired with the
+        # issuer a document served there must declare.
         candidates = []
         if path and path != "/":
             candidates.append(
                 (
                     f"{base}/.well-known/oauth-authorization-server{path}",
+                    f"{base}{path}",
+                )
+            )
+            candidates.append(
+                (
+                    f"{base}/.well-known/openid-configuration{path}",
                     f"{base}{path}",
                 )
             )

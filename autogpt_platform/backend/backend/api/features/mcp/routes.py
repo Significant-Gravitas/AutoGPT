@@ -42,6 +42,7 @@ from backend.blocks.mcp.helpers import (
     server_host,
 )
 from backend.blocks.mcp.oauth import MCPOAuthHandler, MCPTokenEndpointAuthMethod
+from backend.blocks.mcp.resource_metadata import url_origin
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import OAuth2Credentials
 from backend.integrations.credential_lease import (
@@ -890,21 +891,6 @@ async def mcp_store_token(
 # ======================== Helpers ======================== #
 
 
-_DEFAULT_PORTS = {"http": "80", "https": "443"}
-
-
-def _origin(url: str) -> tuple[str, str]:
-    parsed = urlparse(url)
-    scheme = parsed.scheme.lower()
-    host = parsed.netloc.lower()
-    # An explicit default port names the same origin as an absent one, so
-    # ``https://host:443`` must not read as a different server to ``https://host``.
-    default_port = _DEFAULT_PORTS.get(scheme)
-    if default_port and host.endswith(f":{default_port}"):
-        host = host[: -len(default_port) - 1]
-    return scheme, host
-
-
 def _trusted_resource(resource: Any, server_url: str) -> str:
     """The protected-resource ``resource`` identifier, if it names *server_url*.
 
@@ -915,7 +901,7 @@ def _trusted_resource(resource: Any, server_url: str) -> str:
     """
     if not isinstance(resource, str) or not resource:
         return server_url
-    if _origin(resource) != _origin(server_url):
+    if url_origin(resource) != url_origin(server_url):
         logger.warning(
             "Ignoring resource %r from %s: it names another origin",
             resource,
@@ -931,7 +917,7 @@ def _canonical_issuer(url: str) -> str:
     Scheme and host are case-insensitive (RFC 3986 §3.1, §3.2.2); the path is
     not, so it is compared verbatim.
     """
-    scheme, host = _origin(url)
+    scheme, host = url_origin(url)
     return f"{scheme}://{host}{urlparse(url).path.rstrip('/')}"
 
 
