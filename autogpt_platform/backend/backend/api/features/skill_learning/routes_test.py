@@ -700,3 +700,28 @@ def test_apply_edited_requires_an_edited_body(store, test_user_id, payload):
     assert resp.status_code == 422
     decisions = client.get("/skill-learning/decisions").json()
     assert [d["id"] for d in decisions["items"]] == [proposal.id]
+
+
+def test_apply_edited_rejects_nul_character(store, test_user_id):
+    _, version = run(_publish(store, test_user_id))
+    head = run(store.get_head(test_user_id, OWNER, "csv-import-checks"))
+    proposal = run(
+        store.create_version(
+            test_user_id,
+            head=head,
+            content=version.content + "\n3. Log it\n",
+            description="Import CSV",
+            triggers=[],
+            origin="saved_overnight",
+            state="needs_decision",
+            base_version_id=head.current_version_id,
+        )
+    )
+    resp = client.post(
+        f"/skill-learning/skills/csv-import-checks/decisions/{proposal.id}",
+        params={"expert_id": EXPERT},
+        json={"action": "apply_edited", "edited_body": "## Steps\n1. Check\x00"},
+    )
+    assert resp.status_code == 422
+    decisions = client.get("/skill-learning/decisions").json()
+    assert [d["id"] for d in decisions["items"]] == [proposal.id]
