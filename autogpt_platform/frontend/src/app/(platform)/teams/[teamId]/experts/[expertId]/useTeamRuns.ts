@@ -3,6 +3,7 @@ import {
   getReadTeamExpertRunQueryKey,
   listTeamExpertRuns,
   readTeamExpertRun,
+  useCountTeamExpertRuns,
   useListTeamExpertRuns,
 } from "@/app/api/__generated__/endpoints/experts/experts";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
@@ -17,8 +18,7 @@ export type Run = TeamExpertRun;
 
 const PAGE = 20;
 const MESSAGES_PAGE = 50;
-/** As many as the server gives at once. */
-export const MOST_LATEST_RUNS = 50;
+const LATEST = 3;
 
 type Expert = Pick<TeamExpert, "id" | "organization_id" | "team_id">;
 
@@ -54,11 +54,23 @@ export function useRuns(expert: Expert, routineID: string | null) {
   };
 }
 
-/** The latest runs, as many as the server gives at once. */
+/** How many there were since then, and how many of them didn't run. */
+export function useRunCount(expert: Expert, since: Date) {
+  return useCountTeamExpertRuns(
+    ...placeOf(expert),
+    { since },
+    {
+      query: { select: okData },
+      request: getTenantRequestInit(expert.organization_id, null),
+    },
+  );
+}
+
+/** The latest few, for the Overview. */
 export function useLatestRuns(expert: Expert) {
   const query = useListTeamExpertRuns(
     ...placeOf(expert),
-    { limit: MOST_LATEST_RUNS },
+    { limit: LATEST },
     {
       query: { select: (response) => okData(response)?.runs },
       request: getTenantRequestInit(expert.organization_id, null),

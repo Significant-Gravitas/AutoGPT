@@ -19,6 +19,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { getWeekStart } from "../dates";
 import TeamExpertPage from "../page";
 import { EXPERT_URL, MEMBER, serveExpert, serveTeam } from "./fixtures";
 
@@ -332,11 +333,22 @@ describe("The Runs tab of a team's expert", () => {
 
   it("counts this week's runs on the Overview, and opens the latest", async () => {
     runs = [run("a"), MISSED];
+    const since: string[] = [];
+    server.use(
+      http.get(`${EXPERT_URL}/runs/count`, ({ request }) => {
+        since.push(new URL(request.url).searchParams.get("since") ?? "");
+        return HttpResponse.json({ runs: 73, did_not_run: 1 });
+      }),
+    );
     renderPage("");
     const tile = await screen.findByRole("button", {
-      name: /^Runs this week\s*2/,
+      name: /^Runs this week\s*73/,
     });
-    expect(tile.textContent).toBe("Runs this week21 didn't run");
+    expect(tile.textContent).toBe("Runs this week731 didn't run");
+    // Since Monday began in London, where Lee is.
+    expect(new Set(since)).toEqual(
+      new Set([getWeekStart({ timeZone: "Europe/London" }).toISOString()]),
+    );
     const latest = screen.getByRole("region", { name: "Latest runs" });
     const rows = within(latest).getAllByRole("button");
     expect(rows[1].textContent).toMatch(/^Posts check · didn't runToday, /);
@@ -345,5 +357,24 @@ describe("The Runs tab of a team's expert", () => {
     expect(
       await screen.findByRole("article", { name: "Posts check" }),
     ).toBeDefined();
+  });
+
+  it.each([
+    [{ runs: 0, did_not_run: 0 }, "Runs this week0None yet"],
+    [{ runs: 4, did_not_run: 0 }, "Runs this week4All ran"],
+    [null, "Runs this week—Unavailable"],
+  ])("says of a week with %o: %s", async (count, words) => {
+    server.use(
+      http.get(`${EXPERT_URL}/runs/count`, () =>
+        count
+          ? HttpResponse.json(count)
+          : HttpResponse.json({ detail: "Down" }, { status: 500 }),
+      ),
+    );
+    renderPage("");
+    const tile = await screen.findByRole("button", {
+      name: /^Runs this week/,
+    });
+    await waitFor(() => expect(tile.textContent).toBe(words));
   });
 });

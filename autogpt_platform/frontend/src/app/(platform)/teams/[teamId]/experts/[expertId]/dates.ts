@@ -53,15 +53,23 @@ function nameNearDay(date: Date, { timeZone, now }: ReaderClock) {
   return date.toLocaleDateString("en-US", { timeZone, weekday: "short" });
 }
 
-/** Since Monday, where the reader is. */
-export function isThisWeek(date: Date, { timeZone, now }: ReaderClock = {}) {
-  const today = now ?? new Date();
-  const weekday = new Date(`${dayKey(today, timeZone)}T12:00:00Z`).getUTCDay();
-  const monday = new Date(today.getTime() - ((weekday + 6) % 7) * DAY_MS);
-  return dayKey(date, timeZone) >= dayKey(monday, timeZone);
+/** When Monday began, where the reader is. */
+export function getWeekStart({ timeZone, now }: ReaderClock = {}) {
+  const today = new Date(`${dayKey(now ?? new Date(), timeZone)}T00:00:00Z`);
+  const monday = today.getTime() - ((today.getUTCDay() + 6) % 7) * DAY_MS;
+  // Its midnight as if it were UTC, less how far the clock there is ahead. The
+  // second time it is read off on the right side of a change to summer time.
+  let start = monday;
+  for (let i = 0; i < 2; i++) start = monday - getAhead(start, timeZone);
+  return new Date(start);
 }
 
-// "2026-12-31", which sorts as the days do.
+function getAhead(at: number, timeZone?: string) {
+  const clock = new Date(at).toLocaleString("sv-SE", { timeZone });
+  return new Date(`${clock.replace(" ", "T")}Z`).getTime() - at;
+}
+
+// "2026-12-31".
 function dayKey(date: Date, timeZone?: string) {
   return date.toLocaleDateString("en-CA", { timeZone });
 }

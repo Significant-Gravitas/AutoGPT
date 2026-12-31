@@ -1,5 +1,6 @@
 import type { UIMessage } from "ai";
 
+import type { TeamExpertRunCount } from "@/app/api/__generated__/models/teamExpertRunCount";
 import {
   toChainRow,
   type ChainRow,
@@ -7,9 +8,8 @@ import {
 import { stripMarkdownForSpeech } from "@/app/(platform)/copilot/voice/stripMarkdownForSpeech";
 import type { ExpertsLabels } from "@/services/experts/experts-label";
 
-import { isThisWeek } from "../../dates";
 import type { Named } from "../../useReader";
-import { MOST_LATEST_RUNS, type Run } from "../../useTeamRuns";
+import type { Run } from "../../useTeamRuns";
 
 /** A run without a chat has nothing to open: it never got that far, or its chat
  *  was deleted later. Only a reason tells that it didn't run. */
@@ -39,22 +39,10 @@ export function nameRun(run: Run) {
   return `${run.title} · ${run.session_id ? "failed" : "no record"}`;
 }
 
-/** The Overview's figure, counted in the latest runs the server gives. */
-export function countThisWeek(runs: Run[], timeZone: string, now?: Date) {
-  const week = runs.filter((run) =>
-    isThisWeek(new Date(run.started_at), { timeZone, now }),
-  );
-  const missed = week.filter(didNotRun).length;
-  const isMore = week.length === MOST_LATEST_RUNS;
-  return {
-    value: isMore ? `${week.length}+` : `${week.length}`,
-    detail:
-      week.length === 0
-        ? "None yet"
-        : missed === 0
-          ? "All ran"
-          : `${missed} didn't run`,
-  };
+/** Under the Overview's figure. */
+export function describeWeek({ runs, did_not_run }: TeamExpertRunCount) {
+  if (runs === 0) return "None yet";
+  return did_not_run === 0 ? "All ran" : `${did_not_run} didn't run`;
 }
 
 export const RUN_MARKS = {
