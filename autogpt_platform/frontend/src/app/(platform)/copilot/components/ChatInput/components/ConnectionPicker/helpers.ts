@@ -140,6 +140,18 @@ export function tierSummary(offer: AIConnectionOffer): string {
   return named.join(" · ");
 }
 
+/** Grok can't reach the user's computer, so a chat there can't start on it. */
+export function lockedForLocalPC(offer: AIConnectionOffer): AIConnectionOffer {
+  if (offer.auth_provider !== "xai") return offer;
+  return {
+    ...offer,
+    selectable: false,
+    lock_reason:
+      "Grok can't run on your computer. Start a Cloud chat to use it.",
+    unlock_href: null,
+  };
+}
+
 /**
  * Whether this connection is one the user linked themselves.
  *
