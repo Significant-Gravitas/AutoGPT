@@ -551,6 +551,75 @@ describe("Setting a customer up", () => {
     await waitFor(() => expect(checked).toEqual([EMAIL, EMAIL]));
   });
 
+  it("forgets the organizations of the account before when it checks the address again", async () => {
+    accounts();
+    saving(
+      {
+        body: {
+          choice: {
+            without_plan: [{ id: "org-own", name: "Acme Cleaning" }],
+            named: "Acme",
+          },
+        },
+      },
+      {
+        status: 409,
+        body: {
+          detail:
+            "The account that signs in with this address changed meanwhile, so nothing was saved. Save it again to check the account it is now.",
+        },
+      },
+    );
+    waiting(() => []);
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+    fireEvent.click(
+      await panel.findByRole("radio", { name: /^Acme Cleaning/ }),
+    );
+    press(panel, "Review");
+    press(panel, "Set up Acme Cleaning");
+
+    await panel.findByText(/changed meanwhile/);
+    fireEvent.click(await panel.findByRole("button", { name: "Continue" }));
+    expect(panel.queryByText("Which organization?")).toBeNull();
+    expect(panel.getByLabelText("Organization")).toHaveProperty(
+      "value",
+      "Acme",
+    );
+  });
+
+  it("shows a refusal, and a setup that waits already, beside the account that the server named", async () => {
+    accounts();
+    const erased =
+      "This account is being erased, so nothing was saved. Save it again once that is done.";
+    const already =
+      "A setup for this address is already waiting. Change that one instead.";
+    const sent = saving(
+      { body: { choice: { account: ACCOUNT } } },
+      { status: 409, body: { detail: erased } },
+      { status: 409, body: { detail: already } },
+    );
+    waiting(() => (sent.length > 2 ? [SETUP] : []));
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+    await panel.findByText("Is this the buyer's account?");
+    press(panel, "Yes, it's theirs");
+    press(panel, "Set up Acme");
+
+    expect(await step("Buyer").findByText(erased)).toBeDefined();
+    expect(panel.getByText("A password")).toBeDefined();
+    press(panel, "Continue");
+    press(panel, "Review");
+    press(panel, "Set up Acme");
+
+    fireEvent.click(
+      await panel.findByRole("button", { name: "Show that setup" }),
+    );
+    expect(await findDialog("Acme")).toBeDefined();
+  });
+
   it("doesn't call a save that wasn't answered a failure or a success", async () => {
     accounts();
     const sent = saving({ status: 0 });
@@ -656,4 +725,48 @@ describe("Setting a customer up", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(await screen.findByText(/Nobody is waiting/)).toBeDefined();
   });
+
+  it("offers nothing to do about a setup that has left the list, and says which day it was saved", async () => {
+    accounts();
+    let isThere = true;
+    const sent = saving({ body: { pending: SETUP } });
+    waiting(() => (sent.length && isThere ? [SETUP] : []));
+    const panel = await openPanel();
+    await goToReview(panel);
+    press(panel, "Set up Acme");
+    const receipt = await findDialog(/^Saved\. Acme waits/);
+    await findRowBehind("Acme");
+
+    vi.setSystemTime(new Date("2026-12-24T09:00:00Z"));
+    lookAtThePageAgain();
+    expect(
+      await receipt.findByText(
+        "Saved Dec 23 at 2:14 PM by Dana. Its row stays in the list until they have their plan.",
+      ),
+    ).toBeDefined();
+    expect(receipt.getByRole("button", { name: "Change it" })).toBeDefined();
+
+    isThere = false;
+    vi.setSystemTime(new Date("2026-12-24T10:00:00Z"));
+    lookAtThePageAgain();
+    const gone = await findDialog(`Saved, for ${EMAIL}.`);
+    expect(
+      gone.getByText(
+        "Saved Dec 23 at 2:14 PM by Dana. This setup isn't waiting any more: it was applied or canceled.",
+      ),
+    ).toBeDefined();
+    for (const name of ["Change it", "Cancel setup", "Copy message"]) {
+      expect(gone.queryByRole("button", { name })).toBeNull();
+    }
+    expect(gone.queryByText("Something wrong?")).toBeNull();
+    expect(gone.getByText("Business, 15 seats")).toBeDefined();
+  });
 });
+
+function findRowBehind(name: string) {
+  return screen.findByRole("button", { name: `Open ${name}`, hidden: true });
+}
+
+function lookAtThePageAgain() {
+  fireEvent(window, new Event("visibilitychange"));
+}

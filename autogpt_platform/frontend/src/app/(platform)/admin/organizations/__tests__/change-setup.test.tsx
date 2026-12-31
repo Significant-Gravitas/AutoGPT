@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 import { http } from "msw";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamCustomers } from "../components/TeamCustomers/TeamCustomers";
 import {
   answers,
@@ -44,6 +44,15 @@ function changing(...given: Parameters<typeof answers>) {
 
 beforeEach(() => {
   mockToast.mockReset();
+  // Before the last days that these tests save.
+  vi.useFakeTimers({
+    now: new Date("2026-12-23T14:14:00Z"),
+    toFake: ["Date"],
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("Change this setup", () => {

@@ -3,6 +3,7 @@ import type { CustomerSetupResult } from "@/app/api/__generated__/models/custome
 import type { OrgPlanSummary } from "@/app/api/__generated__/models/orgPlanSummary";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
+import { countDaysSince, formatPastDay } from "../../dates";
 import { describeState, needsStaff } from "../CustomerSetups/states";
 
 /** What a save came to, as it was when its answer arrived. */
@@ -30,6 +31,10 @@ export function describeWaiting(setup: PendingCustomerSetup) {
   }
 }
 
+/** As the server says it when such a setup is changed or canceled. */
+export const GONE =
+  "This setup isn't waiting any more: it was applied or canceled.";
+
 export function describeRow(setup: PendingCustomerSetup) {
   return needsStaff(setup)
     ? "Its row is under Needs you."
@@ -51,7 +56,8 @@ export function describeWhen(savedAt: Date, staffName: string | null) {
     hour: "numeric",
     minute: "2-digit",
   });
-  return `Saved today at ${time}${staffName ? ` by ${staffName}` : ""}.`;
+  const day = countDaysSince(savedAt) === 0 ? "today" : formatPastDay(savedAt);
+  return `Saved ${day} at ${time}${staffName ? ` by ${staffName}` : ""}.`;
 }
 
 export function getGivenTerms(

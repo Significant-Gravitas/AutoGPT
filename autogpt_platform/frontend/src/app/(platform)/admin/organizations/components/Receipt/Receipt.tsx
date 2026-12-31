@@ -27,6 +27,7 @@ import {
   describeWaiting,
   describeWhen,
   getGivenTerms,
+  GONE,
   type Saved,
 } from "./helpers";
 
@@ -34,6 +35,8 @@ interface Props {
   saved: Saved;
   /** The setup as it is in the list now, while it waits. */
   setup?: PendingCustomerSetup;
+  /** It left the list: they have their plan, or somebody canceled it. */
+  isGone: boolean;
   onChange: (setup: PendingCustomerSetup) => void;
   onCancel: (setup: PendingCustomerSetup) => void;
   /** Opens the record of an organization that has its plan, with a dialog. */
@@ -50,6 +53,7 @@ interface Props {
 export function Receipt({
   saved,
   setup,
+  isGone,
   onChange,
   onCancel,
   onOpen,
@@ -110,33 +114,35 @@ export function Receipt({
   if (!pending) return null;
   return (
     <ReceiptPanel
-      title={describeWaiting(pending)}
-      detail={`${when} ${describeRow(pending)}`}
+      title={isGone ? `Saved, for ${pending.email}.` : describeWaiting(pending)}
+      detail={`${when} ${isGone ? GONE : describeRow(pending)}`}
       email={pending.email}
-      message={getBuyerMessage(pending, user)}
+      message={isGone ? null : getBuyerMessage(pending, user)}
       plan={describePlan(pending.tier, pending.seats)}
       lastDay={describeEnd(pending.ends_at)}
       credits={describeCredits(pending.credits, pending.credit_reference)}
       onClose={onClose}
       somethingWrong={
-        <>
-          <Button
-            variant="ghost"
-            size="small"
-            tone="quiet"
-            onClick={() => onChange(pending)}
-          >
-            Change it
-          </Button>
-          <Button
-            variant="ghost"
-            size="small"
-            tone="quiet"
-            onClick={() => onCancel(pending)}
-          >
-            Cancel setup
-          </Button>
-        </>
+        isGone ? null : (
+          <>
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() => onChange(pending)}
+            >
+              Change it
+            </Button>
+            <Button
+              variant="ghost"
+              size="small"
+              tone="quiet"
+              onClick={() => onCancel(pending)}
+            >
+              Cancel setup
+            </Button>
+          </>
+        )
       }
     />
   );
@@ -150,7 +156,7 @@ interface ReceiptPanelProps {
   plan: string;
   lastDay: string;
   credits: string;
-  somethingWrong: ReactNode;
+  somethingWrong?: ReactNode;
   onClose: () => void;
 }
 
@@ -210,12 +216,14 @@ function ReceiptPanel({
         <FactLine label="Last day" value={lastDay} />
         <FactLine label="Credits" value={credits} />
       </dl>
-      <div className="flex flex-wrap items-center gap-x-1">
-        <Text variant="small" as="span" tone="muted">
-          Something wrong?
-        </Text>
-        {somethingWrong}
-      </div>
+      {somethingWrong ? (
+        <div className="flex flex-wrap items-center gap-x-1">
+          <Text variant="small" as="span" tone="muted">
+            Something wrong?
+          </Text>
+          {somethingWrong}
+        </div>
+      ) : null}
     </CustomerPanel>
   );
 }
