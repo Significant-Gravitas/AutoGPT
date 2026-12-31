@@ -27,11 +27,18 @@ import { describeChats, describeExperts, describeFiles } from "../helpers";
 interface Args {
   orgID: string;
   team: TeamResponse;
+  isAlone: boolean;
   onBusy: (isBusy: boolean) => void;
   onLeft: () => void;
 }
 
-export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
+export function useLeaveQuestion({
+  orgID,
+  team,
+  isAlone,
+  onBusy,
+  onLeft,
+}: Args) {
   const refreshTeams = useRefreshTeams(orgID);
   const { userID, owner, isLoading: isOwnerLoading } = useTeamRights(orgID);
   const place = { orgID, teamID: team.id };
@@ -125,7 +132,8 @@ export function useLeaveQuestion({ orgID, team, onBusy, onLeft }: Args) {
       chats.isLoading ||
       files.isLoading ||
       own.isLoading ||
-      isOwnerLoading ||
+      // Only then does the list say who takes over.
+      (isAlone && isOwnerLoading) ||
       !hasExpertsLoaded,
     heir: owner && owner.user_id !== userID ? firstName(owner) : null,
     isLeaving,

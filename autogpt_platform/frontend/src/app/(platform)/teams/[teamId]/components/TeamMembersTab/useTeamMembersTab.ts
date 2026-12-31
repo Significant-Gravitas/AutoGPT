@@ -49,7 +49,7 @@ export function useTeamMembersTab({ orgID, team }: Args) {
     now,
     userID,
     ownerID,
-    makerID: findMaker(members),
+    makerID: findMaker(members, team.created_at),
     mayChange,
     members,
     shown,

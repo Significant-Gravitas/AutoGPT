@@ -1,6 +1,14 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -283,6 +291,20 @@ describe("Leaving a team", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent).toEqual([]);
+  });
+
+  it("doesn't wait for who owns the organization when that isn't said", async () => {
+    openPage();
+    const answer = Promise.withResolvers<void>();
+    onTestFinished(() => answer.resolve());
+    server.use(
+      http.get("/api/proxy/api/orgs/:orgId/members", async () => {
+        await answer.promise;
+        return HttpResponse.json([]);
+      }),
+    );
+
+    expect(await lines(await openLeave())).toHaveLength(6);
   });
 
   it("never says there is nothing when it couldn't be read", async () => {

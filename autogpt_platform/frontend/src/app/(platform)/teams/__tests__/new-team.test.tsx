@@ -682,6 +682,23 @@ describe("New team", () => {
     expect(screen.queryByText("Lee couldn't be added")).toBeNull();
   });
 
+  it("says of nobody that they made it once whoever did has left", async () => {
+    const madeAt = new Date();
+    hiring = { ...DESIGN, id: HIRING, name: "Hiring", created_at: madeAt };
+    members = [
+      teamMember(LEE, {
+        is_admin: true,
+        joined_at: new Date(madeAt.getTime() + 20_000),
+      }),
+    ];
+    openMembers();
+
+    expect(
+      await screen.findByText("Team admin · added just now"),
+    ).toBeDefined();
+    expect(screen.queryByText(/made it/)).toBeNull();
+  });
+
   it("keeps the organization's owner recognizable in a new team", async () => {
     signInAs(ELENA);
     hiring = { ...DESIGN, id: HIRING, name: "Hiring", created_at: new Date() };
