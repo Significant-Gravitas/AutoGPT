@@ -39,6 +39,22 @@ class InvitationRefusal(BaseModel):
     )
 
 
+class InvitationNotSent(BaseModel):
+    """The body when an invitation can't be sent, or sent again, as things are."""
+
+    detail: str
+    code: Literal["no_plan", "no_free_seat"] | None = Field(
+        default=None,
+        description="Set when the organization's plan is the reason: it has ended, was "
+        "canceled or was never set up, or its seats are all taken",
+    )
+
+
+NOT_SENT: dict[int | str, dict[str, Any]] = {
+    409: {"model": InvitationNotSent, "description": "Not sent, with why"}
+}
+
+
 class InvitationRefusedError(CodedHTTPException):
     def __init__(
         self, status_code: int, detail: str, code: InvitationRefusalCode
