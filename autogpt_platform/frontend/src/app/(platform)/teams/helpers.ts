@@ -1,3 +1,4 @@
+import { FILES_TEAM_PARAM } from "@/app/(platform)/artifacts/useFilesScope";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
 // Past this many letters a team's name leaves sentences and buttons.
@@ -125,4 +126,9 @@ export function canJoin(team: TeamResponse) {
 
 export function getTeamHref(teamId: string) {
   return `/teams/${encodeURIComponent(teamId)}`;
+}
+
+/** The Files page, open on the person's files in one team. */
+export function getTeamFilesHref(teamId: string) {
+  return `/artifacts?${FILES_TEAM_PARAM}=${encodeURIComponent(teamId)}`;
 }

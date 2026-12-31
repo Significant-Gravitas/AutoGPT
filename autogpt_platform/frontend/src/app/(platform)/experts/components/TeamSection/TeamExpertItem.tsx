@@ -4,7 +4,9 @@ import { Text } from "@/components/atoms/Text/Text";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { getExpertTitle } from "@/services/experts/expert-role-label";
 import type { Team } from "@/services/org-team/store";
+import { getTeamExpertHref } from "@/services/experts/team-expert-href";
 import { FlashIcon } from "@hugeicons/core-free-icons";
+import Link from "next/link";
 import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
 import { getExpertCover } from "../../helpers";
 import { CardStat } from "../CardStats";
@@ -26,7 +28,7 @@ interface Props {
   isRow: boolean;
 }
 
-/** One expert of a team. It leads nowhere yet: a team's expert has no page. */
+/** One expert of a team, which opens its page. */
 export function TeamExpertItem({
   expert,
   team,
@@ -36,6 +38,7 @@ export function TeamExpertItem({
 }: Props) {
   const actions = useTeamExpertActions(expert);
   const isPaused = expert.paused_at !== null;
+  const href = getTeamExpertHref(expert);
   const { color } = getExpertCover(expert);
 
   const menu = (
@@ -79,6 +82,7 @@ export function TeamExpertItem({
   if (isRow) {
     return (
       <ExpertRow
+        href={href}
         name={expert.name}
         detail={getExpertTitle(expert.job_title, expert.role)}
         color={color}
@@ -105,7 +109,11 @@ export function TeamExpertItem({
       className="relative flex flex-col overflow-hidden rounded-2xl bg-surface smooth-shadow-ring-sm"
     >
       <div className="absolute top-4 right-4 z-raised">{menu}</div>
-      <div className="flex flex-1 flex-col p-2 pb-4">
+      <Link
+        href={href}
+        aria-label={`View ${expert.name}`}
+        className="flex flex-1 flex-col p-2 pb-4"
+      >
         <ExpertCardBody
           expert={expert}
           status={isPaused ? "paused" : "idle"}
@@ -125,7 +133,7 @@ export function TeamExpertItem({
             />
           }
         />
-      </div>
+      </Link>
       {rest}
       <Text variant="small" tone="muted" className="mx-7 mb-5">
         Chat with a team&apos;s expert is not ready yet.

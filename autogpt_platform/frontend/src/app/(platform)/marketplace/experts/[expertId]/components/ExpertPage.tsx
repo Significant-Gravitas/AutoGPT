@@ -16,12 +16,10 @@ import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { notFound, useParams } from "next/navigation";
-import { ReactNode } from "react";
 import { useExpertPage } from "../useExpertPage";
 import { ExpertAbout } from "./ExpertAbout";
 import { ExpertAccess } from "./ExpertAccess";
 import { ExpertDayOne } from "./ExpertDayOne";
-import { ExpertHireActions } from "./ExpertHireActions";
 import { ExpertHireCard } from "./ExpertHireCard";
 import { ExpertHeroBand, ExpertHeroIdentity } from "./ExpertPageHeader";
 import { ExpertProtectedRules } from "./ExpertProtectedRules";
@@ -114,19 +112,6 @@ export function ExpertPage() {
   );
   const stats = getExpertStats(expert, accessProviders.length);
 
-  let actions: ReactNode = <Skeleton className="h-9 w-full rounded-pill" />;
-  if (isActionReady) {
-    actions = (
-      <ExpertHireActions
-        expert={expert}
-        hiredExpert={hiredExpert}
-        isLoggedIn={isLoggedIn}
-        isHiring={isHiring}
-        onHire={hire}
-      />
-    );
-  }
-
   return (
     <main className={MAIN_CLASS}>
       <BackToMarketplaceLink />
@@ -144,7 +129,11 @@ export function ExpertPage() {
             <ExpertHireCard
               expert={expert}
               firstName={firstName}
-              actions={actions}
+              hiredExpert={hiredExpert}
+              isLoggedIn={isLoggedIn}
+              isReady={isActionReady}
+              isHiring={isHiring}
+              onHire={hire}
             />
           </div>
         </div>

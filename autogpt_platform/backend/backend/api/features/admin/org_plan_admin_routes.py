@@ -26,6 +26,7 @@ from backend.data.org_plan_admin import (
 from backend.data.org_plan_list import OrgPlanPage, OrgPlanSearch, list_org_plans
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
 from backend.data.payment_reference import typed_reference
+from backend.data.setup_refusals import refused_with
 from backend.util.background import spawn_background_task
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,11 @@ def _forget_resume(org_id: str, task: asyncio.Task) -> None:
         del _resuming[org_id]
 
 
-@router.post("/orgs/{org_id}/credits", summary="Add credits to a team organization")
+@router.post(
+    "/orgs/{org_id}/credits",
+    summary="Add credits to a team organization",
+    responses=refused_with(409),
+)
 async def add_team_org_credits(
     org_id: str,
     request: AddOrgCreditsRequest,
